@@ -547,7 +547,25 @@ impl Messenger {
             cx.processor(|view, index, _, cx| view.timeline_row(index, cx)),
         )
         .size_full();
-        let root = div().size_full().child(list);
+        let root =
+            div()
+                .size_full()
+                .relative()
+                .child(list)
+                .when(!self.scroll.is_following_tail(), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right_3()
+                            .bottom(px(12.))
+                            .rounded_full()
+                            .bg(tone(0xffffff))
+                            .shadow_lg()
+                            .p_1()
+                            .occlude()
+                            .child(self.latest_button(cx)),
+                    )
+                });
         let Some((id, position)) = &self.action_menu else {
             return root;
         };
@@ -680,7 +698,7 @@ impl Messenger {
         };
         let date = day(post.timestamp)
             .filter(|date| i == 0 || day(self.posts[i - 1].timestamp) != Some(*date));
-        let unread = self.first_unread.as_ref() == Some(&post.id);
+        let unread = self.first_unread.as_ref().is_some_and(|u| u.index == i);
         let continued = i > 0 && date.is_none() && !unread && grouped(&self.posts[i - 1], post);
         let menu_id = post.id.clone();
         let group = self

@@ -278,6 +278,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unread_jump_survives_prepend_and_returns_to_reading_after_sync() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(20..150, true);
+            history.first_unread = Some("$100".into());
+            history.posts[82].mine = true;
+            history.posts[83].thread_root = Some("$101".into());
+            v.show(history);
+            assert_eq!(v.first_unread.as_ref().unwrap().count, 48);
+            v.scroll.scroll_to(ListOffset {
+                item_ix: 11,
+                offset_in_item: px(7.),
+            });
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("first-unread", cx);
+            assert_eq!(view.read(cx).scroll.logical_scroll_top().item_ix, 81);
+            view.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_some());
+            view.update(cx, |v, cx| {
+                let mut history = page(0..151, false);
+                history.first_unread = Some("$100".into());
+                v.show(history);
+                assert_eq!(v.scroll.logical_scroll_top().item_ix, 100);
+                v.escape(w, cx);
+                assert_eq!(v.scroll.logical_scroll_top().item_ix, 30);
+                assert_eq!(v.scroll.logical_scroll_top().offset_in_item, px(7.));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("latest", cx);
+            assert!(view.read(cx).scroll.is_following_tail());
+            view.update(cx, |v, cx| {
+                let mut history = page(0..152, false);
+                history.first_unread = Some("$150".into());
+                v.show(history);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_some());
+            view.update(cx, |v, cx| {
+                v.show(page(0..152, false));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_none());
+            assert!(w.try_find("latest").is_none());
+        });
+    }
+
+    #[test]
     fn quick_reply_keeps_draft_and_disappears_during_selection() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);

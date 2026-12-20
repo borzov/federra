@@ -40,6 +40,11 @@ enum Panel {
     Forget,
 }
 
+struct Unread {
+    index: usize,
+    count: usize,
+}
+
 struct Messenger {
     focus: FocusHandle,
     drawer_focus: FocusHandle,
@@ -100,7 +105,7 @@ struct Messenger {
     transfer: Option<Arc<element_native::Transfer>>,
     poll_draft: Option<poll_panel::PollDraft>,
     people: element_native::RoomPeople,
-    first_unread: Option<String>,
+    first_unread: Option<Unread>,
     read_target: Option<String>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
@@ -508,11 +513,21 @@ impl Messenger {
 
     fn show(&mut self, page: History) {
         scroll::update(&self.scroll, &self.posts, self.older, &page);
-        if self.first_unread != page.first_unread || self.people.names != page.people.names {
+        let unread = page.first_unread.as_ref().and_then(|id| {
+            let index = page.posts.iter().rposition(|post| &post.id == id)?;
+            let count = page.posts[index..]
+                .iter()
+                .filter(|post| !post.mine && post.thread_root.is_none())
+                .count();
+            Some(Unread { index, count })
+        });
+        if self.first_unread.as_ref().map(|u| u.index) != unread.as_ref().map(|u| u.index)
+            || self.people.names != page.people.names
+        {
             self.scroll.remeasure();
         }
         self.people = page.people;
-        self.first_unread = page.first_unread;
+        self.first_unread = unread;
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
