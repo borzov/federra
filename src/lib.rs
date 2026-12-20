@@ -623,7 +623,7 @@ impl Session {
             let me = self.client.user_id().ok_or(ChatError::Login)?;
             let mut result = Vec::with_capacity(rooms.len());
             let settings = self.client.notification_settings().await;
-            for room in rooms {
+            let load = async |room: &Room| {
                 let id = room.room_id().to_string();
                 let title = room
                     .display_name()
@@ -650,7 +650,7 @@ impl Session {
                     .await
                     .map_err(|_| ChatError::Storage)?
                     .unwrap_or_default();
-                result.push(Chat {
+                Ok::<_, ChatError>(Chat {
                     space: room.is_space(),
                     archived: tags.keys().any(|t| t.as_ref() == organize::ARCHIVE),
                     folders: tags
@@ -673,7 +673,16 @@ impl Session {
                     topic: room.topic(),
                     latest: preview.as_ref().map(|p| p.timestamp).unwrap_or_default(),
                     preview: preview.map(|p| p.body.chars().take(140).collect()),
-                });
+                })
+            };
+            // Bound concurrent SQLite reads and preserve order for equal timestamps.
+            let (groups, rest) = rooms.as_chunks::<4>();
+            for [a, b, c, d] in groups {
+                let (a, b, c, d) = tokio::try_join!(load(a), load(b), load(c), load(d))?;
+                result.extend([a, b, c, d]);
+            }
+            for room in rest {
+                result.push(load(room).await?);
             }
             result.sort_by_key(|chat| std::cmp::Reverse(chat.latest));
             Ok(result)
@@ -690,6 +699,7 @@ impl Session {
                 timeline::PAGE,
                 false,
                 None,
+                &mut Default::default(),
             ))?
             .posts)
     }
@@ -767,9 +777,7 @@ impl Session {
         {
             return Err(ChatError::Network);
         }
-        if let Some(feed) = self.feed.get() {
-            feed.stop();
-        }
+        self.stop_sending();
         self.store.forget()
     }
 }

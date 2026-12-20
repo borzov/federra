@@ -276,6 +276,7 @@ mod tests {
             store,
         };
         assert!(session.logout().is_err());
+        assert!(session.client.send_queue().is_enabled());
         assert!(session.store.saved().unwrap().is_some());
         session.runtime.block_on(async {
             server.verify_and_reset().await;
@@ -283,6 +284,7 @@ mod tests {
         });
         let feed = session.sync_feed();
         session.logout().unwrap();
+        assert!(!session.client.send_queue().is_enabled());
         session.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
                 while feed.next().await.is_some() {}
@@ -377,9 +379,16 @@ mod tests {
             let draft = room.load_composer_draft(None).await.unwrap().unwrap();
             assert_eq!(draft.plain_text, "Черновик");
             drop(room);
-            let history = timeline::read(&reopened, id.as_str(), timeline::PAGE, false, None)
-                .await
-                .unwrap();
+            let history = timeline::read(
+                &reopened,
+                id.as_str(),
+                timeline::PAGE,
+                false,
+                None,
+                &mut Default::default(),
+            )
+            .await
+            .unwrap();
             assert_eq!(history.posts.last().unwrap().body, "Офлайн");
             reopened
                 .state_store()

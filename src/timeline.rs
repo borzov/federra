@@ -52,19 +52,22 @@ impl Timeline {
     /// Keep a reader's place when arrivals push it outside the current page.
     pub fn load_anchored(&self, older: bool, anchor: Option<String>) -> Result<History, ChatError> {
         let limit = self.limit.load(Ordering::Relaxed);
+        let mut delivered = std::collections::HashSet::new();
         let mut page = self.session.runtime.block_on(read(
             &self.session.client,
             &self.room,
             limit,
             older,
             anchor.as_deref(),
+            &mut delivered,
         ))?;
         let room = self.session.room(&self.room)?;
-        page.people = self
-            .session
-            .runtime
-            .block_on(self.people(&room, &page.posts));
-        page.pending = self.session.runtime.block_on(outbox::pending(&room))?;
+        let (people, pending) = self.session.runtime.block_on(async {
+            tokio::join!(self.people(&room, &page.posts), outbox::pending(&room))
+        });
+        page.people = people;
+        page.pending = pending?;
+        page.pending.retain(|item| !delivered.contains(&item.id));
         if older {
             self.limit.fetch_max(page.posts.len(), Ordering::Relaxed);
         }
@@ -78,6 +81,7 @@ pub(super) async fn read(
     limit: usize,
     older: bool,
     anchor: Option<&str>,
+    delivered: &mut std::collections::HashSet<String>,
 ) -> Result<History, ChatError> {
     let me = client.user_id().ok_or(ChatError::Login)?;
     let id = RoomId::parse(id).map_err(|_| ChatError::MissingRoom)?;
@@ -92,14 +96,17 @@ pub(super) async fn read(
         .await
         .map_err(|_| ChatError::Storage)?;
     let extra = if older { PAGE } else { 0 };
-    let (page, visible) = snapshot(&cache, &room, me, limit, anchor, extra).await?;
+    let (page, visible) = snapshot(&cache, &room, me, limit, anchor, extra, delivered).await?;
     if older && page.posts.len() <= visible && page.has_older {
         cache
             .pagination()
             .run_backwards_once(PAGE as u16)
             .await
             .map_err(|_| ChatError::Network)?;
-        return Ok(snapshot(&cache, &room, me, limit, anchor, extra).await?.0);
+        delivered.clear();
+        return Ok(snapshot(&cache, &room, me, limit, anchor, extra, delivered)
+            .await?
+            .0);
     }
     Ok(page)
 }
@@ -111,6 +118,7 @@ async fn snapshot(
     mut limit: usize,
     anchor: Option<&str>,
     extra: usize,
+    delivered: &mut std::collections::HashSet<String>,
 ) -> Result<(History, usize), ChatError> {
     // Look up only IDs first. A missing anchor must not materialize the whole room.
     let mut keep: usize = 0;
@@ -157,6 +165,7 @@ async fn snapshot(
             reactions.collect(&event);
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
+            let transaction = event.transaction_id().map(ToString::to_string);
             let mut item = edits.project(event, me)?;
             polls.apply(&mut item, me);
             item.pinned = is_pinned;
@@ -166,6 +175,12 @@ async fn snapshot(
             }
             if posts.len() >= limit + extra {
                 return Some(());
+            }
+            // Sync may arrive before the send response removes the local echo.
+            if item.mine
+                && let Some(id) = transaction
+            {
+                delivered.insert(id);
             }
             posts.push(item);
             None

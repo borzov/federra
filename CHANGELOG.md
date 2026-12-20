@@ -7,6 +7,13 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Changed
 
 - Scrolling through large desktop chat lists and search results now reuses the filtered list between frames.
+- Federra reads local room details in small batches when opening large accounts.
+
+### Fixed
+
+- A message received through sync before its send acknowledgement no longer appears twice in the conversation.
+- Repeated network failures no longer reload the same offline view. Sleep time counts toward the next retry.
+- Switching accounts stops the previous device’s sync worker before disabling its outgoing queue.
 
 ## [0.1.1] - 2026-12-20
 

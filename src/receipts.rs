@@ -317,7 +317,7 @@ mod tests {
                 }
             }}})).mount().await;
             client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
-            let page=timeline::read(&client,room.room_id().as_str(),100,false,None).await.unwrap();
+            let page=timeline::read(&client,room.room_id().as_str(),100,false,None,&mut Default::default()).await.unwrap();
             assert_eq!(page.posts.len(),57);
             assert_eq!(page.first_unread.as_deref(),Some("$incoming"));
             assert!(page.posts[0].seen);

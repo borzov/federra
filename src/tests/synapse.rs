@@ -101,6 +101,22 @@ fn synapse_encrypted_round_trip() {
             store: store::Store::lock(dir.into(), entry).unwrap(),
         }
     }
+    fn wait_offline(session: &Session) {
+        let feed = session.sync_feed();
+        session.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    match feed.next().await {
+                        Some(Connection::Offline) => break,
+                        Some(Connection::Online) => continue,
+                        unexpected => panic!("unexpected state {unexpected:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("no offline indication");
+        });
+    }
     fn wait(session: &Session) {
         let feed = session.sync_feed();
         session.runtime.block_on(async {
@@ -226,21 +242,8 @@ fn synapse_encrypted_round_trip() {
     wait(&alice);
     connection.abort();
     assert!(relay.block_on(connection).unwrap_err().is_cancelled());
-    let feed = alice.sync_feed();
-    alice.runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                match feed.next().await {
-                    Some(Connection::Offline) => break,
-                    Some(Connection::Online) => continue,
-                    unexpected => panic!("unexpected state {unexpected:?}"),
-                }
-            }
-        })
-        .await
-        .expect("no offline indication");
-    });
-    alice
+    wait_offline(&alice);
+    let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
     let cancelled = dir.path().join("cancel.txt");
@@ -264,8 +267,27 @@ fn synapse_encrypted_round_trip() {
             .iter()
             .any(|p| p.body == "После обрыва")
     );
+    // Reopen the same device offline before dropping the acknowledgement on reconnect.
+    let saved = alice.client.matrix_auth().session().unwrap();
+    drop(alice);
+    let alice = device(alice_port, "alice", &alice_dir, &passphrase, Some(saved));
+    let pending = alice
+        .runtime
+        .block_on(outbox::pending(&alice.joined(&id).unwrap()))
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, queued);
+    assert_eq!(pending[0].body, "Из очереди");
+    assert!(
+        bob.runtime
+            .block_on(outbox::pending(&bob.joined(&id).unwrap()))
+            .unwrap()
+            .is_empty()
+    );
+    wait_offline(&alice);
     let dropped = Arc::new(AtomicBool::new(false));
     let _restored = link(&relay, alice_port, port, Some(dropped.clone()));
+    wait(&alice);
     let later = receive(&alice, &id, "После обрыва");
     receive(&bob, &id, "Из очереди");
     let source = alice.joined(&id).unwrap();
