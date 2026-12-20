@@ -18,12 +18,12 @@ impl Messenger {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: !sticker,
             prompt: Some(
                 if sticker {
                     crate::tr("Отправить стикер", "Send sticker")
                 } else {
-                    crate::tr("Отправить файл", "Send file")
+                    crate::tr("Выбрать файлы", "Choose files")
                 }
                 .into(),
             ),
