@@ -8,6 +8,9 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 - Scrolling through large desktop chat lists and search results now reuses the filtered list between frames.
 - Federra reads local room details in small batches when opening large accounts.
+- Desktop chats open independently of the room list. You can switch rooms while history loads, and fetching older messages keeps the layout of previously measured rows.
+- Text messages and thread replies appear in the outbox as soon as the device queues them.
+- Desktop keeps separate limits for attachment previews and avatars to reduce memory use during long scrolls.
 
 ### Fixed
 

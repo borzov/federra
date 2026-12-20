@@ -144,15 +144,18 @@ impl Messenger {
             w,
             cx,
             move || s.enqueue_thread(id, root, reply, text),
-            move |v, _, w, cx| {
+            move |v, txn, w, cx| {
                 if let Some(t) = &mut v.thread
                     && t.input == input
                 {
+                    let room = t.room.clone();
+                    let root = t.root.clone();
                     if input.read(cx).value() == sent {
                         t.reply = None;
                         input.update(cx, |f, cx| f.set_value("", w, cx));
                         v.save_discussion(cx);
                     }
+                    v.local_echo(&room, txn, sent.to_string(), Some(root));
                     v.refresh(w, cx);
                 }
             },

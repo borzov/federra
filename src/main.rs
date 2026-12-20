@@ -76,6 +76,7 @@ struct Messenger {
     positions: HashMap<String, (String, Pixels)>,
     connection: Option<Connection>,
     revision: u64,
+    rooms_loading: Option<u64>,
     panel: Panel,
     appearance: appearance::Appearance,
     manager: management::Manager,
@@ -116,6 +117,7 @@ struct Messenger {
     timeline: Option<Arc<Timeline>>,
     older: bool,
     loading_older: bool,
+    loading_history: bool,
     current: Option<Chat>,
     posts: Vec<Post>,
     pending: Vec<element_native::PendingMessage>,
@@ -245,6 +247,7 @@ impl Messenger {
             timeline: None,
             older: false,
             loading_older: false,
+            loading_history: false,
             panel: Panel::Chats,
             appearance: Default::default(),
             devices: Default::default(),
@@ -275,6 +278,7 @@ impl Messenger {
             sidebar_cache: Default::default(),
             connection: None,
             revision: 0,
+            rooms_loading: None,
             current: None,
             posts: vec![],
             pending: vec![],
@@ -419,6 +423,7 @@ impl Messenger {
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         base::TextSelection::clear(w, cx);
         self.loading_older = false;
+        self.loading_history = false;
         self.older = false;
         self.manager = Default::default();
         self.accounts = None;
@@ -429,6 +434,7 @@ impl Messenger {
         self.show_alerts = false;
         self.connection = None;
         self.revision += 1;
+        self.rooms_loading = None;
         self.devices = Default::default();
         self.recovery_pending = false;
         self.recovery_deferred = false;
@@ -609,7 +615,9 @@ impl Messenger {
             cx.notify();
             return;
         }
-        if let Some(previous) = &self.current {
+        if let Some(previous) = &self.current
+            && !(self.loading_history && self.posts.is_empty())
+        {
             if let Some(chat_header::ReadingPosition::Event(event, offset)) =
                 self.return_to.take().or_else(|| self.reading_position())
             {
@@ -620,7 +628,6 @@ impl Messenger {
         }
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
-        let anchor = saved.as_ref().map(|(id, _)| id.clone());
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.action_menu = None;
@@ -639,25 +646,17 @@ impl Messenger {
         self.media = None;
         self.poll_draft = None;
         self.current = Some(chat);
-        self.timeline = Some(timeline.clone());
+        self.timeline = Some(timeline);
         self.selected_posts.clear();
         self.posts.clear();
         self.pending.clear();
         self.older = false;
         self.loading_older = false;
+        self.loading_history = false;
         self.scroll = scroll::new();
-        self.run(
-            window,
-            cx,
-            move || timeline.load_anchored(false, anchor),
-            move |view, page, _, cx| {
-                view.show(page);
-                if let Some((id, offset)) = saved {
-                    view.return_to = Some(chat_header::ReadingPosition::Event(id, offset));
-                    view.return_to_reading(cx);
-                }
-            },
-        );
+        self.error = None;
+        self.refresh_history(saved, window, cx);
+        cx.notify();
     }
 
     fn load_older(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -679,22 +678,22 @@ impl Messenger {
         cx.spawn_in(window, async move |this, cx| {
             let (requested, result) = task.await;
             let _ = this.update_in(cx, |view, window, cx| {
-                if !view
-                    .timeline
-                    .as_ref()
-                    .is_some_and(|t| Arc::ptr_eq(t, &requested))
+                if view.connection == Some(Connection::Expired)
+                    || !view
+                        .timeline
+                        .as_ref()
+                        .is_some_and(|t| Arc::ptr_eq(t, &requested))
                 {
                     return;
                 }
                 view.loading_older = false;
                 match result {
-                    Ok(page) => {
-                        view.show(page);
-                        if revision != view.revision {
-                            // A sync overlapping pagination may still hold the previous window size.
-                            view.refresh(window, cx);
-                        }
+                    Ok(_) if revision != view.revision || view.loading_history => {
+                        // Read the expanded window again without overwriting newer arrivals.
+                        view.revision += 1;
+                        view.refresh_history(None, window, cx);
                     }
+                    Ok(page) => view.show(page),
                     Err(error) => view.error = Some(error),
                 }
                 cx.notify();
@@ -738,7 +737,10 @@ mod screenshots;
 
 fn main() {
     #[cfg(feature = "desktop-tests")]
-    if std::env::args().nth(1).as_deref() == Some("--screenshots") {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--screenshots" | "--performance")
+    ) {
         return screenshots::run();
     }
     let application = gpui_kit::application();

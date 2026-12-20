@@ -26,6 +26,9 @@ pub(super) fn update_items(
     if header == has_older && next.starts_with(old) {
         let start = list.item_count();
         list.splice(start..start, next.len() - old.len());
+    } else if !old.is_empty() && next.ends_with(old) {
+        // Only the first old row can change grouping after a prepend.
+        list.splice(0..usize::from(header) + 1, count - old.len() + 1);
     } else {
         list.reset(count);
     }

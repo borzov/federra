@@ -281,6 +281,7 @@ impl Messenger {
     }
 
     pub(super) fn replace_rooms(&mut self, rooms: Vec<Chat>) {
+        self.rooms_loading = None;
         self.rooms = rooms;
         self.sidebar_cache.take();
     }
