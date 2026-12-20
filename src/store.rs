@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn restart_reuses_device_and_rooms() {
         let runtime = Runtime::new().unwrap();
-        runtime.block_on(async {
+        let (dir, folder, store) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             server.mock_versions().ok().mount().await;
             server.mock_login().ok().expect(1).mount().await;
@@ -400,8 +400,11 @@ mod tests {
             ));
             store.forget().unwrap();
             assert!(store.saved().unwrap().is_none());
-            drop(store);
-            assert!(!dir.path().join(folder.to_string()).exists());
+            (dir, folder, store)
         });
+        // Match Session drop order so Windows releases SQLite handles before cleanup.
+        drop(runtime);
+        drop(store);
+        assert!(!dir.path().join(folder.to_string()).exists());
     }
 }
