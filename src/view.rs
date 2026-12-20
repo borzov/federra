@@ -869,57 +869,69 @@ impl Messenger {
             .child({
                 let id = post.id.clone();
                 let toggle = selecting && !post.undecrypted;
-                div()
-                    .id(("message-menu", i))
-                    .test_support()
-                    .tab_index(0)
-                    .role(Role::Button)
-                    .aria_label(if selecting && !post.undecrypted {
-                        if selected {
-                            tr("Снять выделение", "Deselect")
-                        } else {
-                            tr("Выбрать", "Select")
-                        }
-                    } else {
-                        tr("Действия с сообщением", "Message actions")
-                    })
-                    .cursor_pointer()
-                    .rounded_full()
-                    .flex_none()
-                    .size(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .self_center()
-                    .bg(tone(0xffffff))
-                    .shadow_sm()
-                    .opacity(if selecting && !post.undecrypted {
-                        1.
-                    } else {
-                        0.
-                    })
-                    .group_hover("message-row", |s| s.opacity(1.))
-                    .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                    .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                    .child(
-                        svg()
-                            .data(if selected {
-                                include_bytes!("icons/circle-check.svg").as_slice()
-                            } else if selecting && !post.undecrypted {
-                                include_bytes!("icons/circle.svg").as_slice()
-                            } else {
-                                include_bytes!("icons/ellipsis.svg").as_slice()
-                            })
-                            .size(px(18.))
-                            .text_color(tone(0x2479b3)),
+                let button = |name: &'static str, label: &'static str, icon: &'static [u8]| {
+                    div()
+                        .id((name, i))
+                        .test_support()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .cursor_pointer()
+                        .rounded_full()
+                        .flex_none()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .self_center()
+                        .bg(tone(0xffffff))
+                        .shadow_sm()
+                        .opacity(if toggle { 1. } else { 0. })
+                        .group_hover("message-row", |s| s.opacity(1.))
+                        .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                        .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                        .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
+                };
+                let (label, icon): (_, &[u8]) = if selected {
+                    (
+                        tr("Снять выделение", "Deselect"),
+                        include_bytes!("icons/circle-check.svg"),
                     )
-                    .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
-                        if toggle {
-                            v.toggle_post(&id, w, cx)
-                        } else {
-                            v.show_actions(&id, e.position(), cx)
-                        }
-                    }))
+                } else if toggle {
+                    (tr("Выбрать", "Select"), include_bytes!("icons/circle.svg"))
+                } else {
+                    (
+                        tr("Действия с сообщением", "Message actions"),
+                        include_bytes!("icons/ellipsis.svg"),
+                    )
+                };
+                let quick_reply = self.can_reply() && !post.undecrypted;
+                div()
+                    .flex()
+                    .flex_none()
+                    .self_center()
+                    .gap_1()
+                    .when(quick_reply, |d| {
+                        let reply = id.clone();
+                        d.child(
+                            button(
+                                "quick-reply",
+                                tr("Ответить", "Reply"),
+                                include_bytes!("icons/reply.svg"),
+                            )
+                            .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
+                        )
+                    })
+                    .child(button("message-menu", label, icon).on_click(cx.listener(
+                        move |v, e: &ClickEvent, w, cx| {
+                            if toggle {
+                                v.toggle_post(&id, w, cx)
+                            } else {
+                                v.show_actions(&id, e.position(), cx)
+                            }
+                        },
+                    )))
+                    .when(!quick_reply, |d| d.child(div().size(px(30.))))
             });
         div()
             .w_full()

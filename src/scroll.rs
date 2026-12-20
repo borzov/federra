@@ -278,6 +278,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn quick_reply_keeps_draft_and_disappears_during_selection() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            TestChat(cx.new(|cx| {
+                let mut v = Messenger::new(w, cx);
+                let mut history = page(0..2, false);
+                history.posts[1].mine = true;
+                v.show(history);
+                v.draft
+                    .update(cx, |f, cx| f.set_value("partly written", w, cx));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            let view = scene.read(cx).0.clone();
+            w.render_frame(cx);
+            let before = w.find(("bubble", 1usize)).bounds();
+            w.hover(("bubble", 1usize), cx);
+            w.render_frame(cx);
+            assert_eq!(before, w.find(("bubble", 1usize)).bounds());
+            let reply_button = w.find(("quick-reply", 1usize)).bounds();
+            w.click(("quick-reply", 1usize), cx);
+            assert_eq!(view.read(cx).reply.as_deref(), Some("$1"));
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "partly written"
+            );
+            view.update(cx, |v, cx| v.toggle_post("$0", w, cx));
+            scene.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            assert!(w.try_find(("quick-reply", 1usize)).is_none());
+            assert_eq!(reply_button, w.find(("message-menu", 1usize)).bounds());
+            assert_eq!(before, w.find(("bubble", 1usize)).bounds());
+        });
+    }
+
+    #[test]
     fn only_the_selected_message_exposes_actions() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
@@ -325,6 +363,13 @@ pub(crate) mod tests {
             window.click(("reply", 1usize), cx);
             assert_eq!(scene.read(cx).0.read(cx).reply.as_deref(), Some("$1"));
             assert!(scene.read(cx).0.read(cx).action_menu.is_none());
+            window.right_click(("bubble", 1usize), cx);
+            scene.read(cx).0.clone().update(cx, |v, _| {
+                assert!(v.action_menu.is_some());
+                v.pending_delete = Some("$1".into());
+                v.show(page(0..1, false));
+                assert!(v.action_menu.is_none() && v.pending_delete.is_none());
+            });
         });
     }
 

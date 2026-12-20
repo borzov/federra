@@ -524,6 +524,12 @@ impl Messenger {
                 .map(|p| p.id.clone())
                 .collect();
         }
+        if let Some((id, _)) = &self.action_menu
+            && !page.posts.iter().any(|post| &post.id == id)
+        {
+            self.action_menu = None;
+            self.pending_delete = None;
+        }
         self.posts = page.posts;
         self.pending = page.pending;
     }

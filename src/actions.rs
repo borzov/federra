@@ -395,6 +395,27 @@ impl Messenger {
             }))
     }
 
+    pub(super) fn can_reply(&self) -> bool {
+        self.editing.is_none() && self.poll_draft.is_none() && self.selected_posts.is_empty()
+    }
+
+    pub(super) fn reply_to(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_reply() {
+            return;
+        }
+        let Some(post) = self.posts.iter().find(|p| p.id == id) else {
+            return;
+        };
+        self.action_menu = None;
+        if let Some(root) = &post.thread_root {
+            return self.open_discussion(root.clone(), Some(id.to_owned()), w, cx);
+        }
+        self.reply = Some(id.to_owned());
+        self.save_draft(cx);
+        self.draft.update(cx, |field, cx| field.focus(w, cx));
+        cx.notify();
+    }
+
     pub(super) fn message_actions(
         &self,
         post: &Post,
@@ -403,8 +424,7 @@ impl Messenger {
     ) -> impl IntoElement {
         let id = post.id.clone();
         let reply = id.clone();
-        let thread = post.thread_root.clone();
-        let root = thread.clone().unwrap_or_else(|| id.clone());
+        let root = post.thread_root.clone().unwrap_or_else(|| id.clone());
         let row = div().flex().flex_col().gap_1();
         if self.editing.is_some() {
             return row;
@@ -453,6 +473,16 @@ impl Messenger {
                         })),
                 );
         }
+        let row = row.when(self.can_reply(), |d| {
+            d.child(
+                menu_item(
+                    ("reply", index),
+                    include_bytes!("icons/reply.svg"),
+                    tr("Ответить", "Reply"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
+            )
+        });
         let row = row.when(!post.undecrypted, |d| {
             let text = crate::rich_text::displayed(post);
             let selected_id = post.id.clone();
@@ -516,28 +546,7 @@ impl Messenger {
                 })),
             )
         });
-        row.child(
-            actions::menu_item(
-                ("reply", index),
-                include_bytes!("icons/reply.svg"),
-                crate::tr("Ответить", "Reply"),
-            )
-            .on_click(cx.listener(move |v, _, w, cx| {
-                if !v.busy {
-                    v.action_menu = None;
-                    if let Some(root) = &thread {
-                        v.open_discussion(root.clone(), Some(reply.clone()), w, cx);
-                        return;
-                    }
-
-                    v.reply = Some(reply.clone());
-                    v.save_draft(cx);
-                    v.draft.update(cx, |field, cx| field.focus(w, cx));
-                    cx.notify();
-                }
-            })),
-        )
-        .when(!post.mine, |d| {
+        row.when(!post.mine, |d| {
             let event = post.id.clone();
             let user = post.sender.clone();
             d.child(self.mention_button(post, index, cx)).child(

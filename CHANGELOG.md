@@ -6,15 +6,18 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Hover over a desktop message to reply in one click without losing your draft.
 - Choose a narrow, automatic or wide chat list in desktop Appearance settings.
 
 ### Changed
 
+- Reply now appears first in the desktop message menu.
 - Desktop chat lists highlight drafts, show the first non-empty line and identify replies without text.
 - Empty chat filters now explain what belongs in the list once connected.
 
 ### Fixed
 
+- The message menu and delete confirmation close if the message disappears during sync.
 - On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.
 
 ## [0.1.0] - 2026-12-20
