@@ -4,6 +4,16 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Search downloaded messages and filenames across the active desktop account, then open a match in context.
+- Filter by sender, local date and attachment type. Browse or search a folder, the archive or a Space, including joined rooms in nested Spaces.
+- Desktop keeps a temporary search index in memory while global search is open. It writes no separate plaintext index to disk.
+
+### Changed
+
+- Cmd+Shift+F on macOS and Ctrl+Shift+F on Windows open global search. Cmd+K or Ctrl+K still finds chats by name.
+
 ## [0.1.3] - 2026-12-20
 
 ### Added
