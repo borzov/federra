@@ -4,7 +4,10 @@
 
 Start each version from the latest published history. For example, run
 `git fetch origin --tags` and `git switch --no-track -c release/0.1.1 origin/main`
-in a clean checkout. Keep the release branch local until it is ready to share.
+in a clean checkout. Keep all release work local until the maintainer has tested
+the candidate locally and explicitly approved publication. Before approval, do
+not push branches, commits or tags, open pull requests, trigger remote builds,
+or upload files or drafts to GitHub.
 Use one focused commit per task, with a short imperative subject and tests for changed behavior.
 Review the diff, stage explicit paths and check the staged diff before committing.
 
@@ -29,12 +32,15 @@ for each distributed platform build. Never replace a published tag or binary.
 3. Move Unreleased entries to a dated heading such as `## [0.1.1] - YYYY-MM-DD` using
    the actual release date. Leave a fresh Unreleased heading. Link the new section to
    `compare/v0.1.0...v0.1.1` and Unreleased to `compare/v0.1.1...HEAD`.
-4. Open a pull request from the release branch to main. Review the full diff and CI,
+4. Provide a local build and a written summary in Russian for the maintainer.
+   Include user-visible changes, steps to test them, results, limitations and
+   anything still unverified. Wait for local review and explicit publication approval.
+5. After approval, open a pull request from the release branch to main. Review the full diff and CI,
    including Windows. Resolve failures before merging. Preserve the task commits.
-5. Tag the reviewed merge commit with an annotated `vX.Y.Z` tag. Build from a clean
+6. Tag the reviewed merge commit with an annotated `vX.Y.Z` tag. Build from a clean
    checkout of that tag. Create a draft GitHub Release titled `Federra X.Y.Z`.
    Use the dated changelog section for the notes. Add platform requirements,
    installation and upgrade instructions, signing status and known limitations.
-6. Attach verified installers, the source archive, third-party notices and SHA256SUMS.
+7. Attach verified installers, the source archive, third-party notices and SHA256SUMS.
    Compare uploaded digests with local files. Publish after release approval, verify
    public downloads and links, then retire the merged branch. Ship fixes in a new version.
