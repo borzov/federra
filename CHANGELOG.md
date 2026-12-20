@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Add or remove a 👍, ❤️, 🔥 or 😂 reaction directly from the desktop message menu.
 - Jump to the first unread message from the desktop chat header. Press Escape to return to your reading position, or use the floating down arrow to follow new messages.
 - Hover over a desktop message to reply in one click without losing your draft.
 - Choose a narrow, automatic or wide chat list in desktop Appearance settings.

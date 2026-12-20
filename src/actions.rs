@@ -483,6 +483,9 @@ impl Messenger {
                 .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
             )
         });
+        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
+            d.child(self.quick_reactions(post, cx))
+        });
         let row = row.when(!post.undecrypted, |d| {
             let text = crate::rich_text::displayed(post);
             let selected_id = post.id.clone();

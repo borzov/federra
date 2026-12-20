@@ -51,6 +51,61 @@ impl Messenger {
         }))
     }
 
+    pub(super) fn quick_reactions(&self, post: &Post, cx: &Context<Self>) -> Div {
+        div().flex().justify_between().children(
+            element_native::reaction_choices()
+                .into_iter()
+                .take(4)
+                .enumerate()
+                .map(|(i, key)| self.reaction_option(post, i, key, true, cx)),
+        )
+    }
+
+    fn reaction_option(
+        &self,
+        post: &Post,
+        index: usize,
+        key: String,
+        quick: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let target = post.id.clone();
+        let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
+        let label = if mine {
+            translated_format!("Убрать реакцию {key}", "Remove reaction {key}")
+        } else {
+            translated_format!("Поставить реакцию {key}", "React with {key}")
+        };
+        Button::new((if quick { "quick-reaction" } else { "react" }, index))
+            .compact()
+            .label(key.clone())
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .map(|b| if mine { b.primary() } else { b.ghost() })
+            .on_click(cx.listener(move |v, _, w, cx| {
+                let active = if quick {
+                    v.action_menu.as_ref().map(|(id, _)| id)
+                } else {
+                    v.reaction_target.as_ref()
+                };
+                if v.busy || active != Some(&target) || v.pending_delete.is_some() {
+                    return;
+                }
+                let (Some(s), Some(c)) = (v.session.clone(), &v.current) else {
+                    return;
+                };
+                let (room, event, emoji) = (c.id.clone(), target.clone(), key.clone());
+                v.action_menu = None;
+                v.reaction_target = None;
+                v.run(
+                    w,
+                    cx,
+                    move || s.set_reaction(room, event, emoji, !mine),
+                    |v, _, w, cx| v.refresh(w, cx),
+                );
+            }))
+    }
+
     pub(super) fn reaction_picker(&self, post: &Post, cx: &Context<Self>) -> impl IntoElement {
         let mut keys = element_native::reaction_choices();
         for reaction in &post.reactions {
@@ -79,31 +134,11 @@ impl Messenger {
                     .flex_wrap()
                     .gap_1()
                     .mt_2()
-                    .children(keys.into_iter().enumerate().map(|(i, key)| {
-                        let target = post.id.clone();
-                        let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
-                        Button::new(("react", i))
-                            .compact()
-                            .label(key.clone())
-                            .map(|b| if mine { b.primary() } else { b.ghost() })
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                let (Some(s), Some(c)) = (v.session.clone(), &v.current) else {
-                                    return;
-                                };
-                                if v.busy || v.reaction_target.as_ref() != Some(&target) {
-                                    return;
-                                }
-                                let (room, event, emoji) =
-                                    (c.id.clone(), target.clone(), key.clone());
-                                v.reaction_target = None;
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || s.set_reaction(room, event, emoji, !mine),
-                                    |v, _, w, cx| v.refresh(w, cx),
-                                );
-                            }))
-                    }))
+                    .children(
+                        keys.into_iter()
+                            .enumerate()
+                            .map(|(i, key)| self.reaction_option(post, i, key, false, cx)),
+                    )
                     .child(
                         Button::new("dismiss-reactions")
                             .compact()

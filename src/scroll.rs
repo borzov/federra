@@ -395,6 +395,7 @@ pub(crate) mod tests {
             scene.update(cx, |_, cx| cx.notify());
             window.render_frame(cx);
             assert!(window.try_find(("reply", 0usize)).is_some());
+            assert!(window.try_find(("quick-reaction", 0usize)).is_some());
             assert!(window.try_find(("reply", 1usize)).is_none());
             assert_eq!(bounds, window.find(("bubble", 0usize)).bounds());
             window.click(("copy", 0usize), cx);
@@ -418,6 +419,7 @@ pub(crate) mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("reply", 1usize)).is_some());
             assert!(window.try_find(("copy", 1usize)).is_none());
+            assert!(window.try_find(("quick-reaction", 0usize)).is_none());
             window.click(("reply", 1usize), cx);
             assert_eq!(scene.read(cx).0.read(cx).reply.as_deref(), Some("$1"));
             assert!(scene.read(cx).0.read(cx).action_menu.is_none());
