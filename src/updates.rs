@@ -37,6 +37,7 @@ impl Messenger {
                     }
                     view.connection = Some(state);
                     if state == Connection::Expired {
+                        view.global = None;
                         view.revision += 1;
                         view.rooms_loading = None;
                         view.selected_posts.clear();
@@ -59,6 +60,7 @@ impl Messenger {
                             && view.media.is_none()
                             && view.forward.is_none()
                             && view.thread.is_none()
+                            && view.global.is_none()
                             && view.archive.is_none()
                             && view.scroll.is_following_tail()
                         {
@@ -89,6 +91,7 @@ impl Messenger {
         if !self.busy
             && self.panel == Panel::Chats
             && self.media.is_none()
+            && self.global.is_none()
             && self.forward.is_none()
             && self.connection != Some(Connection::Expired)
         {

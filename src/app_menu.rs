@@ -8,6 +8,7 @@ actions!(
         NewChat,
         FindChat,
         FindMessage,
+        FindGlobal,
         Minimize,
         Zoom,
         FullScreen,
@@ -33,6 +34,7 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-k", FindChat, None),
         KeyBinding::new("cmd-f", FindMessage, None),
+        KeyBinding::new("cmd-shift-f", FindGlobal, None),
     ]);
     use MenuItem as Item;
     cx.set_menus([
@@ -50,6 +52,7 @@ pub(super) fn install(cx: &mut App) {
         Menu::new(tr("Чаты", "Chats")).items([
             Item::action(tr("Новый чат…", "New Chat…"), NewChat),
             Item::action(tr("Поиск чатов", "Find Chats"), FindChat),
+            Item::action(tr("Глобальный поиск", "Global Search"), FindGlobal),
             Item::action(tr("Поиск в переписке", "Find Messages"), FindMessage),
         ]),
         Menu::new(tr("Правка", "Edit")).items([
@@ -84,6 +87,7 @@ impl Messenger {
             .when(
                 self.session.is_some()
                     && self.panel == Panel::Chats
+                    && self.global.is_none()
                     && self.media.is_none()
                     && self.forward.is_none()
                     && self.connection != Some(Connection::Expired),
@@ -94,6 +98,7 @@ impl Messenger {
                         cx.notify();
                     }))
                     .on_action(cx.listener(|v, _: &NewChat, w, cx| v.new_chat(w, cx)))
+                    .on_action(cx.listener(|v, _: &FindGlobal, w, cx| v.show_global(w, cx)))
                     .on_action(cx.listener(|v, _: &FindChat, w, cx| v.focus_search(w, cx)))
                     .when(
                         self.current.is_some() && self.thread.is_none(),

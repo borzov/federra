@@ -1,12 +1,12 @@
 use super::*;
 
-struct HistoryFilter {
+pub(super) struct HistoryFilter {
     author: String,
     day: Option<chrono::NaiveDate>,
 }
 
 impl HistoryFilter {
-    fn new(author: &str, date: &str) -> Result<Self, chrono::ParseError> {
+    pub(super) fn new(author: &str, date: &str) -> Result<Self, chrono::ParseError> {
         let date = date.trim();
         Ok(Self {
             author: author.trim().to_owned(),
@@ -14,7 +14,7 @@ impl HistoryFilter {
         })
     }
 
-    fn matches(&self, sender: &str, ms: u64) -> bool {
+    pub(super) fn matches(&self, sender: &str, ms: u64) -> bool {
         (self.author.is_empty() || self.author == sender)
             && self.day.is_none_or(|day| {
                 chrono::DateTime::from_timestamp_millis(ms as i64)

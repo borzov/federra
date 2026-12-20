@@ -44,6 +44,8 @@ impl Messenger {
             if !event.is_held {
                 self.escape(w, cx);
             }
+        } else if self.global.is_some() {
+            return;
         } else if key.key == "enter"
             && m == Modifiers::default()
             && self.focus.is_focused(w)
@@ -114,7 +116,8 @@ impl Messenger {
                         self.open(chat.clone(), w, cx);
                     }
                 }
-                ("k", false) | ("f", _) => self.focus_search(w, cx),
+                ("f", true) => self.show_global(w, cx),
+                ("k", false) | ("f", false) => self.focus_search(w, cx),
                 ("n", false) if !event.is_held => self.new_chat(w, cx),
                 (",", false) => {
                     self.panel = Panel::Account;
@@ -135,6 +138,12 @@ impl Messenger {
             return self.cancel_sso(cx);
         }
         if self.busy {
+            return;
+        }
+        if self.global.take().is_some() {
+            self.error = None;
+            self.focus_composer(w, cx);
+            cx.notify();
             return;
         }
         if self.forward.is_some() {

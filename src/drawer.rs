@@ -84,6 +84,10 @@ fn shortcut_list() -> Div {
                 if mac { "⌘F" } else { "Ctrl+F" },
             ),
             (
+                tr("Глобальный поиск", "Global search"),
+                if mac { "⌘⇧F" } else { "Ctrl+Shift+F" },
+            ),
+            (
                 tr("Поиск чатов", "Find chats"),
                 if mac { "⌘K" } else { "Ctrl+K" },
             ),

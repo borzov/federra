@@ -206,7 +206,8 @@ impl Messenger {
             return;
         }
         // Keep unfinished forms and recordings intact.
-        if self.media.is_some()
+        if self.global.is_some()
+            || self.media.is_some()
             || self.poll_draft.is_some()
             || self.editing.is_some()
             || self.forward.is_some()

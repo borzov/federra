@@ -61,6 +61,7 @@ struct Messenger {
     address: Entity<InputState>,
     group_name: Entity<InputState>,
     creating_group: bool,
+    global: Option<global_search::Global>,
     search_visible: bool,
     search_choice: Option<String>,
     invitation: Option<Chat>,
@@ -211,6 +212,7 @@ impl Messenger {
                 InputState::new(window, cx).placeholder(crate::tr("Название группы", "Group name"))
             }),
             creating_group: false,
+            global: None,
             search_visible: true,
             search_choice: None,
             invitation: None,
@@ -441,6 +443,7 @@ impl Messenger {
         self.backup_draft = None;
         self.backup_note = None;
         self.images.clear(cx);
+        self.global = None;
         self.session = None;
         self.target = None;
         self.action_menu = None;
@@ -592,6 +595,16 @@ impl Messenger {
     }
 
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(chat, None, window, cx);
+    }
+
+    fn open_at(
+        &mut self,
+        chat: Chat,
+        hit: Option<element_native::ArchiveHit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -599,6 +612,7 @@ impl Messenger {
             return;
         }
         base::TextSelection::clear(window, cx);
+        self.global = None;
         self.search_choice = None;
         if chat.space && !chat.invited {
             self.manage(
@@ -655,7 +669,18 @@ impl Messenger {
         self.loading_history = false;
         self.scroll = scroll::new();
         self.error = None;
-        self.refresh_history(saved, window, cx);
+        if let Some(hit) = hit {
+            self.return_to = Some(
+                saved.map_or(chat_header::ReadingPosition::Latest, |(id, offset)| {
+                    chat_header::ReadingPosition::Event(id, offset)
+                }),
+            );
+            self.found = Some(hit.target.clone());
+            self.archive = Some(hit);
+            self.refresh_history(None, window, cx);
+        } else {
+            self.refresh_history(saved, window, cx);
+        }
         cx.notify();
     }
 
@@ -715,6 +740,7 @@ mod device_panel;
 mod drawer;
 mod file_picker;
 mod forward_panel;
+mod global_search;
 mod images;
 mod keyboard;
 mod management;
