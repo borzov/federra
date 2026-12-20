@@ -8,6 +8,11 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 - Choose a narrow, automatic or wide chat list in desktop Appearance settings.
 
+### Changed
+
+- Desktop chat lists highlight drafts, show the first non-empty line and identify replies without text.
+- Empty chat filters now explain what belongs in the list once connected.
+
 ### Fixed
 
 - On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.

@@ -11,6 +11,16 @@ pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'stati
         .tooltip(label)
 }
 
+fn draft_preview(draft: &Draft) -> Option<&str> {
+    draft
+        .text
+        .trim()
+        .lines()
+        .next()
+        .map(str::trim_end)
+        .or_else(|| draft.reply.as_ref().map(|_| tr("Ответ", "Reply")))
+}
+
 fn grouped(a: &Post, b: &Post) -> bool {
     a.sender == b.sender
         && a.mine == b.mine
@@ -140,16 +150,18 @@ impl Messenger {
             .or_else(|| self.current.as_ref().map(|c| &c.id))
             == Some(&chat.id);
         let room = chat.clone();
+        let draft = self
+            .drafts
+            .get(&chat.id)
+            .and_then(draft_preview)
+            .filter(|_| !chat.invited);
         let subtitle = if chat.invited {
-            Some(crate::tr("Приглашение", "Invitation").to_string())
-        } else if let Some(draft) = self.drafts.get(&chat.id) {
-            Some(crate::translated_format!(
-                "Черновик · {}",
-                "Draft · {}",
-                draft.text
-            ))
+            tr("Приглашение", "Invitation")
         } else {
-            chat.preview.clone().or_else(|| chat.topic.clone())
+            draft
+                .or(chat.preview.as_deref())
+                .or(chat.topic.as_deref())
+                .unwrap_or_default()
         };
         div()
             .id(format!("room-{}", chat.id))
@@ -223,13 +235,27 @@ impl Messenger {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when(draft.is_some(), |row| {
+                                row.child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active {
+                                            rgb(0xffffff)
+                                        } else {
+                                            tone(0xc43749)
+                                        })
+                                        .child(tr("Черновик", "Draft")),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .text_sm()
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
-                                    .child(subtitle.unwrap_or_default()),
+                                    .child(subtitle.to_owned()),
                             )
                             .when(chat.unread > 0, |d| {
                                 d.child(
@@ -249,7 +275,24 @@ impl Messenger {
 
     fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let indices: Vec<_> = self.visible_rooms(cx).collect();
-        let no_results = indices.is_empty() && !self.search.read(cx).value().trim().is_empty();
+        let empty = if !indices.is_empty() {
+            None
+        } else if !self.search.read(cx).value().trim().is_empty() {
+            Some(tr("Чаты не найдены", "No chats found"))
+        } else if self.connection == Some(Connection::Online) {
+            Some(match self.filter {
+                1 => tr("Пока нет личных чатов", "No direct chats yet"),
+                2 => tr("Пока нет групп", "No groups yet"),
+                3 => tr("Все сообщения прочитаны", "All caught up"),
+                4 => tr(
+                    "Добавьте чат в важные с помощью звезды",
+                    "Star a chat to add it to Favorites",
+                ),
+                _ => tr("Начните новый чат", "Start a new chat"),
+            })
+        } else {
+            None
+        };
         let rows = uniform_list(
             "rooms",
             indices.len(),
@@ -406,14 +449,16 @@ impl Messenger {
                         }),
                     ),
             )
-            .when(no_results, |d| {
+            .when_some(empty, |d, message| {
                 d.child(
                     div()
                         .px_4()
                         .py_3()
                         .text_sm()
                         .text_color(tone(0x536980))
-                        .child(tr("Чаты не найдены", "No chats found")),
+                        .id("empty-chats")
+                        .test_support()
+                        .child(message),
                 )
             })
             .child(rows.flex_1().min_h_0())
@@ -1180,6 +1225,22 @@ impl Render for Messenger {
 pub(crate) mod tests {
     use super::{Messenger, grouped};
     use gpui_kit::{TestAppContext, test::TestWindowExt};
+    #[test]
+    fn draft_preview_keeps_one_line_and_handles_an_empty_reply() {
+        let mut draft = crate::Draft {
+            text: "  \n  Привет 👋  \nещё текст".into(),
+            reply: None,
+        };
+        assert_eq!(super::draft_preview(&draft), Some("Привет 👋"));
+        draft.text = "  ".into();
+        assert_eq!(super::draft_preview(&draft), None);
+        draft.reply = Some("$reply".into());
+        assert_eq!(
+            super::draft_preview(&draft),
+            Some(crate::tr("Ответ", "Reply"))
+        );
+    }
+
     pub(crate) fn room() -> element_native::Chat {
         element_native::Chat {
             id: "!one:example.org".into(),
@@ -1281,6 +1342,36 @@ pub(crate) mod tests {
                 v.move_result(true, cx);
                 assert!(v.search_result(cx).is_none());
             })
+        });
+    }
+
+    #[test]
+    fn empty_filter_waits_for_sync_but_search_always_reports_no_matches() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = crate::Panel::Account;
+            v.rooms = vec![room()];
+            v.filter = 3;
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("empty-chats").is_none());
+            view.update(cx, |v, cx| {
+                v.connection = Some(crate::Connection::Online);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("empty-chats").is_some());
+            view.update(cx, |v, cx| {
+                v.connection = Some(crate::Connection::Offline);
+                v.filter = 0;
+                v.search.update(cx, |f, cx| f.set_value("missing", w, cx));
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("empty-chats").is_some());
         });
     }
 
