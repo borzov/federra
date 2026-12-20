@@ -1,5 +1,20 @@
 use super::*;
 
+fn picker_keys(reactions: &[element_native::Reaction]) -> Vec<String> {
+    let mut keys: Vec<_> = reactions.iter().map(|r| r.key.clone()).collect();
+    for key in element_native::reaction_choices().into_iter().chain(
+        [
+            "👏", "🙏", "🎉", "😍", "🤔", "💯", "👌", "🤝", "👀", "😅", "🚀", "👎",
+        ]
+        .map(String::from),
+    ) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 impl Messenger {
     pub(super) fn reaction_button(
         &self,
@@ -81,7 +96,8 @@ impl Messenger {
         cx: &Context<Self>,
     ) -> Button {
         let target = post.id.clone();
-        let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
+        let existing = post.reactions.iter().find(|r| r.key == key);
+        let mine = existing.is_some_and(|r| r.mine);
         let label = if mine {
             translated_format!("Убрать реакцию {key}", "Remove reaction {key}")
         } else {
@@ -89,7 +105,10 @@ impl Messenger {
         };
         Button::new((if quick { "quick-reaction" } else { "react" }, index))
             .compact()
-            .label(key.clone())
+            .label(match existing {
+                Some(r) if !quick => format!("{key} · {}", r.count),
+                _ => key.clone(),
+            })
             .accessibility_label(label.clone())
             .tooltip(label)
             .map(|b| if mine { b.primary() } else { b.ghost() })
@@ -118,17 +137,12 @@ impl Messenger {
     }
 
     pub(super) fn reaction_picker(&self, post: &Post, cx: &Context<Self>) -> impl IntoElement {
-        let mut keys = element_native::reaction_choices();
-        for reaction in &post.reactions {
-            if !keys.contains(&reaction.key) {
-                keys.push(reaction.key.clone());
-            }
-        }
+        let keys = picker_keys(&post.reactions);
         div()
             .id("reactions")
             .p_2()
             .bg(tone(0xffffff))
-            .max_h(px(150.))
+            .max_h(px(210.))
             .overflow_y_scroll()
             .child(div().truncate().child(crate::translated_format!(
                 "Реакция на «{}»",
@@ -160,5 +174,21 @@ impl Messenger {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn existing_reactions_come_first_without_duplicates() {
+        let reactions = ["🎉", "👍"].map(|key| element_native::Reaction {
+            key: key.into(),
+            mine: false,
+            count: 2,
+        });
+        let keys = super::picker_keys(&reactions);
+        assert_eq!(&keys[..2], ["🎉", "👍"]);
+        assert_eq!(keys.iter().filter(|k| *k == "👍").count(), 1);
+        assert!(keys.contains(&"👏".to_owned()));
     }
 }
