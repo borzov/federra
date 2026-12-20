@@ -32,6 +32,51 @@ impl Session {
         }
         Ok(room)
     }
+    /// Follow active local child links, including nested Spaces and cycles.
+    pub fn local_space_rooms(&self, id: &str) -> Result<BTreeSet<String>, ChatError> {
+        let root = self.space(id)?;
+        self.runtime.block_on(async {
+            let mut queue = vec![root];
+            let mut seen = BTreeSet::from([id.to_owned()]);
+            let mut rooms = BTreeSet::new();
+            while let Some(space) = queue.pop() {
+                for state in space
+                    .get_state_events(StateEventType::SpaceChild)
+                    .await
+                    .map_err(denied)?
+                {
+                    let RawAnySyncOrStrippedState::Sync(raw) = state else {
+                        continue;
+                    };
+                    let Ok(Some(content)) = raw.get_field::<Value>("content") else {
+                        continue;
+                    };
+                    if !content["via"].as_array().is_some_and(|via| {
+                        via.iter()
+                            .any(|s| s.as_str().is_some_and(|s| !s.is_empty()))
+                    }) {
+                        continue;
+                    }
+                    let Ok(Some(child)) = raw.get_field::<String>("state_key") else {
+                        continue;
+                    };
+                    if !seen.insert(child.clone()) {
+                        continue;
+                    }
+                    let Ok(room) = self.joined(&child) else {
+                        continue;
+                    };
+                    if room.is_space() {
+                        queue.push(room);
+                    } else {
+                        rooms.insert(child);
+                    }
+                }
+            }
+            Ok(rooms)
+        })
+    }
+
     pub(super) async fn children(
         &self,
         id: String,

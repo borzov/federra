@@ -57,6 +57,24 @@ pub(super) fn check_search(timeline: &Timeline) {
             .unwrap()
     };
     assert!(find("  ", None, true).is_none());
+    let by_author = |text: &str, author: &str, time: u64| {
+        timeline
+            .search_filtered(text, None, true, |p| {
+                p.sender == author && p.timestamp == time
+            })
+            .unwrap()
+            .map(|h| h.target)
+    };
+    assert_eq!(
+        by_author("", "@bob:localhost", 2).as_deref(),
+        Some("$post1")
+    );
+    assert_eq!(
+        by_author("Сообщение 1", "@bob:localhost", 2).as_deref(),
+        Some("$post1")
+    );
+    assert_eq!(by_author("Сообщение 0", "@bob:localhost", 2), None);
+    assert_eq!(by_author("", "@alice:localhost", 2), None);
     let last = find("сообщение", None, true).unwrap().target;
     assert_eq!(
         find("сообщение", Some("$post0"), true).unwrap().target,
@@ -147,7 +165,10 @@ async fn read_block(
 }
 
 impl Timeline {
-    async fn scan(&self, mut visit: impl FnMut(Post, bool) -> bool) -> Result<(), ChatError> {
+    pub(super) async fn scan(
+        &self,
+        mut visit: impl FnMut(Post, bool) -> bool,
+    ) -> Result<(), ChatError> {
         let client = &self.session.client;
         let me = client.user_id().ok_or(ChatError::Login)?;
         let room = self.session.joined(&self.room)?;
@@ -208,10 +229,23 @@ impl Timeline {
         from: Option<String>,
         older: bool,
     ) -> Result<Option<ArchiveHit>, ChatError> {
-        let query = query.trim().to_lowercase();
+        let query = query.trim();
         if query.is_empty() {
             return Ok(None);
         }
+        self.search_filtered(query, from, older, |_| true)
+    }
+}
+
+impl Timeline {
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        from: Option<String>,
+        older: bool,
+        include: impl Fn(&Post) -> bool,
+    ) -> Result<Option<ArchiveHit>, ChatError> {
+        let query = query.trim().to_lowercase();
         let mut past_cursor = from.is_none();
         let mut selected = None;
         let mut wrap = None;
@@ -222,7 +256,11 @@ impl Timeline {
                     return true;
                 }
             }
-            if !post.body.to_lowercase().contains(&query)
+            if !include(&post) {
+                return false;
+            }
+            if !query.is_empty()
+                && !post.body.to_lowercase().contains(&query)
                 && !post
                     .filename
                     .as_ref()
@@ -248,7 +286,10 @@ impl Timeline {
             .map(|id| self.archive_event(id))
             .transpose()
     }
+}
 
+#[uniffi::export]
+impl Timeline {
     /// Show the requested post first, followed by up to one page of context.
     pub fn archive_event(&self, event: String) -> Result<ArchiveHit, ChatError> {
         let mut posts = VecDeque::with_capacity(PAGE);

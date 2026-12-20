@@ -44,6 +44,8 @@ impl Messenger {
             if !event.is_held {
                 self.escape(w, cx);
             }
+        } else if self.global.is_some() {
+            return;
         } else if key.key == "enter"
             && m == Modifiers::default()
             && self.focus.is_focused(w)
@@ -68,10 +70,11 @@ impl Messenger {
             && self.panel == Panel::Chats
             && self.media.is_none()
             && self.forward.is_none()
-            && self
-                .query
-                .as_ref()
-                .is_some_and(|q| q.read(cx).focus_handle(cx).is_focused(w))
+            && self.query.as_ref().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|q| q.read(cx).focus_handle(cx).is_focused(w))
+            })
         {
             self.search_posts(key.key == "up", w, cx);
         } else if primary
@@ -113,7 +116,8 @@ impl Messenger {
                         self.open(chat.clone(), w, cx);
                     }
                 }
-                ("k", false) | ("f", _) => self.focus_search(w, cx),
+                ("f", true) => self.show_global(w, cx),
+                ("k", false) | ("f", false) => self.focus_search(w, cx),
                 ("n", false) if !event.is_held => self.new_chat(w, cx),
                 (",", false) => {
                     self.panel = Panel::Account;
@@ -134,6 +138,12 @@ impl Messenger {
             return self.cancel_sso(cx);
         }
         if self.busy {
+            return;
+        }
+        if self.global.take().is_some() {
+            self.error = None;
+            self.focus_composer(w, cx);
+            cx.notify();
             return;
         }
         if self.forward.is_some() {
@@ -344,6 +354,21 @@ mod tests {
             w.render_frame(cx);
             view.update(cx, |v, cx| v.find_messages(w, cx));
             w.render_frame(cx);
+        });
+        let [_, author, date] = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
+        for (field, value) in [(author, "@bob:localhost"), (date, "2026-12-20")] {
+            cx.update(|w, cx| {
+                view.update(cx, |v, _| v.found = Some("$old".into()));
+                field.update(cx, |f, cx| f.focus(w, cx));
+                w.render_frame(cx);
+                w.input(value, cx);
+            });
+            cx.update(|_, cx| {
+                assert_eq!(field.read(cx).value().as_ref(), value);
+                assert!(view.read(cx).found.is_none());
+            });
+        }
+        cx.update(|w, cx| {
             w.press("escape", cx);
             w.render_frame(cx);
             w.input("!", cx);

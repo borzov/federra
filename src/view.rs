@@ -159,7 +159,7 @@ impl Messenger {
             .map(|(i, _)| i)
     }
 
-    fn room_row(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn room_row(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement + use<> {
         let active = self
             .search_choice
             .as_ref()
@@ -293,6 +293,9 @@ impl Messenger {
 
     pub(super) fn replace_rooms(&mut self, rooms: Vec<Chat>) {
         self.rooms_loading = None;
+        if let Some(search) = &mut self.global {
+            search.retain_rooms(&rooms);
+        }
         self.rooms = rooms;
         self.sidebar_cache.take();
     }
@@ -392,6 +395,14 @@ impl Messenger {
                             })),
                         )
                     })
+                    .child(
+                        tool(
+                            "global-search",
+                            include_bytes!("icons/globe.svg"),
+                            tr("Глобальный поиск", "Global search"),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.show_global(w, cx))),
+                    )
                     .when(!self.search_visible, |d| {
                         d.child(
                             tool(
@@ -1232,6 +1243,9 @@ impl Render for Messenger {
                             cx.notify()
                         })),
                 );
+        }
+        if let Some(search) = &self.global {
+            return root.child(self.global_view(search, cx));
         }
         if let Some(panel) = &self.media {
             return root.child(self.media_view(panel, window.is_fullscreen(), cx));
