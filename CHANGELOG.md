@@ -4,6 +4,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-20
+
 ### Changed
 
 - Scrolling through large desktop chat lists and search results now reuses the filtered list between frames.
@@ -55,6 +57,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/borzov/federra/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/borzov/federra/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/borzov/federra/releases/tag/v0.1.0
