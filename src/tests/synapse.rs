@@ -1,0 +1,749 @@
+mod organization;
+mod polls;
+mod room;
+use super::*;
+
+/// Dedicated local Synapse with temporary users, never a production account.
+#[test]
+#[ignore = "requires an isolated local Synapse"]
+fn synapse_encrypted_round_trip() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Disposable loopback links let us interrupt sync without touching real sessions.
+    fn link(
+        runtime: &Runtime,
+        port: u16,
+        server: u16,
+        lose_reply: Option<Arc<AtomicBool>>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::net::{TcpListener, TcpStream};
+        runtime.block_on(async {
+            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                let mut connections = tokio::task::JoinSet::new();
+                while let Ok((stream, _)) = listener.accept().await {
+                    let drop_ack = lose_reply.clone();
+                    connections.spawn(async move {
+                        use tokio::io::{
+                            AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, copy,
+                            copy_bidirectional,
+                        };
+                        let mut upstream = TcpStream::connect(("127.0.0.1", server)).await?;
+                        let mut stream = BufReader::new(stream);
+                        if let Some(dropped) = drop_ack.filter(|flag| !flag.load(Ordering::SeqCst))
+                        {
+                            // Only inspect the request line. Keep each request on its own
+                            // connection until the first encrypted send has committed.
+                            let mut line = String::new();
+                            stream.read_line(&mut line).await?;
+                            upstream.write_all(line.as_bytes()).await?;
+                            upstream.write_all(b"Connection: close\r\n").await?;
+                            if line.starts_with("PUT ") && line.contains("/send/m.room.encrypted/")
+                            {
+                                let (mut response, mut upload) = upstream.split();
+                                let mut status = [0; 12];
+                                tokio::select! {
+                                    result = response.read_exact(&mut status) => {
+                                        result?;
+                                        dropped.store(status.ends_with(b" 200"),Ordering::SeqCst);
+                                    }
+                                    _ = copy(&mut stream, &mut upload) => {}
+                                }
+                                return Ok::<(), std::io::Error>(());
+                            }
+                        }
+                        copy_bidirectional(&mut stream, &mut upstream).await?;
+                        Ok(())
+                    });
+                    while connections.try_join_next().is_some() {}
+                }
+            });
+            (port, task)
+        })
+    }
+
+    fn device(
+        port: u16,
+        user: &str,
+        dir: &std::path::Path,
+        passphrase: &str,
+        saved: Option<matrix_sdk::authentication::matrix::MatrixSession>,
+    ) -> Session {
+        let runtime = Runtime::new().unwrap();
+        let client = runtime.block_on(async {
+            let client = backup::client_builder()
+                .handle_refresh_tokens()
+                .homeserver_url(format!("http://127.0.0.1:{port}"))
+                .sqlite_store(dir, Some(passphrase))
+                .build()
+                .await
+                .unwrap();
+            if let Some(saved) = saved {
+                client.restore_session(saved).await.unwrap();
+                return client;
+            }
+            client
+                .matrix_auth()
+                .login_username(user, &std::env::var("ELEMENT_TEST_PASSWORD").unwrap())
+                .request_refresh_token()
+                .send()
+                .await
+                .unwrap();
+            client
+        });
+        let entry =
+            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        Session {
+            runtime,
+            client,
+            drafts: Default::default(),
+            feed: Default::default(),
+            store: store::Store::lock(dir.into(), entry).unwrap(),
+        }
+    }
+    fn wait(session: &Session) {
+        let feed = session.sync_feed();
+        session.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                // Outbox changes can publish the current offline state before /sync reconnects.
+                loop {
+                    match feed.next().await {
+                        Some(Connection::Online) => break,
+                        Some(Connection::Offline) => continue,
+                        other => panic!("sync stopped: {other:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("sync timeout");
+        });
+    }
+    fn receive(session: &Session, room: &str, body: &str) -> Post {
+        for _ in 0..10 {
+            if let Some(post) = session
+                .history(room.into())
+                .unwrap()
+                .into_iter()
+                .find(|p| !p.mine && p.body == body)
+            {
+                return post;
+            }
+            wait(session);
+        }
+        panic!("no decrypted message");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let alice_dir = dir.path().join("alice");
+    let passphrase = uuid::Uuid::new_v4().to_string();
+    let port: u16 = std::env::var("ELEMENT_TEST_PORT").unwrap().parse().unwrap();
+    let relay = Runtime::new().unwrap();
+    let (alice_port, connection) = link(&relay, 0, port, None);
+    let alice = device(alice_port, "alice", &alice_dir, &passphrase, None);
+    let (bob_port, bob_link) = link(&relay, 0, port, None);
+    let bob_dir = dir.path().join("bob");
+    let bob_passphrase = uuid::Uuid::new_v4().to_string();
+    let bob = device(bob_port, "bob", &bob_dir, &bob_passphrase, None);
+    wait(&alice);
+    wait(&bob);
+    let id = alice
+        .start_chat("@bob:localhost".into(), Some("Тест".into()))
+        .unwrap();
+    for _ in 0..10 {
+        if bob
+            .cached_chats()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == id && r.invited)
+        {
+            break;
+        }
+        wait(&bob);
+    }
+    assert!(matches!(
+        bob.avatar_thumbnail(Some(&id)),
+        Err(ChatError::MissingRoom)
+    ));
+    assert!(matches!(
+        bob.member_thumbnail(&id, "@alice:localhost"),
+        Err(ChatError::MissingRoom)
+    ));
+    assert!(bob.set_favourite(id.clone(), true).is_err());
+    bob.respond_to_invite(id.clone(), true).unwrap();
+    bob.enqueue_message(id.clone(), "Привет".into(), None)
+        .unwrap();
+    let msg = receive(&alice, &id, "Привет");
+    let room_link = format!("https://matrix.to/#/{id}");
+    assert_eq!(alice.start_chat(room_link, None).unwrap(), id);
+    assert!(matches!(
+        alice.start_chat("matrix:roomid/unknown:localhost".into(), None),
+        Err(ChatError::MissingRoom)
+    ));
+    let incoming = alice.sync_feed().take_notices(Delivery::Hidden, None);
+    assert!(
+        incoming
+            .iter()
+            .any(|n| n.room == id && n.body == "Новое сообщение"),
+        "missing private alert for encrypted message"
+    );
+    assert!(
+        bob.sync_feed()
+            .take_notices(Delivery::Preview, None)
+            .is_empty()
+    );
+    room::check_receipts(&alice, &bob, &id, &msg.id, wait);
+    let suggestions = alice.mention_options(id.clone(), "bo".into()).unwrap();
+    assert_eq!(suggestions.len(), 1);
+    assert_eq!(suggestions[0].id, "@bob:localhost");
+    alice
+        .enqueue_message(id.clone(), "Ответ".into(), Some(msg.id.clone()))
+        .unwrap();
+    assert_eq!(receive(&bob, &id, "Ответ").reply_to, Some(msg.id.clone()));
+    let saved_tag = alice.set_delivery(Delivery::Hidden).unwrap().tag;
+    let previous = alice.client.session_tokens().unwrap();
+    assert!(previous.refresh_token.is_some());
+    alice
+        .runtime
+        .block_on(alice.client.refresh_access_token())
+        .unwrap();
+    let saved = alice.client.matrix_auth().session().unwrap();
+    assert!(saved.tokens.access_token != previous.access_token);
+    assert!(
+        saved.tokens.refresh_token.is_some()
+            && saved.tokens.refresh_token != previous.refresh_token
+    );
+    drop(alice);
+    let alice = device(alice_port, "alice", &alice_dir, &passphrase, Some(saved));
+    assert_eq!(alice.notice_settings().unwrap().tag, saved_tag);
+    assert_eq!(alice.notice_settings().unwrap().delivery, Delivery::Hidden);
+    assert_eq!(bob.notice_settings().unwrap().delivery, Delivery::Off);
+    assert!(
+        alice
+            .history(id.clone())
+            .unwrap()
+            .iter()
+            .any(|p| p.id == msg.id && p.body == "Привет")
+    );
+    wait(&alice);
+    connection.abort();
+    assert!(relay.block_on(connection).unwrap_err().is_cancelled());
+    let feed = alice.sync_feed();
+    alice.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match feed.next().await {
+                    Some(Connection::Offline) => break,
+                    Some(Connection::Online) => continue,
+                    unexpected => panic!("unexpected state {unexpected:?}"),
+                }
+            }
+        })
+        .await
+        .expect("no offline indication");
+    });
+    alice
+        .enqueue_message(id.clone(), "Из очереди".into(), None)
+        .unwrap();
+    let cancelled = dir.path().join("cancel.txt");
+    std::fs::write(&cancelled, b"cancelled").unwrap();
+    let txn = alice
+        .enqueue_file(id.clone(), cancelled.to_str().unwrap().into())
+        .unwrap();
+    alice
+        .change_pending(id.clone(), txn.clone(), QueueAction::Cancel)
+        .unwrap();
+    assert!(
+        alice
+            .change_pending(id.clone(), txn, QueueAction::Cancel)
+            .is_err()
+    );
+    bob.send(id.clone(), "После обрыва".into()).unwrap();
+    assert!(
+        !alice
+            .history(id.clone())
+            .unwrap()
+            .iter()
+            .any(|p| p.body == "После обрыва")
+    );
+    let dropped = Arc::new(AtomicBool::new(false));
+    let _restored = link(&relay, alice_port, port, Some(dropped.clone()));
+    let later = receive(&alice, &id, "После обрыва");
+    receive(&bob, &id, "Из очереди");
+    let source = alice.joined(&id).unwrap();
+    alice.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !outbox::pending(&source).await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("lost acknowledgement left a pending send");
+    });
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the successful send response was not dropped"
+    );
+    assert_eq!(
+        bob.history(id.clone())
+            .unwrap()
+            .iter()
+            .filter(|p| p.body == "Из очереди")
+            .count(),
+        1
+    );
+    assert!(
+        alice
+            .edit_message(id.clone(), msg.id.clone(), "чужое".into())
+            .is_err()
+    );
+    bob.edit_message(
+        id.clone(),
+        msg.id.clone(),
+        "Привет @alice:localhost @bob:localhost".into(),
+    )
+    .unwrap();
+    let edited = receive(&alice, &id, "Привет @alice:localhost @bob:localhost");
+    assert_eq!(edited.id, msg.id);
+    assert!(edited.edited && edited.mentions_me);
+    room::check_thread(&alice, &bob, &id, &edited, &later, receive, wait);
+    room::check_pins(&alice, &bob, &id, &msg.id, &later.id, wait);
+    room::check_reactions(&alice, &bob, &id, &msg.id, wait);
+    room::check_preferences(&alice, &bob, &id, wait, receive);
+    {
+        let c = device(
+            port,
+            "charlie",
+            &dir.path().join("charlie"),
+            &uuid::Uuid::new_v4().to_string(),
+            None,
+        );
+        wait(&c);
+        organization::check(&alice, &bob, &c, &id);
+        c.logout().unwrap();
+    }
+    let destination = room::check_forward(&alice, &bob, &id, &edited, wait);
+    let copy = receive(&bob, &destination, "Привет @alice:localhost @bob:localhost");
+    assert_ne!(copy.id, edited.id);
+    assert!(!copy.mentions_me, "forward must not ping the destination");
+    assert!(!copy.edited && copy.reactions.is_empty() && copy.reply_to.is_none());
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, b"private attachment").unwrap();
+    alice
+        .enqueue_file(id.clone(), path.to_str().unwrap().into())
+        .unwrap();
+    let file = receive(&bob, &id, "notes.txt");
+    assert_eq!(file.filename.as_deref(), Some("notes.txt"));
+    assert!(
+        bob.forward_text(
+            id.clone(),
+            file.id.clone(),
+            file.body.clone(),
+            destination.clone(),
+            false
+        )
+        .is_err()
+    );
+    let forward = |name: &str, to: &str| {
+        bob.forward_attachment(id.clone(), file.id.clone(), name.into(), to.into(), false)
+    };
+    assert!(forward("changed.txt", &destination).is_err());
+    assert!(forward("notes.txt", &id).is_err());
+    forward("notes.txt", &destination).unwrap();
+    let forwarded = receive(&alice, &destination, "notes.txt");
+    assert_ne!(forwarded.id, file.id);
+    assert!(forwarded.reply_to.is_none() && forwarded.thread_root.is_none());
+    assert_eq!(
+        alice
+            .download_file(destination.clone(), forwarded.id)
+            .unwrap(),
+        b"private attachment"
+    );
+    assert!(bob.download_file(id.clone(), file.id).unwrap() == b"private attachment");
+    assert!(bob.download_file(id.clone(), msg.id.clone()).is_err());
+    assert_eq!(
+        alice
+            .history(id.clone())
+            .unwrap()
+            .iter()
+            .filter(|p| p.id == later.id)
+            .count(),
+        1
+    );
+    assert!(matches!(
+        alice.delete_message(id.clone(), msg.id.clone()),
+        Err(ChatError::Delete)
+    ));
+    bob.delete_message(id.clone(), msg.id.clone()).unwrap();
+    for client in [&alice, &bob] {
+        for _ in 0..10 {
+            if !client
+                .history(id.clone())
+                .unwrap()
+                .iter()
+                .any(|p| p.id == msg.id)
+            {
+                break;
+            }
+            wait(client);
+        }
+        let history = client.history(id.clone()).unwrap();
+        assert!(!history.iter().any(|p| p.id == msg.id));
+        assert!(
+            client.thread_history(id.clone(), msg.id.clone()).is_err(),
+            "a cached thread must not restore a redacted root"
+        );
+        assert!(history.iter().any(|p| p.id == later.id));
+    }
+    assert!(
+        alice
+            .forward_text(id.clone(), msg.id.clone(), edited.body, destination, false)
+            .is_err()
+    );
+    polls::check(&alice, &bob, &id, receive, wait);
+    let png = dir.path().join("photo.png");
+    image::DynamicImage::new_rgb8(480, 240).save(&png).unwrap();
+    let avatar = dir.path().join("room.jpg");
+    image::DynamicImage::new_rgb8(256, 256)
+        .save(&avatar)
+        .unwrap();
+    alice
+        .runtime
+        .block_on(alice.joined(&id).unwrap().upload_avatar(
+            &"image/jpeg".parse().unwrap(),
+            std::fs::read(&avatar).unwrap(),
+            None,
+        ))
+        .unwrap();
+    for _ in 0..10 {
+        if bob.joined(&id).unwrap().avatar_url().is_some() {
+            break;
+        }
+        wait(&bob);
+    }
+    let avatar = image::load_from_memory(&bob.avatar_thumbnail(Some(&id)).unwrap()).unwrap();
+    assert!(avatar.width() <= 128 && avatar.height() <= 128);
+    assert!(bob.member_thumbnail(&id, "@alice:localhost").is_err());
+    let profile = dir.path().join("profile.png");
+    image::DynamicImage::new_rgb8(320, 320)
+        .save(&profile)
+        .unwrap();
+    alice
+        .manage(Manage::Avatar, profile.to_str().unwrap().into())
+        .unwrap();
+    for _ in 0..10 {
+        wait(&bob);
+        if bob.member_thumbnail(&id, "@alice:localhost").is_ok() {
+            break;
+        }
+    }
+    let member =
+        image::load_from_memory(&bob.member_thumbnail(&id, "@alice:localhost").unwrap()).unwrap();
+    assert!(member.width() <= 128 && member.height() <= 128);
+    assert!(bob.member_thumbnail(&id, "@unknown:localhost").is_err());
+    alice
+        .enqueue_file(id.clone(), png.to_str().unwrap().into())
+        .unwrap();
+    let photo = receive(&bob, &id, "photo.png");
+    assert_eq!(photo.media, Some(MediaKind::Photo));
+    let transfer = Transfer::new();
+    transfer.cancel();
+    assert!(matches!(
+        transfer.fetch(&bob, id.clone(), photo.id.clone(), true),
+        Err(ChatError::Cancelled)
+    ));
+    let preview = Transfer::new()
+        .fetch(&bob, id.clone(), photo.id.clone(), true)
+        .unwrap();
+    assert_eq!(bob.inline_thumbnail(&id, &photo.id).unwrap(), preview);
+    assert_eq!(image::load_from_memory(&preview).unwrap().width(), 320);
+    assert_eq!(
+        bob.download_file(id.clone(), photo.id).unwrap(),
+        std::fs::read(&png).unwrap()
+    );
+    alice
+        .enqueue_sticker(id.clone(), png.to_str().unwrap().into())
+        .unwrap();
+    let sticker = receive(&bob, &id, "Стикер");
+    assert_eq!(sticker.media, Some(MediaKind::Sticker));
+    assert_eq!(bob.download_file(id.clone(), sticker.id).unwrap(), preview);
+    alice
+        .enqueue_location(id.clone(), "55.75, 37.61".into())
+        .unwrap();
+    assert_eq!(
+        receive(&bob, &id, "📍 55.75,37.61").coordinates.as_deref(),
+        Some("55.75,37.61")
+    );
+    let wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    alice
+        .enqueue_voice(id.clone(), wav.to_vec(), 1, vec![0.0])
+        .unwrap();
+    let voice = receive(&bob, &id, "voice.wav");
+    assert_eq!(voice.media, Some(MediaKind::Voice));
+    assert_eq!(voice.duration_ms, Some(1));
+    assert_eq!(bob.download_file(id.clone(), voice.id).unwrap(), wav);
+    alice
+        .runtime
+        .block_on(alice.client.send_queue().set_enabled(false));
+    let video = dir.path().join("movie.mp4");
+    let bytes = b"\0\0\0\x18ftypisom";
+    std::fs::write(&video, bytes).unwrap();
+    alice
+        .enqueue_file(id.clone(), video.to_str().unwrap().into())
+        .unwrap();
+    std::fs::remove_file(video).unwrap();
+    alice.clear_media_cache().unwrap();
+    let saved = alice.client.matrix_auth().session().unwrap();
+    drop(alice);
+    let alice = device(alice_port, "alice", &alice_dir, &passphrase, Some(saved));
+    wait(&alice);
+    let movie = receive(&bob, &id, "movie.mp4");
+    assert_eq!(movie.media, Some(MediaKind::Video));
+    assert!(matches!(
+        bob.inline_thumbnail(&id, &movie.id),
+        Err(ChatError::Attachment)
+    ));
+    assert_eq!(
+        bob.download_file(id.clone(), movie.id.clone()).unwrap(),
+        bytes
+    );
+    let reopened = alice.history(id.clone()).unwrap();
+    assert!(!reopened.iter().any(|p| p.id == msg.id));
+    assert!(reopened.iter().any(|p| p.id == later.id));
+    let alice = Arc::new(alice);
+    let archive = Timeline::new(alice.clone(), id.clone());
+    assert!(
+        archive.archive_event(msg.id.clone()).is_err(),
+        "deleted original must stay hidden after restart"
+    );
+    assert!(
+        archive
+            .archive_search("Привет @alice".into(), None, true)
+            .unwrap()
+            .is_none()
+    );
+    let hit = archive
+        .archive_search("Правка".into(), None, true)
+        .unwrap()
+        .unwrap();
+    assert!(hit.posts[0].edited);
+    assert_eq!(hit.posts[0].thread_root.as_deref(), Some(msg.id.as_str()));
+    let by_name = archive
+        .archive_search("NOTES.TXT".into(), None, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(by_name.posts[0].filename.as_deref(), Some("notes.txt"));
+    for _ in 0..10 {
+        if archive
+            .gallery(None)
+            .unwrap()
+            .iter()
+            .any(|p| p.id == movie.id)
+        {
+            break;
+        }
+        wait(&alice);
+    }
+    let gallery = archive.gallery(None).unwrap();
+    assert_eq!(gallery.len(), 5);
+    assert_eq!(gallery[0].id, movie.id);
+    assert!(archive.gallery(Some(movie.id)).unwrap() == gallery[1..]);
+    drop(archive);
+    let other = device(
+        port,
+        "alice",
+        &dir.path().join("other"),
+        &uuid::Uuid::new_v4().to_string(),
+        None,
+    );
+    let other_id = other.client.device_id().unwrap().to_string();
+    wait(&alice);
+    wait(&other);
+    verify_pair(&alice, &other);
+    let devices = alice.devices().unwrap();
+    assert!(devices[0].current);
+    assert!(
+        devices
+            .iter()
+            .any(|d| d.id == other_id && !d.current && d.verified)
+    );
+    if let Some(challenge) = alice.clone().revoke_device(other_id.clone()).unwrap() {
+        challenge
+            .confirm(std::env::var("ELEMENT_TEST_PASSWORD").unwrap())
+            .unwrap();
+    }
+    assert!(alice.devices().unwrap().iter().all(|d| d.id != other_id));
+    let remote_feed = other.sync_feed();
+    other.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            while let Some(state) = remote_feed.next().await {
+                if state == Connection::Expired {
+                    return;
+                }
+            }
+            panic!("missing revocation");
+        })
+        .await
+        .unwrap();
+    });
+    assert!(bob.devices().unwrap().iter().any(|d| d.current));
+    let phone = device(
+        port,
+        "alice",
+        &dir.path().join("phone"),
+        &uuid::Uuid::new_v4().to_string(),
+        None,
+    );
+    wait(&phone);
+    verify_qr(&alice, &phone);
+    phone.logout().unwrap();
+    // Keep the normal setup path covered alongside the interrupted setup below.
+    let first = alice.clone().prepare_backup().unwrap();
+    let outdated = alice.clone().prepare_backup().unwrap();
+    first.enable().unwrap();
+    alice.wait_for_backup().unwrap();
+    assert!(matches!(outdated.enable(), Err(ChatError::BackupExists)));
+    drop((first, outdated));
+    alice.logout().unwrap();
+    let bob = Arc::new(bob);
+    let draft = bob.clone().prepare_backup().unwrap();
+    let stale = bob.clone().prepare_backup().unwrap();
+    let recovery = draft.key();
+    assert!(!recovery.trim().is_empty());
+    assert!(matches!(
+        bob.wait_for_backup(),
+        Err(ChatError::BackupInactive)
+    ));
+    // Cut the connection after creating the room backup, before publishing the recovery key.
+    let pending = bob.runtime.block_on(draft.start()).unwrap();
+    assert!(matches!(stale.enable(), Err(ChatError::BackupExists)));
+    let version = backup_version(&bob);
+    bob_link.abort();
+    assert!(relay.block_on(bob_link).unwrap_err().is_cancelled());
+    assert!(draft.enable().is_err());
+    assert!(matches!(
+        bob.wait_for_backup(),
+        Err(ChatError::BackupPending)
+    ));
+    let wrong_key = stale.key();
+    let saved = bob.client.matrix_auth().session().unwrap();
+    drop((draft, stale, bob));
+    let _bob_link = link(&relay, bob_port, port, None);
+    let bob = Arc::new(device(
+        bob_port,
+        "bob",
+        &bob_dir,
+        &bob_passphrase,
+        Some(saved),
+    ));
+    wait(&bob);
+    assert!(matches!(
+        bob.clone().prepare_backup(),
+        Err(ChatError::BackupPending)
+    ));
+    assert!(matches!(
+        bob.recover_keys(wrong_key.clone()),
+        Err(ChatError::Recovery)
+    ));
+    assert!(matches!(
+        bob.wait_for_backup(),
+        Err(ChatError::BackupPending)
+    ));
+    bob.recover_keys(recovery.clone()).unwrap();
+    bob.wait_for_backup().unwrap();
+    assert_eq!(backup_version(&bob), version);
+    // Model a crash after the server committed the default key, before local cleanup.
+    bob.runtime.block_on(pending.save(&bob.client)).unwrap();
+    bob.recover_keys(recovery.clone()).unwrap();
+    bob.wait_for_backup().unwrap();
+    assert_eq!(backup_version(&bob), version);
+    assert!(matches!(
+        bob.clone().prepare_backup(),
+        Err(ChatError::BackupExists)
+    ));
+    bob.logout().unwrap();
+    drop(bob);
+    let fresh = Arc::new(device(
+        port,
+        "bob",
+        &dir.path().join("fresh"),
+        &uuid::Uuid::new_v4().to_string(),
+        None,
+    ));
+    wait(&fresh);
+    assert!(fresh.needs_recovery().unwrap());
+    assert!(matches!(
+        fresh.clone().prepare_backup(),
+        Err(ChatError::BackupExists)
+    ));
+    // State updates can push the encrypted message past the initial /sync window.
+    let timeline = Timeline::new(fresh.clone(), id.clone());
+    let mut page = timeline.load(false).unwrap();
+    for _ in 0..3 {
+        if page.posts.iter().any(|p| p.id == later.id) || !page.has_older {
+            break;
+        }
+        page = timeline.load(true).unwrap();
+    }
+    assert!(page.posts.iter().any(|p| p.id == later.id && p.undecrypted));
+    drop(timeline);
+    let restored = || {
+        fresh
+            .history(id.clone())
+            .unwrap()
+            .into_iter()
+            .any(|p| p.id == later.id && !p.undecrypted && p.body == "После обрыва")
+    };
+    assert!(!restored());
+    assert!(matches!(
+        fresh.recover_keys(wrong_key),
+        Err(ChatError::Recovery)
+    ));
+    assert!(!restored());
+    assert!(fresh.needs_recovery().unwrap());
+    let feed = fresh.sync_feed();
+    let next_update = |duration| {
+        fresh.runtime.block_on(async {
+            tokio::time::timeout(duration, feed.next())
+                .await
+                .ok()
+                .flatten()
+        })
+    };
+    // Consume pending sync events before importing keys. Both native shells
+    // need a new update after the SDK replaces the encrypted placeholder.
+    let drain_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while next_update(Duration::from_millis(300)).is_some() {
+        assert!(
+            std::time::Instant::now() < drain_deadline,
+            "sync did not settle"
+        );
+    }
+    fresh.recover_keys(recovery).unwrap();
+    assert!(!fresh.needs_recovery().unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        assert_eq!(
+            next_update(deadline.saturating_duration_since(std::time::Instant::now())),
+            Some(Connection::Online),
+            "no refresh after decryption"
+        );
+        if restored() {
+            break;
+        }
+    }
+    fresh.logout().unwrap();
+}
+
+fn backup_version(session: &Session) -> String {
+    use matrix_sdk::ruma::api::client::backup::get_latest_backup_info;
+    session.runtime.block_on(async {
+        session
+            .client
+            .send(get_latest_backup_info::v3::Request::new())
+            .await
+            .unwrap()
+            .version
+    })
+}
+
+mod pairing;
+use pairing::{verify_pair, verify_qr};

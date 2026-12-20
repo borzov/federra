@@ -1,0 +1,157 @@
+//! Resolve and display the destination before accepting a password.
+use super::*;
+mod sso;
+use matrix_sdk::{
+    reqwest::{self, Url},
+    ruma::{OwnedUserId, api::client::session::get_login_types::v3::LoginType},
+};
+#[cfg(feature = "desktop")]
+pub use sso::DesktopSso;
+pub use sso::SsoLogin;
+
+#[derive(uniffi::Object)]
+pub struct LoginTarget {
+    pub(super) user: OwnedUserId,
+    url: Url,
+    password: bool,
+    sso: bool,
+}
+
+fn parse_server(input: &str) -> Result<Url, ChatError> {
+    let input = input.trim();
+    let address = match input.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => rest,
+        Some(_) => return Err(ChatError::ServerAddress),
+        None => input,
+    };
+    let authority = address.split_once('/').map_or(address, |(host, _)| host);
+    if authority.is_empty()
+        || authority.ends_with(':')
+        || address.contains(['@', '?', '#', '\\', '%'])
+        || address.chars().any(|c| c.is_control() || c.is_whitespace())
+        || address.contains("://")
+        || address.split('/').any(|s| matches!(s, "." | ".."))
+    {
+        return Err(ChatError::ServerAddress);
+    }
+    let url = Url::parse(&format!("https://{address}")).map_err(|_| ChatError::ServerAddress)?;
+    if url.port() == Some(0) || !url.has_host() {
+        return Err(ChatError::ServerAddress);
+    }
+    Ok(url)
+}
+
+#[uniffi::export]
+pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget>, ChatError> {
+    let user = UserId::parse(account.trim()).map_err(|_| ChatError::Credentials)?;
+    let explicit = if server.trim().is_empty() {
+        None
+    } else {
+        Some(parse_server(&server)?)
+    };
+    Runtime::new()
+        .map_err(|_| ChatError::Network)?
+        .block_on(async {
+            let http = reqwest::Client::builder()
+                .https_only(true)
+                .build()
+                .map_err(|_| ChatError::Network)?;
+            let builder = Client::builder().http_client(http);
+            let client = match explicit {
+                Some(url) => builder.homeserver_url(url),
+                None => builder.server_name(user.server_name()),
+            }
+            .build()
+            .await
+            .map_err(|_| ChatError::Discovery)?;
+            let url = client.homeserver();
+            if url.scheme() != "https" || parse_server(url.as_str())? != url {
+                return Err(ChatError::ServerAddress);
+            }
+            probe(user, client).await.map(Arc::new)
+        })
+}
+
+async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatError> {
+    let flows = client
+        .matrix_auth()
+        .get_login_types()
+        .await
+        .map_err(|_| ChatError::Discovery)?
+        .flows;
+    Ok(LoginTarget {
+        user,
+        url: client.homeserver(),
+        sso: flows.iter().any(|flow| matches!(flow, LoginType::Sso(_))),
+        password: flows
+            .iter()
+            .any(|flow| matches!(flow, LoginType::Password(_))),
+    })
+}
+
+pub(super) fn session_builder(url: &str) -> Result<matrix_sdk::ClientBuilder, ChatError> {
+    // A 307/308 can otherwise resend the login body to another origin.
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ChatError::Network)?;
+    Ok(backup::client_builder()
+        .handle_refresh_tokens()
+        .http_client(http)
+        .homeserver_url(url)
+        .respect_login_well_known(false))
+}
+
+#[uniffi::export]
+impl LoginTarget {
+    pub fn account(&self) -> String {
+        self.user.to_string()
+    }
+    pub fn server(&self) -> String {
+        self.url.to_string()
+    }
+    pub fn sso_available(&self) -> bool {
+        self.sso
+    }
+    pub fn password_available(&self) -> bool {
+        self.password
+    }
+
+    pub fn register(&self, password: String, token: String) -> Result<Arc<Session>, ChatError> {
+        if !self.password {
+            return Err(ChatError::PasswordUnsupported);
+        }
+        if password.is_empty() {
+            return Err(ChatError::RegistrationInput);
+        }
+        self.authenticate(Credential::Register(&password, token.trim()))
+    }
+
+    pub fn sign_in(&self, password: String) -> Result<Arc<Session>, ChatError> {
+        if !self.password {
+            return Err(ChatError::PasswordUnsupported);
+        }
+        if password.is_empty() {
+            return Err(ChatError::Credentials);
+        }
+        self.authenticate(Credential::Password(&password))
+    }
+}
+
+impl LoginTarget {
+    fn authenticate(&self, credential: Credential<'_>) -> Result<Arc<Session>, ChatError> {
+        let store = Store::open()?;
+        let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
+        let client = runtime.block_on(store.sign_in(self, credential))?;
+        Ok(Arc::new(Session {
+            drafts: Default::default(),
+            feed: Default::default(),
+            client,
+            runtime,
+            store,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests;

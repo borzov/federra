@@ -1,0 +1,252 @@
+//! Room history lives in the SDK event cache shared by sync, SQLite and pagination.
+use super::*;
+use matrix_sdk::{
+    RoomState,
+    event_cache::{PaginationStatus, RoomEventCache},
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub(super) const PAGE: usize = 50;
+
+#[derive(Default, uniffi::Record)]
+pub struct RoomPeople {
+    pub names: std::collections::HashMap<String, String>,
+    pub joined: u64,
+    pub online: Option<u64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct History {
+    pub people: RoomPeople,
+    pub posts: Vec<Post>,
+    pub first_unread: Option<String>,
+    pub pending: Vec<PendingMessage>,
+    pub has_older: bool,
+    pub can_pin: bool,
+    pub pin_count: u64,
+}
+
+#[derive(uniffi::Object)]
+pub struct Timeline {
+    pub(super) session: Arc<Session>,
+    pub(super) room: String,
+    limit: AtomicUsize,
+}
+
+#[uniffi::export]
+impl Timeline {
+    #[uniffi::constructor]
+    pub fn new(session: Arc<Session>, room: String) -> Arc<Self> {
+        Arc::new(Self {
+            session,
+            room,
+            limit: AtomicUsize::new(PAGE),
+        })
+    }
+
+    /// Reading the current view never waits for a network request.
+    pub fn load(&self, older: bool) -> Result<History, ChatError> {
+        self.load_anchored(older, None)
+    }
+
+    /// Keep a reader's place when arrivals push it outside the current page.
+    pub fn load_anchored(&self, older: bool, anchor: Option<String>) -> Result<History, ChatError> {
+        let limit = self.limit.load(Ordering::Relaxed);
+        let mut page = self.session.runtime.block_on(read(
+            &self.session.client,
+            &self.room,
+            limit,
+            older,
+            anchor.as_deref(),
+        ))?;
+        let room = self.session.room(&self.room)?;
+        page.people = self
+            .session
+            .runtime
+            .block_on(self.people(&room, &page.posts));
+        page.pending = self.session.runtime.block_on(outbox::pending(&room))?;
+        if older {
+            self.limit.fetch_max(page.posts.len(), Ordering::Relaxed);
+        }
+        Ok(page)
+    }
+}
+
+pub(super) async fn read(
+    client: &Client,
+    id: &str,
+    limit: usize,
+    older: bool,
+    anchor: Option<&str>,
+) -> Result<History, ChatError> {
+    let me = client.user_id().ok_or(ChatError::Login)?;
+    let id = RoomId::parse(id).map_err(|_| ChatError::MissingRoom)?;
+    let room = client
+        .get_room(&id)
+        .filter(|r| r.state() == RoomState::Joined)
+        .ok_or(ChatError::MissingRoom)?;
+    let (cache, _guard) = client
+        .event_cache()
+        .ok_or(ChatError::Storage)?
+        .room(&id)
+        .await
+        .map_err(|_| ChatError::Storage)?;
+    let extra = if older { PAGE } else { 0 };
+    let (page, visible) = snapshot(&cache, &room, me, limit, anchor, extra).await?;
+    if older && page.posts.len() <= visible && page.has_older {
+        cache
+            .pagination()
+            .run_backwards_once(PAGE as u16)
+            .await
+            .map_err(|_| ChatError::Network)?;
+        return Ok(snapshot(&cache, &room, me, limit, anchor, extra).await?.0);
+    }
+    Ok(page)
+}
+
+async fn snapshot(
+    cache: &RoomEventCache,
+    room: &Room,
+    me: &UserId,
+    mut limit: usize,
+    anchor: Option<&str>,
+    extra: usize,
+) -> Result<(History, usize), ChatError> {
+    // Look up only IDs first. A missing anchor must not materialize the whole room.
+    let mut keep: usize = 0;
+    if let Some(id) = anchor {
+        let mut depth = 0;
+        keep = cache
+            .rfind_map_event_in_memory_by(|event| {
+                depth += 1;
+                (event.event_id()?.as_str() == id).then_some(depth)
+            })
+            .await
+            .map_err(|_| ChatError::Storage)?
+            .unwrap_or(0);
+    }
+    let pinned: std::collections::HashSet<_> = room
+        .pinned_event_ids()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut posts = Vec::new();
+    let mut edits = edits::Edits::default();
+    let mut own = Vec::new();
+    for thread in [
+        ruma::events::receipt::ReceiptThread::Unthreaded,
+        ruma::events::receipt::ReceiptThread::Main,
+    ] {
+        own.extend(receipts::own_receipts(room, me, thread).await);
+    }
+    let mut newer = None;
+    let mut receipts = receipts::Boundaries::load(room, me).await;
+    let mut polls = polls::Polls::default();
+    let mut reactions = reactions::Reactions::default();
+    // Stop at the first extra displayable message. State events do not count.
+    let more_cached = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let required = keep > 0;
+            keep = keep.saturating_sub(1);
+            let id = event.event_id()?;
+            if newer.is_none() && own.iter().any(|receipt| receipt.as_str() == id.as_str()) {
+                newer = Some(posts.len());
+            }
+            receipts.record(id, posts.len());
+            let event = event.raw().deserialize().ok()?;
+            reactions.collect(&event);
+            polls.collect(&event);
+            let is_pinned = pinned.contains(event.event_id());
+            let mut item = edits.project(event, me)?;
+            polls.apply(&mut item, me);
+            item.pinned = is_pinned;
+            item.reactions = reactions.take(&item.id, me);
+            if required {
+                limit = limit.max(posts.len() + 1);
+            }
+            if posts.len() >= limit + extra {
+                return Some(());
+            }
+            posts.push(item);
+            None
+        })
+        .await
+        .map_err(|_| ChatError::Storage)?
+        .is_some();
+    receipts.apply(room, me, &mut posts).await;
+    let first_unread = newer.and_then(|count| {
+        posts[..count]
+            .iter()
+            .rev()
+            .find(|p| !p.mine && p.thread_root.is_none())
+            .map(|p| p.id.clone())
+    });
+    posts.reverse();
+    receipts::thread_counts(room, me, &mut posts).await;
+    let has_older = more_cached
+        || !matches!(
+            cache.pagination().status().get(),
+            PaginationStatus::Idle {
+                hit_timeline_start: true
+            }
+        );
+    Ok((
+        History {
+            people: RoomPeople::default(),
+            first_unread,
+            posts,
+            has_older,
+            can_pin: pins::allowed(room, me).await,
+            pin_count: pinned.len() as u64,
+            pending: Vec::new(),
+        },
+        limit,
+    ))
+}
+
+impl Timeline {
+    async fn people(&self, room: &Room, posts: &[Post]) -> RoomPeople {
+        let mut people = RoomPeople {
+            joined: room.joined_members_count(),
+            ..Default::default()
+        };
+        for post in posts {
+            if people.names.contains_key(&post.sender) {
+                continue;
+            }
+            let Ok(user) = <&UserId>::try_from(post.sender.as_str()) else {
+                continue;
+            };
+            let name = match room.get_member_no_sync(user).await {
+                Ok(Some(m)) if m.name_ambiguous() => post.sender.clone(),
+                Ok(Some(m)) if !m.name().trim().is_empty() => m.name().to_owned(),
+                _ => user.localpart().to_owned(),
+            };
+            people.names.insert(post.sender.clone(), name);
+        }
+        let Some(feed) = self.session.feed.get() else {
+            return people;
+        };
+        let has_presence = !feed
+            .presence
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if (has_presence || people.joined == 0)
+            && let Ok(ids) = self
+                .session
+                .client
+                .state_store()
+                .get_user_ids(room.room_id(), matrix_sdk::RoomMemberships::JOIN)
+                .await
+        {
+            people.joined = people.joined.max(ids.len() as u64);
+            let live = feed.presence.lock().unwrap_or_else(|e| e.into_inner());
+            let mut known = ids.iter().filter_map(|id| live.get(id)).peekable();
+            if known.peek().is_some() {
+                people.online = Some(known.filter(|&&online| online).count() as u64);
+            }
+        }
+        people
+    }
+}

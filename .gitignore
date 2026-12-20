@@ -1,0 +1,4 @@
+/target/
+/ios/ElementNative.xcodeproj/
+.DS_Store
+/ios/Federra.xcodeproj/

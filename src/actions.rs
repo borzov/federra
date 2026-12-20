@@ -1,0 +1,633 @@
+use super::*;
+use element_native::QueueAction;
+
+pub(super) fn menu_item(
+    id: (&'static str, usize),
+    icon: &'static [u8],
+    label: impl Into<SharedString>,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .ghost()
+        .compact()
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x17334b }))
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(17.))
+                        .flex_none()
+                        .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x2479b3 })),
+                )
+                .child(div().truncate().child(label)),
+        )
+}
+
+impl Messenger {
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(session), Some(chat)) = (self.session.clone(), self.current.clone()) else {
+            return;
+        };
+        let body = self.draft.read(cx).value();
+        let sent = body.clone();
+        let reply = self.reply.clone();
+        self.run(
+            window,
+            cx,
+            move || session.enqueue_message(chat.id, body.to_string(), reply),
+            move |view, _, window, cx| {
+                view.reply = None;
+                if view.draft.read(cx).value() == sent {
+                    view.draft
+                        .update(cx, |field, cx| field.set_value("", window, cx));
+                }
+                view.save_draft(cx);
+                view.refresh(window, cx);
+            },
+        );
+    }
+
+    pub(super) fn mention_button(
+        &self,
+        post: &Post,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let sender = post.sender.clone();
+        let input = self
+            .thread
+            .as_ref()
+            .map_or(&self.draft, |t| &t.input)
+            .clone();
+        let label = tr("Упомянуть", "Mention");
+        let button = if self.thread.is_some() {
+            Button::new(("mention", index))
+                .compact()
+                .ghost()
+                .label(label)
+        } else {
+            menu_item(
+                ("mention", index),
+                include_bytes!("icons/at-sign.svg"),
+                label,
+            )
+        };
+        button.on_click(cx.listener(move |v, _, w, cx| {
+            if v.busy || &input != v.thread.as_ref().map_or(&v.draft, |t| &t.input) {
+                return;
+            }
+            v.action_menu = None;
+            input.update(cx, |field, cx| {
+                let text =
+                    element_native::append_mention(field.value().to_string(), sender.clone());
+                field.set_value(text, w, cx);
+                field.focus(w, cx);
+            });
+            if v.thread.is_some() {
+                v.save_discussion(cx);
+            } else {
+                v.save_draft(cx);
+            }
+        }))
+    }
+
+    pub(super) fn toggle_post(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.action_menu = None;
+        base::TextSelection::clear(w, cx);
+        if !self.selected_posts.remove(id) {
+            self.selected_posts.insert(id.to_owned());
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn copy_posts(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .posts
+            .iter()
+            .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
+            .map(crate::rich_text::displayed)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        self.selected_posts.clear();
+        cx.notify();
+    }
+
+    pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p_3()
+            .bg(tone(0xffffff))
+            .child(
+                view::tool(
+                    "cancel-selection",
+                    include_bytes!("icons/x.svg"),
+                    crate::tr("Отменить выделение", "Cancel selection"),
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.selected_posts.clear();
+                    cx.notify();
+                })),
+            )
+            .child(format!(
+                "{} {}",
+                crate::tr("Выбрано", "Selected"),
+                self.selected_posts.len()
+            ))
+            .child(
+                Button::new("copy-selection")
+                    .primary()
+                    .label(crate::tr("Скопировать", "Copy"))
+                    .on_click(cx.listener(|v, _, _, cx| v.copy_posts(cx))),
+            )
+    }
+
+    pub(super) fn editor(&self, cx: &Context<Self>) -> impl IntoElement {
+        let row = div().flex().gap_2().items_center().p_3().bg(tone(0xffffff));
+        let Some((_, input)) = &self.editing else {
+            return row
+                .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
+                    if v.draft.read(cx).focus_handle(cx).is_focused(w)
+                        && let Some(item) = cx.read_from_clipboard()
+                        && let Some(ClipboardEntry::Image(image)) = item
+                            .into_entries()
+                            .find(|e| matches!(e, ClipboardEntry::Image(_)))
+                    {
+                        cx.stop_propagation();
+                        v.prepare_upload(file_picker::UploadSource::Clipboard(image.bytes), w, cx);
+                    }
+                }))
+                .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
+                    if v.panel == Panel::Chats
+                        && v.media.is_none()
+                        && v.forward.is_none()
+                        && v.action_menu.is_none()
+                        && v.reply.is_none()
+                        && !v.busy
+                        && v.draft.read(cx).focus_handle(cx).is_focused(w)
+                        && v.draft.read(cx).value().is_empty()
+                        && let Some(post) = v
+                            .posts
+                            .iter()
+                            .rev()
+                            .find(|p| p.mine && p.editable && p.thread_root.is_none())
+                    {
+                        v.begin_edit(post.id.clone(), post.body.clone(), w, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    view::tool(
+                        "pick-file",
+                        include_bytes!("icons/paperclip.svg"),
+                        tr("Вложения", "Attachments"),
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| v.show_media(w, cx))),
+                )
+                .child(self.new_poll_button(cx))
+                .child(
+                    Textarea::new(&self.draft)
+                        .appearance(false)
+                        .aria_label(crate::tr("Сообщение", "Message"))
+                        .flex_1(),
+                )
+                .child(
+                    view::tool(
+                        "send",
+                        include_bytes!("icons/send-horizontal.svg"),
+                        tr("Отправить", "Send"),
+                    )
+                    .primary()
+                    .rounded(px(20.))
+                    .on_click(cx.listener(|v, _, w, cx| v.send(w, cx))),
+                );
+        };
+        row.child(
+            Textarea::new(input)
+                .aria_label(crate::tr("Изменить сообщение", "Edit message"))
+                .flex_1(),
+        )
+        .child(
+            Button::new("cancel-edit")
+                .label(crate::tr("Отмена", "Cancel"))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    if !v.busy {
+                        v.editing = None;
+                        cx.notify();
+                    }
+                })),
+        )
+        .child(
+            Button::new("save-edit")
+                .primary()
+                .label(crate::tr("Сохранить", "Save"))
+                .on_click(cx.listener(|v, _, w, cx| {
+                    v.save_edit(w, cx);
+                })),
+        )
+    }
+
+    pub(super) fn begin_edit(
+        &mut self,
+        edit: String,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let input = cx.new(|cx| Self::message_input(w, cx));
+        input.update(cx, |field, cx| {
+            field.set_value(text.clone(), w, cx);
+            field.focus(w, cx);
+        });
+        self.action_menu = None;
+        self.pending_delete = None;
+        cx.subscribe_in(&input, w, |view, source, event: &InputEvent, w, cx| {
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary: false
+                }
+            ) && view.panel == Panel::Chats
+                && view
+                    .editing
+                    .as_ref()
+                    .is_some_and(|(_, field)| field == source)
+            {
+                view.save_edit(w, cx);
+            }
+            if matches!(event, InputEvent::Change) {
+                view.suggest(w, cx);
+            }
+        })
+        .detach();
+        self.editing = Some((edit, input));
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some((id, input)), Some(chat), Some(session)) =
+            (&self.editing, &self.current, self.session.clone())
+        else {
+            return;
+        };
+        let (room, event, body) = (
+            chat.id.clone(),
+            id.clone(),
+            input.read(cx).value().to_string(),
+        );
+        self.run(
+            w,
+            cx,
+            move || session.edit_message(room, event, body),
+            |v, _, w, cx| {
+                v.editing = None;
+                v.refresh(w, cx);
+            },
+        );
+    }
+
+    pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
+        if let (Some(session), Some(chat)) = (&self.session, &self.current)
+            && let Err(error) = session.save_draft(
+                chat.id.clone(),
+                self.draft.read(cx).value().to_string(),
+                self.reply.clone(),
+            )
+        {
+            self.error = Some(error);
+            cx.notify();
+        }
+    }
+
+    fn change_pending(
+        &mut self,
+        transaction: String,
+        action: QueueAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let room = chat.id.clone();
+        self.run(
+            w,
+            cx,
+            move || session.change_pending(room, transaction, action),
+            |v, _, w, cx| v.refresh(w, cx),
+        );
+    }
+
+    pub(super) fn pending_messages(&self, cx: &Context<Self>) -> impl IntoElement {
+        let pending = self.pending.iter().filter(|item| {
+            self.thread
+                .as_ref()
+                .is_none_or(|t| item.thread_root.as_ref() == Some(&t.root))
+        });
+        div()
+            .id("outbox")
+            .max_h(px(144.))
+            .overflow_y_scroll()
+            .bg(tone(0xeff6ff))
+            .children(pending.enumerate().map(|(i, item)| {
+                let cancel = item.id.clone();
+                let retry = cancel.clone();
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .p_2()
+                    .when(!item.failed, |d| {
+                        d.child(
+                            svg()
+                                .data(include_bytes!("icons/clock.svg"))
+                                .size(px(16.))
+                                .text_color(tone(0x146fc8)),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "{} · {}{}",
+                        if item.failed {
+                            crate::tr("Не отправлено", "Not sent")
+                        } else {
+                            crate::tr("В очереди", "Queued")
+                        },
+                        if item.thread_root.is_some() {
+                            crate::tr("Ветка · ", "Thread · ")
+                        } else {
+                            ""
+                        },
+                        item.body
+                    )))
+                    .when(item.failed, |row| {
+                        row.child(
+                            Button::new(("retry-send", i))
+                                .compact()
+                                .label(crate::tr("Повторить", "Retry"))
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.change_pending(retry.clone(), QueueAction::Retry, w, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new(("cancel-send", i))
+                            .compact()
+                            .label(crate::tr("Отменить", "Cancel"))
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.change_pending(cancel.clone(), QueueAction::Cancel, w, cx)
+                            })),
+                    )
+            }))
+    }
+
+    pub(super) fn message_actions(
+        &self,
+        post: &Post,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = post.id.clone();
+        let reply = id.clone();
+        let thread = post.thread_root.clone();
+        let root = thread.clone().unwrap_or_else(|| id.clone());
+        let row = div().flex().flex_col().gap_1();
+        if self.editing.is_some() {
+            return row;
+        }
+        if self.pending_delete.as_ref() == Some(&id) {
+            return row
+                .child(
+                    Button::new(("cancel-delete", index))
+                        .compact()
+                        .label(crate::tr("Отмена", "Cancel"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.pending_delete = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(("confirm-delete", index))
+                        .compact()
+                        .label(crate::tr("Удалить для всех", "Delete for everyone"))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if v.busy || v.pending_delete.as_ref() != Some(&id) {
+                                return;
+                            }
+                            let (Some(session), Some(chat)) = (v.session.clone(), &v.current)
+                            else {
+                                return;
+                            };
+                            let room = chat.id.clone();
+                            let target = id.clone();
+                            v.pending_delete = None;
+                            v.action_menu = None;
+                            v.run(
+                                w,
+                                cx,
+                                move || {
+                                    session.delete_message(room, target.clone())?;
+                                    Ok(target)
+                                },
+                                |v, deleted, _, cx| {
+                                    if v.reply.as_ref() == Some(&deleted) {
+                                        v.reply = None;
+                                        v.save_draft(cx);
+                                    }
+                                },
+                            );
+                        })),
+                );
+        }
+        let row = row.when(!post.undecrypted, |d| {
+            let text = crate::rich_text::displayed(post);
+            let selected_id = post.id.clone();
+            d.child(
+                menu_item(
+                    ("copy", index),
+                    include_bytes!("icons/copy.svg"),
+                    crate::tr("Скопировать", "Copy"),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    v.action_menu = None;
+                    cx.notify();
+                })),
+            )
+            .child(
+                menu_item(
+                    ("select", index),
+                    include_bytes!("icons/circle-check.svg"),
+                    crate::tr("Выбрать", "Select"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
+            )
+        });
+        let row = row.when(post.reactions.is_empty(), |d| {
+            d.child(self.reaction_button(post, index, cx))
+        });
+        let row = row.when_some(post.coordinates.clone(), |d, point| {
+            d.child(
+                actions::menu_item(
+                    ("map", index),
+                    include_bytes!("icons/map-pin.svg"),
+                    crate::translated_format!("Карта · {point}", "Map · {point}"),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.action_menu = None;
+                    cx.notify();
+                    cx.open_url(&format!(
+                        "https://www.google.com/maps/search/?api=1&query={point}"
+                    ));
+                })),
+            )
+        });
+        let row = row.when_some(post.filename.clone(), |d, name| {
+            let file = id.clone();
+            let d = d.when_some(
+                post.media
+                    .filter(|k| *k != element_native::MediaKind::Document),
+                |d, kind| d.child(self.preview_button(post, kind, index, cx)),
+            );
+            d.child(
+                actions::menu_item(
+                    ("export", index),
+                    include_bytes!("icons/download.svg"),
+                    crate::tr("Сохранить…", "Save as…"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.action_menu = None;
+                    cx.notify();
+                    v.export_file(file.clone(), &name, w, cx)
+                })),
+            )
+        });
+        row.child(
+            actions::menu_item(
+                ("reply", index),
+                include_bytes!("icons/reply.svg"),
+                crate::tr("Ответить", "Reply"),
+            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                if !v.busy {
+                    v.action_menu = None;
+                    if let Some(root) = &thread {
+                        v.open_discussion(root.clone(), Some(reply.clone()), w, cx);
+                        return;
+                    }
+
+                    v.reply = Some(reply.clone());
+                    v.save_draft(cx);
+                    v.draft.update(cx, |field, cx| field.focus(w, cx));
+                    cx.notify();
+                }
+            })),
+        )
+        .when(!post.mine, |d| {
+            let event = post.id.clone();
+            let user = post.sender.clone();
+            d.child(self.mention_button(post, index, cx)).child(
+                menu_item(
+                    ("message-info", index),
+                    include_bytes!("icons/flag.svg"),
+                    tr("Ещё о сообщении", "Message details"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    if let Some(chat) = &v.current {
+                        v.action_menu = None;
+                        v.manage(
+                            element_native::Manage::Message {
+                                id: chat.id.clone(),
+                                event: event.clone(),
+                                user: user.clone(),
+                            },
+                            String::new(),
+                            w,
+                            cx,
+                        );
+                    }
+                })),
+            )
+        })
+        .child(
+            actions::menu_item(
+                ("thread", index),
+                include_bytes!("icons/messages-square.svg"),
+                if post.thread_root.is_some() {
+                    crate::tr("К ветке", "Go to thread").to_owned()
+                } else if post.thread_unread > 0 {
+                    crate::translated_format!(
+                        "Ветка · новых {}",
+                        "Thread · {} new",
+                        post.thread_unread
+                    )
+                } else if post.thread_replies > 0 {
+                    crate::translated_format!("Ветка · {}", "Thread · {}", post.thread_replies)
+                } else {
+                    crate::tr("Ветка", "Thread").to_owned()
+                },
+            )
+            .on_click(cx.listener(move |v, _, w, cx| {
+                v.action_menu = None;
+                v.open_discussion(root.clone(), None, w, cx)
+            })),
+        )
+        .when(self.pins.allowed, |d| {
+            d.child(self.pin_action(post, index, cx))
+        })
+        .when(post.forwardable || post.filename.is_some(), |d| {
+            let target = post.id.clone();
+            d.child(
+                actions::menu_item(
+                    ("forward", index),
+                    include_bytes!("icons/forward.svg"),
+                    crate::tr("Переслать…", "Forward…"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+            )
+        })
+        .when(post.editable, |d| {
+            let edit = id.clone();
+            let text = post.body.clone();
+            d.child(
+                actions::menu_item(
+                    ("edit", index),
+                    include_bytes!("icons/pencil.svg"),
+                    crate::tr("Изменить", "Edit"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.begin_edit(edit.clone(), text.clone(), w, cx);
+                })),
+            )
+        })
+        .when(post.mine, |d| {
+            d.child(
+                actions::menu_item(
+                    ("delete", index),
+                    include_bytes!("icons/trash-2.svg"),
+                    crate::tr("Удалить…", "Delete…"),
+                )
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if !v.busy {
+                        v.pending_delete = Some(id.clone());
+                        cx.notify();
+                    }
+                })),
+            )
+        })
+    }
+}

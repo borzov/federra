@@ -1,0 +1,229 @@
+import SwiftUI
+
+struct DevicesView: View {
+    let session: Session
+    @State private var devices: [DeviceInfo] = []
+    @State private var selected: DeviceInfo?
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        List {
+            if failed {
+                Section {
+                    Text("Не удалось обновить список устройств").foregroundStyle(.red)
+                    Button("Повторить") { Task { await refresh() } }
+                }
+            }
+            ForEach(devices, id: \.id) { device in
+                Button {
+                    selected = device
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: device.name).foregroundStyle(.primary)
+                        if device.verified && !device.current { Text("Проверено").font(.caption) }
+                        if device.current { Text("Это устройство").font(.caption) }
+                        Text(verbatim: device.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if let time = device.lastSeen {
+                            Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if !busy && !failed && devices.contains(where: { $0.current }) && devices.count == 1 {
+                Text("Других сессий нет").foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Устройства")
+        .navigationDestination(item: $selected) { device in
+            DeviceDetails(session: session, device: device) {
+                devices.removeAll { $0.id == device.id }
+                selected = nil
+            }
+        }
+        .overlay { if busy { ProgressView() } }
+        .task { await refresh() }
+        .refreshable { await refresh() }
+    }
+
+    private func refresh() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let latest = try await Task.detached { [session] in try session.devices() }.value
+            guard !Task.isCancelled else { return }
+            devices = latest
+            failed = false
+        } catch { failed = true }
+    }
+}
+
+private struct DeviceDetails: View {
+    let session: Session
+    let device: DeviceInfo
+    let completed: () -> Void
+    @State private var checking: CheckMode?
+    @State private var confirming = false
+    @State private var challenge: DeviceChallenge?
+    @State private var password = ""
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        Form {
+            Section(device.current ? String(localized: "Это устройство") : String(localized: "Другая сессия")) {
+                Text(verbatim: device.name)
+                LabeledContent("ID", value: device.id)
+                if let ip = device.ip { LabeledContent("IP", value: ip) }
+                if let time = device.lastSeen {
+                    LabeledContent(String(localized: "Активность"), value: Date(timeIntervalSince1970: Double(time) / 1000).formatted())
+                }
+            }
+            if !device.current {
+                Section {
+                    if challenge != nil {
+                        SecureField("Пароль Matrix", text: $password).textContentType(.password)
+                        Button("Подтвердить выход", role: .destructive, action: revoke).disabled(password.isEmpty)
+                    } else {
+                        let modes = session.syncFeed().checkModes(id: device.id)
+                        if modes.contains(.emoji) {
+                            Button("Проверить по эмодзи") { checking = .emoji }
+                        }
+                        if modes.contains(.scanQr) {
+                            Button("Сканировать QR-код") { checking = .scanQr }
+                        }
+                        if modes.contains(.showQr) {
+                            Button("Показать QR-код") { checking = .showQr }
+                        }
+                        Button("Завершить сессию…", role: .destructive) { confirming = true }
+                            .confirmationDialog("Завершить сессию на устройстве \(device.id)?",
+                                                isPresented: $confirming, titleVisibility: .visible) {
+                                Button("Завершить сессию", role: .destructive, action: revoke)
+                                Button("Отмена", role: .cancel) {}
+                            }
+                    }
+                } footer: {
+                    Text("На этом устройстве потребуется повторный вход. Убедитесь, что у вас останется доступ к ключам.")
+                }
+            }
+            if let failure { Text(failure).foregroundStyle(.red) }
+        }
+        .disabled(busy)
+        .overlay { if busy { ProgressView() } }
+        .navigationTitle("Сведения об устройстве")
+        .navigationDestination(item: $checking) { mode in
+            VerificationScreen(session: session, device: device, mode: mode)
+        }
+        .navigationBarBackButtonHidden(busy)
+        .interactiveDismissDisabled(busy)
+        .onDisappear { password = ""; challenge = nil }
+    }
+
+    private func revoke() {
+        guard !busy, !device.current else { return }
+        busy = true
+        failure = nil
+        let secret = password
+        password = ""
+        Task {
+            defer { busy = false }
+            do {
+                challenge = try await Task.detached { [session, device, challenge] in
+                    if let challenge {
+                        try challenge.confirm(password: secret)
+                        return nil as DeviceChallenge?
+                    }
+                    return try session.revokeDevice(id: device.id)
+                }.value
+                if challenge == nil { completed() }
+            } catch ChatError.DevicePassword {
+                failure = String(localized: "Сервер не подтвердил пароль. Проверьте пароль или начните заново.")
+            } catch ChatError.UnsupportedAuth {
+                failure = String(localized: "Сервер требует другой способ подтверждения. Он пока не поддерживается.")
+            } catch {
+                challenge = nil
+                failure = String(localized: "Завершение сессии не подтверждено. Обновите список устройств.")
+            }
+        }
+    }
+}
+
+private struct VerificationScreen: View {
+    let session: Session
+    let device: DeviceInfo
+    let mode: CheckMode
+    @Environment(\.scenePhase) private var phase
+    @State private var check: DeviceCheck?
+    @State private var state: CheckState = .waiting
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            Section("Устройство") {
+                Text(verbatim: device.name)
+                Text(verbatim: device.id).font(.body.monospaced())
+            }
+            Section {
+                switch state {
+                case .waiting:
+                    Text("На втором устройстве откройте «Аккаунт → Устройства» и примите запрос проверки.")
+                    ProgressView()
+                case .qr(let width, let modules):
+                    Text("Отсканируйте код со своего второго устройства. Не пересылайте его.")
+                    if phase == .active {
+                        VerificationCode(width: Int(width), modules: modules)
+                    }
+                case .scan:
+                    if let check { VerificationScanner(check: check) }
+                case .scanned:
+                    Text("Вы только что отсканировали код выбранным устройством?")
+                    Button("Да, это я") { respond(.match) }
+                    Button("Нет, отменить", role: .destructive) { respond(.cancel) }
+                case .compare(let symbols):
+                    Text("Сравните все семь эмодзи на обоих устройствах в том же порядке.")
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                        ForEach(symbols.indices, id: \.self) { i in
+                            Text(verbatim: symbols[i]).font(.largeTitle)
+                        }
+                    }.environment(\.layoutDirection, .leftToRight)
+                    Button("Все совпадают") { respond(.match) }
+                    Button("Не совпадают", role: .destructive) { respond(.mismatch) }
+                case .confirmed:
+                    Text("Ждём подтверждения второго устройства…")
+                case .done:
+                    Label("Устройство проверено", systemImage: "checkmark.circle")
+                case .cancelled:
+                    Text("Проверка отменена")
+                case .failed:
+                    Text("Проверка не завершена. Убедитесь, что оба устройства в сети, и начните заново.")
+                }
+            }
+            Button(state == .done || state == .failed || state == .cancelled ? String(localized: "Закрыть") : String(localized: "Отменить")) {
+                dismiss()
+            }
+        }
+        .navigationTitle(mode == .emoji ? String(localized: "Проверка по эмодзи") : String(localized: "Проверка по QR-коду"))
+        .task {
+            do {
+                let flow = try await Task.detached { [session, device, mode] in
+                    try session.verifyDevice(id: device.id, mode: mode)
+                }.value
+                guard !Task.isCancelled else { _ = flow.answer(choice: .cancel); return }
+                check = flow
+                while let update = await flow.next() {
+                    guard !Task.isCancelled else { return }
+                    state = update
+                }
+            } catch { state = .failed }
+        }
+        .onDisappear { _ = check?.answer(choice: .cancel) }
+    }
+
+    private func respond(_ choice: CheckAnswer) {
+        if check?.answer(choice: choice) == true {
+            state = choice == .match ? .confirmed : .cancelled
+        }
+    }
+}

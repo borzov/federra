@@ -1,0 +1,336 @@
+use super::*;
+
+pub(super) struct Forward {
+    source: String,
+    event: String,
+    body: String,
+    attachment: bool,
+    recipient: Option<Chat>,
+    search: Entity<InputState>,
+}
+
+impl Messenger {
+    fn destinations<'a>(
+        &'a self,
+        forward: &'a Forward,
+        cx: &App,
+    ) -> impl Iterator<Item = &'a Chat> + Clone + use<'a> {
+        let query = forward.search.read(cx).value().trim().to_lowercase();
+        self.rooms
+            .iter()
+            .filter(move |c| !c.invited && !c.space && c.id != forward.source)
+            .filter(move |c| {
+                query.is_empty()
+                    || c.title.to_lowercase().contains(&query)
+                    || c.id.to_lowercase().contains(&query)
+            })
+    }
+
+    pub(super) fn choose_destination(
+        &mut self,
+        input: &Entity<InputState>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(f) = &self.forward else { return };
+        if self.busy || f.search != *input || f.recipient.is_some() {
+            return;
+        }
+        let first = self.destinations(f, cx).next().cloned();
+        if let Some(chat) = first
+            && let Some(f) = &mut self.forward
+        {
+            f.recipient = Some(chat);
+            self.focus.focus(w, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn forward_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.forward
+            && f.recipient.take().is_some()
+        {
+            f.search.update(cx, |field, cx| field.focus(w, cx));
+        } else {
+            return self.cancel_forward(w, cx);
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    fn cancel_forward(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.forward = None;
+        if self.current.is_some() {
+            self.composer().update(cx, |field, cx| field.focus(w, cx));
+        }
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(super) fn start_forward(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(source), Some(post)) = (
+            &self.current,
+            self.posts
+                .iter()
+                .find(|p| p.id == target && (p.forwardable || p.filename.is_some())),
+        ) else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let search = Self::room_search(w, cx);
+        search.update(cx, |f, cx| f.focus(w, cx));
+        self.forward = Some(Forward {
+            source: source.id.clone(),
+            event: post.id.clone(),
+            body: post.filename.clone().unwrap_or_else(|| post.body.clone()),
+            attachment: post.filename.is_some(),
+            recipient: None,
+            search,
+        });
+        self.action_menu = None;
+        self.reaction_target = None;
+        cx.notify();
+    }
+
+    pub(super) fn forward_panel(&self, forward: &Forward, cx: &Context<Self>) -> impl IntoElement {
+        let card = div()
+            .flex()
+            .flex_col()
+            .w(px(470.))
+            .max_w_full()
+            .shadow_lg()
+            .max_h(relative(0.9))
+            .bg(tone(0xffffff))
+            .rounded_xl()
+            .p_5()
+            .gap_3()
+            .child(div().text_xl().child(if forward.attachment {
+                crate::tr("Переслать файл", "Forward file")
+            } else {
+                crate::tr("Переслать текст", "Forward text")
+            }))
+            .child(
+                div()
+                    .id("quoted")
+                    .max_h(px(120.))
+                    .overflow_y_scroll()
+                    .child(forward.body.clone()),
+            )
+            .child(crate::tr(
+                "От вашего имени, без ссылки на исходный чат",
+                "Sent by you, without a link to the original chat",
+            ));
+        let choices = self.destinations(forward, cx);
+        let card = if let Some(chat) = &forward.recipient {
+            card.child(self.avatar(chat, 56., cx))
+                .child(chat.title.clone())
+                .child(div().text_xs().child(chat.id.clone()))
+                .when(!chat.encrypted, |d| {
+                    d.child(div().text_color(tone(0xa93324)).child(crate::tr(
+                        "Шифрование не подтверждено. Содержимое может быть видно серверу.",
+                        "Encryption is unconfirmed. The server may see the content.",
+                    )))
+                })
+                .child(
+                    Button::new("confirm-forward")
+                        .primary()
+                        .label(crate::tr("Переслать", "Forward"))
+                        .on_click(cx.listener(|v, _, w, cx| v.confirm_forward(w, cx))),
+                )
+        } else {
+            card.child(
+                Input::new(&forward.search)
+                    .aria_label(crate::tr(
+                        "Поиск чата назначения",
+                        "Search destination chats",
+                    ))
+                    .cleanable(true),
+            )
+            .child(
+                div()
+                    .id("destinations")
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .when(choices.clone().next().is_none(), |d| {
+                        d.child(crate::tr("Нет других чатов", "No other chats"))
+                    })
+                    .children(choices.enumerate().map(|(i, c)| {
+                        let chat = c.clone();
+                        div()
+                            .id(("to", i))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(c.title.clone())
+                            .tab_index(0)
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .p_2()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(tone(0xeff6ff)))
+                            .focus_visible(|d| d.bg(tone(0xe4f0ff)))
+                            .child(self.avatar(c, 40., cx))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().truncate().child(c.title.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(tone(0x718196))
+                                            .truncate()
+                                            .child(c.id.clone()),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if let Some(f) = &mut v.forward {
+                                    f.recipient = Some(chat.clone());
+                                    v.focus.focus(w, cx);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+        };
+        card.when(forward.recipient.is_some(), |d| {
+            d.child(
+                Button::new("change-recipient")
+                    .ghost()
+                    .label(tr("Выбрать другой чат", "Change destination"))
+                    .on_click(cx.listener(|v, _, w, cx| v.forward_back(w, cx))),
+            )
+        })
+        .child(
+            Button::new("cancel-forward")
+                .label(crate::tr("Отмена", "Cancel"))
+                .on_click(cx.listener(|v, _, w, cx| {
+                    if !v.busy {
+                        v.cancel_forward(w, cx);
+                    }
+                })),
+        )
+    }
+
+    fn confirm_forward(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), Some(f)) = (self.session.clone(), self.forward.as_ref()) else {
+            return;
+        };
+        let Some(chat) = f.recipient.clone() else {
+            return;
+        };
+        let attachment = f.attachment;
+        let (source, event, body) = (f.source.clone(), f.event.clone(), f.body.clone());
+        self.run(
+            w,
+            cx,
+            move || {
+                if attachment {
+                    s.forward_attachment(source, event, body, chat.id.clone(), !chat.encrypted)?;
+                } else {
+                    s.forward_text(source, event, body, chat.id.clone(), !chat.encrypted)?;
+                }
+                Ok(chat)
+            },
+            |v, recipient, w, cx| {
+                v.forward = None;
+                v.open(recipient, w, cx);
+            },
+        );
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::{Forward, Messenger};
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[test]
+    fn forwarding_needs_a_destination_and_cancel_discards_the_copy() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let mut view = Messenger::new(window, cx);
+            view.restored = true;
+            let chat = |id: &str, invited| element_native::Chat {
+                id: format!("!{id}:localhost"),
+                title: "Тест".into(),
+                unread: 0,
+                invited,
+                encrypted: true,
+                direct: false,
+                favourite: false,
+                archived: false,
+                folders: vec![],
+                space: false,
+                alerts: element_native::Alerts::Default,
+                topic: None,
+                preview: None,
+                latest: 0,
+            };
+            view.rooms = vec![
+                chat("origin", false),
+                chat("invitation", true),
+                chat("other", false),
+                chat("target", false),
+            ];
+            let search = Messenger::room_search(window, cx);
+            search.update(cx, |field, cx| {
+                field.set_value("target", window, cx);
+                field.focus(window, cx)
+            });
+            view.forward = Some(Forward {
+                source: "!origin:localhost".into(),
+                event: "$original".into(),
+                body: "Текст".into(),
+                attachment: false,
+                recipient: None,
+                search,
+            });
+            view
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-forward").is_none());
+            window.press("enter", cx);
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-forward").is_some());
+            assert!(!view.read(cx).busy && view.read(cx).current.is_none());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-forward").is_none());
+            assert_eq!(
+                view.read(cx)
+                    .forward
+                    .as_ref()
+                    .unwrap()
+                    .search
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "target"
+            );
+            window.click(("to", 0usize), cx);
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-forward").is_some());
+            assert_eq!(
+                view.read(cx)
+                    .forward
+                    .as_ref()
+                    .unwrap()
+                    .recipient
+                    .as_ref()
+                    .unwrap()
+                    .id,
+                "!target:localhost"
+            );
+            window.click("cancel-forward", cx);
+            assert!(view.read(cx).forward.is_none());
+        });
+    }
+}

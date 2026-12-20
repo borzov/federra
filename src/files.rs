@@ -1,0 +1,220 @@
+//! Attachments go through the SDK queue and media decryption.
+use super::*;
+use matrix_sdk::{attachment::AttachmentConfig, ruma::events::room::message::MessageType};
+use std::{io::Read, path::Path};
+
+pub(super) const LIMIT: usize = 25 * 1024 * 1024;
+
+pub(super) fn filename(message: &MessageType) -> Option<String> {
+    let name = match message {
+        MessageType::File(m) => m.filename(),
+        MessageType::Audio(m) => m.filename(),
+        MessageType::Image(m) => m.filename(),
+        MessageType::Video(m) => m.filename(),
+        _ => return None,
+    };
+    Some(suggested_name(name))
+}
+
+fn suggested_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c))
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(150)
+        .collect();
+    let clean = clean.trim_matches([' ', '.']);
+    if clean.is_empty() {
+        "attachment".into()
+    } else {
+        clean.to_owned()
+    }
+}
+
+pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, ChatError> {
+    if path.is_symlink() || !path.is_file() {
+        return Err(ChatError::Attachment);
+    }
+    let file = std::fs::File::open(path).map_err(|_| ChatError::Attachment)?;
+    let mut data = Vec::new();
+    file.take(LIMIT as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| ChatError::Attachment)?;
+    if data.len() > LIMIT {
+        return Err(ChatError::AttachmentSize);
+    }
+    Ok(data)
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn enqueue_file(&self, id: String, path: String) -> Result<String, ChatError> {
+        let room = self.joined(&id)?;
+        let path = Path::new(&path);
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(ChatError::Attachment)?;
+        self.queue_file(&room, name, read_file(path)?)
+    }
+
+    pub fn forward_attachment(
+        &self,
+        source: String,
+        event_id: String,
+        expected_name: String,
+        destination: String,
+        allow_plaintext: bool,
+    ) -> Result<String, ChatError> {
+        let from = self.joined(&source)?;
+        let to = self.forward_destination(&from, &destination, allow_plaintext)?;
+        let target = EventId::parse(&event_id).map_err(|_| ChatError::Forward)?;
+        let check = || {
+            let (event, _) = self.runtime.block_on(self.cached_events(&from, &target))?;
+            let me = self.client.user_id().ok_or(ChatError::Login)?;
+            if post(event, me).and_then(|p| p.filename).as_deref() != Some(&expected_name) {
+                return Err(ChatError::Forward);
+            }
+            Ok(())
+        };
+        check()?;
+        let data = self.download_file(source, event_id)?;
+        check()?;
+        self.queue_file(&to, &expected_name, data)
+    }
+}
+
+/// Keep the exact bytes selected by the user until confirmation.
+pub struct PreparedFile {
+    name: String,
+    data: Vec<u8>,
+}
+
+impl PreparedFile {
+    pub fn from_path(path: &Path) -> Result<Self, ChatError> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(ChatError::Attachment)?;
+        Ok(Self {
+            name: suggested_name(name),
+            data: read_file(path)?,
+        })
+    }
+
+    pub fn from_clipboard(data: Vec<u8>) -> Result<Self, ChatError> {
+        if data.len() > LIMIT {
+            return Err(ChatError::AttachmentSize);
+        }
+        let ext = match image::guess_format(&data) {
+            Ok(image::ImageFormat::Png) => "png",
+            Ok(image::ImageFormat::Jpeg) => "jpg",
+            Ok(image::ImageFormat::WebP) => "webp",
+            Ok(image::ImageFormat::Gif) => "gif",
+            _ => return Err(ChatError::Attachment),
+        };
+        Ok(Self {
+            name: format!("image.{ext}"),
+            data,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn byte_count(&self) -> usize {
+        self.data.len()
+    }
+    pub fn preview(&self) -> Result<Vec<u8>, ChatError> {
+        Ok(media::thumbnail(&self.data)?.data)
+    }
+
+    pub fn enqueue(&self, session: &Session, id: &str) -> Result<String, ChatError> {
+        session.queue_file(&session.joined(id)?, &self.name, self.data.clone())
+    }
+}
+
+impl Session {
+    fn queue_file(&self, room: &Room, name: &str, data: Vec<u8>) -> Result<String, ChatError> {
+        let mime = mime_guess::from_path(name).first_or_octet_stream();
+        let mut config = AttachmentConfig::new();
+        if mime.type_() == "image" {
+            config = config.thumbnail(media::thumbnail(&data).ok());
+        }
+        self.runtime.block_on(async {
+            let handle = room
+                .send_queue()
+                .send_attachment(name, mime, data, config)
+                .await
+                .map_err(|_| ChatError::Attachment)?;
+            Ok(handle.transaction_id().to_string())
+        })
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn download_file(&self, id: String, event_id: String) -> Result<Vec<u8>, ChatError> {
+        Transfer::new().fetch(self, id, event_id, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filenames_cannot_escape_an_export_directory() {
+        assert_eq!(suggested_name("../..\\note:\u{202e}.txt"), "note.txt");
+        assert_eq!(suggested_name(".."), "attachment");
+        assert_eq!(suggested_name("Фото 01.jpg"), "Фото 01.jpg");
+    }
+    #[test]
+    #[cfg(unix)]
+    fn attachment_selection_never_follows_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.txt");
+        std::fs::write(&original, b"original").unwrap();
+        let alias = dir.path().join("other.txt");
+        std::os::unix::fs::symlink(original, &alias).unwrap();
+        assert!(read_file(&alias).is_err());
+    }
+    #[test]
+    fn preview_is_a_snapshot_and_clipboard_data_must_be_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        std::fs::write(&path, b"first").unwrap();
+        let selection = PreparedFile::from_path(&path).unwrap();
+        std::fs::write(path, b"second").unwrap();
+        assert_eq!(selection.data, b"first");
+        assert_eq!(selection.name(), "file.txt");
+        assert!(PreparedFile::from_clipboard(b"<svg>".to_vec()).is_err());
+        assert!(matches!(
+            PreparedFile::from_clipboard(vec![0; LIMIT + 1]),
+            Err(ChatError::AttachmentSize)
+        ));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(500, 200)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let selection = PreparedFile::from_clipboard(png.into_inner()).unwrap();
+        assert_eq!(selection.name(), "image.png");
+        assert_eq!(
+            image::load_from_memory(&selection.preview().unwrap())
+                .unwrap()
+                .width(),
+            320
+        );
+    }
+
+    #[test]
+    fn rejects_directories_and_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(read_file(dir.path()), Err(ChatError::Attachment)));
+        let file = tempfile::NamedTempFile::new_in(&dir).unwrap();
+        file.as_file().set_len(LIMIT as u64 + 1).unwrap();
+        assert!(matches!(
+            read_file(file.path()),
+            Err(ChatError::AttachmentSize)
+        ));
+    }
+}

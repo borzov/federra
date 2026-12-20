@@ -1,0 +1,177 @@
+//! One ordered writer per device keeps SQLite work off the UI thread.
+use super::*;
+use matrix_sdk::{ComposerDraft, ComposerDraftType, ruma::OwnedEventId};
+use std::{sync::mpsc, thread};
+
+#[derive(uniffi::Record)]
+pub struct SavedDraft {
+    pub room: String,
+    pub text: String,
+    pub reply: Option<String>,
+}
+
+enum Job {
+    Save(Room, Option<ComposerDraft>, Option<OwnedEventId>),
+    Load(
+        Room,
+        OwnedEventId,
+        mpsc::Sender<Result<Option<ComposerDraft>, ChatError>>,
+    ),
+}
+
+impl SavedDraft {
+    fn from_sdk(room: String, draft: ComposerDraft) -> Option<Self> {
+        let reply = match draft.draft_type {
+            ComposerDraftType::Reply { event_id } => Some(event_id.to_string()),
+            ComposerDraftType::NewMessage => None,
+            _ => return None,
+        };
+        Some(Self {
+            room,
+            text: draft.plain_text,
+            reply,
+        })
+    }
+}
+
+pub(super) struct Writer {
+    sender: Option<mpsc::Sender<Job>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    pub(super) fn new(runtime: tokio::runtime::Handle) -> Self {
+        let (sender, jobs) = mpsc::channel::<Job>();
+        let worker = thread::spawn(move || {
+            for job in jobs {
+                match job {
+                    Job::Load(room, root, tx) => {
+                        let draft = runtime
+                            .block_on(room.load_composer_draft(Some(&root)))
+                            .map_err(|_| ChatError::Storage);
+                        let _ = tx.send(draft);
+                    }
+                    Job::Save(room, draft, root) => {
+                        let result = match draft {
+                            Some(draft) => {
+                                runtime.block_on(room.save_composer_draft(draft, root.as_deref()))
+                            }
+                            None => runtime.block_on(room.clear_composer_draft(root.as_deref())),
+                        };
+                        if result.is_err() {
+                            eprintln!(
+                                "{}",
+                                crate::tr(
+                                    "Не удалось сохранить черновик на устройстве.",
+                                    "Could not save your draft on this device."
+                                )
+                            );
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            sender: Some(sender),
+            worker: Some(worker),
+        }
+    }
+
+    pub(super) fn save(
+        &self,
+        room: Room,
+        text: String,
+        reply: Option<String>,
+        root: Option<OwnedEventId>,
+    ) -> Result<(), ChatError> {
+        let draft_type = match reply {
+            Some(id) => ComposerDraftType::Reply {
+                event_id: EventId::parse(id).map_err(|_| ChatError::Send)?,
+            },
+            None => ComposerDraftType::NewMessage,
+        };
+        let draft = (!text.is_empty() || !matches!(draft_type, ComposerDraftType::NewMessage))
+            .then_some(ComposerDraft {
+                plain_text: text,
+                html_text: None,
+                draft_type,
+                attachments: vec![],
+            });
+        self.sender
+            .as_ref()
+            .ok_or(ChatError::Storage)?
+            .send(Job::Save(room, draft, root))
+            .map_err(|_| ChatError::Storage)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Load once at startup, before the composer accepts edits.
+    pub fn saved_drafts(&self) -> Result<Vec<SavedDraft>, ChatError> {
+        self.runtime.block_on(async {
+            let mut drafts = vec![];
+            for room in self.client.joined_rooms() {
+                if let Some(draft) = room
+                    .load_composer_draft(None)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                {
+                    drafts.extend(SavedDraft::from_sdk(room.room_id().to_string(), draft));
+                }
+            }
+            Ok(drafts)
+        })
+    }
+
+    pub fn save_draft(
+        &self,
+        id: String,
+        text: String,
+        reply: Option<String>,
+    ) -> Result<(), ChatError> {
+        let room = self.room(&id)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .save(room, text, reply, None)
+    }
+
+    pub fn save_thread_draft(
+        &self,
+        id: String,
+        root: String,
+        text: String,
+        reply: Option<String>,
+    ) -> Result<(), ChatError> {
+        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .save(self.joined(&id)?, text, reply, Some(target))
+    }
+
+    /// Keep a quick close and reopen ordered with the last input change.
+    pub fn thread_draft(&self, id: String, root: String) -> Result<Option<SavedDraft>, ChatError> {
+        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
+        let (tx, rx) = mpsc::channel();
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .sender
+            .as_ref()
+            .ok_or(ChatError::Storage)?
+            .send(Job::Load(self.joined(&id)?, target, tx))
+            .map_err(|_| ChatError::Storage)?;
+        Ok(rx
+            .recv()
+            .map_err(|_| ChatError::Storage)??
+            .and_then(|draft| SavedDraft::from_sdk(id, draft)))
+    }
+}

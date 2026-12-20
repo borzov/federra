@@ -1,0 +1,69 @@
+[package]
+name = "federra"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+description = "Native Matrix client for macOS, Windows and iOS"
+repository = "https://github.com/borzov/federra"
+
+[lib]
+name = "element_native"
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "federra"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindings"]
+
+[features]
+desktop = ["dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:tauri-winrt-notification", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
+desktop-tests = ["desktop", "gpui-kit/test-support"]
+bindings = ["uniffi/cli"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+open = { version = "5", optional = true }
+cpal = { version = "0.16", optional = true }
+ogg = "0.9.2"
+opus-decoder = "0.1.1"
+hound = "3.5"
+tempfile = { version = "3", optional = true }
+ruma = { version = "0.18", features = ["markdown", "html-matrix", "unstable-msc3381", "compat-encrypted-stickers", "unstable-msc3245-v1-compat"] }
+gpui-kit = { version = "1", optional = true }
+matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "automatic-room-key-forwarding", "rustls-aws-lc-rs"] }
+matrix-sdk-crypto = { version = "0.21", default-features = false }
+dirs = "6"
+mime_guess = "2"
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+uniffi = "0.31"
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-winrt-notification = { version = "0.8", optional = true }
+windows = { version = "0.62", features = ["UI_Notifications"], optional = true }
+winreg = { version = "0.56", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["testing"] }
+tempfile = "3"
+proptest = "1"
+
+[profile.dev]
+debug = 0

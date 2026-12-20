@@ -1,0 +1,642 @@
+use super::*;
+use element_native::{Choice, Manage, Management};
+
+#[derive(Default)]
+pub(super) struct Manager {
+    pages: Vec<(Manage, Management)>,
+    from_settings: bool,
+    pending: Option<(Choice, Option<Entity<InputState>>)>,
+}
+
+impl Messenger {
+    pub(super) fn manage(
+        &mut self,
+        action: Manage,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        if action == Manage::Avatar && text.is_empty() {
+            let picker = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(
+                    crate::tr("Опубликовать фото профиля", "Publish profile photo").into(),
+                ),
+            });
+            cx.spawn_in(w, async move |this, cx| {
+                let result = picker.await;
+                let _ = this.update_in(cx, |v, w, cx| {
+                    if !v
+                        .session
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &s))
+                        || v.connection == Some(Connection::Expired)
+                        || !v
+                            .manager
+                            .pending
+                            .as_ref()
+                            .is_some_and(|(choice, _)| choice.action == Manage::Avatar)
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(Some(paths))) => {
+                            if let Some(path) = paths.first().and_then(|p| p.to_str()) {
+                                v.manage(Manage::Avatar, path.into(), w, cx);
+                            }
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => {
+                            v.error = Some(ChatError::Attachment);
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        if let Manage::External { url } = action {
+            self.manager.pending = None;
+            cx.open_url(&url);
+            cx.notify();
+            return;
+        }
+        if let Manage::Open { id } = action {
+            if let Some(c) = self
+                .rooms
+                .iter()
+                .find(|c| c.id == id && !c.invited && !c.space)
+                .cloned()
+            {
+                self.manager = Default::default();
+                self.panel = Panel::Chats;
+                self.open(c, w, cx);
+            } else {
+                self.error = Some(ChatError::MissingRoom);
+            }
+            cx.notify();
+            return;
+        }
+        let route = action.clone();
+        let profile_changed = matches!(action, Manage::Avatar | Manage::RemoveAvatar);
+        self.run(
+            w,
+            cx,
+            move || s.manage(action, text),
+            move |v, page, w, cx| {
+                if profile_changed {
+                    v.images.clear_profile(cx);
+                }
+                v.manager.pending = None;
+                if v.panel != Panel::Manage {
+                    v.manager.from_settings = v.panel == Panel::Account;
+                }
+                v.panel = Panel::Manage;
+                v.drawer_focus.focus(w, cx);
+                if page.rows.is_empty() {
+                    v.manager.pages.clear();
+                    v.refresh(w, cx);
+                }
+                v.manager.pages.push((route, page));
+            },
+        );
+    }
+
+    pub(super) fn management_back(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.error = None;
+        if self.manager.pending.take().is_none() {
+            self.manager.pages.pop();
+            if self.manager.pages.is_empty() {
+                self.panel = if std::mem::take(&mut self.manager.from_settings) {
+                    Panel::Account
+                } else {
+                    Panel::Chats
+                };
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn management_title(&self) -> &'static str {
+        match self.manager.pages.last().map(|(route, _)| route) {
+            Some(Manage::Room { .. }) => tr("Информация о чате", "Chat information"),
+            Some(Manage::Profile) => tr("Мой профиль", "My profile"),
+            Some(Manage::Member { .. }) => tr("Профиль участника", "Member profile"),
+            Some(Manage::Members { .. }) => tr("Участники и роли", "Members and roles"),
+            _ => tr("Управление", "Manage"),
+        }
+    }
+
+    fn apply_choice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some((item, input)) = &self.manager.pending {
+            let text = input
+                .as_ref()
+                .map(|i| i.read(cx).value().to_string())
+                .unwrap_or_default();
+            if input.is_some() && text.trim().is_empty() {
+                return;
+            }
+            self.manage(item.action.clone(), text, w, cx);
+        }
+    }
+
+    pub(super) fn management_panel(&self, cx: &Context<Self>) -> impl IntoElement {
+        use Manage::*;
+        let (route, page) = self.manager.pages.last().unwrap();
+        let room = match route {
+            Room { id } => self.rooms.iter().find(|room| room.id == *id),
+            _ => None,
+        };
+        let active = room.filter(|c| self.current.as_ref().is_some_and(|r| r.id == c.id));
+        let info = |i: usize| {
+            page.rows
+                .get(i)
+                .filter(|r| r.action == Info)
+                .map(|r| r.label.clone())
+        };
+        let mut title = page.title.clone();
+        let mut subtitle = None;
+        let mut skip = 0;
+        let portrait =
+            match route {
+                Profile => {
+                    subtitle = info(0);
+                    if let Some(name) = info(1) {
+                        title = name;
+                    }
+                    skip = 2;
+                    Some(self.profile_photo(
+                        title.chars().take(1).collect::<String>().to_uppercase(),
+                        cx,
+                    ))
+                }
+                Member { id, user } => {
+                    subtitle = Some(user.clone());
+                    skip = 1;
+                    Some(self.member_photo(id, user, &title, 84., cx))
+                }
+                Room { id } => {
+                    subtitle = Some(id.clone());
+                    skip = 1;
+                    room.map(|c| self.avatar(c, 84., cx))
+                }
+                _ => None,
+            };
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!matches!(route, Members { .. }), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .py_3()
+                        .children(portrait)
+                        .child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .when_some(subtitle, |d, text| {
+                            d.child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(tone(0x718196))
+                                    .child(text),
+                            )
+                        })
+                        .when_some(room, |d, c| {
+                            d.child(div().text_sm().text_color(tone(0x567085)).child(
+                                if c.encrypted {
+                                    tr("Сквозное шифрование", "End-to-end encrypted")
+                                } else {
+                                    tr("Без шифрования", "Not encrypted")
+                                },
+                            ))
+                            .children(
+                                c.topic
+                                    .clone()
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| div().text_sm().text_center().child(s)),
+                            )
+                        }),
+                )
+            });
+        if let Some((item, input)) = &self.manager.pending {
+            return card
+                .child(item.label.clone())
+                .children(item.confirmation.clone())
+                .when_some(input.as_ref(), |d, input| {
+                    d.child(Input::new(input).aria_label(item.prompt.clone().unwrap_or_default()))
+                })
+                .child(
+                    Button::new("apply")
+                        .primary()
+                        .label(crate::tr("Подтвердить", "Confirm"))
+                        .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
+                );
+        }
+        let mut rows: Vec<_> = page.rows.iter().enumerate().skip(skip).collect();
+        if room.is_some() {
+            rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. } | Invite { .. }));
+        }
+        card.when(active.is_some(), |d| {
+            d.when(self.thread.is_none(), |d| {
+                d.child(
+                    drawer::row(
+                        "room-search",
+                        include_bytes!("icons/search.svg"),
+                        tr("Поиск в переписке", "Find messages"),
+                        false,
+                    )
+                    .test_support()
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if !v.busy {
+                            v.close_drawer(w, cx);
+                            v.find_messages(w, cx);
+                        }
+                    })),
+                )
+            })
+            .when(self.timeline.is_some(), |d| {
+                d.child(
+                    drawer::row(
+                        "room-media",
+                        include_bytes!("icons/paperclip.svg"),
+                        tr("Медиа и файлы", "Media and files"),
+                        false,
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if !v.busy {
+                            v.close_drawer(w, cx);
+                            v.show_media(w, cx);
+                        }
+                    })),
+                )
+            })
+        })
+        .child(div().children(rows.into_iter().map(|(i, row)| {
+            if active.is_some() && matches!(row.action, Open { .. }) {
+                return div().into_any_element();
+            }
+            let line = div().py_2().px_2().child(row.label.clone());
+            if row.action == Manage::Info {
+                return line.text_color(tone(0x567085)).into_any_element();
+            }
+            let item = row.clone();
+
+            let icon: &[u8] = match &row.action {
+                Archive { .. } | Folder { .. } => include_bytes!("icons/archive.svg"),
+                Members { .. } if row.prompt.is_some() => include_bytes!("icons/search.svg"),
+                Members { .. } | Moderate { .. } => include_bytes!("icons/users.svg"),
+                Profile | Avatar => include_bytes!("icons/user.svg"),
+                RemoveAvatar => include_bytes!("icons/trash-2.svg"),
+                Invite { .. } => include_bytes!("icons/user-plus.svg"),
+                Rename { .. } | RenameProfile => include_bytes!("icons/pencil.svg"),
+                Leave { .. } => include_bytes!("icons/log-out.svg"),
+                Report { .. } | ReportMessage { .. } => include_bytes!("icons/flag.svg"),
+                Directory { .. } => include_bytes!("icons/globe.svg"),
+                Integrations { .. } | External { .. } => include_bytes!("icons/link.svg"),
+                Tag { .. } | Spaces | Children { .. } => include_bytes!("icons/layers.svg"),
+                Direct { .. } | Open { .. } | Room { .. } => {
+                    include_bytes!("icons/message-circle.svg")
+                }
+                _ => include_bytes!("icons/settings.svg"),
+            };
+            let button = if let Room { id } = &row.action
+                && let Some(chat) = self.rooms.iter().find(|r| &r.id == id)
+            {
+                div()
+                    .id(("manage", i))
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label(chat.title.clone())
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .hover(|d| d.bg(tone(0xeff4f9)))
+                    .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                    .child(self.avatar(chat, 38., cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(chat.title.clone()),
+                    )
+                    .child(
+                        svg()
+                            .data(include_bytes!("icons/chevron-right.svg"))
+                            .size(px(16.))
+                            .text_color(tone(0x718196)),
+                    )
+            } else if let Member { id, user } = &row.action {
+                let (name, status) = row
+                    .label
+                    .rsplit_once(&format!(" · {user} · "))
+                    .unwrap_or((&row.label, ""));
+                div()
+                    .id(("manage", i))
+                    .role(Role::Button)
+                    .aria_label(row.label.clone())
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(tone(0xeff4f9)))
+                    .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                    .child(self.member_photo(id, user, name, 42., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(tone(0x718196))
+                                    .truncate()
+                                    .child(user.clone()),
+                            )
+                            .when(!status.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x2479b3))
+                                        .truncate()
+                                        .child(status.to_owned()),
+                                )
+                            }),
+                    )
+            } else {
+                drawer::row(
+                    ("manage", i),
+                    icon,
+                    row.label.clone(),
+                    matches!(
+                        row.action,
+                        Leave { .. }
+                            | Report { .. }
+                            | ReportMessage { .. }
+                            | Redact { .. }
+                            | RemoveAvatar
+                            | RemoveWidget { .. }
+                            | Moderate {
+                                operation: element_native::Moderation::Ban
+                                    | element_native::Moderation::Kick,
+                                ..
+                            }
+                    ),
+                )
+            };
+            button
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    if v.busy {
+                        return;
+                    }
+                    if item.prompt.is_none() && item.confirmation.is_none() {
+                        v.manage(item.action.clone(), String::new(), w, cx);
+                    } else {
+                        let field = item.prompt.clone().map(|hint| {
+                            let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint));
+                            input.update(cx, |field, cx| field.focus(w, cx));
+                            if item.confirmation.is_none() {
+                                cx.subscribe_in(
+                                    &input,
+                                    w,
+                                    |view, src, event: &InputEvent, w, cx| {
+                                        if matches!(
+                                            event,
+                                            InputEvent::PressEnter {
+                                                shift: false,
+                                                secondary: false
+                                            }
+                                        ) && view
+                                            .manager
+                                            .pending
+                                            .as_ref()
+                                            .is_some_and(|(_, i)| i.as_ref() == Some(src))
+                                        {
+                                            view.apply_choice(w, cx);
+                                        }
+                                    },
+                                )
+                                .detach();
+                            }
+                            input
+                        });
+                        v.manager.pending = Some((item.clone(), field));
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        })))
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn search_link_only_targets_the_open_room_and_preserves_the_draft() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            v.draft
+                .update(cx, |field, cx| field.set_value("unfinished", w, cx));
+            let room = crate::view::tests::room();
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.current = Some(element_native::Chat {
+                id: "!two:example.org".into(),
+                ..room.clone()
+            });
+            v.rooms.push(room);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("room-search").is_none());
+            view.update(cx, |v, cx| {
+                v.current = v.rooms.first().cloned();
+                cx.notify()
+            });
+            w.render_frame(cx);
+            w.click("room-search", cx);
+            let v = view.read(cx);
+            assert!(v.panel == Panel::Chats && v.query.is_some());
+            assert!(v.manager.pages.is_empty());
+            assert_eq!(v.draft.read(cx).value().as_ref(), "unfinished");
+        });
+    }
+
+    #[test]
+    fn back_from_profile_restores_settings_but_organization_returns_to_chat() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            v.manager.from_settings = true;
+            v.manager.pages.push((
+                Manage::Profile,
+                Management {
+                    title: "Profile".into(),
+                    rows: vec![],
+                },
+            ));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.press("escape", cx);
+            assert!(view.read(cx).panel == Panel::Account);
+            assert!(!view.read(cx).manager.from_settings);
+            view.update(cx, |v, cx| {
+                v.panel = Panel::Manage;
+                v.manager.pages.push((
+                    Manage::Home,
+                    Management {
+                        title: "Home".into(),
+                        rows: vec![],
+                    },
+                ));
+                v.management_back(cx);
+                assert!(v.panel == Panel::Chats);
+            });
+        });
+    }
+
+    #[test]
+    fn escape_cancels_the_prompt_without_running_the_room_action() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Home,
+                Management {
+                    title: "Room".into(),
+                    rows: vec![],
+                },
+            ));
+            v.manager.pending = Some((
+                Choice {
+                    label: "Leave".into(),
+                    action: Manage::Leave {
+                        id: "!room:server".into(),
+                    },
+                    prompt: None,
+                    confirmation: Some("Leave?".into()),
+                },
+                None,
+            ));
+            v
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).manager.pending.is_none());
+            assert_eq!(view.read(cx).manager.pages.len(), 1);
+            assert!(window.try_find("manage-back").is_some());
+        });
+    }
+
+    #[test]
+    fn switching_accounts_discards_confirmation_and_draft_before_showing_login() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|window, cx| {
+            let mut v = Messenger::new(window, cx);
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Home,
+                Management {
+                    title: "Private".into(),
+                    rows: vec![],
+                },
+            ));
+            v.manager.pending = Some((
+                Choice {
+                    label: "Покинуть".into(),
+                    action: Manage::Leave {
+                        id: "!private:host".into(),
+                    },
+                    prompt: None,
+                    confirmation: Some("Выйти?".into()),
+                },
+                None,
+            ));
+            v.drafts.insert("!private:host".into(), Draft::default());
+            v.draft
+                .update(cx, |field, cx| field.set_value("private", window, cx));
+            v.reply = Some("$event".into());
+            v
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("apply").is_some());
+            view.update(cx, |v, cx| {
+                v.clear_account(window, cx);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("apply").is_none());
+            assert!(window.try_find("saved").is_some());
+            let v = view.read(cx);
+            assert!(v.manager.pages.is_empty() && v.manager.pending.is_none());
+            assert!(v.drafts.is_empty() && v.draft.read(cx).value().is_empty());
+            assert!(v.reply.is_none());
+        });
+    }
+}

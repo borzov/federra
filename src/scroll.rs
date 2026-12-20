@@ -1,0 +1,410 @@
+use super::*;
+
+pub(super) fn new() -> ListState {
+    let list = ListState::new(0, ListAlignment::Bottom, px(200.));
+    list.set_follow_mode(FollowMode::Tail);
+    list
+}
+
+pub(super) fn update(list: &ListState, old: &[Post], header: bool, page: &History) {
+    update_items(list, old, header, &page.posts, page.has_older);
+}
+
+pub(super) fn update_items(
+    list: &ListState,
+    old: &[Post],
+    header: bool,
+    next: &[Post],
+    has_older: bool,
+) {
+    if header == has_older && old == next {
+        return;
+    }
+    let top = list.logical_scroll_top();
+    let following = list.is_following_tail();
+    let count = next.len() + usize::from(has_older);
+    if header == has_older && next.starts_with(old) {
+        let start = list.item_count();
+        list.splice(start..start, next.len() - old.len());
+    } else {
+        list.reset(count);
+    }
+    if following || next.is_empty() {
+        list.set_follow_mode(FollowMode::Tail);
+        return;
+    }
+    let index = top.item_ix.saturating_sub(usize::from(header));
+    // If the visible message was redacted, anchor its successor at the top.
+    let find = |item: &Post| next.iter().position(|p| p.id == item.id);
+    let same = old.get(index).and_then(find);
+    let target = same
+        .or_else(|| old.get(index + 1).and_then(find))
+        .unwrap_or_else(|| index.min(next.len() - 1));
+    let keep_offset = same.is_some() && !(header && top.item_ix == 0);
+    list.scroll_to(ListOffset {
+        item_ix: target + usize::from(has_older),
+        offset_in_item: if keep_offset {
+            top.offset_in_item
+        } else {
+            px(0.)
+        },
+    });
+}
+
+#[cfg(any(test, feature = "desktop-tests"))]
+pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> History {
+    let posts = ids
+        .into_iter()
+        .map(|n| Post {
+            id: format!("${n}"),
+            body: "same".into(),
+            undecrypted: false,
+            sender: "@a:example.org".into(),
+            timestamp: 123,
+            mine: false,
+            seen: false,
+            pinned: false,
+            edited: false,
+            reactions: Vec::new(),
+            filename: None,
+            media: None,
+            duration_ms: None,
+            coordinates: None,
+            editable: false,
+            forwardable: true,
+            reply_to: None,
+            thread_root: None,
+            thread_replies: 0,
+            thread_unread: 0,
+            mentions_me: false,
+            spans: vec![],
+            poll: None,
+        })
+        .collect();
+    History {
+        people: Default::default(),
+        first_unread: None,
+        posts,
+        has_older,
+        can_pin: false,
+        pin_count: 0,
+        pending: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) use super::page;
+    use super::{History, ListOffset, ListState, new, px, update};
+    use proptest::prelude::*;
+
+    fn reading(old: &History, index: usize) -> ListState {
+        let list = new();
+        update(&list, &[], false, old);
+        list.scroll_to(ListOffset {
+            item_ix: index + usize::from(old.has_older),
+            offset_in_item: px(17.),
+        });
+        list
+    }
+
+    #[test]
+    fn follows_latest_until_user_scrolls_away() {
+        let list = new();
+        let initial = page(0..50, true);
+        update(&list, &[], false, &initial);
+        update(&list, &initial.posts, true, &page(1..51, true));
+        assert!(list.is_following_tail());
+        assert_eq!(list.logical_scroll_top().item_ix, 51);
+    }
+
+    #[test]
+    fn deleted_anchor_moves_to_successor_without_old_pixel_offset() {
+        let old = page(0..8, false);
+        let list = reading(&old, 3);
+        update(
+            &list,
+            &old.posts,
+            false,
+            &page([1, 2, 4, 5, 6, 7, 8], false),
+        );
+        assert_eq!(
+            list.logical_scroll_top(),
+            ListOffset {
+                item_ix: 2,
+                offset_in_item: px(0.)
+            }
+        );
+    }
+
+    #[test]
+    fn removing_pagination_button_keeps_first_old_message_in_view() {
+        let old = page(30..80, true);
+        let list = reading(&old, 0);
+        list.scroll_to(ListOffset::default());
+        update(&list, &old.posts, true, &page(0..80, false));
+        assert_eq!(list.logical_scroll_top().item_ix, 30);
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    use crate::Messenger;
+    use gpui_kit::{
+        AppContext, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
+        Window, point, size, test::TestWindowExt,
+    };
+
+    struct TestChat(Entity<Messenger>);
+    impl Render for TestChat {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |v, cx| v.timeline_list(cx))
+        }
+    }
+
+    #[test]
+    fn quote_return_tracks_the_original_event_after_prepend_and_keeps_reply() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.show(page(30..90, true));
+                v.reply = Some("$63".into());
+                v.scroll.scroll_to(ListOffset {
+                    item_ix: 34,
+                    offset_in_item: px(17.),
+                });
+                v.jump_to_event("$31".into(), w, cx);
+                assert_eq!(v.scroll.logical_scroll_top().item_ix, 2);
+                v.jump_to_event("$44".into(), w, cx);
+                v.show(page(0..91, false));
+                v.escape(w, cx);
+                let restored = v.scroll.logical_scroll_top();
+                assert_eq!(restored.item_ix, 63);
+                assert_eq!(restored.offset_in_item, px(17.));
+                assert_eq!(v.reply.as_deref(), Some("$63"));
+                assert!(v.return_to.is_none() && v.found.is_none());
+            })
+        });
+    }
+
+    #[test]
+    fn drag_selects_part_of_a_unicode_message_and_copies_it() {
+        use gpui_kit::{InteractiveElement, ParentElement, Styled, base, div};
+        struct TextScene(gpui_kit::FocusHandle);
+        impl Render for TextScene {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut post = page(0..1, false).posts.remove(0);
+                post.body = "Привет, мир! Доброе утро".into();
+                div()
+                    .size_full()
+                    .track_focus(&self.0)
+                    .child(crate::rich_text::body(&post))
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            let scene = cx.new(|_| TextScene(focus));
+            base::Root::new(scene, w, cx)
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.drag(point(px(1.), px(10.)), point(px(58.), px(10.)), cx);
+            w.render_frame(cx);
+            let selection = base::TextSelection::selected_text(w, cx);
+            assert!(
+                selection.starts_with("При") && selection.len() < "Привет, мир! Доброе утро".len(),
+                "{selection:?}"
+            );
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-c"
+                } else {
+                    "ctrl-c"
+                },
+                cx,
+            );
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(selection.trim().to_owned())
+            );
+        });
+    }
+
+    #[test]
+    fn selection_uses_timeline_order_and_drops_missing_posts() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            TestChat(cx.new(|cx| {
+                let mut view = Messenger::new(w, cx);
+                let mut history = page(0..3, false);
+                history.posts[0].body = "Первое".into();
+                history.posts[2].body = "Последнее".into();
+                view.show(history);
+                view
+            }))
+        });
+        cx.update(|w, cx| {
+            let view = scene.read(cx).0.clone();
+            w.render_frame(cx);
+            w.right_click(("bubble", 2usize), cx);
+            scene.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            w.click(("select", 2usize), cx);
+            scene.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            w.click(("message-menu", 0usize), cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.selected_posts.len(), 2);
+                v.copy_posts(cx);
+                assert!(v.selected_posts.is_empty());
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("Первое\nПоследнее")
+                );
+                v.toggle_post("$2", w, cx);
+                v.show(page(0..2, false));
+                assert!(v.selected_posts.is_empty());
+                v.toggle_post("$1", w, cx);
+                v.escape(w, cx);
+                assert!(v.selected_posts.is_empty());
+            });
+        });
+    }
+
+    #[test]
+    fn only_the_selected_message_exposes_actions() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            TestChat(cx.new(|cx| {
+                let mut view = Messenger::new(w, cx);
+                let mut history = page(0..2, false);
+                history.posts[1].undecrypted = true;
+                view.show(history);
+                view
+            }))
+        });
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("reply", 0usize)).is_none());
+            let bounds = window.find(("bubble", 0usize)).bounds();
+            window.right_click(("bubble", 0usize), cx);
+
+            scene.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert!(window.try_find(("reply", 0usize)).is_some());
+            assert!(window.try_find(("reply", 1usize)).is_none());
+            assert_eq!(bounds, window.find(("bubble", 0usize)).bounds());
+            window.click(("copy", 0usize), cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("same")
+            );
+            scene.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert!(window.try_find(("reply", 0usize)).is_none());
+            let before = window.find(("bubble", 1usize)).bounds();
+            window.hover(("bubble", 1usize), cx);
+            window.render_frame(cx);
+            let menu = window.find(("message-menu", 1usize)).bounds();
+            assert!(menu.left() >= before.right());
+            assert_eq!(before, window.find(("bubble", 1usize)).bounds());
+            window.click(("message-menu", 1usize), cx);
+            scene.update(cx, |_, cx| cx.notify());
+            window.render_frame(cx);
+            assert!(window.try_find(("reply", 1usize)).is_some());
+            assert!(window.try_find(("copy", 1usize)).is_none());
+            window.click(("reply", 1usize), cx);
+            assert_eq!(scene.read(cx).0.read(cx).reply.as_deref(), Some("$1"));
+            assert!(scene.read(cx).0.read(cx).action_menu.is_none());
+        });
+    }
+
+    #[test]
+    fn native_list_only_measures_near_the_viewport_and_keeps_variable_height_rows_stable() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        let view = cx.update(|window, cx| cx.new(|cx| Messenger::new(window, cx)));
+        let populate = |cx: &mut VisualTestContext, start, end| {
+            let mut history = page(start..end, start > 0);
+            for (i, post) in history.posts.iter_mut().enumerate() {
+                post.mine = (start + i) % 2 == 0;
+                post.body = "Строка текста\n".repeat(1 + (start + i) % 4);
+            }
+            view.update(cx, |v, _| {
+                v.show(history);
+                v.scroll.clone()
+            })
+        };
+        let scene = cx.new(|_| TestChat(view.clone()));
+        let draw = |cx: &mut VisualTestContext| {
+            cx.draw(point(px(0.), px(0.)), size(px(480.), px(600.)), |_, _| {
+                scene.clone().into_any_element()
+            });
+        };
+        let list = populate(cx, 50, 10050);
+        list.scroll_to(ListOffset {
+            item_ix: 501,
+            offset_in_item: px(17.),
+        });
+        draw(cx);
+        let before = list.bounds_for_item(501).expect("visible row");
+        assert!(before.size.height > px(17.));
+        assert!(list.bounds_for_item(9000).is_none());
+        assert_ne!(
+            before.size.height,
+            list.bounds_for_item(502).unwrap().size.height
+        );
+        populate(cx, 0, 10051);
+        draw(cx);
+        assert_eq!(list.bounds_for_item(550).unwrap(), before);
+        assert!(!list.is_following_tail());
+
+        let mut frames = Vec::new();
+        for _ in 0..60 {
+            let start = std::time::Instant::now();
+            list.scroll_by(px(48.));
+            draw(cx);
+            frames.push(start.elapsed());
+        }
+        let top = list.logical_scroll_top();
+        assert!(top.item_ix > 550 && top.item_ix < 700);
+        assert!(list.bounds_for_item(top.item_ix).is_some());
+        assert!(list.bounds_for_item(9000).is_none());
+        frames.sort();
+        eprintln!(
+            "GPUI headless 480x600, 60 frames: median={:?}, p95={:?}",
+            frames[30], frames[56]
+        );
+        list.set_follow_mode(gpui_kit::FollowMode::Tail);
+        draw(cx);
+        assert!(list.is_following_tail());
+        assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+    }
+
+    proptest! {
+        #[test]
+        fn preserves_event_and_offset_during_prepend_and_live_sync(
+            index in 0..50usize, count in 0..51usize, appended in 0..30usize, header in any::<bool>()
+        ) {
+            let old = page(50..100, true);
+            let list = reading(&old, index);
+            let next = page(50-count..100+appended, header);
+            update(&list, &old.posts, true, &next);
+            let top = list.logical_scroll_top();
+            prop_assert_eq!(list.item_count(), next.posts.len()+usize::from(header));
+            prop_assert_eq!(top.item_ix, index+count+usize::from(header));
+            prop_assert_eq!(top.offset_in_item,px(17.));
+            prop_assert!(!list.is_following_tail());
+        }
+    }
+}

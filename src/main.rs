@@ -1,0 +1,725 @@
+//! GPUI desktop shell.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+#![forbid(unsafe_code)]
+use element_native::{
+    Chat, ChatError, Connection, History, LoginTarget, Post, Session, Timeline, discover_login,
+    forget_local_device, resume_session, tr, translated_format,
+};
+use gpui_kit::{
+    component::{
+        button::*,
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    },
+    prelude::*,
+    *,
+};
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Default)]
+struct Draft {
+    text: SharedString,
+    reply: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Chats,
+    Account,
+    Shortcuts,
+    Notifications,
+    Appearance,
+    Backup,
+    Recover,
+    Devices,
+    Start,
+    Manage,
+    Logout,
+    Forget,
+}
+
+struct Messenger {
+    focus: FocusHandle,
+    drawer_focus: FocusHandle,
+    images: images::Images,
+    desktop: desktop_notifications::Desktop,
+    account: Entity<InputState>,
+    server: Entity<InputState>,
+    target: Option<Arc<LoginTarget>>,
+    registration: Option<Entity<InputState>>,
+    sso: Option<matrix_sdk::utils::local_server::LocalServerShutdownHandle>,
+    password: Entity<InputState>,
+    draft: Entity<TextareaState>,
+    address: Entity<InputState>,
+    group_name: Entity<InputState>,
+    creating_group: bool,
+    search_visible: bool,
+    search_choice: Option<String>,
+    invitation: Option<Chat>,
+    search: Entity<InputState>,
+    #[cfg(feature = "desktop-tests")]
+    preview: bool,
+    session: Option<Arc<Session>>,
+    rooms: Vec<Chat>,
+    rooms_only: bool,
+    rooms_scroll: UniformListScrollHandle,
+    positions: HashMap<String, (String, Pixels)>,
+    connection: Option<Connection>,
+    revision: u64,
+    panel: Panel,
+    appearance: appearance::Appearance,
+    manager: management::Manager,
+    accounts: Option<Vec<element_native::LocalAccount>>,
+    devices: device_panel::DevicePanel,
+    restored: bool,
+    recovery: Entity<InputState>,
+    backup_draft: Option<Arc<element_native::BackupDraft>>,
+    recovery_pending: bool,
+    recovery_deferred: bool,
+    backup_note: Option<&'static str>,
+    filter: usize,
+    show_alerts: bool,
+    archive_task: Option<Task<()>>,
+    query: Option<Entity<InputState>>,
+    found: Option<String>,
+    return_to: Option<chat_header::ReadingPosition>,
+    no_results: bool,
+    drafts: HashMap<String, Draft>,
+    reply: Option<String>,
+    selected_posts: std::collections::HashSet<String>,
+    action_menu: Option<(String, Point<Pixels>)>,
+    pending_delete: Option<String>,
+    reaction_target: Option<String>,
+    archive: Option<element_native::ArchiveHit>,
+    suggestions: mention_panel::Suggestions,
+    player: Option<playback::Player>,
+    media: Option<media_panel::Panel>,
+    transfer: Option<Arc<element_native::Transfer>>,
+    poll_draft: Option<poll_panel::PollDraft>,
+    people: element_native::RoomPeople,
+    first_unread: Option<String>,
+    read_target: Option<String>,
+    pins: pin_panel::Pins,
+    forward: Option<forward_panel::Forward>,
+    thread: Option<thread_panel::Discussion>,
+    editing: Option<(String, Entity<TextareaState>)>,
+    timeline: Option<Arc<Timeline>>,
+    older: bool,
+    loading_older: bool,
+    current: Option<Chat>,
+    posts: Vec<Post>,
+    pending: Vec<element_native::PendingMessage>,
+    busy: bool,
+    error: Option<ChatError>,
+    scroll: ListState,
+}
+
+impl Messenger {
+    fn message_input(w: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
+        TextareaState::new(w, cx)
+            .auto_grow(1, 6)
+            .submit_on_enter(true)
+    }
+
+    fn room_search(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::tr("Поиск чатов", "Search chats"))
+        });
+        cx.subscribe_in(&search, window, |v, input, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Blur) && *input == v.search {
+                v.search_choice = None;
+                cx.notify();
+            } else if matches!(event, InputEvent::Change) {
+                if *input == v.search {
+                    v.search_choice = None;
+                    v.rooms_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                }
+                cx.notify();
+            } else if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false
+                }
+            ) && v.panel == Panel::Chats
+                && !input.read(cx).value().trim().is_empty()
+            {
+                if v.forward.is_some() {
+                    return v.choose_destination(input, w, cx);
+                }
+                if *input != v.search || v.media.is_some() {
+                    return;
+                }
+                let selected = v.search_result(cx).cloned();
+                if let Some(chat) = selected {
+                    v.open(chat, w, cx);
+                }
+            }
+        })
+        .detach();
+        search
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = Self::room_search(window, cx);
+        let draft = cx.new(|cx| {
+            Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
+        });
+        cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                && view.panel == Panel::Chats
+                && view.media.is_none()
+                && view.forward.is_none()
+            {
+                view.send(window, cx);
+            } else if matches!(event, InputEvent::Change) {
+                view.save_draft(cx);
+                view.suggest(window, cx);
+            }
+        })
+        .detach();
+        let view = Self {
+            #[cfg(feature = "desktop-tests")]
+            preview: false,
+            focus: cx.focus_handle(),
+            drawer_focus: cx.focus_handle(),
+            images: Default::default(),
+            restored: false,
+            manager: Default::default(),
+            accounts: None,
+            desktop: Default::default(),
+            address: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(crate::tr(
+                    "@имя:сервер или #комната:сервер",
+                    "@user:server or #room:server",
+                ))
+            }),
+            group_name: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(crate::tr("Название группы", "Group name"))
+            }),
+            creating_group: false,
+            search_visible: true,
+            search_choice: None,
+            invitation: None,
+            rooms_only: false,
+            rooms_scroll: Default::default(),
+            positions: HashMap::new(),
+            filter: 0,
+            show_alerts: false,
+            archive_task: None,
+            query: None,
+            found: None,
+            return_to: None,
+            no_results: false,
+            drafts: HashMap::new(),
+            reply: None,
+            selected_posts: Default::default(),
+            action_menu: None,
+            pending_delete: None,
+            reaction_target: None,
+            archive: None,
+            suggestions: Default::default(),
+            player: None,
+            media: None,
+            transfer: None,
+            poll_draft: None,
+            people: Default::default(),
+            first_unread: None,
+            read_target: None,
+            pins: Default::default(),
+            forward: None,
+            thread: None,
+            editing: None,
+            timeline: None,
+            older: false,
+            loading_older: false,
+            panel: Panel::Chats,
+            appearance: Default::default(),
+            devices: Default::default(),
+            backup_draft: None,
+            recovery_pending: false,
+            recovery_deferred: false,
+            backup_note: None,
+            recovery: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(crate::tr("Ключ восстановления", "Recovery key"))
+                    .masked(true)
+            }),
+            account: cx.new(|cx| InputState::new(window, cx).placeholder("@user:example.org")),
+            target: None,
+            registration: None,
+            sso: None,
+            server: cx
+                .new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org")),
+            password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(crate::tr("Пароль", "Password"))
+                    .masked(true)
+            }),
+            draft,
+            search,
+            session: None,
+            rooms: vec![],
+            connection: None,
+            revision: 0,
+            current: None,
+            posts: vec![],
+            pending: vec![],
+            busy: false,
+            error: None,
+            scroll: scroll::new(),
+        };
+        for field in [
+            &view.account,
+            &view.server,
+            &view.password,
+            &view.address,
+            &view.group_name,
+            &view.recovery,
+        ] {
+            Self::form_input(field, window, cx);
+        }
+        view
+    }
+
+    fn form_input(field: &Entity<InputState>, w: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(field, w, |v, source, event: &InputEvent, w, cx| {
+            if v.busy
+                || !matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false
+                    }
+                )
+            {
+                return;
+            }
+            match v.panel {
+                Panel::Start
+                    if v.invitation.is_none()
+                        && (*source == v.address || *source == v.group_name) =>
+                {
+                    v.start(v.creating_group, w, cx)
+                }
+                Panel::Recover | Panel::Backup
+                    if *source == v.recovery && v.backup_draft.is_none() =>
+                {
+                    v.recover(w, cx)
+                }
+                Panel::Chats if v.session.is_none() && v.restored && v.sso.is_none() => {
+                    if v.target.is_none() && (*source == v.account || *source == v.server) {
+                        v.check_server(w, cx);
+                    } else if v.target.is_some()
+                        && (*source == v.password || v.registration.as_ref() == Some(source))
+                    {
+                        v.sign_in(w, cx);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    fn resume(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            w,
+            cx,
+            || {
+                let session = resume_session()?;
+                let (rooms, drafts) = if let Some(client) = &session {
+                    (client.cached_chats()?, client.saved_drafts()?)
+                } else {
+                    (vec![], vec![])
+                };
+                Ok((session, rooms, drafts))
+            },
+            |v, (session, rooms, drafts), w, cx| {
+                v.drafts = drafts
+                    .into_iter()
+                    .map(|d| {
+                        (
+                            d.room,
+                            Draft {
+                                text: d.text.into(),
+                                reply: d.reply,
+                            },
+                        )
+                    })
+                    .collect();
+                v.restored = true;
+                v.rooms = rooms;
+                v.session = session;
+                v.listen(w, cx);
+            },
+        );
+    }
+
+    fn recover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        self.backup_note = None;
+        let key = self.recovery.read(cx).value().to_string();
+        self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        self.run(
+            w,
+            cx,
+            move || session.recover_keys(key),
+            |v, _, w, cx| {
+                v.recovery_pending = false;
+                if v.panel == Panel::Recover {
+                    v.panel = Panel::Chats;
+                }
+                v.backup_note = Some(crate::tr(
+                    "Ключ принят. Расшифровка истории может занять время.",
+                    "Key accepted. Decrypting history may take time.",
+                ));
+                v.refresh(w, cx);
+            },
+        );
+    }
+
+    fn sign_out(&mut self, pause: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.run(
+            w,
+            cx,
+            move || match session {
+                Some(client) if pause => client.pause_account(),
+                Some(client) => client.logout(),
+                None => forget_local_device(),
+            },
+            |v, _, w, cx| {
+                v.desktop.reset();
+                v.clear_account(w, cx);
+            },
+        );
+    }
+
+    fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        base::TextSelection::clear(w, cx);
+        self.loading_older = false;
+        self.older = false;
+        self.manager = Default::default();
+        self.accounts = None;
+        self.creating_group = false;
+        self.search_visible = true;
+        self.search_choice = None;
+        self.invitation = None;
+        self.show_alerts = false;
+        self.connection = None;
+        self.revision += 1;
+        self.devices = Default::default();
+        self.recovery_pending = false;
+        self.recovery_deferred = false;
+        self.backup_draft = None;
+        self.backup_note = None;
+        self.images.clear(cx);
+        self.session = None;
+        self.target = None;
+        self.action_menu = None;
+        self.pending_delete = None;
+        self.reaction_target = None;
+        self.people = Default::default();
+        self.first_unread = None;
+        self.read_target = None;
+        self.pins = Default::default();
+        self.forward = None;
+        self.editing = None;
+        self.timeline = None;
+        self.current = None;
+        self.thread = None;
+        self.suggestions = Default::default();
+        self.player = None;
+        self.media = None;
+        self.poll_draft = None;
+        self.close_search();
+        self.rooms.clear();
+        self.selected_posts.clear();
+        self.posts.clear();
+        self.pending.clear();
+        self.panel = Panel::Chats;
+        self.rooms_only = false;
+        self.positions.clear();
+        self.rooms_scroll = Default::default();
+        self.drafts.clear();
+        self.filter = 0;
+        self.reply = None;
+        self.restored = true;
+        self.draft
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        for input in [
+            &self.search,
+            &self.recovery,
+            &self.password,
+            &self.account,
+            &self.server,
+            &self.address,
+            &self.group_name,
+        ] {
+            input.update(cx, |field, cx| field.set_value("", w, cx));
+        }
+    }
+
+    fn run<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { job() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.busy = false;
+                view.transfer = None;
+                match result {
+                    Ok(value) => done(view, value, window, cx),
+                    Err(err) => view.error = Some(err),
+                }
+                view.follow_notice(window, cx);
+                if view.recovery_deferred {
+                    view.offer_recovery(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show(&mut self, page: History) {
+        scroll::update(&self.scroll, &self.posts, self.older, &page);
+        if self.first_unread != page.first_unread || self.people.names != page.people.names {
+            self.scroll.remeasure();
+        }
+        self.people = page.people;
+        self.first_unread = page.first_unread;
+        self.older = page.has_older;
+        self.pins.allowed = page.can_pin;
+        self.pins.total = page.pin_count;
+        if !self.selected_posts.is_empty() {
+            self.selected_posts = page
+                .posts
+                .iter()
+                .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
+                .map(|p| p.id.clone())
+                .collect();
+        }
+        self.posts = page.posts;
+        self.pending = page.pending;
+    }
+
+    fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        base::TextSelection::clear(window, cx);
+        self.search_choice = None;
+        if chat.space && !chat.invited {
+            self.manage(
+                element_native::Manage::Room { id: chat.id },
+                String::new(),
+                window,
+                cx,
+            );
+            return;
+        }
+        if chat.invited {
+            self.panel = Panel::Start;
+            self.invitation = Some(chat);
+            cx.notify();
+            return;
+        }
+        if let Some(previous) = &self.current {
+            if let Some(chat_header::ReadingPosition::Event(event, offset)) =
+                self.return_to.take().or_else(|| self.reading_position())
+            {
+                self.positions.insert(previous.id.clone(), (event, offset));
+            } else {
+                self.positions.remove(&previous.id);
+            }
+            let text = self.draft.read(cx).value();
+            if !text.is_empty() || self.reply.is_some() {
+                self.drafts.insert(
+                    previous.id.clone(),
+                    Draft {
+                        text,
+                        reply: self.reply.take(),
+                    },
+                );
+            }
+        }
+        self.rooms_only = false;
+        let saved = self.positions.get(&chat.id).cloned();
+        let anchor = saved.as_ref().map(|(id, _)| id.clone());
+        let draft = self.drafts.remove(&chat.id).unwrap_or_default();
+        self.draft.update(cx, |field, cx| {
+            field.set_value(draft.text, window, cx);
+            field.focus(window, cx);
+        });
+        self.reply = draft.reply;
+        let timeline = Timeline::new(session, chat.id.clone());
+        self.action_menu = None;
+        self.pending_delete = None;
+        self.reaction_target = None;
+        self.people = Default::default();
+        self.first_unread = None;
+        self.read_target = None;
+        self.pins = Default::default();
+        self.editing = None;
+        self.close_search();
+        self.show_alerts = false;
+        self.thread = None;
+        self.suggestions = Default::default();
+        self.player = None;
+        self.media = None;
+        self.poll_draft = None;
+        self.current = Some(chat);
+        self.timeline = Some(timeline.clone());
+        self.selected_posts.clear();
+        self.posts.clear();
+        self.pending.clear();
+        self.older = false;
+        self.loading_older = false;
+        self.scroll = scroll::new();
+        self.run(
+            window,
+            cx,
+            move || timeline.load_anchored(false, anchor),
+            move |view, page, _, cx| {
+                view.show(page);
+                if let Some((id, offset)) = saved {
+                    view.return_to = Some(chat_header::ReadingPosition::Event(id, offset));
+                    view.return_to_reading(cx);
+                }
+            },
+        );
+    }
+
+    fn load_older(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(timeline) = self.timeline.clone() else {
+            return;
+        };
+        if self.loading_older {
+            return;
+        }
+        self.loading_older = true;
+        let revision = self.revision;
+        self.error = None;
+        cx.notify();
+        let anchor = self.posts.first().map(|p| p.id.clone());
+        let task = cx.background_spawn(async move {
+            let result = timeline.load_anchored(true, anchor);
+            (timeline, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (requested, result) = task.await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                if !view
+                    .timeline
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &requested))
+                {
+                    return;
+                }
+                view.loading_older = false;
+                match result {
+                    Ok(page) => {
+                        view.show(page);
+                        if revision != view.revision {
+                            // A sync overlapping pagination may still hold the previous window size.
+                            view.refresh(window, cx);
+                        }
+                    }
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+mod account;
+mod actions;
+#[cfg(target_os = "macos")]
+mod app_menu;
+mod appearance;
+use appearance::tone;
+mod chat_header;
+mod desktop_notifications;
+mod device_panel;
+mod drawer;
+mod file_picker;
+mod forward_panel;
+mod images;
+mod keyboard;
+mod management;
+mod media_panel;
+mod mention_panel;
+mod pin_panel;
+mod playback;
+mod poll_panel;
+mod reaction_picker;
+mod rich_text;
+mod scroll;
+mod start;
+mod thread_panel;
+mod updates;
+mod view;
+mod voice;
+
+#[cfg(feature = "desktop-tests")]
+mod screenshots;
+
+fn main() {
+    #[cfg(feature = "desktop-tests")]
+    if std::env::args().nth(1).as_deref() == Some("--screenshots") {
+        return screenshots::run();
+    }
+    let application = gpui_kit::application();
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let links = tx.clone();
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            desktop_notifications::link(&links, url)
+        }
+    });
+    for arg in std::env::args().skip(1) {
+        desktop_notifications::link(&tx, arg)
+    }
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        app_menu::install(cx);
+        gpui_kit::component::set_locale(element_native::desktop_language());
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            cx.new(move |cx| {
+                let mut view = Messenger::new(window, cx);
+                view.init_appearance(window, cx);
+                view.init_notices(tx, rx, window, cx);
+                view.resume(window, cx);
+                view
+            })
+        })
+        .detach_and_log_err(cx);
+    });
+}

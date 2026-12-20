@@ -1,0 +1,118 @@
+use super::*;
+
+impl Messenger {
+    pub(super) fn reaction_button(
+        &self,
+        post: &Post,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let target = post.id.clone();
+        let label = tr("Реакция", "Reaction");
+        let button = if post.reactions.is_empty() {
+            actions::menu_item(
+                ("reactions", index),
+                include_bytes!("icons/smile.svg"),
+                label,
+            )
+        } else {
+            Button::new(("reactions", index))
+                .ghost()
+                .compact()
+                .accessibility_label(tr("Выбрать реакцию", "Choose reaction"))
+                .children(post.reactions.iter().take(4).map(|r| {
+                    div()
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .rounded_full()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .bg(tone(if r.mine { 0x2479cc } else { 0xe7f1fa }))
+                        .text_color(if r.mine {
+                            rgb(0xffffff)
+                        } else {
+                            tone(0x205d92)
+                        })
+                        .child(div().max_w(px(54.)).truncate().child(r.key.clone()))
+                        .child(r.count.to_string())
+                }))
+                .child(if post.reactions.len() > 4 {
+                    format!("+{}", post.reactions.len() - 4)
+                } else {
+                    "+".into()
+                })
+        };
+        button.on_click(cx.listener(move |v, _, _, cx| {
+            v.action_menu = None;
+            v.reaction_target = Some(target.clone());
+            cx.notify();
+        }))
+    }
+
+    pub(super) fn reaction_picker(&self, post: &Post, cx: &Context<Self>) -> impl IntoElement {
+        let mut keys = element_native::reaction_choices();
+        for reaction in &post.reactions {
+            if !keys.contains(&reaction.key) {
+                keys.push(reaction.key.clone());
+            }
+        }
+        div()
+            .id("reactions")
+            .p_2()
+            .bg(tone(0xffffff))
+            .max_h(px(150.))
+            .overflow_y_scroll()
+            .child(div().truncate().child(crate::translated_format!(
+                "Реакция на «{}»",
+                "React to “{}”",
+                post.body.chars().take(55).collect::<String>()
+            )))
+            .child(div().text_xs().child(crate::tr(
+                "Сервер видит реакцию и ID сообщения. Повторный выбор снимает реакцию.",
+                "The server sees the reaction and message ID. Select it again to remove it.",
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .mt_2()
+                    .children(keys.into_iter().enumerate().map(|(i, key)| {
+                        let target = post.id.clone();
+                        let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
+                        Button::new(("react", i))
+                            .compact()
+                            .label(key.clone())
+                            .map(|b| if mine { b.primary() } else { b.ghost() })
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                let (Some(s), Some(c)) = (v.session.clone(), &v.current) else {
+                                    return;
+                                };
+                                if v.busy || v.reaction_target.as_ref() != Some(&target) {
+                                    return;
+                                }
+                                let (room, event, emoji) =
+                                    (c.id.clone(), target.clone(), key.clone());
+                                v.reaction_target = None;
+                                v.run(
+                                    w,
+                                    cx,
+                                    move || s.set_reaction(room, event, emoji, !mine),
+                                    |v, _, w, cx| v.refresh(w, cx),
+                                );
+                            }))
+                    }))
+                    .child(
+                        Button::new("dismiss-reactions")
+                            .compact()
+                            .label(crate::tr("Закрыть", "Close"))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.reaction_target = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}

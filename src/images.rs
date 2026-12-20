@@ -1,0 +1,383 @@
+//! Only request visible Matrix thumbnails. Keep decoded pixels scoped to the session.
+use super::*;
+use element_native::MediaKind;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Avatar(Option<String>),
+    Member(String, String),
+    Attachment(String, String),
+}
+
+#[derive(Default)]
+pub(super) struct Images {
+    ready: HashMap<Key, (Instant, Option<Arc<RenderImage>>)>,
+    pending: HashMap<Key, Task<()>>,
+}
+
+impl Images {
+    #[cfg(feature = "desktop-tests")]
+    pub(super) fn preview(&mut self, rooms: &[Chat], cx: &mut App) {
+        let mut photo = |key, name: &str| {
+            let bytes = std::fs::read(format!("prototype/img/{name}.jpg")).unwrap();
+            let image = Image::from_bytes(
+                ImageFormat::Png,
+                element_native::display_photo(&bytes).unwrap(),
+            )
+            .to_image_data(cx.svg_renderer())
+            .unwrap();
+            self.insert(key, Some(image), cx);
+        };
+        for (chat, name) in rooms
+            .iter()
+            .zip(["peak", "44", "camp", "12", "pine", "32", "lake", "33", "28"])
+        {
+            photo(Key::Avatar(Some(chat.id.clone())), name);
+        }
+        let room = &rooms[0].id;
+        photo(Key::Member(room.clone(), "@anna:example.org".into()), "44");
+        photo(Key::Attachment(room.clone(), "$2".into()), "lake");
+        photo(Key::Attachment(room.clone(), "$4".into()), "peak");
+    }
+
+    pub(super) fn clear(&mut self, cx: &mut App) {
+        self.pending.clear();
+        for (_, (_, image)) in self.ready.drain() {
+            if let Some(image) = image {
+                cx.drop_image(image, None);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &Key, cx: &mut App) {
+        if let Some((_, Some(image))) = self.ready.remove(key) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    pub(super) fn clear_profile(&mut self, cx: &mut App) {
+        self.remove(&Key::Avatar(None), cx);
+        self.pending.remove(&Key::Avatar(None));
+    }
+
+    fn insert(&mut self, key: Key, image: Option<Arc<RenderImage>>, cx: &mut App) {
+        self.remove(&key, cx);
+        if self.ready.len() >= 128
+            && let Some(oldest) = self
+                .ready
+                .iter()
+                .min_by_key(|(_, (time, _))| *time)
+                .map(|(key, _)| key.clone())
+        {
+            self.remove(&oldest, cx);
+        }
+        self.ready.insert(key, (Instant::now(), image));
+    }
+
+    fn cached(&self, key: &Key) -> Option<&Option<Arc<RenderImage>>> {
+        let (time, image) = self.ready.get(key)?;
+        let ttl = if image.is_none() { 30 } else { 300 };
+        (time.elapsed() < Duration::from_secs(ttl)).then_some(image)
+    }
+}
+
+impl Messenger {
+    fn load_image(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.images.pending.len() >= 3
+            || self.images.pending.contains_key(&key)
+            || self.images.cached(&key).is_some()
+            || self.connection == Some(Connection::Expired)
+        {
+            return;
+        }
+        let renderer = cx.svg_renderer();
+        let request = key.clone();
+        let task = cx.background_spawn(async move {
+            let bytes = match request {
+                Key::Member(room, user) => session.member_thumbnail(&room, &user),
+                Key::Avatar(room) => session.avatar_thumbnail(room.as_deref()),
+                Key::Attachment(room, event) => session.inline_thumbnail(&room, &event),
+            };
+            bytes.ok().and_then(|data| {
+                Image::from_bytes(ImageFormat::Png, data)
+                    .to_image_data(renderer)
+                    .ok()
+            })
+        });
+        self.images.pending.insert(
+            key.clone(),
+            cx.spawn(async move |this, cx| {
+                let image = task.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.images.pending.remove(&key);
+                    v.images.insert(key, image, cx);
+                    cx.notify();
+                });
+            }),
+        );
+    }
+
+    fn image_slot(
+        &self,
+        slot: Div,
+        key: Key,
+        fallback: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Div {
+        let avatar = matches!(key, Key::Avatar(_) | Key::Member(..));
+        if let Some(image) = self.images.cached(&key) {
+            return match image {
+                Some(image) => slot.child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(if avatar {
+                            ObjectFit::Cover
+                        } else {
+                            ObjectFit::Contain
+                        })
+                        .when(avatar, |d| d.rounded_full()),
+                ),
+                None => slot.child(fallback),
+            };
+        }
+        let slot = slot.child(fallback);
+        if self.session.is_none()
+            || self.images.pending.len() >= 3
+            || self.images.pending.contains_key(&key)
+        {
+            return slot;
+        }
+        let view = cx.weak_entity();
+        slot.relative().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, cx| {
+                    if bounds.intersects(&w.content_mask().bounds) {
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |v, cx| v.load_image(key, cx));
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+    }
+
+    pub(super) fn inline_media(&self, post: &Post, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let kind = post.media?;
+        let target = post.id.clone();
+        if matches!(
+            kind,
+            MediaKind::Document | MediaKind::Voice | MediaKind::Audio
+        ) {
+            let (icon, title, action) = match kind {
+                MediaKind::Voice => {
+                    let (icon, action) = self.voice_action(&target);
+                    (icon, tr("Голосовое сообщение", "Voice message"), action)
+                }
+                MediaKind::Audio => (
+                    include_bytes!("icons/music.svg").as_slice(),
+                    tr("Аудиозапись", "Audio"),
+                    tr("Воспроизвести", "Play"),
+                ),
+                _ => (
+                    include_bytes!("icons/file-text.svg").as_slice(),
+                    tr("Документ", "Document"),
+                    tr("Сохранить…", "Save as…"),
+                ),
+            };
+            let name = post.filename.clone().unwrap_or_else(|| title.into());
+            let caption = if kind == MediaKind::Voice {
+                title.to_owned()
+            } else {
+                name.clone()
+            };
+            let mut detail = action.to_owned();
+            if let Some(ms) = post.duration_ms {
+                detail = format!("{}:{:02} · {action}", ms / 60000, ms / 1000 % 60);
+            }
+            return Some(
+                div()
+                    .id(format!("file-{target}"))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("{caption} · {detail}"))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .p_2()
+                    .rounded_lg()
+                    .w(px(224.))
+                    .max_w_full()
+                    .hover(|d| d.bg(rgba(0x2989e51a)))
+                    .focus_visible(|d| d.bg(rgba(0x2989e528)))
+                    .child(
+                        div()
+                            .size(px(38.))
+                            .rounded_full()
+                            .bg(rgb(0x2789df))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(svg().data(icon).size(px(20.)).text_color(rgb(0xffffff))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(caption),
+                            )
+                            .child(div().text_xs().text_color(tone(0x1265a4)).child(detail)),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if kind == MediaKind::Document {
+                            v.export_file(target.clone(), &name, w, cx)
+                        } else {
+                            v.open_media(target.clone(), kind, w, cx)
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let room = &self.current.as_ref()?.id;
+        let key = Key::Attachment(room.clone(), post.id.clone());
+        let label = if kind == MediaKind::Video {
+            tr("▶ Открыть видео", "▶ Open video")
+        } else {
+            tr("Открыть изображение", "Open image")
+        };
+        let slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(224.))
+            .max_w_full()
+            .h(px(144.))
+            .rounded_lg()
+            .bg(rgba(0x7094af18))
+            .text_sm()
+            .text_color(tone(0x2479b3));
+        Some(
+            self.image_slot(slot, key, label, cx)
+                .id(format!("inline-{}", post.id))
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .cursor_pointer()
+                .focus_visible(|d| d.border_1().border_color(tone(0x2484e8)))
+                .on_click(cx.listener(move |v, _, w, cx| v.open_media(target.clone(), kind, w, cx)))
+                .into_any_element(),
+        )
+    }
+    pub(super) fn profile_photo(&self, initial: String, cx: &Context<Self>) -> Div {
+        self.image_slot(
+            div()
+                .size(px(84.))
+                .rounded_full()
+                .bg(rgb(0x599bd8))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_3xl()
+                .text_color(rgb(0xffffff)),
+            Key::Avatar(None),
+            initial,
+            cx,
+        )
+    }
+
+    pub(super) fn avatar(&self, chat: &Chat, size: f32, cx: &Context<Self>) -> Div {
+        let key = (!chat.invited).then(|| Key::Avatar(Some(chat.id.clone())));
+        self.portrait(&chat.id, &chat.title, size, key, cx)
+    }
+
+    pub(super) fn member_photo(
+        &self,
+        room: &str,
+        user: &str,
+        name: &str,
+        size: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.portrait(
+            user,
+            name,
+            size,
+            Some(Key::Member(room.into(), user.into())),
+            cx,
+        )
+    }
+
+    fn portrait(
+        &self,
+        id: &str,
+        name: &str,
+        size: f32,
+        key: Option<Key>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = [
+            0x599bd8, 0x8564d9, 0x229e85, 0xd95876, 0xe17f43, 0x2783d6, 0xc45991,
+        ];
+        let color = id
+            .bytes()
+            .fold(0usize, |n, b| (n * 31 + b as usize) % palette.len());
+        let initials: String = name
+            .split_whitespace()
+            .filter_map(|s| s.chars().find(|c| c.is_alphanumeric()))
+            .take(2)
+            .collect();
+        let slot = div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .bg(rgb(palette[color]))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(0xffffff))
+            .text_size(px(size * 0.34))
+            .font_weight(FontWeight::SEMIBOLD);
+        match key {
+            Some(key) => self.image_slot(slot, key, initials.to_uppercase(), cx),
+            None => slot.child(initials.to_uppercase()),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::{Duration, Images, Instant, Key};
+    #[test]
+    fn failed_images_retry_and_cache_stays_bounded() {
+        gpui_kit::TestAppContext::single().update(|cx| {
+            let mut images = Images::default();
+            let key = Key::Avatar(Some("room".into()));
+            images.insert(key.clone(), None, cx);
+            assert!(matches!(images.cached(&key), Some(None)));
+            images.ready.get_mut(&key).unwrap().0 = Instant::now() - Duration::from_secs(31);
+            assert!(images.cached(&key).is_none());
+            for i in 0..128 {
+                images.insert(Key::Attachment("room".into(), i.to_string()), None, cx);
+            }
+            assert_eq!(images.ready.len(), 128);
+            assert!(!images.ready.contains_key(&key));
+            images.clear(cx);
+            assert!(images.ready.is_empty());
+        });
+    }
+}

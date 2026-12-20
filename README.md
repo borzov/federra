@@ -1,0 +1,108 @@
+<div align="center">
+  <img src="ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="" width="88" height="88">
+  <h1>Federra</h1>
+  <p><strong>Your conversations. Your server. Your freedom.</strong></p>
+  <p>A fast, easy-to-use native Matrix messenger for macOS, Windows and iOS.</p>
+  <p><a href="#getting-started">Get started</a> · <a href="#screenshots">Screenshots</a> · <a href="docs/guide.ru.md">Руководство на русском</a> · <a href="ROADMAP.md">Roadmap</a></p>
+</div>
+
+![Federra on macOS with a group trip, a shared trail map, a quoted reply and reactions](docs/screenshots/chat.png)
+
+We’re building Federra to make everyday conversations feel fast and simple. Development is still at an early stage, and we’re actively working on new features and improvements. With **0.1.0**, you can already chat in encrypted rooms, send voice messages, run polls and find shared files without leaving the conversation.
+
+Federra works with your existing [Matrix](https://matrix.org/) account. Sign in to a server you run, join your community's server or use a public homeserver. Keep your rooms and contacts when you switch clients.
+
+Live calls and direct Matrix OIDC sign-in are still in development.
+
+## What you can do
+
+- **Pick up where you left off.** Each room keeps its own draft. Search messages and filenames already on your device, follow a reply and press Escape to return to your reading position.
+- **Organize a busy inbox.** Filter direct messages, groups and unread rooms. Pin important messages, group rooms into folders, browse Spaces and archive quiet conversations.
+- **Work through a connection drop.** Read cached history and keep track of queued messages. Review failed sends and retry them when you reconnect.
+- **Plan together.** Start a thread, run a poll, react with emoji or share a voice note, photo, file or location. Find shared attachments in the room gallery.
+- **Choose what others see.** Mark a room read privately or share a receipt with its members. Choose how much message content appears in notifications.
+- **Manage encrypted conversations.** Verify devices with emoji or QR codes, review sessions and recover room keys from an existing backup. Encryption depends on the room's settings.
+
+## Screenshots
+
+These are native macOS windows rendered with a fictional account and local sample data. Select an image to see it at full resolution.
+
+| Select messages in dark mode | Adjust appearance and text size |
+| --- | --- |
+| [![Two messages selected for copying in a dark conversation](docs/screenshots/selection.png)](docs/screenshots/selection.png) | [![Appearance controls in a left-hand panel](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
+
+On desktop, drag over part of a message to copy the text. To copy several messages, hover over a bubble, open **… → Select** and mark the messages you want. Federra copies them in conversation order.
+
+## Getting started
+
+[Download Federra for Apple Silicon Macs](https://github.com/borzov/federra/releases/tag/v0.1.0). The app is ad hoc signed and has not been notarized by Apple. macOS may block it from opening.
+
+### Build from source
+
+The desktop interface uses [GPUI Kit](https://github.com/longbridge/gpui-kit), the iOS interface uses SwiftUI, and both use the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk) for sync, storage and encryption. English and Russian are available.
+
+| Target | Requirements | Build |
+| --- | --- | --- |
+| macOS | Stable Rust and Xcode | `cargo run --locked --features desktop --bin federra` |
+| Windows x64 | Stable Rust with MSVC, Windows SDK, CMake and NASM | `cargo run --locked --features desktop --bin federra` |
+| iOS 17+ simulator | Apple Silicon Mac, Rust, Xcode and XcodeGen | Follow the [iOS instructions](#ios-simulator) |
+
+```sh
+git clone https://github.com/borzov/federra.git
+cd federra
+cargo run --locked --features desktop --bin federra
+```
+
+For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell to build a per-user installer.
+
+### iOS simulator
+
+```sh
+rustup target add aarch64-apple-ios-sim
+ios/prepare.sh
+open ios/Federra.xcodeproj
+```
+
+Select the Federra scheme and an iOS simulator in Xcode. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
+
+### First sign-in
+
+1. Enter your full Matrix ID, such as `@alex:example.org`. Leave the server field blank for discovery or enter the HTTPS address of your homeserver.
+2. Check the server address before entering your password. If your server offers Matrix SSO, you can sign in through the browser.
+3. Keep a verified device and your recovery key available. For encrypted rooms, verify your new device and restore the key backup if prompted. Messages whose keys are unavailable may remain unreadable.
+
+### Desktop shortcuts
+
+| Action | macOS | Windows |
+| --- | --- | --- |
+| Find a chat | ⌘ K | Ctrl K |
+| Search the current room | ⌘ F | Ctrl F |
+| New chat | ⌘ N | Ctrl N |
+| Settings | ⌘ , | Ctrl , |
+| Send / insert a line break | Enter / Shift Enter | Enter / Shift Enter |
+| Close a menu or cancel selection | Esc | Esc |
+
+## Development
+
+```sh
+cargo test --locked --features desktop-tests --all-targets
+cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+```
+
+Run `bash scripts/test-synapse.sh` with Docker for an isolated Matrix integration test. It exercises encrypted messaging, reconnection, device verification and history recovery.
+
+Refresh the three screenshots on macOS after changing the interface and before tagging a release. Run the following from the repository root in a graphical session. The capture opens a test window, writes PNGs to `docs/screenshots/` and quits. It skips account restoration and uses only the bundled fixtures. Review the images alongside the UI changes.
+
+```sh
+cargo run --locked --features desktop-tests --bin federra -- --screenshots
+```
+
+For implementation details, see the [migration notes](MIGRATION.md) and [release checklist](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
+
+## Credits
+
+Federra is an independent Matrix client. [Element Web](https://github.com/element-hq/element-web) and [Element X iOS](https://github.com/element-hq/element-x-ios) informed its feature set. Icons are from [Lucide](prototype/LUCIDE-LICENSE). Sample landscapes come from [Unsplash](https://unsplash.com/) and portraits from [Random User](https://randomuser.me/).
+
+## License
+
+Federra is free to use, modify and share under the [MIT License](LICENSE). Third-party libraries and assets retain their own licenses.

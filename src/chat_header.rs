@@ -1,0 +1,696 @@
+use super::*;
+
+pub(super) enum ReadingPosition {
+    Latest,
+    Event(String, Pixels),
+}
+
+impl Messenger {
+    pub(super) fn return_to_reading(&mut self, cx: &mut Context<Self>) {
+        match self.return_to.take() {
+            Some(ReadingPosition::Latest) => self.scroll.set_follow_mode(FollowMode::Tail),
+            Some(ReadingPosition::Event(id, offset)) => {
+                if let Some(i) = self.posts.iter().position(|post| post.id == id) {
+                    self.scroll.scroll_to(ListOffset {
+                        item_ix: i + usize::from(self.older),
+                        offset_in_item: offset,
+                    });
+                }
+            }
+            None => {}
+        }
+        self.close_search();
+        cx.notify();
+    }
+
+    pub(super) fn close_search(&mut self) {
+        self.return_to = None;
+        self.archive_task = None;
+        self.archive = None;
+        self.query = None;
+        self.found = None;
+        self.no_results = false;
+    }
+
+    pub(super) fn reading_position(&self) -> Option<ReadingPosition> {
+        let top = self.scroll.logical_scroll_top();
+        let header = usize::from(self.older);
+        if self.scroll.is_following_tail() {
+            Some(ReadingPosition::Latest)
+        } else {
+            self.posts.get(top.item_ix.saturating_sub(header)).map(|p| {
+                ReadingPosition::Event(
+                    p.id.clone(),
+                    if top.item_ix < header {
+                        px(0.)
+                    } else {
+                        top.offset_in_item
+                    },
+                )
+            })
+        }
+    }
+
+    fn show_hit(&mut self, hit: element_native::ArchiveHit, cx: &mut Context<Self>) {
+        if self.return_to.is_none() {
+            self.return_to = self.reading_position();
+        }
+        self.no_results = false;
+        self.found = Some(hit.target.clone());
+        if let Some(i) = self.posts.iter().position(|p| p.id == hit.target) {
+            self.archive = None;
+            self.scroll.scroll_to(ListOffset {
+                item_ix: i + usize::from(self.older),
+                offset_in_item: px(0.),
+            });
+        } else {
+            self.archive = Some(hit);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_event(&mut self, event: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.archive_task = None;
+        if self.posts.iter().any(|post| post.id == event) {
+            self.show_hit(
+                element_native::ArchiveHit {
+                    target: event,
+                    posts: Vec::new(),
+                },
+                cx,
+            );
+            return;
+        }
+        let Some(timeline) = self.timeline.clone() else {
+            return;
+        };
+        self.run(
+            w,
+            cx,
+            move || timeline.archive_event(event),
+            |v, hit, _, cx| v.show_hit(hit, cx),
+        );
+    }
+
+    pub(super) fn search_posts(&mut self, older: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(input), Some(timeline)) = (self.query.clone(), self.timeline.clone()) else {
+            return;
+        };
+        let term = input.read(cx).value();
+        if term.trim().is_empty() {
+            return;
+        }
+        let query = term.to_string();
+        let from = self.found.clone();
+        if self.archive_task.is_some() {
+            return;
+        }
+        let task = cx.background_spawn(async move { timeline.archive_search(query, from, older) });
+        self.no_results = false;
+        self.archive_task = Some(cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                v.archive_task = None;
+                if v.query.as_ref() != Some(&input) || input.read(cx).value() != term {
+                    return;
+                }
+                match result {
+                    Ok(Some(hit)) => v.show_hit(hit, cx),
+                    Ok(None) => {
+                        v.archive = None;
+                        v.no_results = true;
+                        v.found = None;
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn archive_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let hit = self.archive.as_ref().expect("active archive");
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                Button::new("archive-back")
+                    .label(crate::tr("Вернуться в чат", "Return to chat"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.return_to_reading(cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id(format!("archive-context-{}", hit.target))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(hit.posts.iter().map(|p| {
+                        div()
+                            .p_3()
+                            .mb_1()
+                            .bg(tone(if p.id == hit.target {
+                                0xffe6a1
+                            } else {
+                                0xffffff
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tone(0x14689e))
+                                    .child(self.sender_name(&p.sender)),
+                            )
+                            .child(rich_text::body(p))
+                            .when_some(p.reply_to.clone(), |d, event| {
+                                d.child(
+                                    Button::new(format!("archive-reply-{}", p.id))
+                                        .compact()
+                                        .ghost()
+                                        .label(crate::tr(
+                                            "К исходному сообщению",
+                                            "Original message",
+                                        ))
+                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                            v.jump_to_event(event.clone(), w, cx)
+                                        })),
+                                )
+                            })
+                    })),
+            )
+    }
+
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.is_some() {
+            self.return_to_reading(cx);
+        } else {
+            self.find_messages(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rooms_only = false;
+        if self.query.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(crate::tr(
+                    "Поиск в локальном архиве",
+                    "Search local history",
+                ))
+            });
+            cx.subscribe_in(&input, window, |v, _, event: &InputEvent, w, cx| {
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    v.search_posts(!shift, w, cx);
+                } else if matches!(event, InputEvent::Change) {
+                    v.archive_task = None;
+                    v.archive = None;
+                    v.found = None;
+                    v.no_results = false;
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.query = Some(input);
+        }
+        if let Some(input) = &self.query {
+            input.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn read_options(&self, cx: &Context<Self>) -> impl IntoElement {
+        use element_native::ReadVisibility;
+        div()
+            .id("receipt-options")
+            .test_support()
+            .absolute()
+            .top(px(57.))
+            .right_3()
+            .w(px(332.))
+            .max_w(relative(0.94))
+            .occlude()
+            .bg(tone(0xffffff))
+            .rounded_xl()
+            .shadow_lg()
+            .p_2()
+            .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
+                v.read_target = None;
+                cx.notify();
+                if ev.button == MouseButton::Left {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pl_3()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("Отметить прочитанным", "Mark as read")),
+                    )
+                    .child(
+                        view::tool(
+                            "cancel-read",
+                            include_bytes!("icons/x.svg"),
+                            tr("Закрыть", "Close"),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.read_target = None;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .children(
+                [
+                    (
+                        "private-read",
+                        include_bytes!("icons/lock-keyhole.svg").as_slice(),
+                        tr("Только для меня", "Only for me"),
+                        tr(
+                            "Отметку видите вы и сервер",
+                            "Only you and the server see the receipt",
+                        ),
+                        ReadVisibility::Private,
+                    ),
+                    (
+                        "public-read",
+                        include_bytes!("icons/users.svg").as_slice(),
+                        tr("Сообщить участникам", "Notify members"),
+                        tr(
+                            "Отметку увидят участники чата",
+                            "Chat members will see the receipt",
+                        ),
+                        ReadVisibility::Public,
+                    ),
+                ]
+                .into_iter()
+                .map(|(key, icon, label, detail, visibility)| {
+                    div()
+                        .id(key)
+                        .test_support()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .aria_description(detail)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .p_3()
+                        .rounded_lg()
+                        .hover(|d| d.bg(tone(0xeff4f9)))
+                        .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                        .child(
+                            svg()
+                                .data(icon)
+                                .size(px(20.))
+                                .flex_none()
+                                .text_color(tone(0x146fc8)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
+                                .child(div().text_xs().text_color(tone(0x536980)).child(detail)),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if v.busy {
+                                return;
+                            }
+                            let (Some(s), Some(chat), Some(target)) =
+                                (v.session.clone(), &v.current, v.read_target.take())
+                            else {
+                                return;
+                            };
+                            let id = chat.id.clone();
+                            #[cfg(target_os = "macos")]
+                            let tag = v.desktop.settings.tag.clone();
+                            v.run(
+                                w,
+                                cx,
+                                move || {
+                                    #[cfg(target_os = "macos")]
+                                    let before = std::time::SystemTime::now();
+                                    s.mark_read(id.clone(), target, visibility)?;
+                                    #[cfg(target_os = "macos")]
+                                    crate::desktop_notifications::clear_read(&id, &tag, before);
+                                    Ok(())
+                                },
+                                |v, _, w, cx| v.refresh(w, cx),
+                            );
+                        }))
+                }),
+            )
+    }
+
+    pub(super) fn chat_header(
+        &self,
+        chat: &Chat,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use element_native::Alerts;
+        let chat = self.rooms.iter().find(|r| r.id == chat.id).unwrap_or(chat);
+        let favourite = chat.favourite;
+        let open_info = || {
+            let room_id = chat.id.clone();
+            cx.listener(move |v, _, w, cx| {
+                v.manage(
+                    element_native::Manage::Room {
+                        id: room_id.clone(),
+                    },
+                    String::new(),
+                    w,
+                    cx,
+                )
+            })
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_4()
+                    .h(px(66.))
+                    .flex_none()
+                    .gap_2()
+                    .when(compact, |d| d.px_1().gap_0())
+                    .bg(tone(0xffffff))
+                    .border_b_1()
+                    .border_color(tone(0xe6ecf2))
+                    .flex()
+                    .items_center()
+                    .when(compact, |d| {
+                        d.child(
+                            view::tool(
+                                "back-rooms",
+                                include_bytes!("icons/arrow-left.svg"),
+                                tr("К чатам", "Back to chats"),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| v.show_rooms(w, cx))),
+                        )
+                    })
+                    .child(
+                        self.avatar(chat, 43., cx)
+                            .id("chat-photo")
+                            .cursor_pointer()
+                            .on_click(open_info()),
+                    )
+                    .child(
+                        div()
+                            .id("chat-title")
+                            .cursor_pointer()
+                            .on_click(open_info())
+                            .flex_1()
+                            .min_w_0()
+                            .ml_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(chat.title.clone()),
+                                    )
+                                    .when(chat.encrypted, |d| {
+                                        d.child(
+                                            svg()
+                                                .data(include_bytes!("icons/lock-keyhole.svg"))
+                                                .size(px(14.))
+                                                .text_color(tone(0x718196)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .truncate()
+                                    .text_color(tone(0x718196))
+                                    .child(if chat.direct || self.people.joined == 0 {
+                                        chat.topic.clone().unwrap_or_else(|| {
+                                            if chat.direct {
+                                                tr("Личный чат", "Direct chat")
+                                            } else {
+                                                tr("Групповой чат", "Group chat")
+                                            }
+                                            .to_owned()
+                                        })
+                                    } else {
+                                        group_summary(
+                                            self.people.joined,
+                                            self.people.online.filter(|_| {
+                                                self.connection == Some(Connection::Online)
+                                            }),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        view::tool(
+                            "find",
+                            if self.query.is_some() {
+                                include_bytes!("icons/x.svg")
+                            } else {
+                                include_bytes!("icons/search.svg")
+                            },
+                            if self.query.is_some() {
+                                tr("Закрыть поиск", "Close search")
+                            } else {
+                                tr("Поиск", "Search")
+                            },
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
+                    )
+                    .child(
+                        view::tool(
+                            "favourite",
+                            include_bytes!("icons/star.svg"),
+                            if favourite {
+                                tr("Убрать из избранного", "Remove from favorites")
+                            } else {
+                                tr("В избранное", "Add to favorites")
+                            },
+                        )
+                        .when(favourite, |b| b.primary())
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            let (Some(s), Some(c)) = (v.session.clone(), v.current.as_ref()) else {
+                                return;
+                            };
+                            let id = c.id.clone();
+                            v.run(
+                                w,
+                                cx,
+                                move || s.set_favourite(id, !favourite),
+                                |v, _, w, cx| v.refresh(w, cx),
+                            );
+                        })),
+                    )
+                    .child(
+                        view::tool(
+                            "alerts",
+                            if chat.alerts == Alerts::Silent {
+                                include_bytes!("icons/bell-off.svg")
+                            } else {
+                                include_bytes!("icons/bell.svg")
+                            },
+                            if chat.alerts == Alerts::Silent {
+                                tr("Без звука", "Muted")
+                            } else {
+                                tr("Уведомления", "Notifications")
+                            },
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.show_alerts = !v.show_alerts;
+                            cx.notify();
+                        })),
+                    )
+                    .when(!self.posts.is_empty(), |header| {
+                        header.child(
+                            view::tool(
+                                "mark-read",
+                                include_bytes!("icons/check-check.svg"),
+                                tr("Отметить чат прочитанным", "Mark chat as read"),
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.read_target = v.posts.last().map(|p| p.id.clone());
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .when(!self.scroll.is_following_tail(), |header| {
+                        header.child(
+                            Button::new("latest")
+                                .compact()
+                                .icon(
+                                    component::Icon::default()
+                                        .data(include_bytes!("icons/chevron-down.svg")),
+                                )
+                                .accessibility_label(crate::tr(
+                                    "К последнему сообщению",
+                                    "Latest message",
+                                ))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.close_search();
+                                    v.scroll.set_follow_mode(FollowMode::Tail);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        view::tool(
+                            "room-settings",
+                            include_bytes!("icons/ellipsis-vertical.svg"),
+                            tr("Настройки комнаты", "Room settings"),
+                        )
+                        .on_click(open_info()),
+                    ),
+            )
+            .when(
+                self.return_to.is_some() && self.query.is_none() && self.archive.is_none(),
+                |d| {
+                    d.child(
+                        Button::new("return-to-reading")
+                            .ghost()
+                            .label(tr("Вернуться к месту чтения", "Back to reading"))
+                            .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
+                    )
+                },
+            )
+            .when_some(self.query.as_ref(), |d, query| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .bg(tone(0xffffff))
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
+                            v.search_posts(true, w, cx);
+                            cx.stop_propagation();
+                        }))
+                        .capture_action(cx.listener(|v, _: &component::input::MoveDown, w, cx| {
+                            v.search_posts(false, w, cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(
+                            Input::new(query)
+                                .aria_label(crate::tr(
+                                    "Поиск в локальном архиве",
+                                    "Search local history",
+                                ))
+                                .flex_1(),
+                        )
+                        .when(self.archive_task.is_some(), |d| {
+                            d.child(crate::tr("Поиск…", "Search…"))
+                        })
+                        .when(self.no_results, |d| {
+                            d.child(crate::tr("Не найдено", "No results"))
+                        })
+                        .child(
+                            Button::new("older-match")
+                                .ghost()
+                                .compact()
+                                .icon(
+                                    component::Icon::default()
+                                        .data(include_bytes!("icons/chevron-up.svg")),
+                                )
+                                .accessibility_label(crate::tr(
+                                    "Предыдущее совпадение",
+                                    "Previous match",
+                                ))
+                                .on_click(cx.listener(|v, _, w, cx| v.search_posts(true, w, cx))),
+                        )
+                        .child(
+                            Button::new("newer-match")
+                                .ghost()
+                                .compact()
+                                .icon(
+                                    component::Icon::default()
+                                        .data(include_bytes!("icons/chevron-down.svg")),
+                                )
+                                .accessibility_label(crate::tr(
+                                    "Следующее совпадение",
+                                    "Next match",
+                                ))
+                                .on_click(cx.listener(|v, _, w, cx| v.search_posts(false, w, cx))),
+                        ),
+                )
+            })
+            .when(self.show_alerts, |d| {
+                d.child(
+                    div().flex().flex_wrap().children(
+                        [
+                            (Alerts::Default, crate::tr("По умолчанию", "Default")),
+                            (Alerts::All, crate::tr("Все сообщения", "All messages")),
+                            (
+                                Alerts::Mentions,
+                                crate::tr("Упоминания и ключевые слова", "Mentions and keywords"),
+                            ),
+                            (Alerts::Silent, crate::tr("Отключить", "Mute")),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (mode, label))| {
+                            Button::new(("alert-mode", i))
+                                .compact()
+                                .label(label)
+                                .when(chat.alerts == mode, |b| b.primary())
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    let (Some(s), Some(c)) =
+                                        (v.session.clone(), v.current.as_ref())
+                                    else {
+                                        return;
+                                    };
+                                    let id = c.id.clone();
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || s.set_alerts(id, mode),
+                                        |v, _, w, cx| {
+                                            v.show_alerts = false;
+                                            v.refresh(w, cx);
+                                        },
+                                    );
+                                }))
+                        }),
+                    ),
+                )
+            })
+    }
+}
+
+fn group_summary(n: u64, online: Option<u64>) -> String {
+    let noun = match (n % 100, n % 10) {
+        (11..=14, _) => tr("участников", "members"),
+        (_, 1) => tr("участник", if n == 1 { "member" } else { "members" }),
+        (_, 2..=4) => tr("участника", "members"),
+        _ => tr("участников", "members"),
+    };
+    let mut label = format!("{n} {noun}");
+    if let Some(count) = online {
+        label.push_str(&format!(", {count} {}", tr("в сети", "online")));
+    }
+    label
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn group_counts_distinguish_missing_presence_from_zero() {
+    assert_eq!(group_summary(1, None), "1 участник");
+    assert_eq!(group_summary(22, Some(0)), "22 участника, 0 в сети");
+    assert_eq!(group_summary(111, Some(3)), "111 участников, 3 в сети");
+}

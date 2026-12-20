@@ -1,0 +1,441 @@
+import AVFoundation
+import CoreLocation
+import PhotosUI
+import QuickLook
+import SwiftUI
+
+private struct PickedMedia: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try copy($0.file) }
+        FileRepresentation(importedContentType: .movie) { try copy($0.file) }
+    }
+
+    private static func copy(_ file: URL) throws -> Self {
+        guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 25 * 1024 * 1024 else { throw ChatError.AttachmentSize }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(file.pathExtension)
+        try FileManager.default.copyItem(at: file, to: url)
+        return Self(url: url)
+    }
+}
+
+struct MediaMenu: View {
+    @EnvironmentObject private var playback: VoicePlayback
+    let session: Session
+    let room: Chat
+    let timeline: Timeline?
+    @Binding var importing: Bool
+    @Binding var sending: Bool
+    @Binding var failure: String?
+    let reload: () async -> Void
+    @State private var showGallery = false
+    @State private var showVoice = false
+    @State private var showLocation = false
+    @State private var showPhotos = false
+    @State private var sticker = false
+    @State private var selection: PhotosPickerItem?
+
+    var body: some View {
+        Menu {
+            Button("Фото или видео", systemImage: "photo") { sticker = false; showPhotos = true }
+            Button("Файл", systemImage: "doc") { importing = true }
+            Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
+            Button("Голосовое сообщение", systemImage: "mic") { playback.stop(); showVoice = true }
+            Button("Геопозиция", systemImage: "mappin") { showLocation = true }
+            Button("Медиа и файлы", systemImage: "photo.stack") { showGallery = true }
+        } label: { Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly) }
+        .photosPicker(isPresented: $showPhotos, selection: $selection,
+                      matching: sticker ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
+        .onChange(of: selection) { _, item in
+            guard let item else { return }
+            selection = nil
+            send { [session, room, sticker] in
+                guard let picked = try await item.loadTransferable(type: PickedMedia.self) else {
+                    throw ChatError.Attachment
+                }
+                defer { try? FileManager.default.removeItem(at: picked.url) }
+                if sticker { _ = try session.enqueueSticker(id: room.id, path: picked.url.path) }
+                else { _ = try session.enqueueFile(id: room.id, path: picked.url.path) }
+            }
+        }
+        .sheet(isPresented: $showLocation) {
+            LocationComposer(title: room.title) { point in
+                send { [session, room] in _ = try session.enqueueLocation(id: room.id, point: point) }
+            }.presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showVoice) {
+            VoiceRecorder { data, ms, waveform in
+                send { [session, room] in
+                    _ = try session.enqueueVoice(id: room.id, data: data, durationMs: ms, waveform: waveform)
+                }
+            }.presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showGallery) {
+            if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
+        }
+    }
+
+    private func send(_ work: @escaping @Sendable () async throws -> Void) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached(operation: work).value
+                failure = nil
+                await reload()
+            } catch ChatError.Coordinates { failure = String(localized: "Проверьте широту и долготу.") }
+            catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
+            catch { failure = String(localized: "Не удалось отправить вложение. Проверьте формат и подключение.") }
+        }
+    }
+}
+
+private final class LocationRequest: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    @Published var point = ""
+    @Published var waiting = false
+    @Published var failure: String?
+
+    func locate() {
+        waiting = true
+        failure = nil
+        manager.delegate = self
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        else { locationManagerDidChangeAuthorization(manager) }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard waiting else { return }
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse: manager.requestLocation()
+        case .notDetermined: break
+        default:
+            waiting = false
+            failure = String(localized: "Геолокация отключена. Можно ввести координаты вручную.")
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard waiting else { return }
+        waiting = false
+        guard let location = locations.last, location.horizontalAccuracy >= 0 else {
+            failure = String(localized: "Не удалось получить координаты.")
+            return
+        }
+        let value = location.coordinate
+        point = "\(value.latitude), \(value.longitude)"
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        waiting = false
+        failure = String(localized: "Не удалось получить координаты.")
+    }
+}
+
+private struct LocationComposer: View {
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var location = LocationRequest()
+    let title: String
+    let send: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Широта, долгота") {
+                    TextField("55.75, 37.61", text: $location.point).keyboardType(.numbersAndPunctuation)
+                    Button("Определить мою геопозицию", action: location.locate)
+                    if location.waiting { ProgressView() }
+                }.disabled(location.waiting)
+                if let failure = location.failure { Text(failure) }
+                Button(String(localized: "Отправить в «") + title + "»") {
+                    send(location.point)
+                    dismiss()
+                }.disabled(location.waiting || location.point.isEmpty)
+            }
+            .navigationTitle("Геопозиция")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Отмена") { dismiss() } }
+        }
+    }
+}
+
+private struct VoiceRecorder: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var recorder: AVAudioRecorder?
+    @State private var peaks: [Float] = []
+    @State private var elapsed = 0.0
+    @State private var notice: String?
+    let send: (Data, UInt64, [Float]) -> Void
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("Голосовое сообщение").font(.headline)
+            if let notice { Text(notice) }
+            else {
+                Text(String(format: "%d:%02d / 5:00", Int(elapsed) / 60, Int(elapsed) % 60))
+                    .monospacedDigit().font(.title)
+                Button("Отправить", action: finish).buttonStyle(.borderedProminent).disabled(elapsed == 0)
+            }
+            Button("Отмена", role: .cancel) { dismiss() }
+        }
+        .task {
+            guard await AVAudioApplication.requestRecordPermission() else {
+                notice = String(localized: "Разрешите доступ к микрофону в настройках.")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let audio = AVAudioSession.sharedInstance()
+                try audio.setCategory(.playAndRecord, options: .defaultToSpeaker)
+                try audio.setActive(true)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+                let mic = try AVAudioRecorder(url: url, settings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
+                    AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000
+                ])
+                recorder = mic
+                mic.isMeteringEnabled = true
+                guard mic.record(forDuration: 300) else { throw ChatError.Microphone }
+                while mic.isRecording {
+                    try await Task.sleep(for: .milliseconds(300))
+                    mic.updateMeters()
+                    elapsed = max(elapsed, mic.currentTime)
+                    if peaks.count < 1024 { peaks.append(min(1, pow(10, mic.peakPower(forChannel: 0) / 20))) }
+                }
+            } catch is CancellationError {} catch { notice = String(localized: "Не удалось начать запись.") }
+        }
+        .onChange(of: phase) { _, state in if state == .background { dismiss() } }
+        .onDisappear {
+            recorder?.stop()
+            recorder?.deleteRecording()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func finish() {
+        guard let recorder else { return }
+        elapsed = max(elapsed, recorder.currentTime)
+        recorder.stop()
+        do {
+            send(try Data(contentsOf: recorder.url), UInt64(elapsed * 1000), peaks)
+            dismiss()
+        } catch { notice = String(localized: "Не удалось прочитать запись.") }
+    }
+}
+
+@MainActor
+final class VoicePlayback: ObservableObject {
+    @Published private(set) var owner: UUID?
+    private(set) var player: AVAudioPlayer?
+
+    func reserve(_ id: UUID) {
+        stop()
+        owner = id
+    }
+
+    func play(_ data: Data, for id: UUID) throws {
+        guard owner == id else { return }
+        let audio = AVAudioSession.sharedInstance()
+        let next = try AVAudioPlayer(data: data)
+        guard next.duration.isFinite, next.duration > 0 else { throw ChatError.Attachment }
+        next.enableRate = true
+        try audio.setCategory(.playback, mode: .spokenAudio)
+        try audio.setActive(true)
+        player = next
+        guard next.play() else { stop(); throw ChatError.Attachment }
+        objectWillChange.send()
+    }
+
+    func stop() {
+        if let player {
+            player.stop()
+            self.player = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        owner = nil
+    }
+}
+
+private struct VoiceControls: View {
+    let player: AVAudioPlayer
+    @EnvironmentObject private var playback: VoicePlayback
+    @State private var playing = true
+    @State private var position = 0.0
+    @State private var rate: Float = 1
+
+    var body: some View {
+        HStack {
+            Button {
+                if playing { player.pause() }
+                else if !player.play() { playback.stop(); return }
+                playing.toggle()
+            } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 32, height: 44)
+            }.accessibilityLabel(playing ? Text("Пауза") : Text("Продолжить"))
+            Slider(value: Binding(get: { position }, set: { position = $0; player.currentTime = $0 }),
+                   in: 0...player.duration).accessibilityLabel("Перемотка")
+            Text(String(format: "%d:%02d", Int(position) / 60, Int(position) % 60))
+                .monospacedDigit().font(.caption)
+            Button {
+                rate = rate == 2 ? 1 : rate + 0.5
+                player.rate = rate
+            } label: { Text(verbatim: String(format: "%g×", rate)).frame(minWidth: 40, minHeight: 44) }
+            Button("Остановить", systemImage: "xmark") { playback.stop() }.labelStyle(.iconOnly)
+        }
+        .task(id: playing) {
+            guard playing else { return }
+            while !Task.isCancelled && playback.player === player {
+                if !player.isPlaying { playback.stop(); return }
+                position = player.currentTime
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+}
+
+struct MediaPreview: View {
+    @EnvironmentObject private var playback: VoicePlayback
+    @Environment(\.scenePhase) private var phase
+    @State private var voiceID = UUID()
+    let session: Session
+    let room: String
+    let post: Post
+    @State private var image: UIImage?
+    @State private var preview: URL?
+    @State private var request: Transfer?
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let ms = post.durationMs {
+                Text(String(format: "%@ · %llu:%02llu", post.media == .voice ? String(localized: "Голосовое") : String(localized: "Длительность"),
+                            ms / 60000, ms / 1000 % 60)).font(.caption).monospacedDigit()
+            }
+            if let image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 180) }
+            if playback.owner == voiceID, let player = playback.player {
+                VoiceControls(player: player)
+            } else if let request {
+                Button("Отменить загрузку") {
+                    request.cancel()
+                    self.request = nil
+                    if playback.owner == voiceID { playback.stop() }
+                }
+            } else {
+                if image == nil && (post.media == .photo || post.media == .sticker) {
+                    Button("Миниатюра") { download(small: true) }
+                }
+                Button(post.media == .voice || post.media == .audio ? String(localized: "Прослушать") : String(localized: "Открыть")) {
+                    download(small: false)
+                }
+            }
+            if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+        }
+        .buttonStyle(.borderless)
+        .onChange(of: phase) { _, state in
+            if state == .background && playback.owner == voiceID { playback.stop() }
+        }
+        .quickLookPreview($preview)
+        .onChange(of: preview) { old, new in
+            if let old, old != new { try? FileManager.default.removeItem(at: old) }
+        }
+        .onDisappear {
+            if playback.owner == voiceID { playback.stop() }
+            request?.cancel()
+            request = nil
+            if let preview { try? FileManager.default.removeItem(at: preview) }
+            preview = nil
+            image = nil
+        }
+    }
+
+    private func download(small: Bool) {
+        let transfer = Transfer()
+        request = transfer
+        if post.media == .voice { playback.reserve(voiceID) }
+        notice = nil
+        Task {
+            defer { if request === transfer { request = nil } }
+            do {
+                let data = try await Task.detached { [session, room, post] in
+                    let data = try transfer.download(session: session, id: room, eventId: post.id, preview: small)
+                    if post.media == .voice && data.starts(with: "OggS".utf8) { return try opusToWav(data: data) }
+                    return data
+                }.value
+                guard request === transfer else { return }
+                if small { image = UIImage(data: data); return }
+                if post.media == .voice { try playback.play(data, for: voiceID); return }
+                let ext = ((post.filename ?? "") as NSString).pathExtension.lowercased()
+                let safe = ["png","jpg","jpeg","webp","gif","heic","mp4","mov","m4v","mp3","m4a","wav","aac","ogg","pdf"]
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension(safe.contains(ext) ? ext : "dat")
+                try data.write(to: url, options: [.atomic, .completeFileProtection])
+                preview = url
+            } catch ChatError.Cancelled {} catch {
+                guard request === transfer else { return }
+                if playback.owner == voiceID { playback.stop() }
+                notice = String(localized: "Не удалось открыть вложение.")
+            }
+        }
+    }
+}
+
+private struct MediaGallery: View {
+    let session: Session
+    let room: String
+    let timeline: Timeline
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [Post] = []
+    @State private var loading = false
+    @State private var status = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading { ProgressView() }
+                if !status.isEmpty { Text(status) }
+                if items.isEmpty && !loading { Text("В локальной истории нет вложений.") }
+                ForEach(items, id: \.id) { post in
+                    VStack(alignment: .leading) {
+                        Text(verbatim: post.filename ?? post.body).lineLimit(2)
+                        Text(verbatim: post.sender).font(.caption).foregroundStyle(.secondary)
+                        MediaPreview(session: session, room: room, post: post)
+                    }
+                }
+                if items.count == 50 {
+                    Button("Показать более ранние") { Task { await load(before: items.last?.id) } }
+                }
+                if !items.isEmpty { Button("К последним") { Task { await load(before: nil) } } }
+            }
+            .disabled(loading)
+            .navigationTitle("Медиа и файлы")
+            .toolbar {
+                Button("Очистить кэш") {
+                    Task {
+                        do {
+                            try await Task.detached { [session] in try session.clearMediaCache() }.value
+                            status = String(localized: "Кэш вложений очищен")
+                            items = []
+                            await load(before: nil)
+                        } catch { status = String(localized: "Не удалось очистить кэш") }
+                    }
+                }
+                Button("Готово") { dismiss() }
+            }
+        }.task { await load(before: nil) }
+    }
+
+    private func load(before: String?) async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let page = try await Task.detached { [timeline] in try timeline.gallery(before: before) }.value
+            if page.isEmpty && before != nil { status = String(localized: "Достигнуто начало истории") }
+            else { items = page }
+        } catch { status = String(localized: "Не удалось открыть галерею") }
+    }
+}

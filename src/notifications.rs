@@ -1,0 +1,482 @@
+//! Matrix decides which events notify. Only the device decides what to display.
+use super::*;
+use matrix_sdk::{deserialized_responses::RawAnySyncOrStrippedTimelineEvent, sync::Notification};
+use ruma::{
+    api::client::push::{PusherIds, PusherInit, PusherKind},
+    push::{HttpPusherData, PushFormat},
+};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize, uniffi::Enum)]
+pub enum Delivery {
+    #[default]
+    Off,
+    Hidden,
+    Preview,
+}
+
+#[derive(Default, Serialize, Deserialize, uniffi::Record)]
+pub struct NoticeSettings {
+    pub delivery: Delivery,
+    pub tag: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct Notice {
+    pub room: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Default)]
+pub(super) struct Inbox {
+    seen: VecDeque<String>,
+    pending: VecDeque<Notice>,
+}
+
+fn line(s: &str) -> String {
+    s.chars()
+        .take(140)
+        .map(|c| {
+            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+impl Inbox {
+    pub(super) fn collect(
+        &mut self,
+        me: &UserId,
+        room: &str,
+        items: &[Notification],
+        initial: bool,
+    ) {
+        for notification in items {
+            let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &notification.event else {
+                continue;
+            };
+            let Ok(event) = raw.deserialize() else {
+                continue;
+            };
+            let id = event.event_id().to_string();
+            if self.seen.contains(&id) {
+                continue;
+            }
+            if self.seen.len() >= 512 {
+                self.seen.pop_front();
+            }
+            self.seen.push_back(id);
+            if initial
+                || event.sender() == me
+                || !notification.actions.iter().any(|a| a.should_notify())
+            {
+                continue;
+            }
+            let Some(post) = post(event, me) else {
+                continue;
+            };
+            self.pending.retain(|n| n.room != room);
+            if self.pending.len() >= 32 {
+                self.pending.pop_front();
+            }
+            self.pending.push_back(Notice {
+                room: room.to_owned(),
+                title: line(&post.sender),
+                body: line(&post.body),
+            });
+        }
+    }
+
+    pub(super) fn take(&mut self, delivery: Delivery, active: Option<&str>) -> Vec<Notice> {
+        self.pending
+            .drain(..)
+            .filter(|n| delivery != Delivery::Off && Some(n.room.as_str()) != active)
+            .map(|mut n| {
+                if delivery == Delivery::Hidden {
+                    n.title = "Federra".into();
+                    n.body = crate::tr("Новое сообщение", "New message").into();
+                }
+                n
+            })
+            .collect()
+    }
+}
+
+const SETTINGS: &[u8] = b"org.element-native.notices.v1";
+const PUSH: &[u8] = b"org.element-native.apns.v1";
+static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn settings(client: &Client) -> Result<NoticeSettings, ChatError> {
+    match client
+        .state_store()
+        .get_custom_value(SETTINGS)
+        .await
+        .map_err(|_| ChatError::Storage)?
+    {
+        None => Ok(NoticeSettings::default()),
+        Some(data) => serde_json::from_slice(&data).map_err(|_| ChatError::Storage),
+    }
+}
+
+async fn unregister(client: &Client, keep: Option<&PusherIds>) -> Result<(), ChatError> {
+    let Some(bytes) = client
+        .state_store()
+        .get_custom_value(PUSH)
+        .await
+        .map_err(|_| ChatError::Storage)?
+    else {
+        return Ok(());
+    };
+    let old: PusherIds = serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)?;
+    if keep.is_some_and(|ids| ids.app_id == old.app_id && ids.pushkey == old.pushkey) {
+        return Ok(());
+    }
+    client
+        .pusher()
+        .delete(old)
+        .await
+        .map_err(|_| ChatError::Network)?;
+    client
+        .state_store()
+        .remove_custom_value(PUSH)
+        .await
+        .map_err(|_| ChatError::Storage)?;
+    Ok(())
+}
+
+async fn configure(client: &Client, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
+    let _guard = WRITE.lock().await;
+    let mut prefs = settings(client).await?;
+    if delivery == Delivery::Off {
+        unregister(client, None).await?;
+        prefs.tag.clear();
+    } else if prefs.tag.is_empty() {
+        prefs.tag = uuid::Uuid::new_v4().to_string();
+    }
+    prefs.delivery = delivery;
+    write_settings(client, prefs).await
+}
+
+pub(super) async fn suspend(client: &Client) -> Result<(), ChatError> {
+    let _guard = WRITE.lock().await;
+    unregister(client, None).await?;
+    let mut prefs = settings(client).await?;
+    if prefs.delivery != Delivery::Off {
+        prefs.tag = uuid::Uuid::new_v4().to_string();
+        write_settings(client, prefs).await?;
+    }
+    Ok(())
+}
+
+async fn write_settings(
+    client: &Client,
+    prefs: NoticeSettings,
+) -> Result<NoticeSettings, ChatError> {
+    let bytes = serde_json::to_vec(&prefs).map_err(|_| ChatError::Storage)?;
+    client
+        .state_store()
+        .set_custom_value(SETTINGS, bytes)
+        .await
+        .map_err(|_| ChatError::Storage)?;
+    Ok(prefs)
+}
+
+fn valid_gateway(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/_matrix/push/v1/notify"
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+async fn register(
+    client: &Client,
+    gateway: String,
+    app_id: String,
+    token: String,
+    tag: &str,
+) -> Result<(), ChatError> {
+    if !valid_gateway(&gateway)
+        || app_id.is_empty()
+        || app_id.len() > 64
+        || token.is_empty()
+        || token.len() > 512
+    {
+        return Err(ChatError::Notifications);
+    }
+    let _guard = WRITE.lock().await;
+    let prefs = settings(client).await?;
+    if prefs.delivery == Delivery::Off || tag.is_empty() || prefs.tag != tag {
+        return Err(ChatError::Notifications);
+    }
+    let ids = PusherIds::new(token, app_id);
+    unregister(client, Some(&ids)).await?;
+    let mut data = HttpPusherData::new(gateway);
+    data.format = Some(PushFormat::EventIdOnly);
+    data.data.insert(
+        "default_payload".into(),
+        serde_json::json!({
+            "element_device": tag,
+            "aps": {
+                "alert": {"title": "Federra", "body": crate::tr("Новое сообщение", "New message")},
+                "sound": "default"
+            }
+        }),
+    );
+    // Persist the delete key before sending, even if the server response is lost.
+    let bytes = serde_json::to_vec(&ids).map_err(|_| ChatError::Storage)?;
+    client
+        .state_store()
+        .set_custom_value(PUSH, bytes)
+        .await
+        .map_err(|_| ChatError::Storage)?;
+    let pusher = PusherInit {
+        ids,
+        kind: PusherKind::Http(data),
+        app_display_name: "Federra".into(),
+        device_display_name: "iOS".into(),
+        profile_tag: None,
+        lang: "ru".into(),
+    };
+    client
+        .pusher()
+        .set(pusher.into(), false)
+        .await
+        .map_err(|_| ChatError::Network)
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {
+        self.runtime.block_on(settings(&self.client))
+    }
+    pub fn set_delivery(&self, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
+        self.runtime.block_on(configure(&self.client, delivery))
+    }
+    pub fn register_apns(
+        &self,
+        gateway: String,
+        app_id: String,
+        token: String,
+        tag: String,
+    ) -> Result<(), ChatError> {
+        self.runtime
+            .block_on(register(&self.client, gateway, app_id, token, &tag))
+    }
+}
+/// Only resolve immutable room IDs. The UI also requires current membership.
+#[uniffi::export]
+pub fn linked_room(link: String) -> Option<String> {
+    use ruma::{MatrixToUri, MatrixUri, matrix_uri::MatrixId};
+    let id = if let Ok(uri) = MatrixUri::parse(&link) {
+        if uri.action().is_some() {
+            return None;
+        }
+        uri.id().clone()
+    } else {
+        MatrixToUri::parse(&link).ok()?.id().clone()
+    };
+    match id {
+        MatrixId::Room(room) => Some(room.to_string()),
+        MatrixId::Event(room, _) => RoomId::parse(room.as_str()).ok().map(|id| id.to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matrix_sdk::{sync::Notification, test_utils::mocks::MatrixMockServer};
+    use ruma::{push::Action, serde::Raw, user_id};
+    use serde_json::json;
+
+    fn message(id: &str, sender: &str) -> Notification {
+        Notification {
+            actions: vec![Action::Notify],
+            event: Raw::<AnySyncTimelineEvent>::from_json_string(
+                json!({
+                    "sender":sender,"event_id":id,"origin_server_ts":123,"type":"m.room.message",
+                    "content":{"body":"private\ntext","msgtype":"m.text"}
+                })
+                .to_string(),
+            )
+            .unwrap()
+            .into(),
+        }
+    }
+
+    #[test]
+    fn suppresses_initial_sync_duplicates_own_messages_and_muted_events() {
+        let mut inbox = Inbox::default();
+        let me = user_id!("@me:host");
+        let room = "!chat:host";
+        let other = "@other:host";
+        let mut muted = message("$silent", other);
+        muted.actions.clear();
+        inbox.collect(me, room, &[message("$old", other)], true);
+        inbox.collect(
+            me,
+            room,
+            &[message("$old", other), message("$mine", me.as_str()), muted],
+            false,
+        );
+        assert!(inbox.take(Delivery::Preview, None).is_empty());
+        inbox.collect(
+            me,
+            room,
+            &[message("$a", other), message("$b", other)],
+            false,
+        );
+        let batch = inbox.take(Delivery::Hidden, None);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].body, "Новое сообщение");
+        assert_eq!(batch[0].title, "Federra");
+        assert_eq!(batch[0].room, room);
+        inbox.collect(me, room, &[message("$b", other)], false);
+        assert!(inbox.take(Delivery::Preview, None).is_empty());
+        inbox.collect(me, room, &[message("$c", other)], false);
+        assert!(inbox.take(Delivery::Preview, Some(room)).is_empty());
+        inbox.collect(me, room, &[message("$d", other)], false);
+        assert!(inbox.take(Delivery::Off, None).is_empty());
+        assert!(inbox.take(Delivery::Preview, None).is_empty());
+        inbox.collect(me, room, &[message("$e", other)], false);
+        let preview = inbox.take(Delivery::Preview, None);
+        assert_eq!(preview[0].body, "private text");
+        assert_eq!(preview[0].title, other);
+    }
+
+    #[test]
+    fn rejects_credentials_and_insecure_push_endpoints() {
+        for url in [
+            "http://push.example.org/_matrix/push/v1/notify",
+            "https://user:pass@push.example.org/_matrix/push/v1/notify",
+            "https://push.example.org/other",
+            "https://push.example.org/_matrix/push/v1/notify?key=value",
+        ] {
+            assert!(!valid_gateway(url));
+        }
+    }
+
+    #[test]
+    fn apns_registers_only_ids_rotates_and_rejects_stale_callbacks() {
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let gateway = "https://push.example.org/_matrix/push/v1/notify";
+            let app = "org.example.dev";
+            assert_eq!(settings(&client).await.unwrap().delivery, Delivery::Off);
+            let config = configure(&client, Delivery::Hidden).await.unwrap();
+            let push = |token: &str| {
+                register(
+                    &client,
+                    gateway.into(),
+                    app.into(),
+                    token.to_owned(),
+                    &config.tag,
+                )
+            };
+            for token in ["dGVzdA==", "bmV3"] {
+                server
+                    .mock_set_pusher()
+                    .body_matches_partial_json(json!({
+                        "kind": "http", "app_id": app, "pushkey": token,
+                        "data": {
+                            "url": gateway, "format": "event_id_only",
+                            "default_payload": {
+                                "element_device": config.tag,
+                                "aps": {"alert":{"body":"Новое сообщение"}}
+                            }
+                        }
+                    }))
+                    .ok()
+                    .expect(1)
+                    .mount()
+                    .await;
+                push(token).await.unwrap();
+                server
+                    .mock_set_pusher()
+                    .body_matches_partial_json(json!({
+                        "kind":null,"app_id":app,"pushkey":token
+                    }))
+                    .ok()
+                    .expect(1)
+                    .mount()
+                    .await;
+            }
+            configure(&client, Delivery::Off).await.unwrap();
+            let next = configure(&client, Delivery::Hidden).await.unwrap();
+            assert_ne!(config.tag, next.tag);
+            assert!(push("dGVzdA==").await.is_err());
+            server.verify_and_reset().await;
+        });
+    }
+
+    #[test]
+    fn a_failed_removal_keeps_the_key_for_a_retry() {
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let config = configure(&client, Delivery::Hidden).await.unwrap();
+            server.mock_set_pusher().ok().expect(1).mount().await;
+            register(
+                &client,
+                "https://push.example.org/_matrix/push/v1/notify".into(),
+                "org.example.dev".into(),
+                "dGVzdA==".into(),
+                &config.tag,
+            )
+            .await
+            .unwrap();
+            server.verify_and_reset().await;
+            server
+                .mock_set_pusher()
+                .error_unrecognized()
+                .expect(1)
+                .mount()
+                .await;
+            assert!(configure(&client, Delivery::Off).await.is_err());
+            assert_eq!(settings(&client).await.unwrap().tag, config.tag);
+            server.verify_and_reset().await;
+            server
+                .mock_set_pusher()
+                .body_matches_partial_json(json!({"kind":null,"pushkey":"dGVzdA=="}))
+                .ok()
+                .expect(1)
+                .mount()
+                .await;
+            suspend(&client).await.unwrap();
+            let resumed = settings(&client).await.unwrap();
+            assert_ne!(resumed.tag, config.tag);
+            assert_eq!(resumed.delivery, Delivery::Hidden);
+            server.verify_and_reset().await;
+        });
+    }
+}
+
+#[test]
+fn room_links_never_turn_into_a_join_or_external_redirect() {
+    for uri in [
+        "matrix:roomid/abc:server",
+        "https://matrix.to/#/!abc:server/$event",
+    ] {
+        assert_eq!(linked_room(uri.into()).as_deref(), Some("!abc:server"));
+    }
+    for uri in [
+        "matrix:u/alice:server",
+        "https://matrix.to.example/#/!abc:server",
+        "matrix:r/public:server",
+        "javascript:bad",
+        "matrix:roomid/abc:server?action=join",
+    ] {
+        assert!(linked_room(uri.into()).is_none());
+    }
+}

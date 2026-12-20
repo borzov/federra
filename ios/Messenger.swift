@@ -1,0 +1,1082 @@
+import AuthenticationServices
+import UniformTypeIdentifiers
+import SwiftUI
+
+@main
+struct Messenger: App {
+    init() {
+        initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "ru")
+    }
+    @StateObject private var playback = VoicePlayback()
+    @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
+    var body: some Scene {
+        WindowGroup { Inbox(notifications: notifications).environmentObject(playback) }
+    }
+}
+
+struct Draft {
+    var text = ""
+    var reply: String?
+}
+
+struct Inbox: View {
+    @ObservedObject var notifications: Notifications
+    @Environment(\.webAuthenticationSession) private var browser
+    @State private var drafts: [String: Draft] = [:]
+    @State private var filter = 0
+    @State private var checked = false
+    @State private var confirmForget = false
+    @State private var showStart = false
+    @State private var invitation: Chat?
+    @State private var selected: Chat?
+    @State private var showAccount = false
+    @State private var organization: OrganizationSelection?
+    @State private var confirmLogout = false
+
+    private var filtered: [Chat] {
+        rooms.filter { room in
+            guard room.invited || (!room.space && !room.archived) else { return false }
+            guard search.isEmpty || room.title.localizedCaseInsensitiveContains(search) else { return false }
+            switch filter {
+            case 1: return room.direct
+            case 2: return !room.direct
+            case 3: return room.unread > 0
+            case 4: return room.favourite
+            default: return true
+            }
+        }
+    }
+
+    @State private var pendingDevice: String?
+    @State private var connection: Connection?
+    @State private var revision = 0
+    @State private var session: Session?
+    @State private var account = ""
+    @State private var showRecovery = false
+    @State private var server = ""
+    @State private var target: LoginTarget?
+    @State private var password = ""
+    @State private var registering = false
+    @State private var registrationToken = ""
+    @State private var search = ""
+    @State private var rooms: [Chat] = []
+    @State private var busy = false
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            if let session, connection == .expired {
+                VStack(spacing: 16) {
+                    Text("Сессия завершена. Для повторного входа выйдите из аккаунта.")
+                    logoutButton(session)
+                }.padding()
+            } else if let session {
+                Picker("Показать", selection: $filter) {
+                    Text("Все").tag(0)
+                    Text("Личные").tag(1)
+                    Text("Группы").tag(2)
+                    Text("Новые").tag(3)
+                    Image(systemName: "star.fill").accessibilityLabel("Избранное").tag(4)
+                }.pickerStyle(.segmented).padding(.horizontal)
+                List(filtered, id: \.id) { room in
+                    Button {
+                        if room.invited {
+                            invitation = room
+                            showStart = true
+                        } else {
+                            selected = room
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(room.title.prefix(1))
+                                .font(.headline).foregroundStyle(.white)
+                                .frame(width: 48, height: 48).background(.blue.gradient, in: Circle())
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading) {
+                                Text(room.title).font(.headline).lineLimit(1)
+                                if room.invited {
+                                    Text("Приглашение").foregroundStyle(.blue)
+                                } else if let draft = drafts[room.id], !draft.text.isEmpty {
+                                    Text(String(localized: "Черновик · ") + draft.text).foregroundStyle(.orange).lineLimit(1)
+                                } else if let topic = room.preview ?? room.topic {
+                                    Text(verbatim: topic).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if room.latest > 0 {
+                                Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            if room.unread > 0 {
+                                Text(String(room.unread)).font(.caption.bold())
+                                    .padding(6).foregroundStyle(.white).background(.blue, in: Capsule())
+                                    .accessibilityLabel("Непрочитанных сообщений: \(room.unread)")
+                            }
+                        }
+                    }
+                    .contextMenu {
+                        if !room.invited {
+                            roomSettings(room, session)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .searchable(text: $search, prompt: String(localized: "Поиск чатов"))
+                .navigationTitle("Чаты")
+                .buttonStyle(.plain)
+                .navigationDestination(item: $selected) { room in
+                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, revision: revision, organization: $organization, draft: Binding(
+                        get: { drafts[room.id] ?? Draft() },
+                        set: { value in
+                            guard self.session === session else { return }
+                            drafts[room.id] = value
+                            do { try session.saveDraft(id: room.id, text: value.text, reply: value.reply) }
+                            catch { failure = String(localized: "Не удалось сохранить черновик.") }
+                        }
+                    ))
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Аккаунт") { showAccount = true }
+                    }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Папки, архив и пространства", systemImage: "folder") {
+                            organization = OrganizationSelection(action: .home)
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Новый чат", systemImage: "square.and.pencil") {
+                            invitation = nil
+                            showStart = true
+                        }
+                    }
+                }
+                .sheet(item: $organization) { item in
+                    OrganizationView(session: session, start: item.action) { id in
+                        organization = nil
+                        if let chat = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
+                            selected = chat
+                        } else { failure = String(localized: "Дождитесь синхронизации чата.") }
+                    }
+                }
+                .sheet(isPresented: $showStart) {
+                    StartChat(session: session, invitation: invitation) { target, chats in
+                        showStart = false
+                        rooms = chats
+                        search = ""
+                        filter = 0
+                        selected = chats.first { $0.id == target && !$0.invited && !$0.space }
+                    }
+                }
+                .sheet(isPresented: $showAccount) {
+                    NavigationStack {
+                        Form {
+                            NoticeControls(notifications: notifications)
+                            Section {
+                                LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                                Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
+                            }
+                            Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
+                            NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
+                            NavigationLink("Резервная копия ключей") {
+                                BackupView(session: session)
+                            }.disabled(busy)
+                            Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
+                            logoutButton(session)
+                        }
+                        .navigationTitle("Аккаунт")
+                        .toolbar { Button("Готово") { showAccount = false } }
+                    }
+                }
+                .refreshable { session.syncFeed().retry(); await refresh(session) }
+            } else if !checked {
+                if !busy {
+                    Button("Повторить восстановление") { Task { await restore() } }
+                    Button("Забыть локальную сессию…", role: .destructive) { confirmForget = true }
+                        .confirmationDialog("Локальные ключи станут недоступны. Это действие не завершает активную сессию на сервере.", isPresented: $confirmForget, titleVisibility: .visible) {
+                            Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
+                        }
+                }
+            } else {
+                Form {
+                    if let target {
+                        Section {
+                            Text(verbatim: target.account())
+                            Text(verbatim: target.server()).textSelection(.enabled)
+                        }
+                        if registering {
+                            Section("Проверьте адрес сервера и задайте новый пароль") {
+                                SecureField("Новый пароль", text: $password).textContentType(.newPassword)
+                                SecureField("Код приглашения, если нужен", text: $registrationToken)
+                                Button("Создать аккаунт и войти") { signIn(sso: false) }.disabled(password.isEmpty)
+                            }
+                            Button("Назад ко входу") {
+                                password = ""
+                                registrationToken = ""
+                                failure = nil
+                                registering = false
+                            }
+                        } else {
+                            if target.ssoAvailable() {
+                                Button("Войти через браузер") { signIn(sso: true) }
+                            }
+                            if target.passwordAvailable() {
+                                Section {
+                                    SecureField("Пароль", text: $password).textContentType(.password)
+                                    Button("Войти") { signIn(sso: false) }.disabled(password.isEmpty)
+                                } header: {
+                                    Text("Перед вводом пароля проверьте адрес сервера.")
+                                }
+                            } else if !target.ssoAvailable() {
+                                Text("Сервер не предлагает поддерживаемых способов входа.")
+                            }
+                            if target.passwordAvailable() {
+                                Button("Создать аккаунт…") {
+                                    password = ""
+                                    failure = nil
+                                    registering = true
+                                }
+                            }
+                            Button("Изменить сервер") {
+                                password = ""
+                                self.target = nil
+                                failure = nil
+                            }
+                        }
+                    } else {
+                        SavedAccounts { slot in Task { await restore(slot: slot) } }
+                        Section {
+                            TextField("@user:example.org", text: $account)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+                            TextField("Сервер Matrix (необязательно)", text: $server)
+                                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        } footer: {
+                            Text("Оставьте сервер пустым для поиска по Matrix ID. Сессия сохранится на этом устройстве. Используйте тестовый аккаунт.")
+                        }
+                        Button("Продолжить", action: checkServer).disabled(account.isEmpty)
+                    }
+                }
+                .disabled(busy)
+                .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
+            }
+        }
+        .onOpenURL { url in
+            if let room = linkedRoom(link: url.absoluteString) {
+                notifications.route = NoticeRoute(room: room, tag: nil)
+            }
+        }
+        .onChange(of: notifications.route) { _, _ in followNotice() }
+        .sheet(isPresented: $showRecovery) {
+            if let session {
+                NavigationStack {
+                    BackupView(session: session, restoring: true)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Позже") { showRecovery = false }
+                            }
+                        }
+                }
+            }
+        }
+        .task { if !checked { await restore() } }
+        .task(id: session != nil) {
+            guard let session else { return }
+            await notifications.attach(session)
+            guard !Task.isCancelled, self.session === session else { return }
+            followNotice()
+            let feed = session.syncFeed()
+            var checkedRecovery = false
+            while let state = await feed.next() {
+                guard !Task.isCancelled, self.session === session else { break }
+                if state == .online && !checkedRecovery {
+                    checkedRecovery = true
+                    Task {
+                        let needed = try? await Task.detached { try session.needsRecovery() }.value
+                        if self.session === session && connection != .expired && needed == true {
+                            showRecovery = true
+                        }
+                    }
+                }
+                connection = state
+                pendingDevice = state == .online ? feed.pendingDevice() : nil
+                if state == .expired {
+                    showRecovery = false
+                    notifications.reset()
+                    selected = nil
+                    invitation = nil
+                    showAccount = false
+                    showStart = false
+                    organization = nil
+                    confirmLogout = false
+                    failure = nil
+                }
+                if state != .expired {
+                    notifications.present(feed, activeRoom: showAccount || showStart ? nil : selected?.id)
+                    await refresh(session)
+                }
+            }
+        }
+        .overlay(alignment: .top) { if busy { ProgressView() } }
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                if let pendingDevice, session?.syncFeed().pendingDevice() == pendingDevice {
+                    Text("Запрос проверки от устройства \(pendingDevice). Откройте «Аккаунт → Устройства».")
+                }
+                if connection == .offline {
+                    Text("Нет связи. Показываем сохранённые сообщения. Повторяем подключение…")
+                }
+                if let failure { Text(failure).foregroundStyle(.red).padding() }
+            }.font(.callout)
+        }
+    }
+
+    private func restore(forget: Bool = false, slot: String? = nil) async {
+        guard !busy else { return }
+        busy = true
+        if slot != nil { checked = false }
+        failure = nil
+        defer { busy = false }
+        do {
+            let (client, cached, saved) = try await Task.detached {
+                if let slot { try selectAccount(slot: slot) }
+                if forget { try forgetLocalDevice() }
+                let client = try resumeSession()
+                return (client, try client?.cachedChats() ?? [], try client?.savedDrafts() ?? [])
+            }.value
+            drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply)) })
+            rooms = cached
+            session = client
+            checked = true
+        } catch ChatError.Revoked {
+            failure = String(localized: "Сессия завершена. Забудьте локальную сессию, чтобы войти заново.")
+        } catch ChatError.InUse {
+            failure = String(localized: "Сессия открыта в другом окне")
+        } catch {
+            failure = String(localized: "Не удалось восстановить сессию. Проверьте доступ к связке ключей и повторите попытку.")
+        }
+    }
+
+    private func checkServer() {
+        busy = true
+        failure = nil
+        let user = account, address = server
+        Task {
+            defer { busy = false }
+            do {
+                target = try await Task.detached { try discoverLogin(account: user, server: address) }.value
+            } catch ChatError.Credentials {
+                failure = String(localized: "Введите Matrix ID вида @user:example.org")
+            } catch ChatError.ServerAddress {
+                failure = String(localized: "Укажите домен или HTTPS-адрес без логина, параметров и фрагмента.")
+            } catch { failure = String(localized: "Не удалось проверить сервер Matrix. Проверьте адрес и соединение.") }
+        }
+    }
+
+    private func signIn(sso: Bool) {
+        guard !busy, let target else { return }
+        busy = true
+        failure = nil
+        let token = registering ? registrationToken : nil
+        registrationToken = ""
+        let secret = sso ? "" : password
+        password = ""
+        Task {
+            defer { busy = false }
+            do {
+                if let token {
+                    session = try await Task.detached { try target.register(password: secret, token: token) }.value
+                    registering = false
+                } else if sso {
+                    let attempt = try await Task.detached { try target.beginSso() }.value
+                    guard let url = URL(string: attempt.browserUrl()) else { throw ChatError.Sso }
+                    let callback = try await browser.authenticate(using: url, callbackURLScheme: "org.element-native.sso")
+                    session = try await Task.detached { try attempt.finish(callback: callback.absoluteString) }.value
+                } else {
+                    session = try await Task.detached { try target.signIn(password: secret) }.value
+                }
+                self.target = nil
+                account = ""
+                server = ""
+            } catch ChatError.NameTaken {
+                failure = String(localized: "Этот Matrix ID уже занят.")
+            } catch ChatError.RegistrationInput {
+                failure = String(localized: "Проверьте имя и требования сервера к паролю.")
+            } catch ChatError.RegistrationUnsupported {
+                failure = String(localized: "Регистрация закрыта или требует неподдерживаемого подтверждения.")
+            } catch ChatError.RegistrationToken {
+                failure = String(localized: "Проверьте код приглашения на сервер.")
+            } catch ChatError.Registration {
+                failure = String(localized: "Регистрация не подтверждена. Попробуйте войти, прежде чем создавать аккаунт повторно.")
+            } catch ChatError.AccountMismatch {
+                failure = String(localized: "Сервер вернул другой Matrix ID. Сессия закрыта.")
+            } catch ChatError.Storage {
+                failure = String(localized: "Системное хранилище недоступно")
+            } catch ChatError.Orphaned {
+                failure = String(localized: "Не удалось сохранить или отозвать сессию. Завершите её с другого устройства.")
+            } catch ChatError.Existing {
+                checked = false
+                failure = String(localized: "Уже есть сохранённая сессия")
+            } catch ASWebAuthenticationSessionError.canceledLogin {
+                failure = nil
+            } catch {
+                failure = sso ? String(localized: "Вход через браузер не завершён. Повторите попытку.") : String(localized: "Проверьте Matrix ID и пароль.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func roomSettings(_ room: Chat, _ client: Session) -> some View {
+        Button("Настройки комнаты", systemImage: "gearshape") {
+            organization = OrganizationSelection(action: .room(id: room.id))
+        }
+        Button(room.archived ? String(localized: "Вернуть из архива") : String(localized: "В архив"), systemImage: "archivebox") {
+            updateRoom(client) { _ = try client.manage(action: .archive(id: room.id, enabled: !room.archived), input: "") }
+        }
+        Button(room.favourite ? String(localized: "Убрать из избранного") : String(localized: "В избранное"),
+               systemImage: room.favourite ? "star.slash" : "star") {
+            updateRoom(client) { try client.setFavourite(id: room.id, enabled: !room.favourite) }
+        }
+        Menu("Уведомления", systemImage: "bell") {
+            Picker("Уведомления", selection: Binding(get: { room.alerts }, set: { mode in
+                updateRoom(client) { try client.setAlerts(id: room.id, alerts: mode) }
+            })) {
+                Text("По умолчанию").tag(Alerts.default)
+                Text("Все сообщения").tag(Alerts.all)
+                Text("Упоминания и ключевые слова").tag(Alerts.mentions)
+                Text("Отключить").tag(Alerts.silent)
+            }
+        }
+    }
+
+    private func updateRoom(_ client: Session, _ change: @escaping @Sendable () throws -> Void) {
+        guard session === client, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await Task.detached(operation: change).value
+                await refresh(client)
+            } catch { failure = String(localized: "Не удалось изменить настройки чата.") }
+        }
+    }
+
+    private func followNotice(afterOnlineRefresh: Bool = false) {
+        guard session != nil, connection != .expired, let route = notifications.route,
+              let settings = notifications.settings else { return }
+        if let tag = route.tag, tag.isEmpty || tag != settings.tag || settings.delivery == .off {
+            notifications.route = nil
+            return
+        }
+        guard let room = rooms.first(where: { $0.id == route.room && !$0.invited && !$0.space }) else {
+            if afterOnlineRefresh { notifications.route = nil }
+            return
+        }
+        notifications.route = nil
+        showAccount = false
+        showStart = false
+        search = ""
+        filter = 0
+        selected = room
+    }
+
+    private func refresh(_ client: Session) async {
+        let requested = revision
+        let online = connection == .online
+        do {
+            let chats = try await Task.detached { try client.cachedChats() }.value
+            guard session === client, connection != .expired, revision == requested else { return }
+            rooms = chats
+            if let selected, !chats.contains(where: { $0.id == selected.id && !$0.invited }) {
+                self.selected = nil
+            }
+            revision += 1
+            followNotice(afterOnlineRefresh: online)
+        } catch { failure = String(localized: "Не удалось прочитать список чатов") }
+    }
+
+    private func logoutButton(_ session: Session) -> some View {
+        Button("Выйти", role: .destructive) { confirmLogout = true }.disabled(busy)
+            .confirmationDialog("Доступ к локальным ключам будет потерян. Проверьте резервную копию.", isPresented: $confirmLogout, titleVisibility: .visible) {
+                Button("Выйти", role: .destructive) { logout(session) }
+            }
+    }
+
+    private func logout(_ client: Session, pause: Bool = false) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await Task.detached {
+                    if pause { try client.pauseAccount() } else { try client.logout() }
+                }.value
+                organization = nil
+                notifications.reset()
+                showAccount = false
+                selected = nil
+                invitation = nil
+                drafts.removeAll()
+                account = ""
+                filter = 0
+                pendingDevice = nil
+                connection = nil
+                showRecovery = false
+                session = nil
+                revision += 1
+                rooms = []
+                search = ""
+                failure = nil
+            } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
+        }
+    }
+}
+
+private struct AttachmentDocument: FileDocument {
+    static let readableContentTypes = [UTType.data]
+    let data: Data
+    init(_ data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw ChatError.Attachment }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+struct Conversation: View {
+    let notifications: Notifications
+    @State private var archive: ArchiveHit?
+    @State private var searching = false
+    @State private var found: String?
+    @State private var transfer: Transfer?
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var document: AttachmentDocument?
+    @State private var filename = ""
+    @State private var selection: URL?
+    @State private var confirmUpload = false
+    let session: Session
+    let room: Chat
+    let rooms: [Chat]
+    @State private var forwarding: ForwardSelection?
+    @State private var discussion: DiscussionSelection?
+    let revision: Int
+    @State private var posts: [Post] = []
+    @State private var pending: [PendingMessage] = []
+    @Binding var organization: OrganizationSelection?
+    @Binding var draft: Draft
+    @State private var timeline: Timeline?
+    @State private var hasOlder = false
+    @State private var visibleBottom: String?
+    @State private var loading = false
+    @FocusState private var composing: Bool
+    @State private var sending = false
+    @State private var editing: String?
+    @State private var editText = ""
+    @State private var pendingDelete: String?
+    @State private var canPin = false
+    @State private var pinCount: UInt64 = 0
+    @State private var pinTarget: Post?
+    @State private var confirmPin = false
+    @State private var firstUnread: String?
+    @State private var readTarget: String?
+    @State private var confirmRead = false
+    @State private var reactionTarget: Post?
+    @State private var showReactions = false
+    @State private var confirmDelete = false
+    @State private var failure: String?
+    @State private var loadFailed = false
+    @State private var pendingRefresh = false
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    if hasOlder {
+                        Button("Показать более ранние сообщения") {
+                            Task { await load(older: true) }
+                        }.disabled(loading)
+                    }
+                    ForEach(posts, id: \.id) { post in
+                        if post.id == firstUnread {
+                            Text("Непрочитанные сообщения").font(.caption.bold()).foregroundStyle(.blue)
+                                .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !post.mine {
+                                Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                            }
+                            if let root = post.threadRoot {
+                                Button("К ветке", systemImage: "bubble.left.and.bubble.right") {
+                                    discussion = DiscussionSelection(id: root, reply: nil)
+                                }.font(.caption).disabled(sending)
+                            } else if post.threadReplies > 0 {
+                                let label = post.threadUnread > 0 ? String(localized: "Ветка · новых ") + String(post.threadUnread) : String(localized: "Ветка · ") + String(post.threadReplies)
+                                Button(label, systemImage: "bubble.left.and.bubble.right") {
+                                    discussion = DiscussionSelection(id: post.id, reply: nil)
+                                }.font(.caption).disabled(sending)
+                            }
+                            if post.mentionsMe {
+                                Label("Вас упомянули", systemImage: "at").font(.caption.bold()).foregroundStyle(.blue)
+                            }
+                            if let id = post.replyTo {
+                                Button {
+                                    if posts.contains(where: { $0.id == id }) {
+                                        found = id
+                                        reader.scrollTo(id, anchor: .center)
+                                    } else if let timeline {
+                                        Task {
+                                            do {
+                                                archive = try await Task.detached {
+                                                    try timeline.archiveEvent(event: id)
+                                                }.value
+                                            } catch { failure = String(localized: "Исходное сообщение недоступно") }
+                                        }
+                                    }
+                                } label: {
+                                    Text("↪ " + (posts.first { $0.id == id }?.body ?? String(localized: "Ответ на сообщение")))
+                                        .font(.caption).lineLimit(2)
+                                }
+                            }
+                            if let point = post.coordinates, let url = URL(string: "https://maps.apple.com/?ll=" + point) {
+                                Link(String(localized: "Открыть на карте · ") + point, destination: url)
+                            }
+                            if let name = post.filename {
+                                if post.media != .document {
+                                    MediaPreview(session: session, room: room.id, post: post)
+                                }
+                                Button { download(post.id, name: name) } label: {
+                                    Label(name, systemImage: "arrow.down.doc")
+                                }.disabled(sending)
+                            }
+                            if post.undecrypted {
+                                Label { Text(verbatim: post.body) } icon: { Image(systemName: "lock") }
+                                    .foregroundStyle(.secondary)
+                            } else if post.filename != post.body {
+                                RichText(post: post)
+                            }
+                            if let poll = post.poll {
+                                PollCard(session: session, room: room.id, event: post.id, poll: poll, mine: post.mine)
+                            }
+                            if !post.reactions.isEmpty {
+                                Button { chooseReaction(post) } label: {
+                                    Text(verbatim: post.reactions.map {
+                                        "\($0.key) \($0.count)" + ($0.mine ? "✓" : "")
+                                    }.joined(separator: "  ")).font(.caption).lineLimit(2)
+                                }.disabled(sending)
+                            }
+                            if post.pinned {
+                                Label("Закреплено", systemImage: "pin.fill").font(.caption2).foregroundStyle(.blue)
+                            }
+                            if post.seen {
+                                Label("Прочитано", systemImage: "checkmark.circle.fill")
+                                    .font(.caption2).foregroundStyle(.blue)
+                            }
+                            if post.edited { Text("изменено").font(.caption2).foregroundStyle(.secondary) }
+                            Text(Date(timeIntervalSince1970: Double(post.timestamp) / 1000), style: .time)
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .background(found == post.id ? Color.yellow.opacity(0.5) :
+                                    (post.mine ? Color.blue.opacity(0.17) : Color(.systemBackground)),
+                                    in: RoundedRectangle(cornerRadius: 16))
+                        .contextMenu {
+                            Button("Реакция", systemImage: "face.smiling") {
+                                chooseReaction(post)
+                            }.disabled(sending)
+                            if !post.mine {
+                                Button("Автор и модерация", systemImage: "person.crop.circle") {
+                                    organization = OrganizationSelection(action: .message(id: room.id, event: post.id, user: post.sender))
+                                }
+                                Button("Упомянуть", systemImage: "at") {
+                                    draft.text = appendMention(text: draft.text, sender: post.sender)
+                                    composing = true
+                                }.disabled(sending || editing != nil)
+                            }
+                            Button("Ответить", systemImage: "arrowshape.turn.up.left") {
+                                if let root = post.threadRoot {
+                                    discussion = DiscussionSelection(id: root, reply: post.id)
+                                } else {
+                                    draft.reply = post.id
+                                    composing = true
+                                }
+                            }.disabled(sending)
+                            if post.threadRoot == nil {
+                                Button("Открыть ветку", systemImage: "bubble.left.and.bubble.right") {
+                                    discussion = DiscussionSelection(id: post.id, reply: nil)
+                                }.disabled(sending)
+                            }
+                            if canPin {
+                                Button(post.pinned ? String(localized: "Открепить…") : String(localized: "Закрепить…"), systemImage: post.pinned ? "pin.slash" : "pin") {
+                                    pinTarget = post
+                                    confirmPin = true
+                                }.disabled(sending)
+                            }
+                            if post.forwardable || post.filename != nil {
+                                Button("Переслать…", systemImage: "arrowshape.turn.up.right") {
+                                    forwarding = ForwardSelection(post: post)
+                                }.disabled(sending)
+                            }
+                            if post.editable {
+                                Button("Изменить", systemImage: "pencil") {
+                                    editing = post.id
+                                    editText = post.body
+                                    composing = true
+                                }.disabled(sending || editing != nil)
+                            }
+                            if post.mine {
+                                Button("Удалить…", systemImage: "trash", role: .destructive) {
+                                    pendingDelete = post.id
+                                    confirmDelete = true
+                                }.disabled(sending)
+                            }
+                            if !post.undecrypted {
+                                Button("Скопировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.body }
+                            }
+                        }
+                        .frame(maxWidth: 310, alignment: post.mine ? .trailing : .leading)
+                        .frame(maxWidth: .infinity, alignment: post.mine ? .trailing : .leading)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding()
+            }
+            .scrollPosition(id: $visibleBottom, anchor: .bottom)
+            .safeAreaInset(edge: .top) {
+                VStack(spacing: 0) {
+                    if searching, let timeline {
+                        MessageSearch(timeline: timeline, show: { hit in
+                            found = hit.target
+                            if posts.contains(where: { $0.id == hit.target }) {
+                                reader.scrollTo(hit.target, anchor: .center)
+                            } else { archive = hit }
+                        }, found: $found)
+                    }
+                    pinMenu(reader)
+                }
+            }
+            .toolbar {
+                Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
+                    readTarget = posts.last?.id
+                    confirmRead = readTarget != nil
+                }.disabled(posts.isEmpty || sending)
+                Button(searching ? String(localized: "Закрыть поиск") : String(localized: "Поиск"), systemImage: searching ? "xmark" : "magnifyingglass") {
+                    searching.toggle()
+                    found = nil
+                }
+            }
+            .background(Color.blue.opacity(0.08))
+            .overlay(alignment: .bottomTrailing) {
+                if let last = posts.last?.id, let visibleBottom, visibleBottom != last {
+                    Button("К последнему сообщению", systemImage: "arrow.down.circle.fill") {
+                        reader.scrollTo(last, anchor: .bottom)
+                    }
+                    .labelStyle(.iconOnly).font(.largeTitle).padding()
+                }
+            }
+        }
+        .navigationTitle(room.title).navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $archive) { hit in
+            if let timeline { ArchiveView(hit: hit, timeline: timeline) }
+        }
+        .sheet(item: $discussion) { target in
+            DiscussionView(session: session, room: room.id, target: target, revision: revision,
+                           pending: pending.filter { $0.threadRoot == target.id })
+        }
+        .sheet(item: $forwarding) { selection in
+            ForwardView(session: session, source: room.id, post: selection.post, rooms: rooms)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+            do {
+                selection = try result.get()
+                confirmUpload = true
+            } catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
+        }
+        .confirmationDialog(String(localized: "Отправить файл в «") + room.title + "»?", isPresented: $confirmUpload,
+                            titleVisibility: .visible, presenting: selection) { url in
+            Button("Отправить") { upload(url) }
+            Button("Отмена", role: .cancel) { selection = nil }
+        } message: { url in Text(verbatim: url.lastPathComponent) }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) { result in
+            if case .failure = result { failure = String(localized: "Не удалось сохранить файл.") }
+            document = nil
+        }
+        .confirmationDialog("Изменить закреплённые сообщения для всех?", isPresented: $confirmPin,
+                            titleVisibility: .visible, presenting: pinTarget) { post in
+            Button(post.pinned ? String(localized: "Открепить") : String(localized: "Закрепить")) { changePin(post) }
+            Button("Отмена", role: .cancel) {}
+        } message: { post in Text(verbatim: String(post.body.prefix(160))) }
+        .confirmationDialog("Отметить весь чат прочитанным?", isPresented: $confirmRead,
+                            titleVisibility: .visible, presenting: readTarget) { id in
+            Button("Только для меня") { markRead(id, .private) }
+            Button("Сообщить участникам") { markRead(id, .public) }
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
+            Text("Личная отметка видна вам и серверу.")
+        }
+        .confirmationDialog("Реакция", isPresented: $showReactions, titleVisibility: .visible,
+                            presenting: reactionTarget) { post in
+            let quick = reactionChoices()
+            ForEach(quick + post.reactions.map(\.key).filter { !quick.contains($0) }, id: \.self) { key in
+                let mine = post.reactions.contains { $0.key == key && $0.mine }
+                Button { react(post.id, key: key, enabled: !mine) } label: {
+                    Text(verbatim: mine ? String(localized: "Снять ") + key : key)
+                }
+            }
+        } message: { _ in
+            Text("Сервер видит реакцию и ID сообщения.")
+        }
+        .confirmationDialog("Удалить сообщение для всех?", isPresented: $confirmDelete,
+                            titleVisibility: .visible, presenting: pendingDelete) { id in
+            Button("Удалить для всех", role: .destructive) { deleteMessage(id) }
+            Button("Отмена", role: .cancel) {}
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                if let transfer {
+                    Button("Отменить загрузку") { transfer.cancel() }
+                }
+                if loadFailed { Text("Не удалось загрузить сообщения").foregroundStyle(.red) }
+                if let failure { Text(failure).foregroundStyle(.red) }
+                if !pending.isEmpty {
+                    ScrollView {
+                        LazyVStack {
+                            ForEach(pending, id: \.id) { item in
+                                HStack {
+                                    Text(item.failed ? String(localized: "Не отправлено") : String(localized: "В очереди")).foregroundStyle(.secondary)
+                                    Text(verbatim: (item.threadRoot == nil ? "" : String(localized: "Ветка · ")) + item.body).lineLimit(1)
+                                    Spacer()
+                                    if item.failed {
+                                        Button("Повторить") { change(item, .retry) }
+                                    }
+                                    Button("Отменить") { change(item, .cancel) }
+                                }.font(.callout)
+                            }
+                        }
+                    }
+                    .frame(height: min(CGFloat(pending.count) * 34, 136))
+                    .disabled(sending)
+                }
+                if editing != nil {
+                    HStack {
+                        Text("Редактирование").font(.callout)
+                        Spacer()
+                        Button("Отмена") { editing = nil; editText = "" }.disabled(sending)
+                    }
+                } else if let reply = draft.reply {
+                    HStack {
+                        Text("↪ " + (posts.first { $0.id == reply }?.body ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
+                        Spacer()
+                        Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
+                    }
+                }
+                MentionPicker(session: session, room: room.id, text: editing == nil ? $draft.text : $editText)
+                HStack {
+                    if editing == nil {
+                        PollComposer(session: session, room: room.id).disabled(sending)
+                        MediaMenu(session: session, room: room, timeline: timeline,
+                                  importing: $importing, sending: $sending, failure: $failure) {
+                            await load(older: false)
+                        }.disabled(sending)
+                    }
+                    TextField("Сообщение", text: editing == nil ? $draft.text : $editText, axis: .vertical)
+                        .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($composing)
+                    Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
+                        .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
+                        .disabled(sending || (editing == nil ? draft.text : editText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }.padding().background(.bar)
+        }
+        .task(id: revision) {
+            if timeline == nil { timeline = Timeline(session: session, room: room.id) }
+            await load(older: false)
+        }
+    }
+
+    private func load(older: Bool) async {
+        guard let timeline else { return }
+        if loading {
+            pendingRefresh = true
+            return
+        }
+        loading = true
+
+        do {
+            let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
+            let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
+            let followLatest = posts.isEmpty || (!older && visibleBottom == posts.last?.id)
+            pending = page.pending
+            firstUnread = page.firstUnread
+            posts = page.posts
+            if followLatest { visibleBottom = posts.last?.id }
+            hasOlder = page.hasOlder
+            canPin = page.canPin
+            pinCount = page.pinCount
+            loadFailed = false
+        } catch { loadFailed = true }
+        loading = false
+        if pendingRefresh {
+            pendingRefresh = false
+            await load(older: false)
+        }
+    }
+
+    @ViewBuilder
+    private func pinMenu(_ reader: ScrollViewProxy) -> some View {
+        let pins = posts.reversed().filter(\.pinned)
+        if pinCount > 0 {
+            Menu {
+                if UInt64(pins.count) < pinCount {
+                    if hasOlder {
+                        Button("Загрузить ещё страницу истории") { Task { await load(older: true) } }.disabled(loading)
+                    } else { Text("Часть закреплённых сообщений недоступна") }
+                }
+                ForEach(pins, id: \.id) { post in
+                    Button { reader.scrollTo(post.id, anchor: .center) } label: {
+                        Text(verbatim: String(post.body.prefix(60)))
+                    }
+                }
+            } label: {
+                Label("Закреплённые · \(pins.count) из \(pinCount)", systemImage: "pin.fill")
+                    .font(.subheadline).padding(8).frame(maxWidth: .infinity).background(.bar)
+            }
+        }
+    }
+
+    private func changePin(_ post: Post) {
+        guard canPin, posts.contains(where: { $0.id == post.id && $0.pinned == post.pinned }) else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    try session.setPinned(id: room.id, eventId: post.id, enabled: !post.pinned)
+                }.value
+                failure = nil
+            } catch { failure = String(localized: "Проверьте права в чате и соединение.") }
+        }
+    }
+
+    private func markRead(_ id: String, _ visibility: ReadVisibility) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                let before = Date()
+                try await Task.detached { [session, room] in
+                    try session.markRead(id: room.id, eventId: id, visibility: visibility)
+                }.value
+                await notifications.clearRead(room: room.id, before: before, for: session)
+                failure = nil
+            } catch { failure = String(localized: "Проверьте соединение и последнее сообщение в чате.") }
+        }
+    }
+
+    private func chooseReaction(_ post: Post) {
+        reactionTarget = post
+        showReactions = true
+    }
+
+    private func react(_ id: String, key: String, enabled: Bool) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    try session.setReaction(id: room.id, eventId: id, key: key, enabled: enabled)
+                }.value
+                failure = nil
+                await load(older: false)
+            } catch { failure = String(localized: "Не удалось изменить реакцию.") }
+        }
+    }
+
+    private func deleteMessage(_ id: String) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    try session.deleteMessage(id: room.id, eventId: id)
+                }.value
+                if draft.reply == id { draft.reply = nil }
+                failure = nil
+            } catch { failure = String(localized: "Не удалось удалить сообщение") }
+        }
+    }
+
+    private func upload(_ url: URL) {
+        selection = nil
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    _ = try session.enqueueFile(id: room.id, path: url.path)
+                }.value
+                failure = nil
+                await load(older: false)
+            } catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
+            catch { failure = String(localized: "Не удалось прикрепить файл.") }
+        }
+    }
+
+    private func download(_ event: String, name: String) {
+        sending = true
+        let request = Transfer()
+        transfer = request
+        Task {
+            defer { sending = false; transfer = nil }
+            do {
+                let data = try await Task.detached { [session, room] in
+                    try request.download(session: session, id: room.id, eventId: event, preview: false)
+                }.value
+                document = AttachmentDocument(data)
+                filename = name
+                exporting = true
+                failure = nil
+            } catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
+            catch ChatError.Cancelled { failure = nil }
+            catch { failure = String(localized: "Не удалось скачать файл.") }
+        }
+    }
+
+    private func change(_ item: PendingMessage, _ action: QueueAction) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    try session.changePending(id: room.id, transaction: item.id, action: action)
+                }.value
+                failure = nil
+            } catch { failure = String(localized: "Не удалось изменить очередь отправки.") }
+            await load(older: false)
+        }
+    }
+
+    private func send() {
+        sending = true
+        let text = editing == nil ? draft.text : editText, target = draft.reply, event = editing
+        Task {
+            defer { sending = false }
+            do {
+                try await Task.detached { [session, room] in
+                    if let event { try session.editMessage(id: room.id, eventId: event, body: text) }
+                    else { _ = try session.enqueueMessage(id: room.id, body: text, replyTo: target) }
+                }.value
+                if event != nil {
+                    editing = nil
+                    editText = ""
+                } else {
+                    draft = Draft(text: draft.text == text ? "" : draft.text, reply: nil)
+                }
+                failure = nil
+                await load(older: false)
+            } catch { failure = String(localized: "Не удалось сохранить сообщение в очереди") }
+        }
+    }
+}

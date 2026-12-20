@@ -1,0 +1,177 @@
+import SwiftUI
+import UserNotifications
+
+struct NoticeRoute: Equatable {
+    let room: String
+    let tag: String?
+}
+
+@MainActor
+final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
+    @Published private(set) var settings: NoticeSettings?
+    @Published private(set) var changing = false
+    @Published private(set) var status = ""
+    @Published var route: NoticeRoute?
+    private weak var client: Session?
+    private let center = UNUserNotificationCenter.current()
+    private let gateway = Bundle.main.object(forInfoDictionaryKey: "MatrixPushGateway") as? String ?? ""
+    private let appID = Bundle.main.object(forInfoDictionaryKey: "MatrixPushAppID") as? String ?? ""
+    private var hasGateway: Bool { !gateway.isEmpty && !appID.isEmpty }
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        center.delegate = self
+        return true
+    }
+
+    func attach(_ session: Session) async {
+        client = session
+        settings = nil
+        let saved = try? await Task.detached { try session.noticeSettings() }.value
+        guard client === session else { return }
+        settings = saved
+        if let saved, saved.delivery != .off { await activate(session) }
+    }
+
+    private func activate(_ session: Session) async {
+        let permission = await center.notificationSettings()
+        guard client === session, let settings, settings.delivery != .off else { return }
+        guard [.authorized, .provisional, .ephemeral].contains(permission.authorizationStatus) else {
+            status = String(localized: "Разрешите уведомления в настройках iOS.")
+            return
+        }
+        guard hasGateway else {
+            status = String(localized: "Только при открытом приложении. Шлюз фоновых уведомлений не настроен.")
+            return
+        }
+        status = String(localized: "Регистрация в APNs…")
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    func change(_ delivery: Delivery) async {
+        guard let session = client, !changing else { return }
+        changing = true
+        defer { changing = false }
+        do {
+            if delivery != .off {
+                guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                    status = String(localized: "Уведомления запрещены в настройках iOS.")
+                    return
+                }
+            }
+            guard client === session else { return }
+            let saved = try await Task.detached { try session.setDelivery(delivery: delivery) }.value
+            guard client === session else { return }
+            settings = saved
+            center.removeAllPendingNotificationRequests()
+            center.removeAllDeliveredNotifications()
+            if delivery == .off {
+                status = ""
+                route = nil
+                UIApplication.shared.unregisterForRemoteNotifications()
+            } else {
+                await activate(session)
+            }
+        } catch { status = String(localized: "Настройки не изменены. Проверьте подключение и повторите.") }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        guard let session = client, let settings, settings.delivery != .off, hasGateway else { return }
+        Task {
+            do {
+                try await Task.detached { [gateway, appID] in
+                    try session.registerApns(gateway: gateway, appId: appID,
+                                             token: token.base64EncodedString(), tag: settings.tag)
+                }.value
+                guard client === session, self.settings?.tag == settings.tag else { return }
+                status = String(localized: "Шлюз зарегистрирован. В фоне текст всегда скрыт.")
+            } catch {
+                guard client === session, self.settings?.tag == settings.tag else { return }
+                status = String(localized: "Шлюз не зарегистрирован. Проверьте сеть и повторите.")
+            }
+        }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        if let settings, settings.delivery != .off { status = String(localized: "APNs недоступен. Проверьте подпись приложения и сеть.") }
+    }
+
+    func reset() {
+        client = nil
+        settings = nil
+        route = nil
+        status = ""
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        UIApplication.shared.unregisterForRemoteNotifications()
+    }
+
+    func clearRead(room: String, before: Date, for session: Session) async {
+        guard client === session, let tag = settings?.tag, !tag.isEmpty else { return }
+        let items = await center.deliveredNotifications()
+        guard client === session, settings?.tag == tag else { return }
+        let ids = items.compactMap { item -> String? in
+            let info = item.request.content.userInfo
+            guard item.date <= before, info["element_device"] as? String == tag,
+                  info["room_id"] as? String == room else { return nil }
+            return item.request.identifier
+        }
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+
+    func present(_ feed: SyncFeed, activeRoom: String?) {
+        guard let settings, !changing, UIApplication.shared.applicationState == .active else {
+            _ = feed.takeNotices(delivery: .off, active: nil)
+            return
+        }
+        for item in feed.takeNotices(delivery: settings.delivery, active: activeRoom) {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.sound = .default
+            content.threadIdentifier = settings.tag + "/" + item.room
+            content.userInfo = ["room_id": item.room, "element_device": settings.tag]
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in }
+        }
+    }
+
+    // Use sync for foreground delivery. Never show a second banner for the APNs copy.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let request = notification.request
+        guard !(request.trigger is UNPushNotificationTrigger), UIApplication.shared.applicationState == .active,
+              let settings, settings.delivery != .off, !changing,
+              request.content.userInfo["element_device"] as? String == settings.tag else { return [] }
+        return [.banner, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let room = info["room_id"] as? String,
+              let tag = info["element_device"] as? String, !tag.isEmpty else { return }
+        route = NoticeRoute(room: room, tag: tag)
+    }
+}
+
+struct NoticeControls: View {
+    @ObservedObject var notifications: Notifications
+
+    var body: some View {
+        Section("Уведомления на этом устройстве") {
+            Picker("Показывать", selection: Binding(
+                get: { notifications.settings?.delivery ?? .off },
+                set: { choice in Task { await notifications.change(choice) } }
+            )) {
+                Text("Выключено").tag(Delivery.off)
+                Text("Без текста").tag(Delivery.hidden)
+                Text("С текстом в приложении").tag(Delivery.preview)
+            }
+            if !notifications.status.isEmpty { Text(notifications.status).font(.footnote) }
+            if let mode = notifications.settings?.delivery, mode != .off {
+                Button("Обновить регистрацию") { Task { await notifications.change(mode) } }
+            }
+        }.disabled(notifications.changing || notifications.settings == nil)
+    }
+}
