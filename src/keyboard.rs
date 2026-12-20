@@ -68,10 +68,11 @@ impl Messenger {
             && self.panel == Panel::Chats
             && self.media.is_none()
             && self.forward.is_none()
-            && self
-                .query
-                .as_ref()
-                .is_some_and(|q| q.read(cx).focus_handle(cx).is_focused(w))
+            && self.query.as_ref().is_some_and(|fields| {
+                fields
+                    .iter()
+                    .any(|q| q.read(cx).focus_handle(cx).is_focused(w))
+            })
         {
             self.search_posts(key.key == "up", w, cx);
         } else if primary
@@ -344,6 +345,21 @@ mod tests {
             w.render_frame(cx);
             view.update(cx, |v, cx| v.find_messages(w, cx));
             w.render_frame(cx);
+        });
+        let [_, author, date] = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
+        for (field, value) in [(author, "@bob:localhost"), (date, "2026-12-20")] {
+            cx.update(|w, cx| {
+                view.update(cx, |v, _| v.found = Some("$old".into()));
+                field.update(cx, |f, cx| f.focus(w, cx));
+                w.render_frame(cx);
+                w.input(value, cx);
+            });
+            cx.update(|_, cx| {
+                assert_eq!(field.read(cx).value().as_ref(), value);
+                assert!(view.read(cx).found.is_none());
+            });
+        }
+        cx.update(|w, cx| {
             w.press("escape", cx);
             w.render_frame(cx);
             w.input("!", cx);

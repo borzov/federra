@@ -1,5 +1,28 @@
 use super::*;
 
+struct HistoryFilter {
+    author: String,
+    day: Option<chrono::NaiveDate>,
+}
+
+impl HistoryFilter {
+    fn new(author: &str, date: &str) -> Result<Self, chrono::ParseError> {
+        let date = date.trim();
+        Ok(Self {
+            author: author.trim().to_owned(),
+            day: (!date.is_empty()).then(|| date.parse()).transpose()?,
+        })
+    }
+
+    fn matches(&self, sender: &str, ms: u64) -> bool {
+        (self.author.is_empty() || self.author == sender)
+            && self.day.is_none_or(|day| {
+                chrono::DateTime::from_timestamp_millis(ms as i64)
+                    .is_some_and(|time| time.with_timezone(&chrono::Local).date_naive() == day)
+            })
+    }
+}
+
 pub(super) enum ReadingPosition {
     Latest,
     Event(String, Pixels),
@@ -99,22 +122,32 @@ impl Messenger {
         let (Some(input), Some(timeline)) = (self.query.clone(), self.timeline.clone()) else {
             return;
         };
-        let term = input.read(cx).value();
-        if term.trim().is_empty() {
+        let values = input.each_ref().map(|field| field.read(cx).value());
+        if values.iter().all(|value| value.trim().is_empty()) {
             return;
         }
+        let [term, author, date] = &values;
+        let Ok(filter) = HistoryFilter::new(author, date) else {
+            return;
+        };
         let query = term.to_string();
         let from = self.found.clone();
         if self.archive_task.is_some() {
             return;
         }
-        let task = cx.background_spawn(async move { timeline.archive_search(query, from, older) });
+        let task = cx.background_spawn(async move {
+            timeline.search_filtered(&query, from, older, |p| {
+                filter.matches(&p.sender, p.timestamp)
+            })
+        });
         self.no_results = false;
         self.archive_task = Some(cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, _, cx| {
                 v.archive_task = None;
-                if v.query.as_ref() != Some(&input) || input.read(cx).value() != term {
+                if v.query.as_ref() != Some(&input)
+                    || input.each_ref().map(|field| field.read(cx).value()) != values
+                {
                     return;
                 }
                 match result {
@@ -198,27 +231,30 @@ impl Messenger {
     pub(super) fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rooms_only = false;
         if self.query.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr(
-                    "Поиск в локальном архиве",
-                    "Search local history",
-                ))
+            let fields = [
+                tr("Поиск в локальном архиве", "Search local history"),
+                tr("Автор · @имя:сервер", "Sender · @user:server"),
+                tr("ГГГГ-ММ-ДД", "YYYY-MM-DD"),
+            ]
+            .map(|placeholder| {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                cx.subscribe_in(&input, window, |v, _, event: &InputEvent, w, cx| {
+                    if let InputEvent::PressEnter { shift, .. } = event {
+                        v.search_posts(!shift, w, cx);
+                    } else if matches!(event, InputEvent::Change) {
+                        v.archive_task = None;
+                        v.archive = None;
+                        v.found = None;
+                        v.no_results = false;
+                        cx.notify();
+                    }
+                })
+                .detach();
+                input
             });
-            cx.subscribe_in(&input, window, |v, _, event: &InputEvent, w, cx| {
-                if let InputEvent::PressEnter { shift, .. } = event {
-                    v.search_posts(!shift, w, cx);
-                } else if matches!(event, InputEvent::Change) {
-                    v.archive_task = None;
-                    v.archive = None;
-                    v.found = None;
-                    v.no_results = false;
-                    cx.notify();
-                }
-            })
-            .detach();
-            self.query = Some(input);
+            self.query = Some(fields);
         }
-        if let Some(input) = &self.query {
+        if let Some([input, _, _]) = &self.query {
             input.update(cx, |f, cx| f.focus(window, cx));
         }
         cx.notify();
@@ -596,7 +632,7 @@ impl Messenger {
                     )
                 },
             )
-            .when_some(self.query.as_ref(), |d, query| {
+            .when_some(self.query.as_ref(), |d, [query, author, date]| {
                 d.child(
                     div()
                         .flex()
@@ -655,6 +691,36 @@ impl Messenger {
                                 ))
                                 .on_click(cx.listener(|v, _, w, cx| v.search_posts(false, w, cx))),
                         ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_4()
+                        .pb_2()
+                        .bg(tone(0xffffff))
+                        .child(
+                            Input::new(author)
+                                .aria_label(tr("Matrix ID автора", "Sender Matrix ID"))
+                                .cleanable(true)
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .child(
+                            Input::new(date)
+                                .aria_label(tr("Дата сообщения", "Message date"))
+                                .cleanable(true)
+                                .w(px(150.)),
+                        ),
+                )
+                .when(
+                    HistoryFilter::new("", &date.read(cx).value()).is_err(),
+                    |d| {
+                        d.child(div().px_4().text_sm().text_color(tone(0xa93324)).child(tr(
+                            "Укажите дату в формате ГГГГ-ММ-ДД",
+                            "Enter a date as YYYY-MM-DD",
+                        )))
+                    },
                 )
             })
             .when(self.show_alerts, |d| {
@@ -720,4 +786,24 @@ fn group_counts_distinguish_missing_presence_from_zero() {
     assert_eq!(group_summary(1, None), "1 участник");
     assert_eq!(group_summary(22, Some(0)), "22 участника, 0 в сети");
     assert_eq!(group_summary(111, Some(3)), "111 участников, 3 в сети");
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn filters_match_exact_authors_and_local_calendar_days() {
+    let ms = 1_800_000_000_000;
+    let day = chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    let filter = HistoryFilter::new(" @bob:example.org ", &day.to_string()).unwrap();
+    assert!(filter.matches("@bob:example.org", ms as u64));
+    assert!(!filter.matches("@bob:elsewhere", ms as u64));
+    assert!(!filter.matches("@bob:example.org", ms as u64 + 172800000));
+    assert!(HistoryFilter::new("", "2026-02-29").is_err());
+    assert!(
+        HistoryFilter::new("", "")
+            .unwrap()
+            .matches("@any:server", 0)
+    );
 }
