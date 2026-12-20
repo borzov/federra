@@ -38,7 +38,7 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File /oname=federra.new "${BINARY}"
   File /oname=ElementNative.ico "ElementNative.ico"
-  File /oname=LUCIDE-LICENSE.txt "../prototype/LUCIDE-LICENSE"
+  File /oname=LUCIDE-LICENSE.txt "..\prototype\LUCIDE-LICENSE"
   ClearErrors
   IfFileExists "$INSTDIR\federra.exe" 0 move
   Rename "$INSTDIR\federra.exe" "$INSTDIR\federra.old"
