@@ -84,6 +84,8 @@ Select the Federra scheme and an iOS simulator in Xcode. Device builds need sign
 
 ## Development
 
+See the [changelog](CHANGELOG.md) and [release process](docs/releases.md).
+
 ```sh
 cargo test --locked --features desktop-tests --all-targets
 cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
@@ -97,7 +99,7 @@ Refresh the three screenshots on macOS after changing the interface and before t
 cargo run --locked --features desktop-tests --bin federra -- --screenshots
 ```
 
-For implementation details, see the [migration notes](MIGRATION.md) and [release checklist](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
+For implementation details, see the [migration notes](MIGRATION.md) and [roadmap](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
 
 ## Credits
 

@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to Federra are documented here using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- First public release of Federra, a native Matrix messenger with a shared Rust core, desktop and iOS interfaces, and a macOS build for Apple Silicon.
+- Encrypted conversations, device verification, key recovery, local history and offline sending with retries.
+- Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
+- Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
+
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/borzov/federra/releases/tag/v0.1.0
