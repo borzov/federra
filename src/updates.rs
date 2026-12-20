@@ -168,7 +168,7 @@ impl Messenger {
                         if online {
                             view.desktop.rooms_updated(&rooms);
                         }
-                        view.rooms = rooms;
+                        view.replace_rooms(rooms);
                         if let (Some(active), Some(requested), Some(page)) =
                             (&view.timeline, current, history)
                             && Arc::ptr_eq(active, &requested)

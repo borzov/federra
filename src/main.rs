@@ -69,6 +69,7 @@ struct Messenger {
     preview: bool,
     session: Option<Arc<Session>>,
     rooms: Vec<Chat>,
+    sidebar_cache: std::cell::RefCell<Option<view::SidebarCache>>,
     rooms_only: bool,
     rooms_scroll: [UniformListScrollHandle; 5],
     search_scroll: UniformListScrollHandle,
@@ -271,6 +272,7 @@ impl Messenger {
             search,
             session: None,
             rooms: vec![],
+            sidebar_cache: Default::default(),
             connection: None,
             revision: 0,
             current: None,
@@ -361,7 +363,7 @@ impl Messenger {
                     })
                     .collect();
                 v.restored = true;
-                v.rooms = rooms;
+                v.replace_rooms(rooms);
                 v.session = session;
                 v.listen(w, cx);
             },
@@ -452,7 +454,7 @@ impl Messenger {
         self.media = None;
         self.poll_draft = None;
         self.close_search();
-        self.rooms.clear();
+        self.replace_rooms(vec![]);
         self.selected_posts.clear();
         self.posts.clear();
         self.pending.clear();

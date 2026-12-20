@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Changed
+
+- Scrolling through large desktop chat lists and search results now reuses the filtered list between frames.
+
 ## [0.1.1] - 2026-12-20
 
 ### Added

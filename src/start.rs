@@ -173,7 +173,7 @@ impl Messenger {
                 Ok((target, session.cached_chats()?))
             },
             |v, (target, rooms), w, cx| {
-                v.rooms = rooms;
+                v.replace_rooms(rooms);
                 v.panel = Panel::Chats;
                 v.invitation = None;
                 v.creating_group = false;
