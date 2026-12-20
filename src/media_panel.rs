@@ -164,6 +164,23 @@ impl Messenger {
         cx.notify();
     }
 
+    fn review_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(p) = &mut self.media else { return };
+        p.timer = None;
+        let Some(mic) = &mut p.recording else { return };
+        let result = mic
+            .snapshot()
+            .and_then(|(samples, rate)| {
+                playback::Clip::from_samples(samples, rate).ok_or(ChatError::Microphone)
+            })
+            .and_then(|clip| self.play_voice(String::new(), clip, w, cx));
+        self.error = result.err();
+        cx.notify();
+    }
+
     fn send_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -174,10 +191,11 @@ impl Messenger {
             return;
         };
         p.timer = None;
-        let Some(mic) = p.recording.take() else {
+        self.player = None;
+        let Some(mic) = &mut p.recording else {
             return;
         };
-        match mic.finish() {
+        match mic.snapshot() {
             Err(err) => {
                 self.error = Some(err);
                 cx.notify()
@@ -396,11 +414,11 @@ impl Messenger {
         let root = root.children(self.voice_bar(cx));
         if let Some(mic) = &p.recording {
             let limit = mic.seconds();
-            let elapsed = mic.started.elapsed().as_secs().min(limit);
+            let elapsed = mic.elapsed_seconds();
             return root
                 .child(format!(
                     "{} · {}:{:02} / {}:{:02}",
-                    if elapsed == limit {
+                    if !mic.active() {
                         crate::tr("Запись завершена", "Recording complete")
                     } else {
                         crate::tr("Идёт запись", "Recording")
@@ -410,6 +428,17 @@ impl Messenger {
                     limit / 60,
                     limit % 60
                 ))
+                .when(self.player.is_none(), |d| {
+                    d.child(
+                        Button::new("review-voice")
+                            .label(if mic.active() {
+                                tr("Остановить и прослушать", "Stop and listen")
+                            } else {
+                                tr("Прослушать", "Listen")
+                            })
+                            .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
+                    )
+                })
                 .child(
                     Button::new("send-voice")
                         .primary()
@@ -420,6 +449,10 @@ impl Messenger {
                     Button::new("cancel-voice")
                         .label(crate::tr("Отменить запись", "Cancel recording"))
                         .on_click(cx.listener(|v, _, _, cx| {
+                            if v.busy {
+                                return;
+                            }
+                            v.player = None;
                             if let Some(p) = &mut v.media {
                                 p.timer = None;
                                 p.recording = None;

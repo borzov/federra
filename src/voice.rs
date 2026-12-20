@@ -48,13 +48,28 @@ impl Recording {
     pub fn stop(&mut self) {
         self.stream = None
     }
-    pub fn finish(mut self) -> Result<(Vec<i16>, u32), ChatError> {
+    pub fn active(&self) -> bool {
+        self.stream.is_some()
+    }
+
+    pub fn elapsed_seconds(&self) -> u64 {
+        if self.active() {
+            return self.started.elapsed().as_secs().min(self.seconds());
+        }
+        self.samples
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(|data| data.len() as u64 / self.rate as u64))
+            .unwrap_or_default()
+    }
+
+    pub fn snapshot(&mut self) -> Result<(Vec<i16>, u32), ChatError> {
         self.stop();
         let data = self
             .samples
             .lock()
             .map_err(|_| ChatError::Microphone)?
-            .take()
+            .clone()
             .ok_or(ChatError::Microphone)?;
         Ok((data, self.rate))
     }
@@ -111,6 +126,17 @@ pub(super) fn encode(samples: &[i16], rate: u32) -> Result<Clip, ChatError> {
 #[cfg(test)]
 mod tests {
     use super::encode;
+    #[test]
+    fn stopped_recording_can_be_reviewed_then_retried() {
+        let mut mic = super::Recording {
+            stream: None,
+            samples: std::sync::Arc::new(std::sync::Mutex::new(Some(vec![4; 16000]))),
+            rate: 16000,
+            started: std::time::Instant::now(),
+        };
+        assert_eq!(mic.elapsed_seconds(), 1);
+        assert_eq!(mic.snapshot().unwrap(), mic.snapshot().unwrap());
+    }
     #[test]
     fn wav_has_playable_header_duration_and_bounded_peaks() {
         let (bytes, ms, peaks) = encode(&[i16::MIN; 16000], 16000).unwrap();
