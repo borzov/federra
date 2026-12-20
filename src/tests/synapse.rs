@@ -246,6 +246,15 @@ fn synapse_encrypted_round_trip() {
     let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
+    let batch = ["first.txt", "second.txt"];
+    for name in batch {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        crate::PreparedFile::from_path(&path)
+            .unwrap()
+            .enqueue(&alice, &id, &format!("Batch {name}"))
+            .unwrap();
+    }
     let cancelled = dir.path().join("cancel.txt");
     std::fs::write(&cancelled, b"cancelled").unwrap();
     let txn = alice
@@ -275,7 +284,7 @@ fn synapse_encrypted_round_trip() {
         .runtime
         .block_on(outbox::pending(&alice.joined(&id).unwrap()))
         .unwrap();
-    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.len(), 3);
     assert_eq!(pending[0].id, queued);
     assert_eq!(pending[0].body, "Из очереди");
     assert!(
@@ -290,6 +299,23 @@ fn synapse_encrypted_round_trip() {
     wait(&alice);
     let later = receive(&alice, &id, "После обрыва");
     receive(&bob, &id, "Из очереди");
+    for name in batch {
+        let caption = format!("Batch {name}");
+        let post = receive(&bob, &id, &caption);
+        assert_eq!(post.filename.as_deref(), Some(name));
+        assert_eq!(
+            bob.download_file(id.clone(), post.id).unwrap(),
+            name.as_bytes()
+        );
+        assert_eq!(
+            bob.history(id.clone())
+                .unwrap()
+                .iter()
+                .filter(|p| p.body == caption)
+                .count(),
+            1
+        );
+    }
     let source = alice.joined(&id).unwrap();
     alice.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -582,7 +608,7 @@ fn synapse_encrypted_round_trip() {
         wait(&alice);
     }
     let gallery = archive.gallery(None).unwrap();
-    assert_eq!(gallery.len(), 5);
+    assert_eq!(gallery.len(), 7);
     assert_eq!(gallery[0].id, movie.id);
     assert!(archive.gallery(Some(movie.id)).unwrap() == gallery[1..]);
     drop(archive);
