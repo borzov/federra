@@ -86,6 +86,14 @@ impl Messenger {
             .find(|room| self.search_choice.as_ref().is_none_or(|id| id == &room.id))
     }
 
+    pub(super) fn room_list_scroll(&self, cx: &App) -> &UniformListScrollHandle {
+        if self.search.read(cx).value().trim().is_empty() {
+            &self.rooms_scroll[self.filter]
+        } else {
+            &self.search_scroll
+        }
+    }
+
     fn move_result(&mut self, down: bool, cx: &mut Context<Self>) {
         let rooms: Vec<_> = self.visible_rooms(cx).collect();
         if rooms.is_empty() {
@@ -103,7 +111,7 @@ impl Messenger {
             (Some(i), false) => i.saturating_sub(1),
         };
         self.search_choice = Some(self.rooms[rooms[next]].id.clone());
-        self.rooms_scroll
+        self.room_list_scroll(cx)
             .scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
     }
@@ -252,7 +260,7 @@ impl Messenger {
                     .collect()
             }),
         )
-        .track_scroll(&self.rooms_scroll);
+        .track_scroll(self.room_list_scroll(cx));
         div()
             .flex()
             .flex_col()
@@ -394,7 +402,8 @@ impl Messenger {
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     v.search_choice = None;
                                     v.filter = i;
-                                    v.rooms_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                                    v.search_scroll
+                                        .scroll_to_item_strict(0, ScrollStrategy::Top);
                                     cx.notify()
                                 }))
                         }),
@@ -1291,9 +1300,31 @@ pub(crate) mod tests {
             assert!(w.try_find("room-!0:test").is_some());
             assert!(w.try_find("room-!9000:test").is_none());
             view.update(cx, |v, cx| {
-                v.rooms_scroll
+                v.room_list_scroll(cx)
                     .scroll_to_item(9000, gpui_kit::ScrollStrategy::Center);
                 cx.notify()
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("room-!9000:test").is_some());
+            view.update(cx, |v, cx| {
+                v.filter = 2;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("room-!0:test").is_some());
+            view.update(cx, |v, cx| {
+                v.filter = 0;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("room-!9000:test").is_some());
+            view.update(cx, |v, cx| {
+                v.search.update(cx, |f, cx| f.set_value("missing", w, cx));
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("room-!9000:test").is_none());
+            view.update(cx, |v, cx| {
+                v.search.update(cx, |f, cx| f.set_value("", w, cx));
             });
             w.render_frame(cx);
             assert!(w.try_find("room-!9000:test").is_some());

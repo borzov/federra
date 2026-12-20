@@ -97,7 +97,8 @@ impl Messenger {
                         (_, None) => Some(0),
                     };
                     if let Some(&(i, chat)) = target.and_then(|i| rooms.get(i)) {
-                        self.rooms_scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                        self.room_list_scroll(cx)
+                            .scroll_to_item(i, ScrollStrategy::Nearest);
                         self.open(chat.clone(), w, cx);
                     }
                 }

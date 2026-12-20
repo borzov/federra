@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Fixed
+
+- On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

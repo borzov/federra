@@ -64,7 +64,8 @@ struct Messenger {
     session: Option<Arc<Session>>,
     rooms: Vec<Chat>,
     rooms_only: bool,
-    rooms_scroll: UniformListScrollHandle,
+    rooms_scroll: [UniformListScrollHandle; 5],
+    search_scroll: UniformListScrollHandle,
     positions: HashMap<String, (String, Pixels)>,
     connection: Option<Connection>,
     revision: u64,
@@ -134,7 +135,8 @@ impl Messenger {
             } else if matches!(event, InputEvent::Change) {
                 if *input == v.search {
                     v.search_choice = None;
-                    v.rooms_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                    v.search_scroll
+                        .scroll_to_item_strict(0, ScrollStrategy::Top);
                 }
                 cx.notify();
             } else if matches!(
@@ -205,6 +207,7 @@ impl Messenger {
             invitation: None,
             rooms_only: false,
             rooms_scroll: Default::default(),
+            search_scroll: Default::default(),
             positions: HashMap::new(),
             filter: 0,
             show_alerts: false,
@@ -450,6 +453,7 @@ impl Messenger {
         self.rooms_only = false;
         self.positions.clear();
         self.rooms_scroll = Default::default();
+        self.search_scroll = Default::default();
         self.drafts.clear();
         self.filter = 0;
         self.reply = None;
