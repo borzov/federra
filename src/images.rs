@@ -63,14 +63,19 @@ impl Images {
 
     fn insert(&mut self, key: Key, image: Option<Arc<RenderImage>>, cx: &mut App) {
         self.remove(&key, cx);
-        if self.ready.len() >= 128
-            && let Some(oldest) = self
+        // Attachments can be 320×320 pixels, portraits at most 128×128.
+        let attachment = matches!(key, Key::Attachment(..));
+        let limit = if attachment { 32 } else { 96 };
+        if self.ready.len() >= limit {
+            let peers = self
                 .ready
                 .iter()
-                .min_by_key(|(_, (time, _))| *time)
-                .map(|(key, _)| key.clone())
-        {
-            self.remove(&oldest, cx);
+                .filter(|(k, _)| matches!(k, Key::Attachment(..)) == attachment);
+            if peers.clone().count() >= limit
+                && let Some((oldest, _)) = peers.min_by_key(|(_, (time, _))| *time)
+            {
+                self.remove(&oldest.clone(), cx);
+            }
         }
         self.ready.insert(key, (Instant::now(), image));
     }
@@ -374,8 +379,18 @@ mod tests {
             for i in 0..128 {
                 images.insert(Key::Attachment("room".into(), i.to_string()), None, cx);
             }
-            assert_eq!(images.ready.len(), 128);
-            assert!(!images.ready.contains_key(&key));
+            assert_eq!(images.ready.len(), 33);
+            assert!(
+                !images
+                    .ready
+                    .contains_key(&Key::Attachment("room".into(), "0".into()))
+            );
+            let avatar = Key::Avatar(Some("visible".into()));
+            images.insert(avatar.clone(), None, cx);
+            for i in 0..150 {
+                images.insert(Key::Attachment("room".into(), i.to_string()), None, cx);
+            }
+            assert!(images.cached(&avatar).is_some());
             images.clear(cx);
             assert!(images.ready.is_empty());
         });

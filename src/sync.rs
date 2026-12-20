@@ -25,7 +25,7 @@ pub struct SyncFeed {
     pending: watch::Receiver<Option<VerificationRequest>>,
     updates: Mutex<watch::Receiver<Connection>>,
     wake: Arc<Notify>,
-    worker: JoinHandle<()>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SyncFeed {
@@ -49,7 +49,7 @@ impl SyncFeed {
             pending,
             updates: Mutex::new(receiver),
             wake,
-            worker,
+            worker: Mutex::new(Some(worker)),
         }
     }
 
@@ -57,8 +57,23 @@ impl SyncFeed {
         self.pending.borrow().clone()
     }
 
-    pub(super) fn stop(&self) {
-        self.worker.abort();
+    async fn stop(&self) {
+        if let Some(worker) = self.worker.lock().await.take() {
+            worker.abort();
+            let _ = worker.await;
+        }
+    }
+}
+
+impl Session {
+    pub(super) fn stop_sending(&self) {
+        self.runtime.block_on(async {
+            if let Some(feed) = self.feed.get() {
+                feed.stop().await;
+            }
+            // A finishing sync must not re-enable a parked device's queue.
+            self.client.send_queue().set_enabled(false).await;
+        });
     }
 }
 
@@ -126,6 +141,7 @@ async fn listen(
         .map(|cache| cache.subscribe_to_room_generic_updates());
     let mut history_dirty = false;
     let mut publish_at = tokio::time::Instant::now();
+    let mut offline = false;
     let mut resume = true;
     let mut initial = true;
     loop {
@@ -238,12 +254,49 @@ async fn listen(
                 wait = Duration::ZERO;
                 let pause = delay;
                 delay = (delay * 2).min(Duration::from_secs(30));
-                (Connection::Offline, pause, true)
+                (Connection::Offline, pause, !offline)
             }
         };
+        offline = state == Connection::Offline;
         if publish && updates.send(state).is_err() {
             return;
         }
-        let _ = timeout(pause, wake.notified()).await;
+        if offline {
+            wait_offline(&wake, pause, std::time::SystemTime::now()).await;
+        } else {
+            let _ = timeout(pause, wake.notified()).await;
+        }
     }
+}
+
+async fn wait_offline(wake: &Notify, pause: Duration, started: std::time::SystemTime) {
+    // The monotonic clock can stop in sleep, while wall time can jump backwards.
+    let deadline = tokio::time::Instant::now() + pause;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero()
+            || started.elapsed().is_ok_and(|elapsed| elapsed >= pause)
+            || timeout(left.min(Duration::from_secs(1)), wake.notified())
+                .await
+                .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+#[test]
+fn sleep_counts_towards_reconnect_delay_and_retry_bypasses_clock_changes() {
+    Runtime::new().unwrap().block_on(async {
+        let wake = Notify::new();
+        let now = std::time::SystemTime::now();
+        let backoff = Duration::from_secs(30);
+        timeout(Duration::from_secs(2), async {
+            wait_offline(&wake, backoff, now - Duration::from_secs(60)).await;
+            wake.notify_one();
+            wait_offline(&wake, backoff, now + Duration::from_secs(60)).await;
+        })
+        .await
+        .expect("retry waited through another backoff");
+    });
 }

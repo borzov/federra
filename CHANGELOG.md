@@ -4,6 +4,23 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-20
+
+### Changed
+
+- Scrolling through large desktop chat lists and search results now reuses the filtered list between frames.
+- Federra reads local room details in small batches when opening large accounts.
+- Desktop chats open independently of the room list. You can switch rooms while history loads, and fetching older messages keeps the layout of previously measured rows.
+- Text messages and thread replies appear in the outbox as soon as the device queues them.
+- Desktop keeps separate limits for attachment previews and avatars to reduce memory use during long scrolls.
+
+### Fixed
+
+- Multiline chat names, topics and message previews stay on one line each in the desktop chat list, keeping unread counts aligned.
+- A message received through sync before its send acknowledgement no longer appears twice in the conversation.
+- Repeated network failures no longer reload the same offline view. Sleep time counts toward the next retry.
+- Switching accounts stops the previous device’s sync worker before disabling its outgoing queue.
+
 ## [0.1.1] - 2026-12-20
 
 ### Added
@@ -40,6 +57,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/borzov/federra/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/borzov/federra/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/borzov/federra/releases/tag/v0.1.0

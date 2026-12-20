@@ -43,10 +43,11 @@ impl Messenger {
             return;
         };
         let input = self.composer().clone();
-        let text = input.read(cx).value().to_string();
-        let Some(query) = mention_query(text.clone()) else {
+        let value = input.read(cx).value();
+        let Some(query) = mention_query(value.to_string()) else {
             return;
         };
+        let text = value.to_string();
         let id = chat.id.clone();
         let delay = cx
             .background_executor()

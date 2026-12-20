@@ -17,7 +17,7 @@ build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-10}
+number=${BUILD_NUMBER:-12}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 if [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra

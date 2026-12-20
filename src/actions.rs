@@ -30,18 +30,40 @@ pub(super) fn menu_item(
 }
 
 impl Messenger {
+    pub(super) fn local_echo(
+        &mut self,
+        room: &str,
+        id: String,
+        body: String,
+        thread_root: Option<String>,
+    ) {
+        if self.connection != Some(Connection::Expired)
+            && self.current.as_ref().is_some_and(|chat| chat.id == room)
+            && !self.pending.iter().any(|item| item.id == id)
+        {
+            self.pending.push(element_native::PendingMessage {
+                id,
+                body,
+                failed: false,
+                thread_root,
+            });
+        }
+    }
+
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(session), Some(chat)) = (self.session.clone(), self.current.clone()) else {
             return;
         };
         let body = self.draft.read(cx).value();
         let sent = body.clone();
+        let room = chat.id.clone();
         let reply = self.reply.clone();
         self.run(
             window,
             cx,
             move || session.enqueue_message(chat.id, body.to_string(), reply),
-            move |view, _, window, cx| {
+            move |view, txn, window, cx| {
+                view.local_echo(&room, txn, sent.to_string(), None);
                 view.reply = None;
                 if view.draft.read(cx).value() == sent {
                     view.draft

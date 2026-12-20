@@ -203,6 +203,33 @@ fn encrypted_event_stays_visible_without_keys() {
 }
 
 #[test]
+fn repeated_disconnects_do_not_republish_the_same_offline_state() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server
+            .mock_sync()
+            .respond_with_code_and_json(403, json!({"errcode":"M_FORBIDDEN","error":"offline"}))
+            .up_to_n_times(2)
+            .mount()
+            .await;
+        server
+            .mock_sync()
+            .ok_json(json!({"next_batch":"back"}))
+            .mount()
+            .await;
+        let feed = sync::SyncFeed::start(client);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            assert_eq!(feed.next().await, Some(Connection::Offline));
+            feed.retry();
+            assert_eq!(feed.next().await, Some(Connection::Online));
+        })
+        .await
+        .expect("failed to resume after repeated disconnects");
+    });
+}
+
+#[test]
 fn sync_recovers_then_stops_on_revocation() {
     let runtime = Runtime::new().unwrap();
     runtime.block_on(async {
@@ -495,4 +522,133 @@ fn check_thread_pages(session: &Arc<Session>, server: &MatrixMockServer, id: &st
         Err(ChatError::Receipt)
     ));
     assert_eq!(count(), 2, "failed receipt must leave replies unread");
+}
+
+#[test]
+#[ignore = "local SQLite performance fixture"]
+fn large_local_account() {
+    let count = std::env::var("FEDERRA_TEST_ROOMS")
+        .map(|v| v.parse::<usize>().unwrap())
+        .unwrap_or(1000);
+    assert!(count > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new().unwrap();
+    let (url, saved) = runtime.block_on(async {
+        let server = MatrixMockServer::new().await;
+        server.mock_versions().ok().mount().await;
+        server.mock_login().ok().mount().await;
+        let client = backup::client_builder()
+            .homeserver_url(server.uri())
+            .sqlite_store(dir.path(), Some("fixture"))
+            .build()
+            .await
+            .unwrap();
+        client
+            .matrix_auth()
+            .login_username("alice", "fixture")
+            .send()
+            .await
+            .unwrap();
+        let rooms: serde_json::Map<_,_> = (0..count).map(|i| (format!("!r{i}:localhost"), json!({
+            "state":{"events":[{"type":"m.room.name","event_id":format!("$name{i}"),
+                "sender":"@bob:localhost","state_key":"","origin_server_ts":1,
+                "content":{"name":format!("Команда {i}")}}]},
+            "timeline":{"events":[{"type":"m.room.message","event_id":format!("$msg{i}"),
+                "sender":"@bob:localhost","origin_server_ts":i+1,
+                "content":{"msgtype":"m.text","body":"Привет"}}]}
+        }))).collect();
+        server
+            .mock_sync()
+            .ok_json(json!({"next_batch":"large","rooms":{"join":rooms}}))
+            .mount()
+            .await;
+        client
+            .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        (server.uri(), client.matrix_auth().session().unwrap())
+    });
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let store = store::Store::lock(dir.path().into(), entry).unwrap();
+    let start = std::time::Instant::now();
+    let client = runtime.block_on(async {
+        let client = backup::client_builder()
+            .homeserver_url(url)
+            .sqlite_store(dir.path(), Some("fixture"))
+            .build()
+            .await
+            .unwrap();
+        client.send_queue().set_enabled(false).await;
+        client.restore_session(saved).await.unwrap();
+        client
+    });
+    let session = Arc::new(Session {
+        client,
+        runtime,
+        store,
+        feed: Default::default(),
+        drafts: Default::default(),
+    });
+    let restore = start.elapsed();
+    let rooms = session.cached_chats().unwrap();
+    let drafts = session.saved_drafts().unwrap();
+    eprintln!(
+        "SQLite rooms={count} restore={restore:?} total={:?}",
+        start.elapsed()
+    );
+    assert_eq!(rooms.len(), count);
+    assert!(drafts.is_empty());
+    assert_eq!(rooms[0].title, format!("Команда {}", count - 1));
+    let id = rooms[0].id.clone();
+    let timeline = Timeline::new(session.clone(), id.clone());
+    assert_eq!(timeline.load(false).unwrap().posts[0].body, "Привет");
+    let start = std::time::Instant::now();
+    let txn = session
+        .enqueue_message(id, "Проверка".into(), None)
+        .unwrap();
+    let page = timeline.load(false).unwrap();
+    assert_eq!(page.pending[0].id, txn);
+    eprintln!("offline enqueue and reload={:?}", start.elapsed());
+}
+
+#[test]
+fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
+    let runtime = Runtime::new().unwrap();
+    let (client, id, remaining) = runtime.block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        client.send_queue().set_enabled(false).await;
+        let room = server.sync_default_joined_room(&client).await;
+        let id = room.room_id().to_string();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            ids.push(outbox::queue_content(&room, outbox::content("same".into(), None).unwrap()).await.unwrap());
+        }
+        let event = |sender: &str, i: usize| json!({
+            "event_id":format!("$echo{i}"),"sender":sender,"origin_server_ts":i+1,
+            "unsigned":{"transaction_id":ids[i]},"type":"m.room.message",
+            "content":{"body":"same","msgtype":"m.text"}
+        });
+        server.mock_sync().ok_json(json!({"next_batch":"echo","rooms":{"join":{
+            (&id):{"timeline":{"events":[event(client.user_id().unwrap().as_str(),0),event("@other:example.org",1)]}}
+        }}})).mount().await;
+        client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
+        assert_eq!(outbox::pending(&room).await.unwrap().len(),2);
+        (client,id,ids.pop().unwrap())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Arc::new(Session {
+        client,
+        runtime,
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+        feed: Default::default(),
+        drafts: Default::default(),
+    });
+    let page = Timeline::new(session, id).load(false).unwrap();
+    assert_eq!(page.posts.len(), 2);
+    assert_eq!(page.pending.len(), 1);
+    assert_eq!(page.pending[0].id, remaining);
 }

@@ -1,5 +1,12 @@
 //! Desktop layout and controls.
 use super::*;
+use std::rc::Rc;
+
+pub(super) struct SidebarCache {
+    filter: usize,
+    query: String,
+    indices: Rc<[usize]>,
+}
 
 // Lucide shapes from prototype/icons.js, see prototype/LUCIDE-LICENSE.
 pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'static str) -> Button {
@@ -9,6 +16,15 @@ pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'stati
         .icon(component::Icon::default().data(data))
         .accessibility_label(label)
         .tooltip(label)
+}
+
+fn room_line(text: &str) -> String {
+    // GPUI truncates long lines but still lays out explicit line breaks.
+    if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        text.to_owned()
+    }
 }
 
 fn draft_preview(draft: &Draft) -> Option<&str> {
@@ -206,6 +222,8 @@ impl Messenger {
             .child(self.avatar(chat, 51., cx))
             .child(
                 div()
+                    .id("room-text")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -221,7 +239,7 @@ impl Messenger {
                                     .flex_1()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(chat.title.clone()),
+                                    .child(room_line(&chat.title)),
                             )
                             .child(
                                 div()
@@ -255,7 +273,7 @@ impl Messenger {
                                     .truncate()
                                     .text_sm()
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
-                                    .child(subtitle.to_owned()),
+                                    .child(room_line(subtitle)),
                             )
                             .when(chat.unread > 0, |d| {
                                 d.child(
@@ -273,8 +291,31 @@ impl Messenger {
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
     }
 
+    pub(super) fn replace_rooms(&mut self, rooms: Vec<Chat>) {
+        self.rooms_loading = None;
+        self.rooms = rooms;
+        self.sidebar_cache.take();
+    }
+
+    fn sidebar_indices(&self, cx: &App) -> Rc<[usize]> {
+        let query = self.search.read(cx).value();
+        if let Some(cache) = self.sidebar_cache.borrow().as_ref()
+            && cache.filter == self.filter
+            && cache.query == query.trim()
+        {
+            return cache.indices.clone();
+        }
+        let indices: Rc<[usize]> = self.visible_rooms(cx).collect();
+        self.sidebar_cache.replace(Some(SidebarCache {
+            filter: self.filter,
+            query: query.trim().to_owned(),
+            indices: indices.clone(),
+        }));
+        indices
+    }
+
     fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let indices: Vec<_> = self.visible_rooms(cx).collect();
+        let indices = self.sidebar_indices(cx);
         let empty = if !indices.is_empty() {
             None
         } else if !self.search.read(cx).value().trim().is_empty() {
@@ -1439,6 +1480,80 @@ pub(crate) mod tests {
             });
             w.render_frame(cx);
             assert!(w.try_find("empty-chats").is_some());
+        });
+    }
+
+    #[test]
+    fn sidebar_reuses_indices_until_rooms_filter_or_search_change() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let mut direct = room();
+                direct.direct = true;
+                direct.id = "!two:test".into();
+                direct.title = "Москва".into();
+                v.replace_rooms(vec![room(), direct.clone()]);
+                assert_eq!(&*v.sidebar_indices(cx), &[0, 1]);
+                v.filter = 1;
+                assert_eq!(&*v.sidebar_indices(cx), &[1]);
+                v.search.update(cx, |f, cx| f.set_value(" ROOM ", w, cx));
+                assert!(v.sidebar_indices(cx).is_empty());
+                v.search.update(cx, |f, cx| f.set_value(" МОС ", w, cx));
+                let matches = v.sidebar_indices(cx);
+                assert_eq!(&*matches, &[1]);
+                assert!(std::rc::Rc::ptr_eq(&matches, &v.sidebar_indices(cx)));
+                v.replace_rooms(vec![direct, room()]);
+                assert_eq!(&*v.sidebar_indices(cx), &[0]);
+                v.replace_rooms(vec![]);
+                assert!(v.sidebar_indices(cx).is_empty());
+            });
+        });
+    }
+
+    #[test]
+    fn multiline_unread_previews_stay_inside_the_room_row() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = crate::Panel::Account;
+            v.rooms = vec![
+                element_native::Chat {
+                    unread: 1,
+                    preview: Some("Первая строка\nВторая строка".into()),
+                    ..room()
+                },
+                element_native::Chat {
+                    id: "!two:test".into(),
+                    unread: 123,
+                    title: "Тема\nчата".into(),
+                    topic: Some("Один\r\nДва\nТри".into()),
+                    ..room()
+                },
+                element_native::Chat {
+                    id: "!three:test".into(),
+                    preview: Some("Коротко".into()),
+                    ..room()
+                },
+            ];
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let normal = w
+                .within("room-!three:test")
+                .find("room-text")
+                .bounds()
+                .size
+                .height;
+            for id in ["room-!one:example.org", "room-!two:test"] {
+                let row = w.find(id).bounds();
+                let text = w.within(id).find("room-text").bounds();
+                assert_eq!(text.size.height, normal);
+                assert!(text.top() >= row.top() && text.bottom() <= row.bottom());
+            }
         });
     }
 

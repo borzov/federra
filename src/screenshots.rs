@@ -124,6 +124,51 @@ pub(super) fn run() {
                 cx.new(|cx| {
                     let mut view = Messenger::new(window, cx);
                     populate(&mut view, cx);
+                    if std::env::args().nth(1).as_deref() == Some("--performance") {
+                        let mut rooms = std::mem::take(&mut view.rooms);
+                        for i in rooms.len()..10_000 {
+                            let mut room = rooms[0].clone();
+                            room.id = format!("!{i}:test");
+                            room.title = format!("Команда {i}");
+                            rooms.push(room);
+                        }
+                        view.replace_rooms(rooms);
+                        view.show(scroll::page(0..10_000, true));
+                        let list = view.scroll.clone();
+                        cx.spawn_in(window, async move |_, cx| {
+                            cx.background_spawn(async {
+                                std::thread::sleep(std::time::Duration::from_millis(650))
+                            })
+                            .await;
+                            let _ = cx.update(|w, cx| {
+                                list.scroll_to(ListOffset {
+                                    item_ix: 500,
+                                    offset_in_item: px(0.),
+                                });
+                                w.render_frame(cx);
+                                if w.is_visible() {
+                                    scroll_frames(w, list, 0, std::time::Instant::now());
+                                } else {
+                                    let mut times = Vec::new();
+                                    for _ in 0..180 {
+                                        let start = std::time::Instant::now();
+                                        list.scroll_by(px(48.));
+                                        w.render_frame(cx);
+                                        times.push(start.elapsed());
+                                    }
+                                    let top = list.logical_scroll_top().item_ix;
+                                    assert!((501..1000).contains(&top), "unexpected row {top}");
+                                    times.sort();
+                                    eprintln!(
+                                        "GPUI hidden window, draw only: p95={:?}, top row {top}",
+                                        times[170]
+                                    );
+                                }
+                            });
+                        })
+                        .detach();
+                        return view;
+                    }
                     cx.spawn_in(window, async move |this, cx| {
                         for name in ["chat", "selection", "appearance"] {
                             this.update_in(cx, |v, w, cx| {
@@ -159,5 +204,27 @@ pub(super) fn run() {
             },
         )
         .detach_and_log_err(cx);
+    });
+}
+
+fn scroll_frames(window: &Window, list: ListState, frame: usize, start: std::time::Instant) {
+    window.on_next_frame(move |w, _| {
+        let start = if frame == 20 {
+            std::time::Instant::now()
+        } else {
+            start
+        };
+        if frame == 200 {
+            let top = list.logical_scroll_top().item_ix;
+            assert!((501..1000).contains(&top), "unexpected row {top}");
+            eprintln!(
+                "GPUI scroll: {:.1} frames/s, top row {top}",
+                180.0 / start.elapsed().as_secs_f64()
+            );
+            return;
+        }
+        list.scroll_by(px(48.));
+        w.refresh();
+        scroll_frames(w, list, frame + 1, start);
     });
 }

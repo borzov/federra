@@ -120,9 +120,7 @@ impl Session {
         self.runtime
             .block_on(notifications::suspend(&self.client))?;
         slots.park(&index)?;
-        if let Some(feed) = self.feed.get() {
-            feed.stop();
-        }
+        self.stop_sending();
         Ok(())
     }
 }

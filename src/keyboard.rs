@@ -544,4 +544,69 @@ mod tests {
             assert!(view.read(cx).panel == Panel::Account);
         });
     }
+
+    #[test]
+    fn local_echo_uses_transaction_identity_and_is_cleared_on_account_change() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.current = Some(crate::view::tests::room());
+                let id = v.current.as_ref().unwrap().id.clone();
+                for txn in ["a", "a", "b"] {
+                    v.local_echo(&id, txn.into(), "same".into(), None);
+                }
+                v.local_echo("!other:test", "c".into(), "hidden".into(), None);
+                assert_eq!(v.pending.len(), 2);
+                v.rooms_loading = Some(7);
+                v.clear_account(w, cx);
+                assert!(v.pending.is_empty() && v.rooms_loading.is_none());
+                v.local_echo(&id, "late".into(), "hidden".into(), None);
+                assert!(v.pending.is_empty());
+            })
+        });
+    }
+
+    #[test]
+    fn typing_with_large_chat_list_keeps_all_input() {
+        use super::Chat;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.replace_rooms(
+                (0..10000)
+                    .map(|i| Chat {
+                        id: format!("!{i}:test"),
+                        ..crate::view::tests::room()
+                    })
+                    .collect(),
+            );
+            v.show(crate::scroll::page(0..10000, true));
+            v.draft.update(cx, |input, cx| input.focus(w, cx));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let mut times = Vec::new();
+            for _ in 0..40 {
+                let start = std::time::Instant::now();
+                w.input("я", cx);
+                w.render_frame(cx);
+                times.push(start.elapsed());
+            }
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "я".repeat(40)
+            );
+            times.sort();
+            eprintln!(
+                "GPUI input and draw median={:?} p95={:?}",
+                times[20], times[37]
+            );
+        });
+    }
 }

@@ -27,7 +27,7 @@ targets:
       - BackupView.swift
       - ../target/ios/element_native.swift
     settings:
-      CURRENT_PROJECT_VERSION: 4
+      CURRENT_PROJECT_VERSION: 5
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       INFOPLIST_KEY_CFBundleDisplayName: Federra
       PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative
