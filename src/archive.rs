@@ -165,7 +165,10 @@ async fn read_block(
 }
 
 impl Timeline {
-    async fn scan(&self, mut visit: impl FnMut(Post, bool) -> bool) -> Result<(), ChatError> {
+    pub(super) async fn scan(
+        &self,
+        mut visit: impl FnMut(Post, bool) -> bool,
+    ) -> Result<(), ChatError> {
         let client = &self.session.client;
         let me = client.user_id().ok_or(ChatError::Login)?;
         let room = self.session.joined(&self.room)?;

@@ -12,6 +12,8 @@ mod edits;
 mod mentions;
 pub use mentions::{MentionOption, complete_mention, mention_query};
 mod archive;
+mod search_index;
+pub use search_index::{SearchHit, SearchIndex};
 mod formatting;
 mod polls;
 pub use archive::ArchiveHit;

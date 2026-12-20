@@ -335,6 +335,47 @@ fn cached_history_window() {
     });
     let timeline = Timeline::new(session.clone(), id.clone());
     crate::archive::check_search(&timeline);
+    let mut index = crate::SearchIndex::new(&session);
+    let rooms = [id.clone()];
+    let page = index
+        .search(&session, &rooms, "СООБЩЕНИЕ", None, |_| true, || false)
+        .unwrap();
+    assert_eq!(page.len(), 51);
+    assert_eq!(page[0].event, format!("$post{}", count - 1));
+    let next = index
+        .search(
+            &session,
+            &rooms,
+            "сообщение",
+            Some(&page[49]),
+            |_| true,
+            || false,
+        )
+        .unwrap();
+    assert_eq!(next[0].event, page[50].event);
+    assert!(
+        index
+            .search(
+                &session,
+                &rooms,
+                "",
+                None,
+                |hit| hit.sender == "@alice:localhost",
+                || false
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        index.search(&session, &rooms, "", None, |_| true, || true),
+        Err(ChatError::Cancelled)
+    ));
+    assert!(
+        index
+            .search(&session, &[], "", None, |_| true, || false)
+            .unwrap()
+            .is_empty()
+    );
     let mut samples = Vec::new();
     for _ in 0..11 {
         let start = std::time::Instant::now();
@@ -378,6 +419,10 @@ fn cached_history_window() {
             .await
             .unwrap();
     });
+    let incoming = index
+        .search(&session, &rooms, "Новое", None, |_| true, || false)
+        .unwrap();
+    assert_eq!(incoming[0].event, "$live59");
     let pinned = first.posts[0].id.clone();
     let refreshed = Timeline::new(session.clone(), id.clone());
     let reading = refreshed

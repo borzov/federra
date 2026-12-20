@@ -458,7 +458,13 @@ fn synapse_encrypted_round_trip() {
     }
     assert!(
         alice
-            .forward_text(id.clone(), msg.id.clone(), edited.body, destination, false)
+            .forward_text(
+                id.clone(),
+                msg.id.clone(),
+                edited.body,
+                destination.clone(),
+                false
+            )
             .is_err()
     );
     polls::check(&alice, &bob, &id, receive, wait);
@@ -574,6 +580,40 @@ fn synapse_encrypted_round_trip() {
     assert!(!reopened.iter().any(|p| p.id == msg.id));
     assert!(reopened.iter().any(|p| p.id == later.id));
     let alice = Arc::new(alice);
+    let mut index = crate::SearchIndex::new(&alice);
+    let rooms = [id.clone(), destination.clone()];
+    let matches = index
+        .search(
+            &alice,
+            &rooms,
+            "NOTES.TXT",
+            None,
+            |h| h.media == Some(MediaKind::Document),
+            || false,
+        )
+        .unwrap();
+    assert_eq!(matches.len(), 2);
+    assert_ne!(matches[0].room, matches[1].room);
+    for hit in matches {
+        let context = Timeline::new(alice.clone(), hit.room)
+            .archive_event(hit.event.clone())
+            .unwrap();
+        assert_eq!(context.posts[0].id, hit.event);
+        assert_eq!(context.posts[0].body, caption);
+    }
+    assert!(
+        index
+            .search(
+                &alice,
+                &rooms[..1],
+                "Привет @alice",
+                None,
+                |_| true,
+                || false
+            )
+            .unwrap()
+            .is_empty()
+    );
     let archive = Timeline::new(alice.clone(), id.clone());
     assert!(
         archive.archive_event(msg.id.clone()).is_err(),
@@ -669,6 +709,10 @@ fn synapse_encrypted_round_trip() {
     drop((first, outdated));
     alice.logout().unwrap();
     let bob = Arc::new(bob);
+    assert!(matches!(
+        index.search(&bob, &rooms, "NOTES.TXT", None, |_| true, || false),
+        Err(ChatError::Login)
+    ));
     let draft = bob.clone().prepare_backup().unwrap();
     let stale = bob.clone().prepare_backup().unwrap();
     let recovery = draft.key();
