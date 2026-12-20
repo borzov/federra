@@ -457,6 +457,13 @@ Escape скрывает активный поиск, возвращает на �
   и `WINDOWS_TIMESTAMP_URL`, добавьте [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
   в PATH и передайте `-Sign`. В GitHub Actions предусмотрены артефакты
   `federra-windows-debug` и `federra-windows-unsigned`.
+  В pull request и при обновлении `main` тесты и сборка установщика идут
+  параллельно. Для релиза скачайте `federra-windows-unsigned` из успешного
+  запуска Windows в `main`. Убедитесь, что SHA коммита запуска совпадает
+  с коммитом тега. Например, для версии 0.1.4 выполните `git rev-parse 'v0.1.4^{commit}'`.
+  Создание тега сборку не запускает. Если подходящего артефакта нет,
+  запустите `gh workflow run windows.yml --ref v0.1.4` с нужным тегом
+  и дождитесь успеха обоих заданий.
 
 ## iOS
 

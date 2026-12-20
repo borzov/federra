@@ -1,5 +1,9 @@
 name: Windows
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -7,6 +11,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --locked --features desktop --bin federra
       - run: cargo test --locked --lib
       - run: cargo test --locked --features desktop-tests --all-targets
@@ -16,6 +21,11 @@ jobs:
           path: target/debug/federra.exe
           if-no-files-found: error
           retention-days: 7
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build and verify the per-user installer
         shell: pwsh
         run: |
