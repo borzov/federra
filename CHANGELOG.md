@@ -14,6 +14,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Multiline chat names, topics and message previews stay on one line each in the desktop chat list, keeping unread counts aligned.
 - A message received through sync before its send acknowledgement no longer appears twice in the conversation.
 - Repeated network failures no longer reload the same offline view. Sleep time counts toward the next retry.
 - Switching accounts stops the previous device’s sync worker before disabling its outgoing queue.

@@ -18,6 +18,15 @@ pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'stati
         .tooltip(label)
 }
 
+fn room_line(text: &str) -> String {
+    // GPUI truncates long lines but still lays out explicit line breaks.
+    if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        text.to_owned()
+    }
+}
+
 fn draft_preview(draft: &Draft) -> Option<&str> {
     draft
         .text
@@ -213,6 +222,8 @@ impl Messenger {
             .child(self.avatar(chat, 51., cx))
             .child(
                 div()
+                    .id("room-text")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -228,7 +239,7 @@ impl Messenger {
                                     .flex_1()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(chat.title.clone()),
+                                    .child(room_line(&chat.title)),
                             )
                             .child(
                                 div()
@@ -262,7 +273,7 @@ impl Messenger {
                                     .truncate()
                                     .text_sm()
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
-                                    .child(subtitle.to_owned()),
+                                    .child(room_line(subtitle)),
                             )
                             .when(chat.unread > 0, |d| {
                                 d.child(
@@ -1498,6 +1509,51 @@ pub(crate) mod tests {
                 v.replace_rooms(vec![]);
                 assert!(v.sidebar_indices(cx).is_empty());
             });
+        });
+    }
+
+    #[test]
+    fn multiline_unread_previews_stay_inside_the_room_row() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = crate::Panel::Account;
+            v.rooms = vec![
+                element_native::Chat {
+                    unread: 1,
+                    preview: Some("Первая строка\nВторая строка".into()),
+                    ..room()
+                },
+                element_native::Chat {
+                    id: "!two:test".into(),
+                    unread: 123,
+                    title: "Тема\nчата".into(),
+                    topic: Some("Один\r\nДва\nТри".into()),
+                    ..room()
+                },
+                element_native::Chat {
+                    id: "!three:test".into(),
+                    preview: Some("Коротко".into()),
+                    ..room()
+                },
+            ];
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let normal = w
+                .within("room-!three:test")
+                .find("room-text")
+                .bounds()
+                .size
+                .height;
+            for id in ["room-!one:example.org", "room-!two:test"] {
+                let row = w.find(id).bounds();
+                let text = w.within(id).find("room-text").bounds();
+                assert_eq!(text.size.height, normal);
+                assert!(text.top() >= row.top() && text.bottom() <= row.bottom());
+            }
         });
     }
 
