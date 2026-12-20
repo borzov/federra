@@ -188,6 +188,7 @@ impl Messenger {
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_some() {
             self.return_to_reading(cx);
+            self.focus_composer(window, cx);
         } else {
             self.find_messages(window, cx);
         }
@@ -351,6 +352,19 @@ impl Messenger {
                         }))
                 }),
             )
+    }
+
+    pub(super) fn latest_button(&self, cx: &Context<Self>) -> Button {
+        view::tool(
+            "latest",
+            include_bytes!("icons/chevron-down.svg"),
+            tr("К последнему сообщению", "Latest message"),
+        )
+        .on_click(cx.listener(|v, _, _, cx| {
+            v.close_search();
+            v.scroll.set_follow_mode(FollowMode::Tail);
+            cx.notify();
+        }))
     }
 
     pub(super) fn chat_header(
@@ -530,25 +544,38 @@ impl Messenger {
                             })),
                         )
                     })
-                    .when(!self.scroll.is_following_tail(), |header| {
-                        header.child(
-                            Button::new("latest")
-                                .compact()
-                                .icon(
-                                    component::Icon::default()
-                                        .data(include_bytes!("icons/chevron-down.svg")),
-                                )
-                                .accessibility_label(crate::tr(
-                                    "К последнему сообщению",
-                                    "Latest message",
-                                ))
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.close_search();
-                                    v.scroll.set_follow_mode(FollowMode::Tail);
-                                    cx.notify();
-                                })),
-                        )
+                    .when(self.archive.is_some(), |header| {
+                        header.child(self.latest_button(cx))
                     })
+                    .when_some(
+                        self.first_unread
+                            .as_ref()
+                            .filter(|_| self.archive.is_none()),
+                        |header, unread| {
+                            let label = translated_format!(
+                                "К первому непрочитанному. Непрочитанных сообщений: {}",
+                                "First unread message. Unread messages: {}",
+                                unread.count
+                            );
+                            header.child(
+                                Button::new("first-unread")
+                                    .compact()
+                                    .primary()
+                                    .label(unread.count.to_string())
+                                    .accessibility_label(label.clone())
+                                    .tooltip(label)
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        if let Some(post) = v
+                                            .first_unread
+                                            .as_ref()
+                                            .and_then(|u| v.posts.get(u.index))
+                                        {
+                                            v.jump_to_event(post.id.clone(), w, cx);
+                                        }
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         view::tool(
                             "room-settings",

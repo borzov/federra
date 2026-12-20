@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to Federra are documented here using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.1.1] - 2026-12-20
+
+### Added
+
+- View room and member details beside the conversation in wide desktop windows. Copy full Matrix IDs from settings, profiles and room details.
+- Desktop drafts remember the cursor and text selection separately for each chat during a session.
+- Add or remove a 👍, ❤️, 🔥 or 😂 reaction directly from the desktop message menu.
+- Jump to the first unread message from the desktop chat header. Press Escape to return to your reading position, or use the floating down arrow to follow new messages.
+- Hover over a desktop message to reply in one click without losing your draft.
+- Choose a narrow, automatic or wide chat list in desktop Appearance settings.
+
+### Changed
+
+- Reply now appears first in the desktop message menu.
+- Desktop chat lists highlight drafts, show the first non-empty line and identify replies without text.
+- Empty chat filters now explain what belongs in the list once connected.
+
+### Fixed
+
+- Desktop reactions sit at the lower left of the message, alongside the timestamp and delivery status.
+- The full message menu opens above the composer without scrolling or clipping the last action.
+- The last message keeps space above the composer, and switching chats no longer flashes a blue bar or shifts the headers.
+- Continue typing after closing search, editing a message, cancelling a reply or leaving message selection.
+- Inserting a mention now leaves the cursor after the name and supports undo and redo.
+- The message menu and delete confirmation close if the message disappears during sync.
+- On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.
+
+## [0.1.0] - 2026-12-20
+
+### Added
+
+- First public release of Federra, a native Matrix messenger with a shared Rust core, desktop and iOS interfaces, and a macOS build for Apple Silicon.
+- Encrypted conversations, device verification, key recovery, local history and offline sending with retries.
+- Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
+- Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
+
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/borzov/federra/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/borzov/federra/releases/tag/v0.1.0

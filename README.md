@@ -8,7 +8,7 @@
 
 ![Federra on macOS with a group trip, a shared trail map, a quoted reply and reactions](docs/screenshots/chat.png)
 
-We’re building Federra to make everyday conversations feel fast and simple. Development is still at an early stage, and we’re actively working on new features and improvements. With **0.1.0**, you can already chat in encrypted rooms, send voice messages, run polls and find shared files without leaving the conversation.
+We’re building Federra to make everyday conversations feel fast and simple. Development is still at an early stage, and we’re actively working on new features and improvements. You can already chat in encrypted rooms, send voice messages, run polls and find shared files without leaving the conversation.
 
 Federra works with your existing [Matrix](https://matrix.org/) account. Sign in to a server you run, join your community's server or use a public homeserver. Keep your rooms and contacts when you switch clients.
 
@@ -35,7 +35,7 @@ On desktop, drag over part of a message to copy the text. To copy several messag
 
 ## Getting started
 
-[Download Federra for Apple Silicon Macs](https://github.com/borzov/federra/releases/tag/v0.1.0). The app is ad hoc signed and has not been notarized by Apple. macOS may block it from opening.
+[Download Federra for Apple Silicon Macs](https://github.com/borzov/federra/releases/latest). The app is ad hoc signed and has not been notarized by Apple. macOS may block it from opening.
 
 ### Build from source
 
@@ -84,6 +84,8 @@ Select the Federra scheme and an iOS simulator in Xcode. Device builds need sign
 
 ## Development
 
+See the [changelog](CHANGELOG.md) and [release process](docs/releases.md).
+
 ```sh
 cargo test --locked --features desktop-tests --all-targets
 cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
@@ -97,7 +99,7 @@ Refresh the three screenshots on macOS after changing the interface and before t
 cargo run --locked --features desktop-tests --bin federra -- --screenshots
 ```
 
-For implementation details, see the [migration notes](MIGRATION.md) and [release checklist](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
+For implementation details, see the [migration notes](MIGRATION.md) and [roadmap](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
 
 ## Credits
 

@@ -60,11 +60,7 @@ impl Messenger {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let sender = post.sender.clone();
-        let input = self
-            .thread
-            .as_ref()
-            .map_or(&self.draft, |t| &t.input)
-            .clone();
+        let input = self.composer().clone();
         let label = tr("Упомянуть", "Mention");
         let button = if self.thread.is_some() {
             Button::new(("mention", index))
@@ -79,21 +75,13 @@ impl Messenger {
             )
         };
         button.on_click(cx.listener(move |v, _, w, cx| {
-            if v.busy || &input != v.thread.as_ref().map_or(&v.draft, |t| &t.input) {
+            if v.busy || &input != v.composer() {
                 return;
             }
             v.action_menu = None;
-            input.update(cx, |field, cx| {
-                let text =
-                    element_native::append_mention(field.value().to_string(), sender.clone());
-                field.set_value(text, w, cx);
-                field.focus(w, cx);
-            });
-            if v.thread.is_some() {
-                v.save_discussion(cx);
-            } else {
-                v.save_draft(cx);
-            }
+            let text =
+                element_native::append_mention(input.read(cx).value().to_string(), sender.clone());
+            v.apply_mention(text, w, cx);
         }))
     }
 
@@ -103,11 +91,21 @@ impl Messenger {
         if !self.selected_posts.remove(id) {
             self.selected_posts.insert(id.to_owned());
         }
-        self.focus.focus(w, cx);
+        if self.selected_posts.is_empty() {
+            self.focus_composer(w, cx);
+        } else {
+            self.focus.focus(w, cx);
+        }
         cx.notify();
     }
 
-    pub(super) fn copy_posts(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.selected_posts.clear();
+        self.focus_composer(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn copy_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self
             .posts
             .iter()
@@ -118,8 +116,7 @@ impl Messenger {
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        self.selected_posts.clear();
-        cx.notify();
+        self.end_selection(w, cx);
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -135,10 +132,7 @@ impl Messenger {
                     include_bytes!("icons/x.svg"),
                     crate::tr("Отменить выделение", "Cancel selection"),
                 )
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.selected_posts.clear();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
             )
             .child(format!(
                 "{} {}",
@@ -149,7 +143,7 @@ impl Messenger {
                 Button::new("copy-selection")
                     .primary()
                     .label(crate::tr("Скопировать", "Copy"))
-                    .on_click(cx.listener(|v, _, _, cx| v.copy_posts(cx))),
+                    .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
             )
     }
 
@@ -221,9 +215,10 @@ impl Messenger {
         .child(
             Button::new("cancel-edit")
                 .label(crate::tr("Отмена", "Cancel"))
-                .on_click(cx.listener(|v, _, _, cx| {
+                .on_click(cx.listener(|v, _, w, cx| {
                     if !v.busy {
                         v.editing = None;
+                        v.focus_composer(w, cx);
                         cx.notify();
                     }
                 })),
@@ -250,7 +245,9 @@ impl Messenger {
         }
         let input = cx.new(|cx| Self::message_input(w, cx));
         input.update(cx, |field, cx| {
-            field.set_value(text.clone(), w, cx);
+            let end = text.len();
+            field.set_value(text, w, cx);
+            field.set_selected_range(end..end, cx);
             field.focus(w, cx);
         });
         self.action_menu = None;
@@ -296,6 +293,7 @@ impl Messenger {
             move || session.edit_message(room, event, body),
             |v, _, w, cx| {
                 v.editing = None;
+                v.focus_composer(w, cx);
                 v.refresh(w, cx);
             },
         );
@@ -395,16 +393,31 @@ impl Messenger {
             }))
     }
 
-    pub(super) fn message_actions(
-        &self,
-        post: &Post,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn can_reply(&self) -> bool {
+        self.editing.is_none() && self.poll_draft.is_none() && self.selected_posts.is_empty()
+    }
+
+    pub(super) fn reply_to(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_reply() {
+            return;
+        }
+        let Some(post) = self.posts.iter().find(|p| p.id == id) else {
+            return;
+        };
+        self.action_menu = None;
+        if let Some(root) = &post.thread_root {
+            return self.open_discussion(root.clone(), Some(id.to_owned()), w, cx);
+        }
+        self.reply = Some(id.to_owned());
+        self.save_draft(cx);
+        self.draft.update(cx, |field, cx| field.focus(w, cx));
+        cx.notify();
+    }
+
+    pub(super) fn message_actions(&self, post: &Post, index: usize, cx: &Context<Self>) -> Div {
         let id = post.id.clone();
         let reply = id.clone();
-        let thread = post.thread_root.clone();
-        let root = thread.clone().unwrap_or_else(|| id.clone());
+        let root = post.thread_root.clone().unwrap_or_else(|| id.clone());
         let row = div().flex().flex_col().gap_1();
         if self.editing.is_some() {
             return row;
@@ -453,6 +466,19 @@ impl Messenger {
                         })),
                 );
         }
+        let row = row.when(self.can_reply(), |d| {
+            d.child(
+                menu_item(
+                    ("reply", index),
+                    include_bytes!("icons/reply.svg"),
+                    tr("Ответить", "Reply"),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
+            )
+        });
+        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
+            d.child(self.quick_reactions(post, cx))
+        });
         let row = row.when(!post.undecrypted, |d| {
             let text = crate::rich_text::displayed(post);
             let selected_id = post.id.clone();
@@ -516,28 +542,7 @@ impl Messenger {
                 })),
             )
         });
-        row.child(
-            actions::menu_item(
-                ("reply", index),
-                include_bytes!("icons/reply.svg"),
-                crate::tr("Ответить", "Reply"),
-            )
-            .on_click(cx.listener(move |v, _, w, cx| {
-                if !v.busy {
-                    v.action_menu = None;
-                    if let Some(root) = &thread {
-                        v.open_discussion(root.clone(), Some(reply.clone()), w, cx);
-                        return;
-                    }
-
-                    v.reply = Some(reply.clone());
-                    v.save_draft(cx);
-                    v.draft.update(cx, |field, cx| field.focus(w, cx));
-                    cx.notify();
-                }
-            })),
-        )
-        .when(!post.mine, |d| {
+        row.when(!post.mine, |d| {
             let event = post.id.clone();
             let user = post.sender.clone();
             d.child(self.mention_button(post, index, cx)).child(

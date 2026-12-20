@@ -9,6 +9,17 @@ impl Messenger {
         }
     }
 
+    pub(super) fn focus_composer(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Panel::Chats
+            && self.current.is_some()
+            && !self.rooms_only
+            && self.poll_draft.is_none()
+            && self.selected_posts.is_empty()
+        {
+            self.composer().update(cx, |field, cx| field.focus(w, cx));
+        }
+    }
+
     pub(super) fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.rooms_only = w.viewport_size().width < px(760.);
         self.search_visible = true;
@@ -97,7 +108,8 @@ impl Messenger {
                         (_, None) => Some(0),
                     };
                     if let Some(&(i, chat)) = target.and_then(|i| rooms.get(i)) {
-                        self.rooms_scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+                        self.room_list_scroll(cx)
+                            .scroll_to_item(i, ScrollStrategy::Nearest);
                         self.open(chat.clone(), w, cx);
                     }
                 }
@@ -154,9 +166,7 @@ impl Messenger {
                         return;
                     }
                     if !self.selected_posts.is_empty() {
-                        self.selected_posts.clear();
-                        cx.notify();
-                        return;
+                        return self.end_selection(w, cx);
                     }
                     if self.search.read(cx).focus_handle(cx).is_focused(w) {
                         self.search.update(cx, |f, cx| f.set_value("", w, cx));
@@ -193,8 +203,8 @@ impl Messenger {
             self.drawer_focus.focus(w, cx);
         } else if self.rooms_only && self.panel == Panel::Chats {
             self.focus.focus(w, cx);
-        } else if self.panel == Panel::Chats && self.current.is_some() && self.thread.is_none() {
-            self.draft.update(cx, |field, cx| field.focus(w, cx));
+        } else {
+            self.focus_composer(w, cx);
         }
         cx.notify();
     }
@@ -232,8 +242,8 @@ mod tests {
     }
 
     use gpui_kit::{
-        AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-        Window, div,
+        AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement,
+        Render, Window, div,
     };
     struct Composer(Entity<Messenger>);
     impl Render for Composer {
@@ -312,6 +322,153 @@ mod tests {
             w.render_frame(cx);
             w.press("escape", cx);
             assert!(view.read(cx).editing.is_none());
+        });
+    }
+
+    #[test]
+    fn closing_search_returns_to_edit_and_cancel_resumes_the_original_draft() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.draft.update(cx, |f, cx| {
+                f.set_value("До после", w, cx);
+                f.set_selected_range(4..4, cx);
+            });
+            v.begin_edit("$1".into(), "Текст 👋".into(), w, cx);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            view.update(cx, |v, cx| v.find_messages(w, cx));
+            w.render_frame(cx);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            w.input("!", cx);
+            assert_eq!(
+                view.read(cx).composer().read(cx).value().as_ref(),
+                "Текст 👋!"
+            );
+            w.click("cancel-edit", cx);
+            w.render_frame(cx);
+            w.input("!", cx);
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "До! после");
+        });
+    }
+
+    #[test]
+    fn switching_chats_restores_unicode_draft_selection_and_reply() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let first = crate::view::tests::room();
+                let mut second = first.clone();
+                second.id = "!two:example.org".into();
+                v.current = Some(first.clone());
+                v.reply = Some("$reply".into());
+                let text = "Привет 👋\nвторая строка";
+                let emoji = "Привет ".len().."Привет 👋".len();
+                v.draft.update(cx, |f, cx| {
+                    f.set_value(text, w, cx);
+                    f.set_selected_range_with_direction(emoji.clone(), true, cx);
+                });
+                v.drafts.insert(
+                    second.id.clone(),
+                    crate::Draft {
+                        text: "два".into(),
+                        ..Default::default()
+                    },
+                );
+                v.switch_draft(&second.id, w, cx);
+                assert!(v.reply.is_none());
+                assert_eq!(v.draft.read(cx).cursor(), "два".len());
+                v.current = Some(second.clone());
+                v.draft.update(cx, |f, cx| f.set_selected_range(2..2, cx));
+                v.switch_draft(&first.id, w, cx);
+                assert_eq!(v.draft.read(cx).value().as_ref(), text);
+                assert_eq!(v.draft.read(cx).selected_range(), emoji);
+                assert!(v.draft.read(cx).is_selection_reversed());
+                assert_eq!(v.reply.as_deref(), Some("$reply"));
+                v.current = Some(first);
+                v.switch_draft(&second.id, w, cx);
+                assert_eq!(v.draft.read(cx).cursor(), 2);
+            });
+        });
+    }
+
+    #[test]
+    fn mention_from_menu_is_undoable_and_leaves_the_cursor_after_the_name() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.show(crate::scroll::tests::page(0..1, false));
+            v.draft.update(cx, |f, cx| f.focus(w, cx));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("Привет", cx);
+            w.right_click(("bubble", 0usize), cx);
+            w.render_frame(cx);
+            w.click(("mention", 0usize), cx);
+            w.render_frame(cx);
+            let text = "Привет @a:example.org ";
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), text);
+            assert_eq!(view.read(cx).draft.read(cx).cursor(), text.len());
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-z"
+                } else {
+                    "ctrl-z"
+                },
+                cx,
+            );
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "Привет");
+            w.press(
+                if cfg!(target_os = "macos") {
+                    "cmd-shift-z"
+                } else {
+                    "ctrl-y"
+                },
+                cx,
+            );
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), text);
+        });
+    }
+
+    #[test]
+    fn leaving_message_selection_resumes_typing() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.show(crate::scroll::tests::page(0..1, false));
+            v
+        });
+        cx.update(|w, cx| {
+            for action in ["escape", "cancel-selection", "copy-selection", "toggle"] {
+                view.update(cx, |v, cx| v.toggle_post("$0", w, cx));
+                w.render_frame(cx);
+                match action {
+                    "escape" => w.press("escape", cx),
+                    "toggle" => w.click(("message-menu", 0usize), cx),
+                    button => w.click(button, cx),
+                }
+                w.render_frame(cx);
+                assert!(
+                    view.read(cx).draft.read(cx).focus_handle(cx).is_focused(w),
+                    "{action}"
+                );
+            }
         });
     }
 

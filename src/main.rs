@@ -21,6 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default)]
 struct Draft {
     text: SharedString,
+    selections: Vec<(std::ops::Range<usize>, bool)>,
     reply: Option<String>,
 }
 
@@ -38,6 +39,11 @@ enum Panel {
     Manage,
     Logout,
     Forget,
+}
+
+struct Unread {
+    index: usize,
+    count: usize,
 }
 
 struct Messenger {
@@ -64,7 +70,8 @@ struct Messenger {
     session: Option<Arc<Session>>,
     rooms: Vec<Chat>,
     rooms_only: bool,
-    rooms_scroll: UniformListScrollHandle,
+    rooms_scroll: [UniformListScrollHandle; 5],
+    search_scroll: UniformListScrollHandle,
     positions: HashMap<String, (String, Pixels)>,
     connection: Option<Connection>,
     revision: u64,
@@ -99,7 +106,7 @@ struct Messenger {
     transfer: Option<Arc<element_native::Transfer>>,
     poll_draft: Option<poll_panel::PollDraft>,
     people: element_native::RoomPeople,
-    first_unread: Option<String>,
+    first_unread: Option<Unread>,
     read_target: Option<String>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
@@ -134,7 +141,8 @@ impl Messenger {
             } else if matches!(event, InputEvent::Change) {
                 if *input == v.search {
                     v.search_choice = None;
-                    v.rooms_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                    v.search_scroll
+                        .scroll_to_item_strict(0, ScrollStrategy::Top);
                 }
                 cx.notify();
             } else if matches!(
@@ -205,6 +213,7 @@ impl Messenger {
             invitation: None,
             rooms_only: false,
             rooms_scroll: Default::default(),
+            search_scroll: Default::default(),
             positions: HashMap::new(),
             filter: 0,
             show_alerts: false,
@@ -346,6 +355,7 @@ impl Messenger {
                             Draft {
                                 text: d.text.into(),
                                 reply: d.reply,
+                                ..Default::default()
                             },
                         )
                     })
@@ -450,6 +460,7 @@ impl Messenger {
         self.rooms_only = false;
         self.positions.clear();
         self.rooms_scroll = Default::default();
+        self.search_scroll = Default::default();
         self.drafts.clear();
         self.filter = 0;
         self.reply = None;
@@ -504,11 +515,21 @@ impl Messenger {
 
     fn show(&mut self, page: History) {
         scroll::update(&self.scroll, &self.posts, self.older, &page);
-        if self.first_unread != page.first_unread || self.people.names != page.people.names {
+        let unread = page.first_unread.as_ref().and_then(|id| {
+            let index = page.posts.iter().rposition(|post| &post.id == id)?;
+            let count = page.posts[index..]
+                .iter()
+                .filter(|post| !post.mine && post.thread_root.is_none())
+                .count();
+            Some(Unread { index, count })
+        });
+        if self.first_unread.as_ref().map(|u| u.index) != unread.as_ref().map(|u| u.index)
+            || self.people.names != page.people.names
+        {
             self.scroll.remeasure();
         }
         self.people = page.people;
-        self.first_unread = page.first_unread;
+        self.first_unread = unread;
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
@@ -520,8 +541,46 @@ impl Messenger {
                 .map(|p| p.id.clone())
                 .collect();
         }
+        if let Some((id, _)) = &self.action_menu
+            && !page.posts.iter().any(|post| &post.id == id)
+        {
+            self.action_menu = None;
+            self.pending_delete = None;
+        }
         self.posts = page.posts;
         self.pending = page.pending;
+    }
+
+    fn switch_draft(&mut self, room: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = &self.current {
+            if previous.id == room {
+                self.draft.update(cx, |field, cx| field.focus(window, cx));
+                return;
+            }
+            let text = self.draft.read(cx).value();
+            if !text.is_empty() || self.reply.is_some() {
+                self.drafts.insert(
+                    previous.id.clone(),
+                    Draft {
+                        text,
+                        selections: self.draft.read(cx).selections(),
+                        reply: self.reply.take(),
+                    },
+                );
+            }
+        }
+        let draft = self.drafts.remove(room).unwrap_or_default();
+        self.draft.update(cx, |field, cx| {
+            let end = draft.text.len();
+            field.set_value(draft.text, window, cx);
+            if draft.selections.is_empty() {
+                field.set_selected_range(end..end, cx);
+            } else {
+                field.set_selections(draft.selections, cx);
+            }
+            field.focus(window, cx);
+        });
+        self.reply = draft.reply;
     }
 
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
@@ -556,26 +615,11 @@ impl Messenger {
             } else {
                 self.positions.remove(&previous.id);
             }
-            let text = self.draft.read(cx).value();
-            if !text.is_empty() || self.reply.is_some() {
-                self.drafts.insert(
-                    previous.id.clone(),
-                    Draft {
-                        text,
-                        reply: self.reply.take(),
-                    },
-                );
-            }
         }
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
         let anchor = saved.as_ref().map(|(id, _)| id.clone());
-        let draft = self.drafts.remove(&chat.id).unwrap_or_default();
-        self.draft.update(cx, |field, cx| {
-            field.set_value(draft.text, window, cx);
-            field.focus(window, cx);
-        });
-        self.reply = draft.reply;
+        self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.action_menu = None;
         self.pending_delete = None;

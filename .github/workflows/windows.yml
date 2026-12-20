@@ -39,6 +39,7 @@ jobs:
             $result = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
             if ($result.ExitCode -or !(Get-ItemPropertyValue $key DisplayVersion)) { throw "$step failed" }
             if ((Get-FileHash $exe).Hash -ne (Get-FileHash target\dist\federra.exe).Hash) { throw 'Wrong executable' }
+            if ((Get-FileHash "$dir\LUCIDE-LICENSE.txt").Hash -ne (Get-FileHash prototype\LUCIDE-LICENSE).Hash) { throw 'Wrong icon license' }
             if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile changed' }
           }
           $result = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait -PassThru

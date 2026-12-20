@@ -45,6 +45,13 @@ fn populate(view: &mut Messenger, cx: &mut App) {
             latest: now - n as u64 * 380000,
         });
     }
+    view.drafts.insert(
+        view.rooms[2].id.clone(),
+        Draft {
+            text: "Can we review the new layout tomorrow?".into(),
+            ..Default::default()
+        },
+    );
     view.current = Some(view.rooms[0].clone());
     view.images.preview(&view.rooms, cx);
     let mut page = scroll::page(0..6, false);

@@ -155,8 +155,9 @@ pub(crate) mod tests {
 
     struct TestChat(Entity<Messenger>);
     impl Render for TestChat {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.0.update(cx, |v, cx| v.timeline_list(cx))
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |v, cx| v.timeline_list(w.viewport_size(), cx))
         }
     }
 
@@ -259,7 +260,7 @@ pub(crate) mod tests {
             w.click(("message-menu", 0usize), cx);
             view.update(cx, |v, cx| {
                 assert_eq!(v.selected_posts.len(), 2);
-                v.copy_posts(cx);
+                v.copy_posts(w, cx);
                 assert!(v.selected_posts.is_empty());
                 assert_eq!(
                     cx.read_from_clipboard()
@@ -274,6 +275,192 @@ pub(crate) mod tests {
                 v.escape(w, cx);
                 assert!(v.selected_posts.is_empty());
             });
+        });
+    }
+
+    #[test]
+    fn unread_jump_survives_prepend_and_returns_to_reading_after_sync() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(20..150, true);
+            history.first_unread = Some("$100".into());
+            history.posts[82].mine = true;
+            history.posts[83].thread_root = Some("$101".into());
+            v.show(history);
+            assert_eq!(v.first_unread.as_ref().unwrap().count, 48);
+            v.scroll.scroll_to(ListOffset {
+                item_ix: 11,
+                offset_in_item: px(7.),
+            });
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("first-unread", cx);
+            assert_eq!(view.read(cx).scroll.logical_scroll_top().item_ix, 81);
+            view.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_some());
+            view.update(cx, |v, cx| {
+                let mut history = page(0..151, false);
+                history.first_unread = Some("$100".into());
+                v.show(history);
+                assert_eq!(v.scroll.logical_scroll_top().item_ix, 100);
+                v.escape(w, cx);
+                assert_eq!(v.scroll.logical_scroll_top().item_ix, 30);
+                assert_eq!(v.scroll.logical_scroll_top().offset_in_item, px(7.));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("latest", cx);
+            assert!(view.read(cx).scroll.is_following_tail());
+            view.update(cx, |v, cx| {
+                let mut history = page(0..152, false);
+                history.first_unread = Some("$150".into());
+                v.show(history);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_some());
+            view.update(cx, |v, cx| {
+                v.show(page(0..152, false));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("first-unread").is_none());
+            assert!(w.try_find("latest").is_none());
+        });
+    }
+
+    #[test]
+    fn chat_loading_preserves_geometry_and_tail_has_room_for_reactions() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..100, false);
+            let last = &mut history.posts[99];
+            last.mine = true;
+            last.body = "A message that is considerably wider than its reactions".into();
+            last.reactions.push(element_native::Reaction {
+                key: "👍".into(),
+                count: 1,
+                mine: true,
+            });
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let timeline = w.find("timeline").bounds();
+            view.update(cx, |v, cx| {
+                v.busy = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(timeline, w.find("timeline").bounds());
+            let bubble = w.find(("bubble", 99usize)).bounds();
+            let reactions = w.find(("reactions", 99usize)).bounds();
+            let delivery = w.find(("delivery", 99usize)).bounds();
+            assert!(bubble.bottom() <= timeline.bottom() - px(8.));
+            assert!(reactions.origin.x <= bubble.origin.x + px(16.));
+            assert!(reactions.right() < delivery.origin.x);
+            assert!((reactions.center().y - delivery.center().y).abs() <= px(2.));
+        });
+        cx.simulate_resize(size(px(375.), px(480.)));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.busy = false;
+                let last = &mut v.posts[99];
+                last.edited = true;
+                last.reactions
+                    .extend(["❤️", "🔥", "😂"].map(|key| element_native::Reaction {
+                        key: key.into(),
+                        count: 42,
+                        mine: false,
+                    }));
+                v.scroll.remeasure();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let delivery = w.find(("delivery", 99usize)).bounds();
+            assert!(delivery.right() < w.find(("bubble", 99usize)).bounds().right());
+            w.click(("reactions", 99usize), cx);
+            assert_eq!(view.read(cx).reaction_target.as_deref(), Some("$99"));
+        });
+    }
+
+    #[test]
+    fn full_message_menu_keeps_delete_inside_the_bottom_padding() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..1, false);
+            history.can_pin = true;
+            history.posts[0].mine = true;
+            history.posts[0].editable = true;
+            v.show(history);
+            v
+        });
+        cx.simulate_resize(size(px(720.), px(350.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.right_click(("bubble", 0usize), cx);
+            w.render_frame(cx);
+            let menu = w.find("message-actions").bounds();
+            let delete = w.find(("delete", 0usize)).bounds();
+            assert!(delete.bottom() <= menu.bottom() - px(4.));
+            assert!(menu.origin.y >= px(0.));
+            assert!(menu.bottom() <= w.viewport_size().height);
+            w.click(("delete", 0usize), cx);
+            assert_eq!(view.read(cx).pending_delete.as_deref(), Some("$0"));
+        });
+    }
+
+    #[test]
+    fn quick_reply_keeps_draft_and_disappears_during_selection() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            TestChat(cx.new(|cx| {
+                let mut v = Messenger::new(w, cx);
+                let mut history = page(0..2, false);
+                history.posts[1].mine = true;
+                v.show(history);
+                v.draft
+                    .update(cx, |f, cx| f.set_value("partly written", w, cx));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            let view = scene.read(cx).0.clone();
+            w.render_frame(cx);
+            let before = w.find(("bubble", 1usize)).bounds();
+            w.hover(("bubble", 1usize), cx);
+            w.render_frame(cx);
+            assert_eq!(before, w.find(("bubble", 1usize)).bounds());
+            let reply_button = w.find(("quick-reply", 1usize)).bounds();
+            w.click(("quick-reply", 1usize), cx);
+            assert_eq!(view.read(cx).reply.as_deref(), Some("$1"));
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "partly written"
+            );
+            view.update(cx, |v, cx| v.toggle_post("$0", w, cx));
+            scene.update(cx, |_, cx| cx.notify());
+            w.render_frame(cx);
+            assert!(w.try_find(("quick-reply", 1usize)).is_none());
+            assert_eq!(reply_button, w.find(("message-menu", 1usize)).bounds());
+            assert_eq!(before, w.find(("bubble", 1usize)).bounds());
         });
     }
 
@@ -299,6 +486,7 @@ pub(crate) mod tests {
             scene.update(cx, |_, cx| cx.notify());
             window.render_frame(cx);
             assert!(window.try_find(("reply", 0usize)).is_some());
+            assert!(window.try_find(("quick-reaction", 0usize)).is_some());
             assert!(window.try_find(("reply", 1usize)).is_none());
             assert_eq!(bounds, window.find(("bubble", 0usize)).bounds());
             window.click(("copy", 0usize), cx);
@@ -322,9 +510,17 @@ pub(crate) mod tests {
             window.render_frame(cx);
             assert!(window.try_find(("reply", 1usize)).is_some());
             assert!(window.try_find(("copy", 1usize)).is_none());
+            assert!(window.try_find(("quick-reaction", 0usize)).is_none());
             window.click(("reply", 1usize), cx);
             assert_eq!(scene.read(cx).0.read(cx).reply.as_deref(), Some("$1"));
             assert!(scene.read(cx).0.read(cx).action_menu.is_none());
+            window.right_click(("bubble", 1usize), cx);
+            scene.read(cx).0.clone().update(cx, |v, _| {
+                assert!(v.action_menu.is_some());
+                v.pending_delete = Some("$1".into());
+                v.show(page(0..1, false));
+                assert!(v.action_menu.is_none() && v.pending_delete.is_none());
+            });
         });
     }
 

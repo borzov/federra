@@ -19,6 +19,22 @@ impl Messenger {
         }
     }
 
+    pub(super) fn apply_mention(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.suggestions = Default::default();
+        self.composer().update(cx, |field, cx| {
+            let end = text.len();
+            field.replace_all(text, w, cx);
+            field.set_selected_range(end..end, cx);
+            field.focus(w, cx);
+        });
+        if self.thread.is_some() {
+            self.save_discussion(cx);
+        } else if self.editing.is_none() {
+            self.save_draft(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn suggest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.suggestions.task = None;
         self.suggestions.options.clear();
@@ -72,17 +88,7 @@ impl Messenger {
                                 return;
                             }
                             let text = complete_mention(v.suggestions.text.clone(), sender.clone());
-                            v.suggestions = Default::default();
-                            input.update(cx, |field, cx| {
-                                field.set_value(text, w, cx);
-                                field.focus(w, cx);
-                            });
-                            if v.thread.is_some() {
-                                v.save_discussion(cx);
-                            } else if v.editing.is_none() {
-                                v.save_draft(cx);
-                            }
-                            cx.notify();
+                            v.apply_mention(text, w, cx);
                         }))
                 }))
             })

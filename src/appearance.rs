@@ -15,6 +15,16 @@ enum Mode {
 pub(super) struct Appearance {
     mode: Mode,
     size: SizeChoice,
+    #[serde(default)]
+    sidebar: SidebarWidth,
+}
+
+#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+enum SidebarWidth {
+    Narrow,
+    #[default]
+    Automatic,
+    Wide,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +63,14 @@ fn dark_color(light: u32) -> u32 {
 }
 
 impl Appearance {
+    pub(super) fn sidebar_width(self, window: f32) -> f32 {
+        match self.sidebar {
+            SidebarWidth::Narrow => 326.,
+            SidebarWidth::Automatic => (window * 0.29).clamp(326., 405.),
+            SidebarWidth::Wide => (window - 434.).clamp(326., 440.),
+        }
+    }
+
     fn path() -> Option<std::path::PathBuf> {
         Some(
             dirs::config_dir()?
@@ -193,6 +211,27 @@ impl Messenger {
                     ..current
                 },
             ))
+            .child(drawer::heading(tr(
+                "Ширина списка чатов",
+                "Chat list width",
+            )))
+            .children(
+                [
+                    (
+                        "sidebar-narrow",
+                        tr("Узкая", "Narrow"),
+                        SidebarWidth::Narrow,
+                    ),
+                    (
+                        "sidebar-auto",
+                        tr("Автоматически", "Automatic"),
+                        SidebarWidth::Automatic,
+                    ),
+                    ("sidebar-wide", tr("Широкая", "Wide"), SidebarWidth::Wide),
+                ]
+                .into_iter()
+                .map(|(id, label, sidebar)| option(id, label, Appearance { sidebar, ..current })),
+            )
     }
 }
 
@@ -200,10 +239,24 @@ impl Messenger {
 mod tests {
     use super::{Appearance, Mode, SizeChoice, dark_color};
     #[test]
+    fn sidebar_width_preserves_legacy_settings_and_room_for_messages() {
+        let settings: Appearance =
+            serde_json::from_str(r#"{"mode":"Dark","size":"Large"}"#).unwrap();
+        assert!(settings.mode == Mode::Dark && settings.size == SizeChoice::Large);
+        assert_eq!(settings.sidebar_width(1200.), 348.);
+        assert_eq!(settings.sidebar_width(1800.), 405.);
+        let wide: Appearance =
+            serde_json::from_str(r#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
+        assert_eq!(wide.sidebar_width(1200.), 440.);
+        assert_eq!(wide.sidebar_width(760.), 326.);
+    }
+
+    #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
             mode: Mode::Dark,
             size: SizeChoice::Large,
+            sidebar: super::SidebarWidth::Narrow,
         };
         assert!(
             serde_json::from_slice::<Appearance>(&serde_json::to_vec(&settings).unwrap()).unwrap()

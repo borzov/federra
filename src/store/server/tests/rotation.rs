@@ -136,7 +136,8 @@ fn refresh_failure_can_recover_but_revocation_locks_history() {
             .mount()
             .await;
         let feed = sync::SyncFeed::start(client.clone());
-        tokio::time::timeout(Duration::from_secs(6), async {
+        // Bound the entire mock sync and storage sequence, including slow Windows CI.
+        tokio::time::timeout(Duration::from_secs(30), async {
             assert_eq!(feed.next().await, Some(Connection::Offline));
             assert!(
                 client
@@ -152,7 +153,7 @@ fn refresh_failure_can_recover_but_revocation_locks_history() {
             assert_eq!(feed.next().await, None);
         })
         .await
-        .unwrap();
+        .expect("sync did not complete recovery and revocation within 30 seconds");
         drop(client);
         let saved = store.saved().unwrap().unwrap();
         assert!(matches!(

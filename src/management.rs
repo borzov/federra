@@ -129,6 +129,16 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn chat_info_open(&self) -> bool {
+        matches!(
+            self.manager.pages.last(),
+            Some((
+                Manage::Room { .. } | Manage::Member { .. } | Manage::Members { .. },
+                _
+            ))
+        )
+    }
+
     pub(super) fn management_title(&self) -> &'static str {
         match self.manager.pages.last().map(|(route, _)| route) {
             Some(Manage::Room { .. }) => tr("Информация о чате", "Chat information"),
@@ -219,10 +229,9 @@ impl Messenger {
                             d.child(
                                 div()
                                     .max_w_full()
-                                    .truncate()
                                     .text_sm()
                                     .text_color(tone(0x718196))
-                                    .child(text),
+                                    .child(drawer::matrix_id(text, cx)),
                             )
                         })
                         .when_some(room, |d, c| {
@@ -470,6 +479,44 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn member_panel_copies_the_full_id_and_leaves_the_conversation_visible() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let user = format!("@{}:example.org", "longname".repeat(12));
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Member {
+                    id: "!one:example.org".into(),
+                    user: user.clone(),
+                },
+                Management {
+                    title: "Alice".into(),
+                    rows: vec![],
+                },
+            ));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("copy-matrix-id", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(user)
+            );
+            assert!(
+                w.find("room-settings").bounds().right() <= w.find("info-panel").bounds().left()
+            );
+            w.click("manage-close", cx);
+            assert!(view.read(cx).panel == Panel::Chats);
+        });
+    }
+
     #[test]
     fn search_link_only_targets_the_open_room_and_preserves_the_draft() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};
