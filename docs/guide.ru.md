@@ -5,7 +5,7 @@ Federra — новый нативный мессенджер для Matrix. Мы
 и активно развивается. Уже сейчас можно переписываться в зашифрованных
 чатах, отправлять голосовые сообщения, делиться файлами и проводить опросы.
 
-[Скачать Federra для Mac с Apple Silicon](https://github.com/borzov/federra/releases/tag/v0.1.0).
+[Скачать Federra для Mac с Apple Silicon](https://github.com/borzov/federra/releases/latest).
 У сборки локальная подпись. Она не прошла нотариализацию Apple, поэтому
 macOS может заблокировать запуск.
 
