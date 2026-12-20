@@ -414,12 +414,7 @@ impl Messenger {
         cx.notify();
     }
 
-    pub(super) fn message_actions(
-        &self,
-        post: &Post,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn message_actions(&self, post: &Post, index: usize, cx: &Context<Self>) -> Div {
         let id = post.id.clone();
         let reply = id.clone();
         let root = post.thread_root.clone().unwrap_or_else(|| id.clone());

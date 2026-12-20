@@ -23,6 +23,9 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Desktop reactions sit at the lower left of the message, alongside the timestamp and delivery status.
+- The full message menu opens above the composer without scrolling or clipping the last action.
+- The last message keeps space above the composer, and switching chats no longer flashes a blue bar or shifts the headers.
 - Continue typing after closing search, editing a message, cancelling a reply or leaving message selection.
 - Inserting a mention now leaves the cursor after the name and supports undo and redo.
 - The message menu and delete confirmation close if the message disappears during sync.

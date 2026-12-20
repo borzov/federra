@@ -541,12 +541,13 @@ impl Messenger {
         cx.notify();
     }
 
-    pub(super) fn timeline_list(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn timeline_list(&self, viewport: Size<Pixels>, cx: &Context<Self>) -> Div {
         let list = list(
             self.scroll.clone(),
             cx.processor(|view, index, _, cx| view.timeline_row(index, cx)),
         )
-        .size_full();
+        .size_full()
+        .pb(px(12.));
         let root =
             div()
                 .size_full()
@@ -572,20 +573,23 @@ impl Messenger {
         let Some((i, post)) = self.posts.iter().enumerate().find(|(_, p)| &p.id == id) else {
             return root;
         };
-        root.child(
+        // A media message can expose up to 13 rows, including quick reactions.
+        let two_columns = viewport.height < self.appearance.font() * 30. + px(16.)
+            && self.pending_delete.is_none();
+        let width = if two_columns { 426. } else { 215. };
+        root.child(deferred(
             anchored()
                 .position(*position)
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()
                         .id("message-actions")
+                        .test_support()
                         .occlude()
                         .bg(tone(0xffffff))
                         .rounded_xl()
                         .shadow_lg()
-                        .w(px(215.))
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
+                        .w(px(width).min(viewport.width - px(16.)))
                         .p_2()
                         .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
                             v.action_menu = None;
@@ -596,9 +600,12 @@ impl Messenger {
                             }
                             cx.notify();
                         }))
-                        .child(self.message_actions(post, i, cx)),
+                        .child(
+                            self.message_actions(post, i, cx)
+                                .when(two_columns, |d| d.grid().grid_cols(2)),
+                        ),
                 ),
-        )
+        ))
     }
 
     pub(super) fn sender_name(&self, user: &str) -> String {
@@ -850,6 +857,10 @@ impl Messenger {
                             .items_center()
                             .justify_end()
                             .gap_1()
+                            .when(!post.reactions.is_empty(), |d| {
+                                d.child(self.reaction_button(post, i, cx))
+                                    .child(div().flex_1())
+                            })
                             .text_size(px(11.))
                             .text_color(tone(if post.mine { 0x146fc8 } else { 0x718196 }))
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
@@ -879,10 +890,7 @@ impl Messenger {
                                         ),
                                 )
                             }),
-                    )
-                    .when(!post.reactions.is_empty(), |d| {
-                        d.child(self.reaction_button(post, i, cx))
-                    }),
+                    ),
             )
             .child({
                 let id = post.id.clone();
@@ -988,7 +996,13 @@ impl Messenger {
             .into_any_element()
     }
 
-    fn conversation(&self, chat: &Chat, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn conversation(
+        &self,
+        chat: &Chat,
+        viewport: Size<Pixels>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -1005,18 +1019,25 @@ impl Messenger {
             .child(self.chat_header(chat, compact, cx))
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
-            .child(div().flex_1().id("timeline").min_h_0().map(|d| {
-                if self.archive.is_some() {
-                    d.child(self.archive_view(cx))
-                } else {
-                    d.flex().justify_center().child(
-                        div()
-                            .size_full()
-                            .max_w(px(798.))
-                            .child(self.timeline_list(cx)),
-                    )
-                }
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .id("timeline")
+                    .test_support()
+                    .min_h_0()
+                    .map(|d| {
+                        if self.archive.is_some() {
+                            d.child(self.archive_view(cx))
+                        } else {
+                            d.flex().justify_center().child(
+                                div()
+                                    .size_full()
+                                    .max_w(px(798.))
+                                    .child(self.timeline_list(viewport, cx)),
+                            )
+                        }
+                    }),
+            )
             .when_some(
                 self.reaction_target
                     .as_ref()
@@ -1139,7 +1160,20 @@ impl Render for Messenger {
                         .on_click(cx.listener(move |_, _, _, _| request.cancel())),
                 )
             })
-            .when(self.busy, |d| d.child(div().h(px(3.)).bg(rgb(0x348eda))));
+            .when(
+                self.busy && (self.current.is_none() || self.panel != Panel::Chats),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(3.))
+                            .bg(rgb(0x348eda)),
+                    )
+                },
+            );
         if self.connection == Some(Connection::Expired) && self.panel != Panel::Logout {
             return root
                 .items_center()
@@ -1222,7 +1256,9 @@ impl Render for Messenger {
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => d.child(self.discussion(cx)),
-                    Some(chat) => d.child(self.conversation(chat, compact, cx)),
+                    Some(chat) => {
+                        d.child(self.conversation(chat, window.viewport_size(), compact, cx))
+                    }
                     None => d.child(
                         div()
                             .flex_1()

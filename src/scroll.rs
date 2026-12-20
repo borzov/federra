@@ -155,8 +155,9 @@ pub(crate) mod tests {
 
     struct TestChat(Entity<Messenger>);
     impl Render for TestChat {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.0.update(cx, |v, cx| v.timeline_list(cx))
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0
+                .update(cx, |v, cx| v.timeline_list(w.viewport_size(), cx))
         }
     }
 
@@ -332,6 +333,96 @@ pub(crate) mod tests {
             w.render_frame(cx);
             assert!(w.try_find("first-unread").is_none());
             assert!(w.try_find("latest").is_none());
+        });
+    }
+
+    #[test]
+    fn chat_loading_preserves_geometry_and_tail_has_room_for_reactions() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..100, false);
+            let last = &mut history.posts[99];
+            last.mine = true;
+            last.body = "A message that is considerably wider than its reactions".into();
+            last.reactions.push(element_native::Reaction {
+                key: "👍".into(),
+                count: 1,
+                mine: true,
+            });
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let timeline = w.find("timeline").bounds();
+            view.update(cx, |v, cx| {
+                v.busy = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(timeline, w.find("timeline").bounds());
+            let bubble = w.find(("bubble", 99usize)).bounds();
+            let reactions = w.find(("reactions", 99usize)).bounds();
+            let delivery = w.find(("delivery", 99usize)).bounds();
+            assert!(bubble.bottom() <= timeline.bottom() - px(8.));
+            assert!(reactions.origin.x <= bubble.origin.x + px(16.));
+            assert!(reactions.right() < delivery.origin.x);
+            assert!((reactions.center().y - delivery.center().y).abs() <= px(2.));
+        });
+        cx.simulate_resize(size(px(375.), px(480.)));
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.busy = false;
+                let last = &mut v.posts[99];
+                last.edited = true;
+                last.reactions
+                    .extend(["❤️", "🔥", "😂"].map(|key| element_native::Reaction {
+                        key: key.into(),
+                        count: 42,
+                        mine: false,
+                    }));
+                v.scroll.remeasure();
+                cx.notify();
+            });
+            w.render_frame(cx);
+            let delivery = w.find(("delivery", 99usize)).bounds();
+            assert!(delivery.right() < w.find(("bubble", 99usize)).bounds().right());
+            w.click(("reactions", 99usize), cx);
+            assert_eq!(view.read(cx).reaction_target.as_deref(), Some("$99"));
+        });
+    }
+
+    #[test]
+    fn full_message_menu_keeps_delete_inside_the_bottom_padding() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..1, false);
+            history.can_pin = true;
+            history.posts[0].mine = true;
+            history.posts[0].editable = true;
+            v.show(history);
+            v
+        });
+        cx.simulate_resize(size(px(720.), px(350.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.right_click(("bubble", 0usize), cx);
+            w.render_frame(cx);
+            let menu = w.find("message-actions").bounds();
+            let delete = w.find(("delete", 0usize)).bounds();
+            assert!(delete.bottom() <= menu.bottom() - px(4.));
+            assert!(menu.origin.y >= px(0.));
+            assert!(menu.bottom() <= w.viewport_size().height);
+            w.click(("delete", 0usize), cx);
+            assert_eq!(view.read(cx).pending_delete.as_deref(), Some("$0"));
         });
     }
 

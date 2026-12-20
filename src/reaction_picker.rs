@@ -19,30 +19,41 @@ impl Messenger {
             Button::new(("reactions", index))
                 .ghost()
                 .compact()
+                .px_0()
+                .min_w_0()
+                .flex_shrink_1()
                 .accessibility_label(tr("Выбрать реакцию", "Choose reaction"))
-                .children(post.reactions.iter().take(4).map(|r| {
+                // Show only whole chips in one row. The picker still lists every reaction.
+                .child(
                     div()
                         .flex()
-                        .gap_1()
-                        .items_center()
-                        .rounded_full()
-                        .px_2()
-                        .py_1()
-                        .text_xs()
-                        .bg(tone(if r.mine { 0x2479cc } else { 0xe7f1fa }))
-                        .text_color(if r.mine {
-                            rgb(0xffffff)
-                        } else {
-                            tone(0x205d92)
-                        })
-                        .child(div().max_w(px(54.)).truncate().child(r.key.clone()))
-                        .child(r.count.to_string())
-                }))
-                .child(if post.reactions.len() > 4 {
-                    format!("+{}", post.reactions.len() - 4)
-                } else {
-                    "+".into()
-                })
+                        .flex_wrap()
+                        .min_w_0()
+                        .h_6()
+                        .overflow_hidden()
+                        .gap_2()
+                        .children(post.reactions.iter().take(4).map(|r| {
+                            div()
+                                .flex()
+                                .h_6()
+                                .flex_none()
+                                .gap_1()
+                                .items_center()
+                                .rounded_full()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .bg(tone(if r.mine { 0x2479cc } else { 0xe7f1fa }))
+                                .text_color(if r.mine {
+                                    rgb(0xffffff)
+                                } else {
+                                    tone(0x205d92)
+                                })
+                                .child(div().max_w(px(54.)).truncate().child(r.key.clone()))
+                                .child(r.count.to_string())
+                        })),
+                )
+                .child("+")
         };
         button.on_click(cx.listener(move |v, _, _, cx| {
             v.action_menu = None;
