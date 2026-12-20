@@ -4,6 +4,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-20
+
 ### Added
 
 - Search downloaded messages and filenames across the active desktop account, then open a match in context.
@@ -80,7 +82,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/borzov/federra/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/borzov/federra/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/borzov/federra/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/borzov/federra/compare/v0.1.0...v0.1.1
