@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Desktop drafts remember the cursor and text selection separately for each chat during a session.
 - Add or remove a 👍, ❤️, 🔥 or 😂 reaction directly from the desktop message menu.
 - Jump to the first unread message from the desktop chat header. Press Escape to return to your reading position, or use the floating down arrow to follow new messages.
 - Hover over a desktop message to reply in one click without losing your draft.
@@ -19,6 +20,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Continue typing after closing search, editing a message, cancelling a reply or leaving message selection.
+- Inserting a mention now leaves the cursor after the name and supports undo and redo.
 - The message menu and delete confirmation close if the message disappears during sync.
 - On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.
 

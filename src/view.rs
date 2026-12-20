@@ -1048,9 +1048,10 @@ impl Messenger {
                                     tr("Отменить ответ", "Cancel reply"),
                                 )
                                 .on_click(cx.listener(
-                                    |v, _, _, cx| {
+                                    |v, _, w, cx| {
                                         v.reply = None;
                                         v.save_draft(cx);
+                                        v.focus_composer(w, cx);
                                         cx.notify()
                                     },
                                 )),
@@ -1101,7 +1102,7 @@ impl Render for Messenger {
         let root = root
             .capture_action(cx.listener(|v, _: &component::input::Copy, w, cx| {
                 if !v.selected_posts.is_empty() && v.focus.is_focused(w) {
-                    v.copy_posts(cx);
+                    v.copy_posts(w, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1259,7 +1260,7 @@ pub(crate) mod tests {
     fn draft_preview_keeps_one_line_and_handles_an_empty_reply() {
         let mut draft = crate::Draft {
             text: "  \n  Привет 👋  \nещё текст".into(),
-            reply: None,
+            ..Default::default()
         };
         assert_eq!(super::draft_preview(&draft), Some("Привет 👋"));
         draft.text = "  ".into();

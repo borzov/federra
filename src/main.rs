@@ -21,6 +21,7 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Default)]
 struct Draft {
     text: SharedString,
+    selections: Vec<(std::ops::Range<usize>, bool)>,
     reply: Option<String>,
 }
 
@@ -354,6 +355,7 @@ impl Messenger {
                             Draft {
                                 text: d.text.into(),
                                 reply: d.reply,
+                                ..Default::default()
                             },
                         )
                     })
@@ -549,6 +551,38 @@ impl Messenger {
         self.pending = page.pending;
     }
 
+    fn switch_draft(&mut self, room: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = &self.current {
+            if previous.id == room {
+                self.draft.update(cx, |field, cx| field.focus(window, cx));
+                return;
+            }
+            let text = self.draft.read(cx).value();
+            if !text.is_empty() || self.reply.is_some() {
+                self.drafts.insert(
+                    previous.id.clone(),
+                    Draft {
+                        text,
+                        selections: self.draft.read(cx).selections(),
+                        reply: self.reply.take(),
+                    },
+                );
+            }
+        }
+        let draft = self.drafts.remove(room).unwrap_or_default();
+        self.draft.update(cx, |field, cx| {
+            let end = draft.text.len();
+            field.set_value(draft.text, window, cx);
+            if draft.selections.is_empty() {
+                field.set_selected_range(end..end, cx);
+            } else {
+                field.set_selections(draft.selections, cx);
+            }
+            field.focus(window, cx);
+        });
+        self.reply = draft.reply;
+    }
+
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
@@ -581,26 +615,11 @@ impl Messenger {
             } else {
                 self.positions.remove(&previous.id);
             }
-            let text = self.draft.read(cx).value();
-            if !text.is_empty() || self.reply.is_some() {
-                self.drafts.insert(
-                    previous.id.clone(),
-                    Draft {
-                        text,
-                        reply: self.reply.take(),
-                    },
-                );
-            }
         }
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
         let anchor = saved.as_ref().map(|(id, _)| id.clone());
-        let draft = self.drafts.remove(&chat.id).unwrap_or_default();
-        self.draft.update(cx, |field, cx| {
-            field.set_value(draft.text, window, cx);
-            field.focus(window, cx);
-        });
-        self.reply = draft.reply;
+        self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.action_menu = None;
         self.pending_delete = None;

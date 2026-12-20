@@ -259,7 +259,7 @@ pub(crate) mod tests {
             w.click(("message-menu", 0usize), cx);
             view.update(cx, |v, cx| {
                 assert_eq!(v.selected_posts.len(), 2);
-                v.copy_posts(cx);
+                v.copy_posts(w, cx);
                 assert!(v.selected_posts.is_empty());
                 assert_eq!(
                     cx.read_from_clipboard()

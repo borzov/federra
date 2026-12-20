@@ -188,6 +188,7 @@ impl Messenger {
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_some() {
             self.return_to_reading(cx);
+            self.focus_composer(window, cx);
         } else {
             self.find_messages(window, cx);
         }

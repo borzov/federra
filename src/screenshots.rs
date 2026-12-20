@@ -49,7 +49,7 @@ fn populate(view: &mut Messenger, cx: &mut App) {
         view.rooms[2].id.clone(),
         Draft {
             text: "Can we review the new layout tomorrow?".into(),
-            reply: None,
+            ..Default::default()
         },
     );
     view.current = Some(view.rooms[0].clone());
