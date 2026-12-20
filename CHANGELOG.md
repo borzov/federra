@@ -4,6 +4,17 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Select or drop up to ten files on desktop and add an individual caption to each attachment.
+- Review a voice recording before sending it and retry if the queue rejects it.
+- Play MP4 videos in a dedicated Federra window on macOS.
+
+### Changed
+
+- Desktop shows existing reactions and counts first in the expanded picker.
+- Desktop forwarding previews attachment captions and lets you remove them before sending.
+
 ## [0.1.2] - 2026-12-20
 
 ### Changed
