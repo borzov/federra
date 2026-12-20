@@ -4,8 +4,40 @@ use element_native::PreparedFile;
 
 pub(crate) struct Preview {
     room: String,
-    file: Arc<PreparedFile>,
+    files: Vec<(Arc<PreparedFile>, Entity<InputState>)>,
     image: Option<Arc<Image>>,
+}
+
+fn prepare_files(paths: &[std::path::PathBuf]) -> Result<Vec<Arc<PreparedFile>>, ChatError> {
+    if paths.is_empty() {
+        return Err(ChatError::Attachment);
+    }
+    if paths.len() > 10 {
+        return Err(ChatError::AttachmentBatch);
+    }
+    let mut total = 0;
+    paths
+        .iter()
+        .map(|path| {
+            let file = PreparedFile::from_path(path)?;
+            total += file.byte_count();
+            if total > 100 * 1024 * 1024 {
+                return Err(ChatError::AttachmentBatch);
+            }
+            Ok(Arc::new(file))
+        })
+        .collect()
+}
+
+fn enqueue_batch<T>(
+    files: &mut Vec<T>,
+    mut enqueue: impl FnMut(&T) -> Result<(), ChatError>,
+) -> Result<(), ChatError> {
+    while let Some(file) = files.first() {
+        enqueue(file)?;
+        files.remove(0);
+    }
+    Ok(())
 }
 
 impl Messenger {
@@ -36,33 +68,44 @@ impl Messenger {
             w,
             cx,
             move || {
-                let (file, thumb) = match source {
+                let (files, thumb) = match source {
                     UploadSource::Files(paths) => {
-                        let [path] = paths.as_slice() else {
-                            return Err(ChatError::Attachment);
+                        let files = prepare_files(&paths)?;
+                        let image = if files.len() == 1 {
+                            files[0].preview().ok()
+                        } else {
+                            None
                         };
-                        let file = PreparedFile::from_path(path)?;
-                        let image = file.preview().ok();
-                        (file, image)
+                        (files, image)
                     }
                     UploadSource::Clipboard(bytes) => {
                         let file = PreparedFile::from_clipboard(bytes)?;
                         let image = file.preview()?;
-                        (file, Some(image))
+                        (vec![Arc::new(file)], Some(image))
                     }
                 };
-                Ok(Preview {
-                    room,
-                    file: Arc::new(file),
-                    image: thumb.map(|data| Arc::new(Image::from_bytes(ImageFormat::Png, data))),
-                })
+                Ok((room, files, thumb))
             },
-            |v, preview, w, cx| {
+            |v, (room, files, thumb), w, cx| {
                 if v.connection != Some(Connection::Expired)
-                    && v.current.as_ref().is_some_and(|c| c.id == preview.room)
+                    && v.current.as_ref().is_some_and(|c| c.id == room)
                 {
                     let p = v.media.get_or_insert_with(|| Self::media_panel(w, cx));
-                    p.upload = Some(preview);
+                    let files = files
+                        .into_iter()
+                        .map(|file| {
+                            let field = cx.new(|cx| {
+                                InputState::new(w, cx).placeholder(tr("Подпись", "Caption"))
+                            });
+                            (file, field)
+                        })
+                        .collect();
+                    p.upload = Some(Preview {
+                        room,
+                        files,
+                        image: thumb
+                            .map(|data| Arc::new(Image::from_bytes(ImageFormat::Png, data))),
+                    });
                     v.focus.focus(w, cx);
                 }
             },
@@ -80,13 +123,29 @@ impl Messenger {
         if c.id != p.room || self.connection == Some(Connection::Expired) {
             return;
         }
-        let file = p.file.clone();
+        let mut files: Vec<_> = p
+            .files
+            .iter()
+            .map(|(file, field)| (file.clone(), field.read(cx).value().to_string()))
+            .collect();
         let room = p.room.clone();
         self.run(
             w,
             cx,
-            move || file.enqueue(&s, &room),
-            |view, _, w, cx| {
+            move || {
+                let result = enqueue_batch(&mut files, |(file, caption)| {
+                    file.enqueue(&s, &room, caption).map(|_| ())
+                });
+                Ok((files.len(), result))
+            },
+            |view, (remaining, result), w, cx| {
+                if let Err(error) = result {
+                    if let Some(p) = view.media.as_mut().and_then(|p| p.upload.as_mut()) {
+                        p.files.drain(..p.files.len() - remaining);
+                    }
+                    view.error = Some(error);
+                    return;
+                }
                 view.media = None;
                 view.draft.update(cx, |field, cx| field.focus(w, cx));
                 view.refresh(w, cx);
@@ -121,12 +180,13 @@ impl Messenger {
                     .flex_col()
                     .p_5()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("Отправить файл", "Send file")),
-                    )
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                        translated_format!(
+                            "Вложения · {}",
+                            "Attachments · {}",
+                            preview.files.len()
+                        ),
+                    ))
                     .child(div().truncate().child(title))
                     .child(
                         div()
@@ -142,12 +202,24 @@ impl Messenger {
                                 .object_fit(ObjectFit::Contain),
                         )
                     })
-                    .child(div().truncate().child(preview.file.name().to_owned()))
-                    .child(div().text_sm().text_color(tone(0x567085)).child(format!(
-                        "{} {}",
-                        preview.file.byte_count(),
-                        tr("байт", "bytes")
-                    )))
+                    .children(preview.files.iter().map(|(file, caption)| {
+                        div()
+                            .flex_none()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(div().flex_1().truncate().child(file.name().to_owned()))
+                                    .child(div().text_sm().text_color(tone(0x567085)).child(
+                                        format!("{} {}", file.byte_count(), tr("байт", "bytes")),
+                                    )),
+                            )
+                            .child(Input::new(caption).aria_label(translated_format!(
+                                "Подпись к {}",
+                                "Caption for {}",
+                                file.name()
+                            )))
+                    }))
                     .child(
                         div()
                             .flex()
@@ -173,7 +245,7 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Arc, Messenger, PreparedFile, Preview};
-    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
 
     #[test]
     fn upload_cancels_without_touching_the_composer_or_the_source_file() {
@@ -188,7 +260,10 @@ mod tests {
             let mut p = Messenger::media_panel(w, cx);
             p.upload = Some(Preview {
                 room: "!room:localhost".into(),
-                file: Arc::new(PreparedFile::from_path(file.path()).unwrap()),
+                files: vec![(
+                    Arc::new(PreparedFile::from_path(file.path()).unwrap()),
+                    cx.new(|cx| super::InputState::new(w, cx)),
+                )],
                 image: None,
             });
             view.media = Some(p);
@@ -204,5 +279,34 @@ mod tests {
             assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "unsent");
             assert_eq!(std::fs::read(file.path()).unwrap(), b"draft attachment");
         });
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::{ChatError, enqueue_batch, prepare_files};
+    #[test]
+    fn batch_keeps_order_and_retries_only_unsent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["b.txt", "a.txt"].map(|name| dir.path().join(name));
+        for path in &paths {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let mut files = prepare_files(&paths).unwrap();
+        assert_eq!(files[0].name(), "b.txt");
+        assert!(
+            enqueue_batch(&mut files, |file| if file.name() == "a.txt" {
+                Err(ChatError::Attachment)
+            } else {
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name(), "a.txt");
+        enqueue_batch(&mut files, |_| Ok(())).unwrap();
+        assert!(files.is_empty());
+        assert!(prepare_files(&[]).is_err());
+        assert!(prepare_files(&vec![paths[0].clone(); 11]).is_err());
     }
 }

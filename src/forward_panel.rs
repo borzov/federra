@@ -5,6 +5,8 @@ pub(super) struct Forward {
     event: String,
     body: String,
     attachment: bool,
+    caption: Option<String>,
+    include_caption: bool,
     recipient: Option<Chat>,
     search: Entity<InputState>,
 }
@@ -86,6 +88,16 @@ impl Messenger {
             event: post.id.clone(),
             body: post.filename.clone().unwrap_or_else(|| post.body.clone()),
             attachment: post.filename.is_some(),
+            caption: post
+                .filename
+                .as_ref()
+                .filter(|name| {
+                    **name != post.body
+                        && post.media != Some(element_native::MediaKind::Sticker)
+                        && !post.body.trim().is_empty()
+                })
+                .map(|_| post.body.clone()),
+            include_caption: true,
             recipient: None,
             search,
         });
@@ -118,6 +130,35 @@ impl Messenger {
                     .overflow_y_scroll()
                     .child(forward.body.clone()),
             )
+            .when_some(forward.caption.as_ref(), |d, caption| {
+                d.when(forward.include_caption, |d| {
+                    d.child(
+                        div()
+                            .id("forward-caption")
+                            .max_h(px(80.))
+                            .overflow_y_scroll()
+                            .child(caption.clone()),
+                    )
+                })
+                .child(
+                    Button::new("toggle-caption")
+                        .ghost()
+                        .compact()
+                        .label(if forward.include_caption {
+                            tr("Убрать подпись", "Remove caption")
+                        } else {
+                            tr("Вернуть подпись", "Restore caption")
+                        })
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if !v.busy
+                                && let Some(f) = &mut v.forward
+                            {
+                                f.include_caption = !f.include_caption;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .child(crate::tr(
                 "От вашего имени, без ссылки на исходный чат",
                 "Sent by you, without a link to the original chat",
@@ -223,13 +264,21 @@ impl Messenger {
             return;
         };
         let attachment = f.attachment;
+        let caption = f.caption.clone().filter(|_| f.include_caption);
         let (source, event, body) = (f.source.clone(), f.event.clone(), f.body.clone());
         self.run(
             w,
             cx,
             move || {
                 if attachment {
-                    s.forward_attachment(source, event, body, chat.id.clone(), !chat.encrypted)?;
+                    s.forward_with_caption(
+                        source,
+                        event,
+                        body,
+                        caption,
+                        chat.id.clone(),
+                        !chat.encrypted,
+                    )?;
                 } else {
                     s.forward_text(source, event, body, chat.id.clone(), !chat.encrypted)?;
                 }
@@ -285,8 +334,10 @@ mod tests {
             view.forward = Some(Forward {
                 source: "!origin:localhost".into(),
                 event: "$original".into(),
-                body: "Текст".into(),
-                attachment: false,
+                body: "notes.txt".into(),
+                attachment: true,
+                caption: Some("Заметки".into()),
+                include_caption: true,
                 recipient: None,
                 search,
             });
@@ -329,6 +380,14 @@ mod tests {
                     .id,
                 "!target:localhost"
             );
+            for expected in [false, true] {
+                window.click("toggle-caption", cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    view.read(cx).forward.as_ref().unwrap().include_caption,
+                    expected
+                );
+            }
             window.click("cancel-forward", cx);
             assert!(view.read(cx).forward.is_none());
         });

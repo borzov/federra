@@ -246,6 +246,15 @@ fn synapse_encrypted_round_trip() {
     let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
+    let batch = ["first.txt", "second.txt"];
+    for name in batch {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        crate::PreparedFile::from_path(&path)
+            .unwrap()
+            .enqueue(&alice, &id, &format!("Batch {name}"))
+            .unwrap();
+    }
     let cancelled = dir.path().join("cancel.txt");
     std::fs::write(&cancelled, b"cancelled").unwrap();
     let txn = alice
@@ -275,7 +284,7 @@ fn synapse_encrypted_round_trip() {
         .runtime
         .block_on(outbox::pending(&alice.joined(&id).unwrap()))
         .unwrap();
-    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.len(), 3);
     assert_eq!(pending[0].id, queued);
     assert_eq!(pending[0].body, "Из очереди");
     assert!(
@@ -290,6 +299,23 @@ fn synapse_encrypted_round_trip() {
     wait(&alice);
     let later = receive(&alice, &id, "После обрыва");
     receive(&bob, &id, "Из очереди");
+    for name in batch {
+        let caption = format!("Batch {name}");
+        let post = receive(&bob, &id, &caption);
+        assert_eq!(post.filename.as_deref(), Some(name));
+        assert_eq!(
+            bob.download_file(id.clone(), post.id).unwrap(),
+            name.as_bytes()
+        );
+        assert_eq!(
+            bob.history(id.clone())
+                .unwrap()
+                .iter()
+                .filter(|p| p.body == caption)
+                .count(),
+            1
+        );
+    }
     let source = alice.joined(&id).unwrap();
     alice.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -349,10 +375,12 @@ fn synapse_encrypted_round_trip() {
     assert!(!copy.edited && copy.reactions.is_empty() && copy.reply_to.is_none());
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, b"private attachment").unwrap();
-    alice
-        .enqueue_file(id.clone(), path.to_str().unwrap().into())
+    let caption = "Заметки @alice:localhost";
+    crate::PreparedFile::from_path(&path)
+        .unwrap()
+        .enqueue(&alice, &id, caption)
         .unwrap();
-    let file = receive(&bob, &id, "notes.txt");
+    let file = receive(&bob, &id, caption);
     assert_eq!(file.filename.as_deref(), Some("notes.txt"));
     assert!(
         bob.forward_text(
@@ -369,8 +397,21 @@ fn synapse_encrypted_round_trip() {
     };
     assert!(forward("changed.txt", &destination).is_err());
     assert!(forward("notes.txt", &id).is_err());
-    forward("notes.txt", &destination).unwrap();
-    let forwarded = receive(&alice, &destination, "notes.txt");
+    let copy_file = |text: &str| {
+        bob.forward_with_caption(
+            id.clone(),
+            file.id.clone(),
+            "notes.txt".into(),
+            Some(text.into()),
+            destination.clone(),
+            false,
+        )
+    };
+    assert!(copy_file("incorrect").is_err());
+    copy_file(caption).unwrap();
+    let forwarded = receive(&alice, &destination, caption);
+    assert_eq!(forwarded.filename.as_deref(), Some("notes.txt"));
+    assert!(!forwarded.mentions_me);
     assert_ne!(forwarded.id, file.id);
     assert!(forwarded.reply_to.is_none() && forwarded.thread_root.is_none());
     assert_eq!(
@@ -461,10 +502,12 @@ fn synapse_encrypted_round_trip() {
         image::load_from_memory(&bob.member_thumbnail(&id, "@alice:localhost").unwrap()).unwrap();
     assert!(member.width() <= 128 && member.height() <= 128);
     assert!(bob.member_thumbnail(&id, "@unknown:localhost").is_err());
-    alice
-        .enqueue_file(id.clone(), png.to_str().unwrap().into())
+    crate::PreparedFile::from_path(&png)
+        .unwrap()
+        .enqueue(&alice, &id, "Подпись фото")
         .unwrap();
-    let photo = receive(&bob, &id, "photo.png");
+    let photo = receive(&bob, &id, "Подпись фото");
+    assert_eq!(photo.filename.as_deref(), Some("photo.png"));
     assert_eq!(photo.media, Some(MediaKind::Photo));
     let transfer = Transfer::new();
     transfer.cancel();
@@ -565,7 +608,7 @@ fn synapse_encrypted_round_trip() {
         wait(&alice);
     }
     let gallery = archive.gallery(None).unwrap();
-    assert_eq!(gallery.len(), 5);
+    assert_eq!(gallery.len(), 7);
     assert_eq!(gallery[0].id, movie.id);
     assert!(archive.gallery(Some(movie.id)).unwrap() == gallery[1..]);
     drop(archive);

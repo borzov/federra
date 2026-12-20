@@ -32,6 +32,8 @@ pub(super) struct Panel {
     zoomed: bool,
     entered_fullscreen: bool,
     pub(super) upload: Option<upload::Preview>,
+    #[cfg(target_os = "macos")]
+    video: Option<std::process::ChildStdin>,
     playing: Option<tempfile::NamedTempFile>,
     status: &'static str,
 }
@@ -44,6 +46,9 @@ fn player_suffix(kind: MediaKind, data: &[u8]) -> Result<&'static str, ChatError
         } else {
             ".m4a"
         });
+    }
+    if kind == MediaKind::Video && !data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Err(ChatError::Attachment);
     }
     if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE") {
         return Ok(".wav");
@@ -76,6 +81,8 @@ impl Messenger {
             zoomed: false,
             entered_fullscreen: false,
             upload: None,
+            #[cfg(target_os = "macos")]
+            video: None,
             playing: None,
             status: "",
         }
@@ -157,6 +164,23 @@ impl Messenger {
         cx.notify();
     }
 
+    fn review_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(p) = &mut self.media else { return };
+        p.timer = None;
+        let Some(mic) = &mut p.recording else { return };
+        let result = mic
+            .snapshot()
+            .and_then(|(samples, rate)| {
+                playback::Clip::from_samples(samples, rate).ok_or(ChatError::Microphone)
+            })
+            .and_then(|clip| self.play_voice(String::new(), clip, w, cx));
+        self.error = result.err();
+        cx.notify();
+    }
+
     fn send_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -167,10 +191,11 @@ impl Messenger {
             return;
         };
         p.timer = None;
-        let Some(mic) = p.recording.take() else {
+        self.player = None;
+        let Some(mic) = &mut p.recording else {
             return;
         };
-        match mic.finish() {
+        match mic.snapshot() {
             Err(err) => {
                 self.error = Some(err);
                 cx.notify()
@@ -287,6 +312,37 @@ impl Messenger {
                 p.zoomed = false;
                 p.image = image.map(|image| (key, image));
                 v.focus.focus(w, cx);
+                #[cfg(target_os = "macos")]
+                {
+                    p.video = None;
+                    if let Some(movie) = file
+                        .as_ref()
+                        .filter(|f| f.path().extension().is_some_and(|ext| ext == "mp4"))
+                        && let Ok(exe) = std::env::current_exe()
+                        && exe.ends_with("Contents/MacOS/federra")
+                    {
+                        let player = std::process::Command::new(exe.with_file_name("FederraVideo"))
+                            .arg(movie.path())
+                            .stdin(std::process::Stdio::piped())
+                            .spawn();
+                        match player {
+                            Ok(mut child) => {
+                                p.video = child.stdin.take();
+                                p.playing = None;
+                                p.status = tr(
+                                    "Видео открыто в окне Federra",
+                                    "Video opened in a Federra window",
+                                );
+                                std::thread::spawn(move || {
+                                    let _ = child.wait();
+                                    drop(file);
+                                });
+                            }
+                            Err(_) => v.error = Some(ChatError::Attachment),
+                        }
+                        return;
+                    }
+                }
                 p.playing = file;
                 if let Some(file) = &p.playing {
                     if open::that_detached(file.path()).is_err() {
@@ -358,11 +414,11 @@ impl Messenger {
         let root = root.children(self.voice_bar(cx));
         if let Some(mic) = &p.recording {
             let limit = mic.seconds();
-            let elapsed = mic.started.elapsed().as_secs().min(limit);
+            let elapsed = mic.elapsed_seconds();
             return root
                 .child(format!(
                     "{} · {}:{:02} / {}:{:02}",
-                    if elapsed == limit {
+                    if !mic.active() {
                         crate::tr("Запись завершена", "Recording complete")
                     } else {
                         crate::tr("Идёт запись", "Recording")
@@ -372,6 +428,17 @@ impl Messenger {
                     limit / 60,
                     limit % 60
                 ))
+                .when(self.player.is_none(), |d| {
+                    d.child(
+                        Button::new("review-voice")
+                            .label(if mic.active() {
+                                tr("Остановить и прослушать", "Stop and listen")
+                            } else {
+                                tr("Прослушать", "Listen")
+                            })
+                            .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
+                    )
+                })
                 .child(
                     Button::new("send-voice")
                         .primary()
@@ -382,6 +449,10 @@ impl Messenger {
                     Button::new("cancel-voice")
                         .label(crate::tr("Отменить запись", "Cancel recording"))
                         .on_click(cx.listener(|v, _, _, cx| {
+                            if v.busy {
+                                return;
+                            }
+                            v.player = None;
                             if let Some(p) = &mut v.media {
                                 p.timer = None;
                                 p.recording = None;
@@ -499,6 +570,10 @@ impl Messenger {
                                         p.image = None;
                                         v.images.clear(cx);
 
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            p.video = None;
+                                        }
                                         p.playing = None;
                                         p.status = crate::tr(
                                             "Кэш вложений очищен",
@@ -608,6 +683,13 @@ mod tests {
             assert!(view.read(cx).media.is_none());
             assert!(!path.exists());
         });
+    }
+
+    #[test]
+    fn video_rejects_audio_disguised_as_a_movie() {
+        for data in [b"RIFF1234WAVE".as_slice(), b"OggS", b"ID3"] {
+            assert!(player_suffix(MediaKind::Video, data).is_err());
+        }
     }
 
     #[test]

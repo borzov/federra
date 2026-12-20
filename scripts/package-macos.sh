@@ -17,7 +17,7 @@ build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-12}
+number=${BUILD_NUMBER:-13}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 if [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra
@@ -43,6 +43,13 @@ app="$work/image/Federra.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" "$work/icon.iconset"
 install -m 755 "$build/$profile/federra" "$app/Contents/MacOS/federra"
+video="$app/Contents/MacOS/FederraVideo"
+xcrun swiftc -O packaging/Video.swift -o "$video"
+if [[ $identity = - ]]; then
+    codesign --force --sign - "$video"
+else
+    codesign --force --timestamp --options runtime --sign "$identity" "$video"
+fi
 install -m 644 prototype/LUCIDE-LICENSE "$res/LUCIDE-LICENSE.txt"
 icon=ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 for size in 16 32 128 256 512; do

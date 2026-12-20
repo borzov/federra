@@ -45,6 +45,9 @@ impl Messenger {
 
     pub(crate) fn leave_viewer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &mut self.media else { return };
+        if p.recording.is_some() {
+            self.player = None;
+        }
         self.error = None;
         if p.entered_fullscreen && w.is_fullscreen() {
             w.toggle_fullscreen();

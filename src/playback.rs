@@ -42,7 +42,7 @@ impl Clip {
         Self::from_samples(samples, rate)
     }
 
-    fn from_samples(samples: Vec<i16>, rate: u32) -> Option<Self> {
+    pub(super) fn from_samples(samples: Vec<i16>, rate: u32) -> Option<Self> {
         if samples.is_empty() {
             return None;
         }

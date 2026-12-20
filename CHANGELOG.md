@@ -4,6 +4,19 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-20
+
+### Added
+
+- Select or drop up to ten files on desktop and add an individual caption to each attachment.
+- Review a voice recording before sending it and retry if the queue rejects it.
+- Play MP4 videos in a dedicated Federra window on macOS.
+
+### Changed
+
+- Desktop shows existing reactions and counts first in the expanded picker.
+- Desktop forwarding previews attachment captions and lets you remove them before sending.
+
 ## [0.1.2] - 2026-12-20
 
 ### Changed
@@ -57,7 +70,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/borzov/federra/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/borzov/federra/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/borzov/federra/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/borzov/federra/releases/tag/v0.1.0

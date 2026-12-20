@@ -531,6 +531,14 @@ pub enum ChatError {
     #[error(
         "{}",
         crate::tr(
+            "Выберите до 10 файлов общим размером до 100 МиБ.",
+            "Select up to 10 files totaling at most 100 MiB."
+        )
+    )]
+    AttachmentBatch,
+    #[error(
+        "{}",
+        crate::tr(
             "Укажите широту от −90 до 90 и долготу от −180 до 180 через запятую.",
             "Enter latitude from −90 to 90 and longitude from −180 to 180, separated by a comma."
         )
