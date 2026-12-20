@@ -55,7 +55,7 @@ impl Session {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or(ChatError::Attachment)?;
-        self.queue_file(&room, name, read_file(path)?)
+        self.queue_file(&room, name, read_file(path)?, "")
     }
 
     pub fn forward_attachment(
@@ -80,7 +80,7 @@ impl Session {
         check()?;
         let data = self.download_file(source, event_id)?;
         check()?;
-        self.queue_file(&to, &expected_name, data)
+        self.queue_file(&to, &expected_name, data, "")
     }
 }
 
@@ -129,15 +129,28 @@ impl PreparedFile {
         Ok(media::thumbnail(&self.data)?.data)
     }
 
-    pub fn enqueue(&self, session: &Session, id: &str) -> Result<String, ChatError> {
-        session.queue_file(&session.joined(id)?, &self.name, self.data.clone())
+    pub fn enqueue(&self, session: &Session, id: &str, caption: &str) -> Result<String, ChatError> {
+        session.queue_file(&session.joined(id)?, &self.name, self.data.clone(), caption)
     }
 }
 
+fn attachment_config(caption: &str) -> AttachmentConfig {
+    use ruma::events::room::message::TextMessageEventContent;
+    let text = caption.trim();
+    AttachmentConfig::new()
+        .caption((!text.is_empty()).then(|| TextMessageEventContent::plain(text)))
+}
+
 impl Session {
-    fn queue_file(&self, room: &Room, name: &str, data: Vec<u8>) -> Result<String, ChatError> {
+    fn queue_file(
+        &self,
+        room: &Room,
+        name: &str,
+        data: Vec<u8>,
+        caption: &str,
+    ) -> Result<String, ChatError> {
         let mime = mime_guess::from_path(name).first_or_octet_stream();
-        let mut config = AttachmentConfig::new();
+        let mut config = attachment_config(caption);
         if mime.type_() == "image" {
             config = config.thumbnail(media::thumbnail(&data).ok());
         }
@@ -217,4 +230,12 @@ mod tests {
             Err(ChatError::AttachmentSize)
         ));
     }
+}
+
+#[test]
+fn captions_are_plain_text_and_blank_captions_are_omitted() {
+    assert!(attachment_config("  ").caption.is_none());
+    let caption = attachment_config("  **Фото**  ").caption.unwrap();
+    assert_eq!(caption.body, "**Фото**");
+    assert!(caption.formatted.is_none());
 }

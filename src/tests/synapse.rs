@@ -461,10 +461,12 @@ fn synapse_encrypted_round_trip() {
         image::load_from_memory(&bob.member_thumbnail(&id, "@alice:localhost").unwrap()).unwrap();
     assert!(member.width() <= 128 && member.height() <= 128);
     assert!(bob.member_thumbnail(&id, "@unknown:localhost").is_err());
-    alice
-        .enqueue_file(id.clone(), png.to_str().unwrap().into())
+    crate::PreparedFile::from_path(&png)
+        .unwrap()
+        .enqueue(&alice, &id, "Подпись фото")
         .unwrap();
-    let photo = receive(&bob, &id, "photo.png");
+    let photo = receive(&bob, &id, "Подпись фото");
+    assert_eq!(photo.filename.as_deref(), Some("photo.png"));
     assert_eq!(photo.media, Some(MediaKind::Photo));
     let transfer = Transfer::new();
     transfer.cancel();
