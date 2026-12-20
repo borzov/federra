@@ -349,10 +349,12 @@ fn synapse_encrypted_round_trip() {
     assert!(!copy.edited && copy.reactions.is_empty() && copy.reply_to.is_none());
     let path = dir.path().join("notes.txt");
     std::fs::write(&path, b"private attachment").unwrap();
-    alice
-        .enqueue_file(id.clone(), path.to_str().unwrap().into())
+    let caption = "Заметки @alice:localhost";
+    crate::PreparedFile::from_path(&path)
+        .unwrap()
+        .enqueue(&alice, &id, caption)
         .unwrap();
-    let file = receive(&bob, &id, "notes.txt");
+    let file = receive(&bob, &id, caption);
     assert_eq!(file.filename.as_deref(), Some("notes.txt"));
     assert!(
         bob.forward_text(
@@ -369,8 +371,21 @@ fn synapse_encrypted_round_trip() {
     };
     assert!(forward("changed.txt", &destination).is_err());
     assert!(forward("notes.txt", &id).is_err());
-    forward("notes.txt", &destination).unwrap();
-    let forwarded = receive(&alice, &destination, "notes.txt");
+    let copy_file = |text: &str| {
+        bob.forward_with_caption(
+            id.clone(),
+            file.id.clone(),
+            "notes.txt".into(),
+            Some(text.into()),
+            destination.clone(),
+            false,
+        )
+    };
+    assert!(copy_file("incorrect").is_err());
+    copy_file(caption).unwrap();
+    let forwarded = receive(&alice, &destination, caption);
+    assert_eq!(forwarded.filename.as_deref(), Some("notes.txt"));
+    assert!(!forwarded.mentions_me);
     assert_ne!(forwarded.id, file.id);
     assert!(forwarded.reply_to.is_none() && forwarded.thread_root.is_none());
     assert_eq!(
