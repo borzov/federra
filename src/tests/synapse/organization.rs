@@ -117,8 +117,11 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         )
     };
     assert!(children().rows.iter().any(|r| r.action == link(false)));
+    until(|| a.local_space_rooms(&space).unwrap().contains(&id));
+    assert!(b.local_space_rooms(&space).is_err());
     run(a, link(false), "");
     assert!(!children().rows.iter().any(|r| r.action == link(false)));
+    until(|| !a.local_space_rooms(&space).unwrap().contains(&id));
     assert!(
         b.manage(AddWidget { id: id.clone() }, "https://example.org".into())
             .is_err()
