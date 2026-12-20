@@ -1161,6 +1161,11 @@ impl Render for Messenger {
         if let Some(panel) = &self.media {
             return root.child(self.media_view(panel, window.is_fullscreen(), cx));
         }
+        let width = f32::from(window.viewport_size().width);
+        let sidebar = self.appearance.sidebar_width(width);
+        let docked = self.panel == Panel::Manage
+            && self.chat_info_open()
+            && width >= sidebar + drawer::WIDTH + 434.;
         let forwarding = self.forward.as_ref().filter(|_| self.panel == Panel::Chats);
         let signed_out = self.session.is_none();
         #[cfg(feature = "desktop-tests")]
@@ -1203,6 +1208,7 @@ impl Render for Messenger {
                 .flex_1()
                 .min_h_0()
                 .relative()
+                .when(docked, |d| d.mr(px(drawer::WIDTH)))
                 .when(drawer || forwarding.is_some(), |d| {
                     d.capture_key_down(cx.listener(|v, _, w, cx| {
                         v.drawer_focus.focus(w, cx);
@@ -1212,13 +1218,7 @@ impl Render for Messenger {
                 })
                 .child(wallpaper(window.viewport_size()))
                 .when(!compact || list_only, |d| {
-                    let width = window.viewport_size().width;
-                    let width = if compact {
-                        width
-                    } else {
-                        px(self.appearance.sidebar_width(f32::from(width)))
-                    };
-                    d.child(self.sidebar(width, cx))
+                    d.child(self.sidebar(px(if compact { width } else { sidebar }), cx))
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => d.child(self.discussion(cx)),
@@ -1233,7 +1233,7 @@ impl Render for Messenger {
                     ),
                 }),
         )
-        .when(drawer, |d| d.child(self.drawer(cx)))
+        .when(drawer, |d| d.child(self.drawer(docked, cx)))
         .when_some(forwarding, |d, f| {
             d.child(
                 div()

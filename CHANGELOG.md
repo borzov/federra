@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- View room and member details beside the conversation in wide desktop windows. Copy full Matrix IDs from settings, profiles and room details.
 - Desktop drafts remember the cursor and text selection separately for each chat during a session.
 - Add or remove a 👍, ❤️, 🔥 or 😂 reaction directly from the desktop message menu.
 - Jump to the first unread message from the desktop chat header. Press Escape to return to your reading position, or use the floating down arrow to follow new messages.

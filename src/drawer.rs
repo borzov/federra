@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) const WIDTH: f32 = 386.;
+
+pub(super) fn matrix_id(text: String, cx: &Context<Messenger>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .max_w_full()
+        .gap_1()
+        .child(div().min_w_0().truncate().child(text.clone()))
+        .when(!text.is_empty(), |d| {
+            d.child(
+                view::tool(
+                    "copy-matrix-id",
+                    include_bytes!("icons/copy.svg"),
+                    tr("Скопировать Matrix ID", "Copy Matrix ID"),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })),
+            )
+        })
+}
+
 pub(super) fn row(
     id: impl Into<ElementId>,
     icon: &'static [u8],
@@ -101,7 +124,7 @@ fn shortcut_list() -> Div {
 }
 
 impl Messenger {
-    pub(super) fn drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn drawer(&self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, content) = match self.panel {
             Panel::Start => (
                 if self.invitation.is_some() {
@@ -149,13 +172,13 @@ impl Messenger {
             .absolute()
             .inset_0()
             .flex()
-            .flex_row_reverse()
+            .when(!docked, |d| d.flex_row_reverse())
             .occlude()
             .child(
                 div()
                     .id("scrim")
                     .flex_1()
-                    .bg(rgba(0x0b1c3640))
+                    .when(!docked, |d| d.bg(rgba(0x0b1c3640)))
                     .on_click(cx.listener(|v, _, w, cx| v.close_drawer(w, cx))),
             )
             .child(
@@ -163,7 +186,9 @@ impl Messenger {
                     .flex()
                     .flex_col()
                     .h_full()
-                    .w(px(386.))
+                    .id("info-panel")
+                    .test_support()
+                    .w(px(WIDTH))
                     .max_w_full()
                     .bg(tone(0xffffff))
                     .shadow_lg()
@@ -288,12 +313,15 @@ impl Messenger {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(user.to_owned()),
+                            .max_w_full()
+                            .child(matrix_id(user.to_owned(), cx)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(tone(0x718196))
+                            .max_w_full()
+                            .truncate()
                             .child(device.to_owned()),
                     ),
             )
