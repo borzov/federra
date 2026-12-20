@@ -247,7 +247,7 @@ impl Messenger {
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
     }
 
-    fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let indices: Vec<_> = self.visible_rooms(cx).collect();
         let no_results = indices.is_empty() && !self.search.read(cx).value().trim().is_empty();
         let rows = uniform_list(
@@ -264,10 +264,7 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
-            .when(compact, |d| d.w_full())
-            .when(!compact, |d| {
-                d.w(relative(0.29)).min_w(px(326.)).max_w(px(405.))
-            })
+            .w(width)
             .flex_none()
             .bg(tone(0xffffff))
             .border_r_1()
@@ -1139,7 +1136,13 @@ impl Render for Messenger {
                 })
                 .child(wallpaper(window.viewport_size()))
                 .when(!compact || list_only, |d| {
-                    d.child(self.sidebar(compact, cx))
+                    let width = window.viewport_size().width;
+                    let width = if compact {
+                        width
+                    } else {
+                        px(self.appearance.sidebar_width(f32::from(width)))
+                    };
+                    d.child(self.sidebar(width, cx))
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => d.child(self.discussion(cx)),
@@ -1201,8 +1204,9 @@ pub(crate) mod tests {
         struct Sidebar(Entity<Messenger>);
         impl Render for Sidebar {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0
-                    .update(cx, |v, cx| v.sidebar(false, cx).into_any_element())
+                self.0.update(cx, |v, cx| {
+                    v.sidebar(gpui_kit::px(350.), cx).into_any_element()
+                })
             }
         }
         let mut app = TestAppContext::single();

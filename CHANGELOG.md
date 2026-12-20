@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Choose a narrow, automatic or wide chat list in desktop Appearance settings.
+
 ### Fixed
 
 - On desktop, each chat filter now keeps its scroll position when you switch filters or clear a search.
