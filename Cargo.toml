@@ -36,7 +36,7 @@ opus-decoder = "0.1.1"
 hound = "3.5"
 tempfile = { version = "3", optional = true }
 ruma = { version = "0.18", features = ["markdown", "html-matrix", "unstable-msc3381", "compat-encrypted-stickers", "unstable-msc3245-v1-compat"] }
-gpui-kit = { version = "1", optional = true }
+gpui-kit = { version = "1.1", optional = true }
 matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "automatic-room-key-forwarding", "rustls-aws-lc-rs"] }
 matrix-sdk-crypto = { version = "0.21", default-features = false }
 dirs = "6"
