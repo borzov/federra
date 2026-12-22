@@ -216,6 +216,11 @@ pub(super) fn check_receipts(
                 .into_iter()
                 .find(|p| p.id == event)
             {
+                if post.seen {
+                    assert_eq!(post.readers, [alice.client.user_id().unwrap().as_str()]);
+                } else {
+                    assert!(post.readers.is_empty());
+                }
                 return post.seen;
             }
             wait(s);
@@ -232,7 +237,20 @@ pub(super) fn check_receipts(
             .unwrap()
             .map(|(id, _)| id.to_string())
     };
+    let unread = || {
+        alice
+            .cached_chats()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == room)
+            .unwrap()
+            .unread
+    };
     assert!(!read(bob));
+    assert!(
+        unread() > 0,
+        "incoming message should increment the room badge"
+    );
     assert!(
         alice
             .mark_read(room.into(), "$unknown".into(), ReadVisibility::Public)
@@ -247,12 +265,13 @@ pub(super) fn check_receipts(
         )
         .unwrap();
     for _ in 0..10 {
-        if private(alice).as_deref() == Some(event) {
+        if private(alice).as_deref() == Some(event) && unread() == 0 {
             break;
         }
         wait(alice);
     }
     assert_eq!(private(alice).as_deref(), Some(event));
+    assert_eq!(unread(), 0, "private read must clear the room badge");
     assert!(!read(bob));
     alice
         .mark_read(room.into(), event.into(), ReadVisibility::Public)

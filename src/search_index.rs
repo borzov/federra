@@ -107,7 +107,7 @@ impl SearchIndex {
         rooms: &[String],
         query: &str,
         before: Option<&SearchHit>,
-        include: impl Fn(&SearchHit) -> bool,
+        mut include: impl FnMut(&SearchHit) -> bool,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<SearchHit>, ChatError> {
         if !self.owner.ptr_eq(&Arc::downgrade(session)) {
@@ -183,5 +183,115 @@ impl SearchIndex {
             }
         }
         Ok(hits.into_values().rev().collect())
+    }
+}
+
+pub struct ServerPage {
+    pub hits: Vec<(SearchHit, ArchiveHit)>,
+    pub next: Option<String>,
+}
+
+impl Session {
+    pub fn search_names(
+        &self,
+        senders: &HashMap<String, String>,
+        cancelled: impl Fn() -> bool,
+    ) -> HashMap<String, String> {
+        self.runtime.block_on(async {
+            let mut names = HashMap::new();
+            for (sender, id) in senders {
+                if cancelled() {
+                    break;
+                }
+                if let Ok(room) = self.joined(id)
+                    && let Ok(user) = <&UserId>::try_from(sender.as_str())
+                    && let Ok(Some(member)) = room.get_member_no_sync(user).await
+                {
+                    names.insert(sender.clone(), member.name().to_owned());
+                }
+            }
+            names
+        })
+    }
+
+    pub fn search_server(
+        &self,
+        query: String,
+        rooms: &[String],
+        next: Option<String>,
+    ) -> Result<ServerPage, ChatError> {
+        use matrix_sdk::ruma::api::client::search::search_events::v3::*;
+        let allowed: Vec<_> = rooms
+            .iter()
+            .filter_map(|id| self.joined(id).ok())
+            .filter(|r| {
+                !r.is_space()
+                    && !r.encryption_state().is_unknown()
+                    && !r.encryption_state().is_encrypted()
+            })
+            .map(|r| r.room_id().to_owned())
+            .collect();
+        if allowed.is_empty() || query.trim().is_empty() {
+            return Ok(ServerPage {
+                hits: vec![],
+                next: None,
+            });
+        }
+        let mut criteria = Criteria::new(query);
+        criteria.filter.rooms = Some(allowed.clone());
+        criteria.filter.limit = Some(50u32.into());
+        criteria.order_by = Some(OrderBy::Recent);
+        criteria.event_context.before_limit = 0u32.into();
+        criteria.event_context.after_limit = 6u32.into();
+        let mut categories = Categories::new();
+        categories.room_events = Some(criteria);
+        let mut request = Request::new(categories);
+        request.next_batch = next;
+        let response = self
+            .runtime
+            .block_on(async { self.client.send(request).await })
+            .map_err(|_| ChatError::Network)?;
+        let results = response.search_categories.room_events;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let mut hits = Vec::new();
+        for row in results.results {
+            let Some(event) = row.result.and_then(|raw| raw.deserialize().ok()) else {
+                continue;
+            };
+            let id = event.room_id().to_owned();
+            if !allowed.contains(&id) {
+                continue;
+            }
+            let mut edits = edits::Edits::default();
+            let mut posts: Vec<_> = row
+                .context
+                .events_after
+                .into_iter()
+                .rev()
+                .filter_map(|raw| raw.deserialize().ok())
+                .filter(|e| e.room_id() == id)
+                .filter_map(|e| edits.project(e.into(), me))
+                .collect();
+            posts.reverse();
+            let Some(item) = edits.project(event.into(), me) else {
+                continue;
+            };
+            if item.undecrypted {
+                continue;
+            }
+            let hit = Entry::new(id.as_str(), item.clone()).hit;
+            posts.insert(0, item);
+            hits.push((
+                hit.clone(),
+                ArchiveHit {
+                    target: hit.event,
+                    posts,
+                },
+            ));
+        }
+        Ok(ServerPage {
+            hits,
+            next: results.next_batch,
+        })
     }
 }

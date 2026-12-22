@@ -47,7 +47,6 @@ impl Messenger {
     }
 
     pub(super) fn close_search(&mut self) {
-        self.previous_global = None;
         self.return_to = None;
         self.archive_task = None;
         self.archive = None;
@@ -172,10 +171,13 @@ impl Messenger {
             .flex()
             .flex_col()
             .size_full()
-            .child(if self.previous_global.is_some() {
+            .child(if self.global.is_some() {
                 Button::new("back-global")
                     .label(tr("К результатам поиска", "Back to search results"))
-                    .on_click(cx.listener(|v, _, w, cx| v.show_global(w, cx)))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.return_to_reading(cx);
+                        v.focus_search(w, cx)
+                    }))
             } else {
                 Button::new("archive-back")
                     .label(crate::tr("Вернуться в чат", "Return to chat"))
@@ -190,7 +192,8 @@ impl Messenger {
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(hit.posts.iter().map(|p| {
-                        div()
+                        self.appearance
+                            .message_style(div())
                             .p_3()
                             .mb_1()
                             .bg(tone(if p.id == hit.target {
@@ -200,11 +203,11 @@ impl Messenger {
                             }))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(self.appearance.message_caption())
                                     .text_color(tone(0x14689e))
                                     .child(self.sender_name(&p.sender)),
                             )
-                            .child(rich_text::body(p))
+                            .child(rich_text::body(p, Some(cx.weak_entity())))
                             .when_some(p.reply_to.clone(), |d, event| {
                                 d.child(
                                     Button::new(format!("archive-reply-{}", p.id))
@@ -237,7 +240,7 @@ impl Messenger {
         self.rooms_only = false;
         if self.query.is_none() {
             let fields = [
-                tr("Поиск в локальном архиве", "Search local history"),
+                tr("Поиск в этом чате", "Search this chat"),
                 tr("Автор · @имя:сервер", "Sender · @user:server"),
                 tr("ГГГГ-ММ-ДД", "YYYY-MM-DD"),
             ]
@@ -477,7 +480,8 @@ impl Messenger {
                                     .child(
                                         div()
                                             .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(rems(14. / 13.))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .child(chat.title.clone()),
                                     )
                                     .when(chat.encrypted, |d| {
@@ -491,7 +495,7 @@ impl Messenger {
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(rems(12. / 13.))
                                     .truncate()
                                     .text_color(tone(0x718196))
                                     .child(if chat.direct || self.people.joined == 0 {
@@ -524,7 +528,7 @@ impl Messenger {
                             if self.query.is_some() {
                                 tr("Закрыть поиск", "Close search")
                             } else {
-                                tr("Поиск", "Search")
+                                tr("Поиск в этом чате", "Search this chat")
                             },
                         )
                         .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
@@ -656,10 +660,7 @@ impl Messenger {
                         }))
                         .child(
                             Input::new(query)
-                                .aria_label(crate::tr(
-                                    "Поиск в локальном архиве",
-                                    "Search local history",
-                                ))
+                                .aria_label(crate::tr("Поиск в этом чате", "Search this chat"))
                                 .flex_1(),
                         )
                         .when(self.archive_task.is_some(), |d| {

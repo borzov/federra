@@ -81,7 +81,7 @@ impl Messenger {
         if self.busy {
             return;
         }
-        let search = Self::room_search(w, cx);
+        let search = Self::room_search(true, w, cx);
         search.update(cx, |f, cx| f.focus(w, cx));
         self.forward = Some(Forward {
             source: source.id.clone(),
@@ -326,7 +326,7 @@ mod tests {
                 chat("other", false),
                 chat("target", false),
             ];
-            let search = Messenger::room_search(window, cx);
+            let search = Messenger::room_search(true, window, cx);
             search.update(cx, |field, cx| {
                 field.set_value("target", window, cx);
                 field.focus(window, cx)

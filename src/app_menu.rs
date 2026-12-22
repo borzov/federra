@@ -51,8 +51,8 @@ pub(super) fn install(cx: &mut App) {
         ]),
         Menu::new(tr("Чаты", "Chats")).items([
             Item::action(tr("Новый чат…", "New Chat…"), NewChat),
-            Item::action(tr("Поиск чатов", "Find Chats"), FindChat),
-            Item::action(tr("Глобальный поиск", "Global Search"), FindGlobal),
+            Item::action(tr("Перейти к поиску", "Focus Search"), FindChat),
+            Item::action(tr("Поиск везде", "Search Everywhere"), FindGlobal),
             Item::action(tr("Поиск в переписке", "Find Messages"), FindMessage),
         ]),
         Menu::new(tr("Правка", "Edit")).items([
@@ -87,15 +87,12 @@ impl Messenger {
             .when(
                 self.session.is_some()
                     && self.panel == Panel::Chats
-                    && self.global.is_none()
                     && self.media.is_none()
                     && self.forward.is_none()
                     && self.connection != Some(Connection::Expired),
                 |d| {
                     d.on_action(cx.listener(|v, _: &Settings, w, cx| {
-                        v.panel = Panel::Account;
-                        v.drawer_focus.focus(w, cx);
-                        cx.notify();
+                        v.open_settings(w, cx);
                     }))
                     .on_action(cx.listener(|v, _: &NewChat, w, cx| v.new_chat(w, cx)))
                     .on_action(cx.listener(|v, _: &FindGlobal, w, cx| v.show_global(w, cx)))

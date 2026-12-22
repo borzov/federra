@@ -123,14 +123,18 @@ impl Store {
         let root = dirs::data_local_dir()
             .ok_or(ChatError::Storage)?
             .join("ElementNative");
-        let entry = Entry::new("org.element-native.matrix", "active-device")
-            .map_err(|_| ChatError::Storage)?;
-        let mut store = Self::lock(root, entry)?;
-        store.select_current()?;
-        Ok(store)
+        Self::lock_with(root, accounts::current)
     }
 
+    #[cfg(test)]
     pub(crate) fn lock(root: PathBuf, entry: Entry) -> Result<Self, ChatError> {
+        Self::lock_with(root, || Ok((Uuid::nil(), entry)))
+    }
+
+    fn lock_with(
+        root: PathBuf,
+        current: impl FnOnce() -> Result<(Uuid, Entry), ChatError>,
+    ) -> Result<Self, ChatError> {
         fs::create_dir_all(&root).map_err(|_| ChatError::Storage)?;
         let lock = File::options()
             .create(true)
@@ -140,11 +144,12 @@ impl Store {
             .open(root.join("device.lock"))
             .map_err(|_| ChatError::Storage)?;
         lock.try_lock().map_err(|_| ChatError::InUse)?;
+        let (slot, entry) = current()?;
         Ok(Self {
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
             retired: Default::default(),
-            slot: Uuid::nil(),
+            slot,
             _lock: lock,
         })
     }
@@ -268,18 +273,59 @@ pub fn resume_session() -> Result<Option<Arc<Session>>, ChatError> {
 }
 
 fn restore_device(store: Store) -> Result<Option<Arc<Session>>, ChatError> {
+    match load_profile(store)? {
+        Some(Profile::Active(session)) => Ok(Some(session)),
+        #[cfg(any(feature = "desktop", test))]
+        Some(Profile::Locked(_)) => Err(ChatError::Revoked),
+        None => Ok(None),
+    }
+}
+
+pub enum Profile {
+    Active(Arc<Session>),
+    #[cfg(any(feature = "desktop", test))]
+    Locked(Arc<LockedDevice>),
+}
+
+// Keep the process lock through the user's decision, including after a restart.
+#[cfg(any(feature = "desktop", test))]
+pub struct LockedDevice {
+    store: Store,
+    pub label: String,
+}
+
+#[cfg(feature = "desktop")]
+pub fn desktop_profile() -> Result<Option<Profile>, ChatError> {
+    load_profile(Store::open()?)
+}
+
+fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
     let Some(saved) = store.saved()? else {
         return Ok(None);
     };
     let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
-    let client = runtime.block_on(saved.restore(&store))?;
-    Ok(Some(Arc::new(Session {
+    #[cfg(any(feature = "desktop", test))]
+    let label = format!(
+        "{} · {}",
+        saved.session.meta.user_id, saved.session.meta.device_id
+    );
+    let client = match runtime.block_on(saved.restore(&store)) {
+        #[cfg(any(feature = "desktop", test))]
+        Err(ChatError::Revoked) => {
+            return Ok(Some(Profile::Locked(Arc::new(LockedDevice {
+                store,
+                label,
+            }))));
+        }
+        result => result?,
+    };
+    Ok(Some(Profile::Active(Arc::new(Session {
         drafts: Default::default(),
         feed: Default::default(),
         client,
         runtime,
         store,
-    })))
+    }))))
 }
 
 /// Local-only escape hatch for a missing store. Requires confirmation in the UI.
@@ -469,13 +515,34 @@ mod tests {
                 ),
                 Err(ChatError::InUse)
             ));
-            store.forget().unwrap();
-            assert!(store.saved().unwrap().is_none());
             (dir, folder, store)
         });
         // Match Session drop order so Windows releases SQLite handles before cleanup.
         drop(runtime);
-        drop(store);
+        let Some(Profile::Locked(device)) = load_profile(store).unwrap() else {
+            panic!("revoked profile must stay locked")
+        };
+        assert!(!device.label.is_empty());
+        assert_eq!(device.store.saved().unwrap().unwrap().folder, folder);
+        #[cfg(feature = "desktop")]
+        {
+            let index =
+                Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+            let saved = device.store.handle_expired(&index, false).unwrap();
+            assert_eq!(saved.slot, Uuid::nil().to_string());
+            assert_eq!(device.store.saved().unwrap().unwrap().folder, folder);
+            assert!(dir.path().join(folder.to_string()).exists());
+            assert!(matches!(
+                device.store.handle_expired(&index, true),
+                Err(ChatError::Existing)
+            ));
+            index.delete_credential().unwrap();
+            device.store.handle_expired(&index, true).unwrap();
+        }
+        #[cfg(not(feature = "desktop"))]
+        device.store.forget().unwrap();
+        assert!(device.store.saved().unwrap().is_none());
+        drop(device);
         assert!(!dir.path().join(folder.to_string()).exists());
     }
 }

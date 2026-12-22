@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 use element_native::{
     Chat, ChatError, Connection, History, LoginTarget, Post, Session, Timeline, discover_login,
-    forget_local_device, resume_session, tr, translated_format,
+    forget_local_device, tr, translated_format,
 };
 use gpui_kit::{
     component::{
@@ -49,20 +49,34 @@ struct Unread {
 struct Messenger {
     focus: FocusHandle,
     drawer_focus: FocusHandle,
+    settings_window: Option<AnyWindowHandle>,
+    opening_settings: bool,
+    in_settings: bool,
     images: images::Images,
     desktop: desktop_notifications::Desktop,
     account: Entity<InputState>,
     server: Entity<InputState>,
     target: Option<Arc<LoginTarget>>,
     registration: Option<Entity<InputState>>,
-    sso: Option<matrix_sdk::utils::local_server::LocalServerShutdownHandle>,
+    sso: Option<account::BrowserAttempt>,
+    timed_out: Option<bool>,
+    manual_server: bool,
+    show_accounts: bool,
+    local_data: bool,
+    locked: Option<Arc<element_native::LockedDevice>>,
+    parked_slot: Option<String>,
+    show_recovery: bool,
+    trusted_device: bool,
     password: Entity<InputState>,
     draft: Entity<TextareaState>,
+    composer_limit: Option<(EntityId, usize)>,
     address: Entity<InputState>,
     group_name: Entity<InputState>,
     creating_group: bool,
+    room_review: Option<String>,
+    group_members: Vec<Entity<InputState>>,
+    shortcut_search: Entity<InputState>,
     global: Option<global_search::Global>,
-    previous_global: Option<global_search::Global>,
     search_visible: bool,
     search_choice: Option<String>,
     invitation: Option<Chat>,
@@ -101,11 +115,13 @@ struct Messenger {
     drafts: HashMap<String, Draft>,
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
+    room_menu: Option<(String, Point<Pixels>)>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
     archive: Option<element_native::ArchiveHit>,
     suggestions: mention_panel::Suggestions,
+    space_key: Option<(std::time::Instant, EntityId, usize)>,
     player: Option<playback::Player>,
     media: Option<media_panel::Panel>,
     transfer: Option<Arc<element_native::Transfer>>,
@@ -113,6 +129,7 @@ struct Messenger {
     people: element_native::RoomPeople,
     first_unread: Option<Unread>,
     read_target: Option<String>,
+    auto_read: Option<String>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
     thread: Option<thread_panel::Discussion>,
@@ -120,6 +137,7 @@ struct Messenger {
     timeline: Option<Arc<Timeline>>,
     older: bool,
     loading_older: bool,
+    auto_older: bool,
     loading_history: bool,
     current: Option<Chat>,
     posts: Vec<Post>,
@@ -136,9 +154,17 @@ impl Messenger {
             .submit_on_enter(true)
     }
 
-    fn room_search(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    fn room_search(
+        only_rooms: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(crate::tr("Поиск чатов", "Search chats"))
+            InputState::new(window, cx).placeholder(if only_rooms {
+                tr("По названию чата", "Filter by chat name")
+            } else {
+                tr("Поиск", "Search")
+            })
         });
         cx.subscribe_in(&search, window, |v, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Blur) && *input == v.search {
@@ -147,6 +173,7 @@ impl Messenger {
             } else if matches!(event, InputEvent::Change) {
                 if *input == v.search {
                     v.search_choice = None;
+                    v.search_changed(w, cx);
                     v.search_scroll
                         .scroll_to_item_strict(0, ScrollStrategy::Top);
                 }
@@ -166,6 +193,9 @@ impl Messenger {
                 if *input != v.search || v.media.is_some() {
                     return;
                 }
+                if v.global.is_some() {
+                    return v.choose_global(w, cx);
+                }
                 let selected = v.search_result(cx).cloned();
                 if let Some(chat) = selected {
                     v.open(chat, w, cx);
@@ -177,7 +207,7 @@ impl Messenger {
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = Self::room_search(window, cx);
+        let search = Self::room_search(false, window, cx);
         let draft = cx.new(|cx| {
             Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
         });
@@ -198,6 +228,9 @@ impl Messenger {
             #[cfg(feature = "desktop-tests")]
             preview: false,
             focus: cx.focus_handle(),
+            settings_window: None,
+            opening_settings: false,
+            in_settings: false,
             drawer_focus: cx.focus_handle(),
             images: Default::default(),
             restored: false,
@@ -214,8 +247,10 @@ impl Messenger {
                 InputState::new(window, cx).placeholder(crate::tr("Название группы", "Group name"))
             }),
             creating_group: false,
+            room_review: None,
+            group_members: vec![],
+            shortcut_search: Self::shortcut_search(window, cx),
             global: None,
-            previous_global: None,
             search_visible: true,
             search_choice: None,
             invitation: None,
@@ -234,10 +269,12 @@ impl Messenger {
             reply: None,
             selected_posts: Default::default(),
             action_menu: None,
+            room_menu: None,
             pending_delete: None,
             reaction_target: None,
             archive: None,
             suggestions: Default::default(),
+            space_key: None,
             player: None,
             media: None,
             transfer: None,
@@ -245,6 +282,7 @@ impl Messenger {
             people: Default::default(),
             first_unread: None,
             read_target: None,
+            auto_read: None,
             pins: Default::default(),
             forward: None,
             thread: None,
@@ -252,6 +290,7 @@ impl Messenger {
             timeline: None,
             older: false,
             loading_older: false,
+            auto_older: false,
             loading_history: false,
             panel: Panel::Chats,
             appearance: Default::default(),
@@ -270,6 +309,14 @@ impl Messenger {
             target: None,
             registration: None,
             sso: None,
+            timed_out: None,
+            manual_server: false,
+            show_accounts: false,
+            local_data: false,
+            locked: None,
+            parked_slot: None,
+            show_recovery: false,
+            trusted_device: false,
             server: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org")),
             password: cx.new(|cx| {
@@ -278,6 +325,7 @@ impl Messenger {
                     .masked(true)
             }),
             draft,
+            composer_limit: None,
             search,
             session: None,
             rooms: vec![],
@@ -307,6 +355,16 @@ impl Messenger {
 
     fn form_input(field: &Entity<InputState>, w: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(field, w, |v, source, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Change)
+                && (*source == v.address
+                    || *source == v.group_name
+                    || v.group_members.contains(source))
+            {
+                if *source == v.address {
+                    v.room_review = None;
+                }
+                cx.notify();
+            }
             if v.busy
                 || !matches!(
                     event,
@@ -321,7 +379,9 @@ impl Messenger {
             match v.panel {
                 Panel::Start
                     if v.invitation.is_none()
-                        && (*source == v.address || *source == v.group_name) =>
+                        && (*source == v.address
+                            || *source == v.group_name
+                            || v.group_members.contains(source)) =>
                 {
                     v.start(v.creating_group, w, cx)
                 }
@@ -350,20 +410,31 @@ impl Messenger {
             w,
             cx,
             || {
-                let session = resume_session()?;
+                let (session, locked) = match element_native::desktop_profile()? {
+                    Some(element_native::Profile::Active(s)) => (Some(s), None),
+                    Some(element_native::Profile::Locked(d)) => (None, Some(d)),
+                    None => (None, None),
+                };
                 let (rooms, drafts) = if let Some(client) = &session {
                     (client.cached_chats()?, client.saved_drafts()?)
                 } else {
                     (vec![], vec![])
                 };
-                Ok((session, rooms, drafts))
+                Ok((session, rooms, drafts, locked))
             },
-            |v, (session, rooms, drafts), w, cx| {
+            |v, (session, rooms, drafts, locked), w, cx| {
                 v.restore_drafts(drafts);
                 v.restored = true;
                 v.replace_rooms(rooms);
                 v.session = session;
-                v.listen(w, cx);
+                v.locked = locked;
+                if v.locked.is_some() {
+                    v.connection = Some(Connection::Expired);
+                } else if v.session.is_none() {
+                    v.login_ready(w, cx);
+                } else {
+                    v.listen(w, cx);
+                }
             },
         );
     }
@@ -401,6 +472,10 @@ impl Messenger {
             move || session.recover_keys(key),
             |v, _, w, cx| {
                 v.recovery_pending = false;
+                if v.in_settings {
+                    cx.emit(settings::Change::Recovered);
+                }
+                v.show_recovery = false;
                 if v.panel == Panel::Recover {
                     v.panel = Panel::Chats;
                 } else if v.panel == Panel::Backup {
@@ -416,6 +491,10 @@ impl Messenger {
     }
 
     fn sign_out(&mut self, pause: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.in_settings {
+            cx.emit(settings::Change::SignOut(pause));
+            return;
+        }
         let session = self.session.clone();
         self.run(
             w,
@@ -428,6 +507,7 @@ impl Messenger {
             |v, _, w, cx| {
                 v.desktop.reset();
                 v.clear_account(w, cx);
+                v.login_ready(w, cx);
             },
         );
     }
@@ -435,11 +515,21 @@ impl Messenger {
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         base::TextSelection::clear(w, cx);
         self.loading_older = false;
+        self.auto_older = false;
         self.loading_history = false;
         self.older = false;
         self.manager = Default::default();
         self.accounts = None;
+        self.show_accounts = false;
+        self.locked = None;
+        self.local_data = false;
+        self.manual_server = false;
+        self.parked_slot = None;
+        self.trusted_device = false;
+        self.show_recovery = false;
         self.creating_group = false;
+        self.group_members.clear();
+        self.room_review = None;
         self.search_visible = true;
         self.search_choice = None;
         self.invitation = None;
@@ -458,11 +548,13 @@ impl Messenger {
         self.session = None;
         self.target = None;
         self.action_menu = None;
+        self.room_menu = None;
         self.pending_delete = None;
         self.reaction_target = None;
         self.people = Default::default();
         self.first_unread = None;
         self.read_target = None;
+        self.auto_read = None;
         self.pins = Default::default();
         self.forward = None;
         self.editing = None;
@@ -470,6 +562,7 @@ impl Messenger {
         self.current = None;
         self.thread = None;
         self.suggestions = Default::default();
+        self.space_key = None;
         self.player = None;
         self.media = None;
         self.poll_draft = None;
@@ -623,7 +716,6 @@ impl Messenger {
             return;
         }
         base::TextSelection::clear(window, cx);
-        self.global = None;
         self.search_choice = None;
         if chat.space && !chat.invited {
             self.manage(
@@ -656,17 +748,20 @@ impl Messenger {
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.action_menu = None;
+        self.room_menu = None;
         self.pending_delete = None;
         self.reaction_target = None;
         self.people = Default::default();
         self.first_unread = None;
         self.read_target = None;
+        self.auto_read = None;
         self.pins = Default::default();
         self.editing = None;
         self.close_search();
         self.show_alerts = false;
         self.thread = None;
         self.suggestions = Default::default();
+        self.space_key = None;
         self.player = None;
         self.media = None;
         self.poll_draft = None;
@@ -677,6 +772,7 @@ impl Messenger {
         self.pending.clear();
         self.older = false;
         self.loading_older = false;
+        self.auto_older = false;
         self.loading_history = false;
         self.scroll = scroll::new();
         self.error = None;
@@ -763,11 +859,13 @@ mod poll_panel;
 mod reaction_picker;
 mod rich_text;
 mod scroll;
+mod settings;
 mod start;
 mod thread_panel;
 mod updates;
 mod view;
 mod voice;
+mod window_size;
 
 #[cfg(feature = "desktop-tests")]
 mod screenshots;
@@ -813,8 +911,13 @@ fn main() {
         #[cfg(target_os = "macos")]
         app_menu::install(cx);
         gpui_kit::component::set_locale(element_native::desktop_language());
-        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+        if let Some(dir) = dirs::config_dir() {
+            cx.set_global(window_size::WindowDirectory(dir.join("ElementNative")));
+        }
+        let main = window_size::Kind::Main;
+        gpui_kit::open_window(main.options(cx), cx, move |window, cx| {
             cx.new(move |cx| {
+                main.observe(window, cx);
                 let mut view = Messenger::new(window, cx);
                 view.init_appearance(window, cx);
                 view.init_notices(tx, rx, window, cx);

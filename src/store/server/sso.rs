@@ -206,6 +206,10 @@ impl DesktopSso {
         }
     }
 
+    pub fn deadline(&self) -> std::time::SystemTime {
+        self.deadline
+    }
+
     pub fn cancel_handle(&self) -> LocalServerShutdownHandle {
         self.handle.shutdown_handle()
     }

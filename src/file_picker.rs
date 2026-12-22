@@ -6,6 +6,53 @@ pub(super) enum UploadSource {
     Clipboard(Vec<u8>),
 }
 
+pub(super) fn pasted_media(cx: &App) -> Option<UploadSource> {
+    if let Some(item) = cx.read_from_clipboard()
+        && let Some(source) = media_source(item.into_entries())
+    {
+        return Some(source);
+    }
+    // macOS may advertise both the original image and its URL. GPUI returns text first.
+    #[cfg(target_os = "macos")]
+    {
+        native_image(&objc2_app_kit::NSPasteboard::generalPasteboard())
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn native_image(board: &objc2_app_kit::NSPasteboard) -> Option<UploadSource> {
+    use objc2_foundation::NSString;
+
+    for kind in [
+        "com.compuserve.gif",
+        "public.png",
+        "public.jpeg",
+        "org.webmproject.webp",
+        "public.tiff",
+    ] {
+        if let Some(data) = board.dataForType(&NSString::from_str(kind)) {
+            return Some(UploadSource::Clipboard(data.to_vec()));
+        }
+    }
+    None
+}
+
+fn media_source(entries: impl Iterator<Item = ClipboardEntry>) -> Option<UploadSource> {
+    let mut image = None;
+    for entry in entries {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) if !paths.0.is_empty() => {
+                return Some(UploadSource::Files(paths.0.into_vec()));
+            }
+            ClipboardEntry::Image(i) => image = Some(UploadSource::Clipboard(i.bytes)),
+            _ => {}
+        }
+    }
+    image
+}
+
 impl Messenger {
     pub(super) fn pick_file(&mut self, sticker: bool, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
@@ -129,5 +176,40 @@ impl Messenger {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::{ClipboardEntry, ClipboardItem, ExternalPaths, UploadSource};
+    #[test]
+    fn prefer_files_to_clipboard_text_but_never_fetch_a_plain_link() {
+        let url = "https://example.org/picture.jpg";
+        let entries = || ClipboardItem::new_string(url.into()).into_entries();
+        assert!(super::media_source(entries()).is_none());
+        let path = std::path::PathBuf::from("/tmp/photo.png");
+        let files = ClipboardEntry::ExternalPaths(ExternalPaths(vec![path.clone()].into()));
+        let result = super::media_source(entries().chain([files]));
+        assert!(matches!(result,Some(UploadSource::Files(paths)) if paths==[path]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_image_with_url_uses_image_data() {
+        use objc2_foundation::{NSData, NSString};
+        let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+        assert!(board.setString_forType(
+            &NSString::from_str("https://example.org/i.png"),
+            &NSString::from_str("public.utf8-plain-text")
+        ));
+        assert!(super::native_image(&board).is_none());
+        assert!(board.setData_forType(
+            Some(&NSData::with_bytes(b"image")),
+            &NSString::from_str("public.png")
+        ));
+        assert!(
+            matches!(super::native_image(&board), Some(UploadSource::Clipboard(bytes)) if bytes == b"image")
+        );
+        board.clearContents();
     }
 }

@@ -8,6 +8,7 @@ impl Messenger {
         self.password
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.target = None;
+        self.timed_out = None;
         self.error = None;
         self.account.update(cx, |field, cx| field.focus(w, cx));
         cx.notify();

@@ -20,6 +20,11 @@ enum Removal {
     Password(Arc<DeviceChallenge>),
 }
 
+impl DevicePanel {
+    pub(super) fn has_selection(&self) -> bool {
+        self.selected.is_some()
+    }
+}
 fn activity(last: Option<u64>, now: u64) -> String {
     let Some(last) = last else {
         return crate::tr("Активность неизвестна", "Activity unknown").into();
@@ -68,7 +73,11 @@ impl Messenger {
         self.devices.removal = Removal::Idle;
         if self.devices.selected.take().is_none() {
             self.devices.rows.clear();
-            self.panel = Panel::Account;
+            self.panel = if self.in_settings {
+                Panel::Account
+            } else {
+                Panel::Chats
+            };
         }
         cx.notify();
     }
@@ -161,13 +170,14 @@ impl Messenger {
             .flex()
             .flex_col()
             .w_full()
-            .px_2()
-            .gap_3();
+            .when(!self.in_settings, |d| d.px_2())
+            .gap_2();
         if let Some(device) = &self.devices.selected {
             let details = card
                 .child(
                     div()
-                        .text_xl()
+                        .text_size(rems(14. / 13.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(crate::tr("Сведения об устройстве", "Device details")),
                 )
                 .child(device.name.clone())
@@ -335,7 +345,8 @@ impl Messenger {
             div()
                 .id(("device", i))
                 .flex_shrink_0()
-                .p_3()
+                .px_3()
+                .py_2()
                 .rounded_lg()
                 .bg(tone(0xf4f8fc))
                 .hover(|d| d.bg(tone(0xe6f2ff)))
@@ -344,16 +355,32 @@ impl Messenger {
                 .tab_index(0)
                 .focus_visible(|d| d.bg(tone(0xe6f2ff)))
                 .cursor_pointer()
-                .child(div().truncate().child(device.name.clone()))
-                .child(div().text_sm().child(device.id.clone()))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(device.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(rems(12. / 13.))
+                        .text_color(tone(0x567085))
+                        .truncate()
+                        .child(device.id.clone()),
+                )
                 .when(device.verified && !device.current, |d| {
                     d.child(crate::tr("Проверено", "Verified"))
                 })
-                .child(div().text_sm().child(if device.current {
-                    crate::tr("Это устройство", "This device").into()
-                } else {
-                    activity(device.last_seen, now)
-                }))
+                .child(
+                    div()
+                        .text_size(rems(12. / 13.))
+                        .text_color(tone(0x567085))
+                        .child(if device.current {
+                            crate::tr("Это устройство", "This device").into()
+                        } else {
+                            activity(device.last_seen, now)
+                        }),
+                )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if !v.busy {
                         if item.current {
@@ -370,9 +397,12 @@ impl Messenger {
             |d| d.child(crate::tr("Других сессий нет", "No other sessions")),
         )
         .child(
-            Button::new("refresh-devices")
-                .label(crate::tr("Обновить", "Refresh"))
-                .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
+            div().flex().justify_end().child(
+                Button::new("refresh-devices")
+                    .compact()
+                    .label(crate::tr("Обновить", "Refresh"))
+                    .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
+            ),
         )
     }
 }
@@ -445,10 +475,11 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("device-back").is_none());
-            window.click("expired-logout", cx);
+            window.click("local-data", cx);
+            window.click("forget", cx);
             assert!(window.try_find("confirm").is_some());
             window.click("cancel", cx);
-            assert!(window.try_find("expired-logout").is_some());
+            assert!(window.try_find("reauthenticate").is_some());
         });
     }
 }

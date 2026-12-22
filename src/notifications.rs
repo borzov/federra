@@ -163,14 +163,39 @@ const PUSH: &[u8] = b"org.element-native.apns.v1";
 static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn settings(client: &Client) -> Result<NoticeSettings, ChatError> {
-    match client
+    Ok(saved_settings(client).await?.unwrap_or_default())
+}
+
+async fn saved_settings(client: &Client) -> Result<Option<NoticeSettings>, ChatError> {
+    client
         .state_store()
         .get_custom_value(SETTINGS)
         .await
         .map_err(|_| ChatError::Storage)?
-    {
-        None => Ok(NoticeSettings::default()),
-        Some(data) => serde_json::from_slice(&data).map_err(|_| ChatError::Storage),
+        .map(|data| serde_json::from_slice(&data).map_err(|_| ChatError::Storage))
+        .transpose()
+}
+
+#[cfg(target_os = "macos")]
+async fn mac_settings(client: &Client) -> Result<NoticeSettings, ChatError> {
+    let _guard = WRITE.lock().await;
+    if let Some(saved) = saved_settings(client).await? {
+        return Ok(saved);
+    }
+    write_settings(
+        client,
+        NoticeSettings {
+            delivery: Delivery::Hidden,
+            tag: uuid::Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+}
+
+#[cfg(target_os = "macos")]
+impl Session {
+    pub fn mac_notice_settings(&self) -> Result<NoticeSettings, ChatError> {
+        self.runtime.block_on(mac_settings(&self.client))
     }
 }
 
@@ -410,6 +435,23 @@ mod tests {
         let preview = inbox.take(Delivery::Preview, None);
         assert_eq!(preview[0].body, "private text");
         assert_eq!(preview[0].title, other);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_defaults_are_private_and_never_override_a_choice() {
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let first = mac_settings(&client).await.unwrap();
+            assert_eq!(first.delivery, Delivery::Hidden);
+            assert!(!first.tag.is_empty());
+            assert_eq!(mac_settings(&client).await.unwrap().tag, first.tag);
+            for mode in [Delivery::Preview, Delivery::Off] {
+                configure(&client, mode).await.unwrap();
+                assert_eq!(mac_settings(&client).await.unwrap().delivery, mode);
+            }
+        });
     }
 
     #[test]

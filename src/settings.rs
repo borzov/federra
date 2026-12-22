@@ -1,0 +1,136 @@
+//! A separate native window owns its focus and forms. The main window owns sync and logout.
+use super::*;
+
+pub(super) enum Change {
+    Appearance(appearance::Appearance),
+    Delivery(element_native::Delivery, String),
+    Recovered,
+    SignOut(bool),
+}
+impl EventEmitter<Change> for Messenger {}
+
+fn same_account(main: &Messenger, child: &Messenger) -> bool {
+    main.connection != Some(Connection::Expired)
+        && match (&main.session, &child.session) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            #[cfg(feature = "desktop-tests")]
+            (None, None) => main.preview && child.preview,
+            _ => false,
+        }
+}
+
+impl Messenger {
+    pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_settings || self.in_settings || self.connection == Some(Connection::Expired)
+        {
+            return;
+        }
+        if let Some(handle) = self.settings_window
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        self.opening_settings = true;
+        let owner = cx.entity();
+        let settings = window_size::Kind::Settings;
+        let task = gpui_kit::open_window(settings.options(cx), cx, move |w, cx| {
+            w.set_window_title(tr("Настройки Federra", "Federra Settings"));
+            cx.new(|cx| {
+                settings.observe(w, cx);
+                let mut v = Self::new(w, cx);
+                v.in_settings = true;
+                v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
+                v.panel = Panel::Account;
+                v.restored = true;
+                let main = owner.read(cx);
+                v.session = main.session.clone();
+                #[cfg(feature = "desktop-tests")]
+                {
+                    v.preview = main.preview;
+                }
+                v.appearance = main.appearance.clone();
+                v.desktop.ready = main.desktop.ready;
+                v.desktop.settings.delivery = main.desktop.settings.delivery;
+                v.desktop.settings.tag = main.desktop.settings.tag.clone();
+                #[cfg(target_os = "macos")]
+                {
+                    v.check_notification_access(false, w, cx);
+                    cx.observe_window_activation(w, |v, w, cx| {
+                        if w.is_window_active() {
+                            v.check_notification_access(false, w, cx);
+                        }
+                    })
+                    .detach();
+                }
+                v.drawer_focus.focus(w, cx);
+                cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
+                    .detach();
+                cx.observe_in(&owner, w, |child, owner, w, cx| {
+                    let parent = owner.read(cx);
+                    if !same_account(parent, child) {
+                        w.remove_window();
+                        return;
+                    }
+                    if !child.desktop.ready && parent.desktop.ready {
+                        child.desktop.ready = true;
+                        child.desktop.settings.delivery = parent.desktop.settings.delivery;
+                        child.desktop.settings.tag = parent.desktop.settings.tag.clone();
+                        cx.notify();
+                    }
+                })
+                .detach();
+                v
+            })
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let opened = task.await;
+            let _ = this.update_in(cx, |main, w, cx| {
+                main.opening_settings = false;
+                let Ok((window, child)) = opened else {
+                    main.error = Some(ChatError::Storage);
+                    cx.notify();
+                    return;
+                };
+                if !same_account(main, child.read(cx)) {
+                    let _ = window.update(cx, |_, w, _| w.remove_window());
+                    return;
+                }
+                main.settings_window = Some(window);
+                cx.subscribe_in(&child, w, move |v, source, change: &Change, w, cx| {
+                    if !same_account(v, source.read(cx)) {
+                        return;
+                    }
+                    match change {
+                        Change::Appearance(value) => {
+                            v.appearance = value.clone();
+                            v.scroll.remeasure();
+                            w.refresh();
+                        }
+                        Change::Delivery(mode, tag) => v.desktop.apply_delivery(*mode, tag.clone()),
+                        Change::Recovered => {
+                            v.recovery_pending = false;
+                            v.refresh(w, cx);
+                        }
+                        Change::SignOut(pause) => {
+                            if v.busy {
+                                source.update(cx, |child, cx| {
+                                    child.error = Some(ChatError::InUse);
+                                    cx.notify()
+                                });
+                                return;
+                            }
+                            let _ = window.update(cx, |_, w, _| w.remove_window());
+                            w.activate_window();
+                            v.sign_out(*pause, w, cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+}

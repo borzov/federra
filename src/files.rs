@@ -135,6 +135,31 @@ impl PreparedFile {
         if data.len() > LIMIT {
             return Err(ChatError::AttachmentSize);
         }
+        #[cfg(feature = "desktop")]
+        let data = if matches!(
+            image::guess_format(&data),
+            Ok(image::ImageFormat::Tiff | image::ImageFormat::Bmp)
+        ) {
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
+                .with_guessed_format()
+                .map_err(|_| ChatError::Attachment)?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(8192);
+            limits.max_image_height = Some(8192);
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            reader.limits(limits);
+            let image = reader.decode().map_err(|_| ChatError::Attachment)?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image
+                .write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|_| ChatError::Attachment)?;
+            if png.get_ref().len() > LIMIT {
+                return Err(ChatError::AttachmentSize);
+            }
+            png.into_inner()
+        } else {
+            data
+        };
         let ext = match image::guess_format(&data) {
             Ok(image::ImageFormat::Png) => "png",
             Ok(image::ImageFormat::Jpeg) => "jpg",
@@ -239,6 +264,16 @@ mod tests {
         image::DynamicImage::new_rgb8(500, 200)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
+        #[cfg(feature = "desktop")]
+        {
+            let mut tiff = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(16, 12)
+                .write_to(&mut tiff, image::ImageFormat::Tiff)
+                .unwrap();
+            let pasted = PreparedFile::from_clipboard(tiff.into_inner()).unwrap();
+            assert_eq!(pasted.name(), "image.png");
+            assert!(pasted.preview().is_ok());
+        }
         let selection = PreparedFile::from_clipboard(png.into_inner()).unwrap();
         assert_eq!(selection.name(), "image.png");
         assert_eq!(

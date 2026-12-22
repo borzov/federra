@@ -1,14 +1,312 @@
 use super::*;
-use element_native::{Choice, Manage, Management};
+use element_native::{Choice, GroupPermissions, Manage, Management};
+use gpui_kit::base::Disableable;
+
+struct GroupEditor {
+    focus: FocusHandle,
+    chat: Chat,
+    name: Option<Entity<InputState>>,
+    topic: Option<Entity<TextareaState>>,
+    photo: Option<Arc<Image>>,
+}
 
 #[derive(Default)]
 pub(super) struct Manager {
     pages: Vec<(Manage, Management)>,
     from_settings: bool,
+    rights: GroupPermissions,
+    editor: Option<GroupEditor>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
 }
 
 impl Messenger {
+    pub(super) fn group_editing(&self) -> bool {
+        self.manager.editor.is_some()
+    }
+
+    pub(super) fn load_menu_rights(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.manager.rights = GroupPermissions::default();
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        cx.spawn_in(w, async move |this, cx| {
+            let room = id.clone();
+            let rights = cx
+                .background_spawn(async move { s.group_permissions(&room) })
+                .await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                if v.panel == Panel::Chats
+                    && v.room_menu
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == &id)
+                {
+                    v.manager.rights = rights.unwrap_or_default();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn can_edit_group(&self, chat: &Chat) -> bool {
+        let rights = self.manager.rights;
+        !chat.direct
+            && !chat.space
+            && !chat.invited
+            && (rights.name || rights.avatar || rights.topic)
+    }
+
+    pub(super) fn edit_group(&mut self, chat: Chat, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_edit_group(&chat) {
+            return;
+        }
+        let rights = self.manager.rights;
+        let focus = cx.focus_handle();
+        let name = rights.name.then(|| {
+            let input = cx.new(|cx| InputState::new(w, cx));
+            input.update(cx, |field, cx| {
+                field.set_value(chat.title.clone(), w, cx);
+                field.focus(w, cx);
+            });
+            input
+        });
+        let topic = rights.topic.then(|| {
+            let input = cx.new(|cx| TextareaState::new(w, cx).auto_grow(3, 6));
+            input.update(cx, |field, cx| {
+                field.set_value(chat.topic.clone().unwrap_or_default(), w, cx);
+                if name.is_none() {
+                    field.focus(w, cx);
+                }
+            });
+            input
+        });
+        if name.is_none() && topic.is_none() {
+            focus.focus(w, cx);
+        }
+        self.error = None;
+        self.manager.editor = Some(GroupEditor {
+            focus,
+            chat,
+            name,
+            topic,
+            photo: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn cancel_group_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.group_editing() {
+            return false;
+        }
+        if !self.busy {
+            self.manager.editor = None;
+            self.error = None;
+            if self.panel == Panel::Chats {
+                self.focus_composer(w, cx);
+            } else {
+                self.drawer_focus.focus(w, cx);
+            }
+            cx.notify();
+        }
+        true
+    }
+
+    fn pick_group_photo(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.manager.rights.avatar {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Выбрать фото группы", "Choose group photo").into()),
+        });
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(mut paths))) => {
+                    cx.background_spawn(async move {
+                        let path = paths.pop().ok_or(ChatError::Attachment)?;
+                        element_native::PreparedFile::from_path(&path)?
+                            .preview()
+                            .map(Some)
+                    })
+                    .await
+                }
+                Ok(Ok(None)) => Ok(None),
+                _ => Err(ChatError::Attachment),
+            };
+            let _ = this.update_in(cx, |v, _, cx| {
+                v.busy = false;
+                if let Some(editor) = &mut v.manager.editor {
+                    match result {
+                        Ok(Some(bytes)) => {
+                            editor.photo =
+                                Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                            v.error = None;
+                        }
+                        Ok(None) => {}
+                        Err(error) => v.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_group(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(s), Some(editor)) = (self.session.clone(), self.manager.editor.as_ref()) else {
+            return;
+        };
+        let id = editor.chat.id.clone();
+        let name = editor
+            .name
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .filter(|value| value != editor.chat.title.trim());
+        let photo = editor.photo.clone();
+        let topic = editor
+            .topic
+            .as_ref()
+            .map(|input| input.read(cx).value().to_string())
+            .filter(|value| value != editor.chat.topic.as_deref().unwrap_or_default());
+        self.run(
+            w,
+            cx,
+            move || {
+                if let Some(title) = &name {
+                    s.manage(Manage::Rename { id: id.clone() }, title.clone())?;
+                }
+                let upload = photo
+                    .as_ref()
+                    .map_or(Ok(()), |image| s.set_group_photo(&id, &image.bytes));
+                let uploaded = photo.is_some() && upload.is_ok();
+                let result =
+                    upload.and_then(|_| topic.map_or(Ok(()), |text| s.set_group_topic(&id, &text)));
+                Ok((id, name, uploaded, result))
+            },
+            |v, (id, name, uploaded, result), w, cx| {
+                if let Some(editor) = &mut v.manager.editor {
+                    if let Some(name) = name {
+                        editor.chat.title = name;
+                    }
+                    if uploaded {
+                        editor.photo = None;
+                        v.images.clear_avatar(Some(id), cx);
+                    }
+                }
+                match result {
+                    Ok(()) => {
+                        v.cancel_group_edit(w, cx);
+                    }
+                    Err(err) => v.error = Some(err),
+                }
+                v.refresh(w, cx);
+            },
+        );
+    }
+
+    pub(super) fn group_editor(&self, cx: &Context<Self>) -> Option<Div> {
+        let editor = self.manager.editor.as_ref()?;
+        let description = tr("Описание группы", "Group description");
+        let body = div()
+            .id("group-editor")
+            .test_support()
+            .track_focus(&editor.focus)
+            .w(px(400.))
+            .max_w_full()
+            .max_h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_xl()
+            .shadow_lg()
+            .bg(tone(0xffffff))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Редактировать группу", "Edit group")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(match editor.photo.clone() {
+                        Some(image) => img(image)
+                            .size(px(56.))
+                            .object_fit(ObjectFit::Cover)
+                            .rounded_full()
+                            .into_any_element(),
+                        None => self.avatar(&editor.chat, 56., cx).into_any_element(),
+                    })
+                    .child(div().flex_1().truncate().child(editor.chat.title.clone())),
+            )
+            .when(self.manager.rights.avatar, |d| {
+                d.child(
+                    Button::new("group-photo")
+                        .label(tr("Выбрать фото", "Choose photo"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|v, _, w, cx| v.pick_group_photo(w, cx))),
+                )
+            })
+            .when_some(editor.name.as_ref(), |d, input| {
+                let label = tr("Название группы", "Group name");
+                d.child(label)
+                    .child(Input::new(input).aria_label(label).disabled(self.busy))
+            })
+            .when_some(editor.topic.as_ref(), |d, input| {
+                d.child(description).child(
+                    Textarea::new(input)
+                        .aria_label(description)
+                        .disabled(self.busy),
+                )
+            })
+            .child(div().text_sm().text_color(tone(0x567085)).child(tr(
+                "Данные группы не защищены сквозным шифрованием.",
+                "Group details are not end-to-end encrypted.",
+            )))
+            .children(self.error_banner())
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-group")
+                            .label(tr("Отмена", "Cancel"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.cancel_group_edit(w, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("save-group")
+                            .primary()
+                            .label(tr("Сохранить", "Save"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|v, _, w, cx| v.save_group(w, cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .tab_group()
+                .bg(rgba(0x0b1c3640))
+                .child(body),
+        )
+    }
+
     pub(super) fn manage(
         &mut self,
         action: Manage,
@@ -91,14 +389,23 @@ impl Messenger {
         self.run(
             w,
             cx,
-            move || Ok(s.manage(action, text)),
-            move |v, result, w, cx| {
+            move || {
+                let rights = match &action {
+                    Manage::Room { id } => Some(s.group_permissions(id).unwrap_or_default()),
+                    _ => None,
+                };
+                Ok((s.manage(action, text), rights))
+            },
+            move |v, (result, rights), w, cx| {
                 let page = match result {
                     Ok(page) => page,
                     Err(error) => return v.management_failed(&route, error, w, cx),
                 };
+                if let Some(rights) = rights {
+                    v.manager.rights = rights;
+                }
                 if profile_changed {
-                    v.images.clear_profile(cx);
+                    v.images.clear_avatar(None, cx);
                 }
                 v.manager.pending = None;
                 if v.panel != Panel::Manage {
@@ -227,7 +534,10 @@ impl Messenger {
                 Room { id } => {
                     subtitle = Some(id.clone());
                     skip = 1;
-                    room.map(|c| self.avatar(c, 84., cx))
+                    room.map(|c| {
+                        title = c.title.clone();
+                        self.avatar(c, 84., cx)
+                    })
                 }
                 _ => None,
             };
@@ -296,9 +606,25 @@ impl Messenger {
                 );
         }
         let mut rows: Vec<_> = page.rows.iter().enumerate().skip(skip).collect();
+        if room.is_some_and(|c| !c.direct && !c.space && !c.invited) {
+            rows.retain(|(_, row)| !matches!(row.action, Rename { .. }));
+        }
         if room.is_some() {
             rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. } | Invite { .. }));
         }
+        let card = card.when_some(room.filter(|c| self.can_edit_group(c)), |d, chat| {
+            let chat = chat.clone();
+            d.child(
+                drawer::row(
+                    "edit-group",
+                    include_bytes!("icons/pencil.svg"),
+                    tr("Редактировать", "Edit"),
+                    false,
+                )
+                .test_support()
+                .on_click(cx.listener(move |v, _, w, cx| v.edit_group(chat.clone(), w, cx))),
+            )
+        });
         card.when(active.is_some(), |d| {
             d.when(self.thread.is_none(), |d| {
                 d.child(
@@ -516,6 +842,120 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn group_editor_requires_permission_and_keeps_draft_separate() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            let mut room = crate::view::tests::room();
+            room.topic = Some("First line\nSecond".into());
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.rooms.push(room);
+            v.draft
+                .update(cx, |field, cx| field.set_value("draft", w, cx));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("edit-group").is_none());
+            view.update(cx, |v, cx| {
+                v.manager.rights.topic = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("edit-group", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("group-editor").is_some());
+            let editor = view.read(cx).manager.editor.as_ref().unwrap();
+            let input = editor.topic.clone().unwrap();
+            assert_eq!(input.read(cx).value().as_ref(), "First line\nSecond");
+            input.update(cx, |field, cx| field.set_value("", w, cx));
+            w.press("escape", cx);
+            let v = view.read(cx);
+            assert!(!v.group_editing() && v.panel == Panel::Manage);
+            assert_eq!(v.draft.read(cx).value().as_ref(), "draft");
+            assert_eq!(v.rooms[0].topic.as_deref(), Some("First line\nSecond"));
+            view.update(cx, |v, cx| {
+                v.manager.rights.topic = false;
+                v.manager.rights.avatar = true;
+                v.rooms[0].direct = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("edit-group").is_none());
+            view.update(cx, |v, cx| {
+                v.rooms[0].direct = false;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("edit-group", cx);
+            w.render_frame(cx);
+            assert!(
+                view.read(cx)
+                    .manager
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .topic
+                    .is_none()
+            );
+            w.press("escape", cx);
+            assert!(!view.read(cx).group_editing());
+        });
+    }
+
+    #[test]
+    fn sidebar_edits_only_the_target_group_and_preserves_current_chat() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let target = crate::view::tests::room();
+            let mut current = target.clone();
+            current.id = "!two:example.org".into();
+            v.current = Some(current.clone());
+            v.rooms = vec![target, current];
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.right_click("room-!one:example.org", cx);
+            w.render_frame(cx);
+            assert!(w.try_find(("room-edit", 0usize)).is_none());
+            view.update(cx, |v, cx| {
+                v.manager.rights.name = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click(("room-edit", 0usize), cx);
+            w.render_frame(cx);
+            let editor = view.read(cx).manager.editor.as_ref().unwrap();
+            assert_eq!(editor.chat.id, "!one:example.org");
+            assert!(editor.topic.is_none());
+            let input = editor.name.clone().unwrap();
+            assert_eq!(input.read(cx).value().as_ref(), "Room");
+            input.update(cx, |field, cx| field.set_value("Changed", w, cx));
+            w.press("escape", cx);
+            let v = view.read(cx);
+            assert!(!v.group_editing() && v.panel == Panel::Chats);
+            assert_eq!(v.current.as_ref().unwrap().id, "!two:example.org");
+            assert_eq!(v.rooms[0].title, "Room");
+        });
+    }
+
     #[test]
     fn denied_redaction_discards_the_stale_menu_and_confirmation() {
         use gpui_kit::TestAppContext;
@@ -792,7 +1232,8 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("apply").is_none());
-            assert!(window.try_find("saved").is_some());
+            assert!(window.try_find("saved").is_none());
+            assert!(window.try_find("check-server").is_some());
             let v = view.read(cx);
             assert!(v.manager.pages.is_empty() && v.manager.pending.is_none());
             assert!(v.drafts.is_empty() && v.draft.read(cx).value().is_empty());

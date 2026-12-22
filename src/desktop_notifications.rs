@@ -50,11 +50,20 @@ pub(super) struct Desktop {
     background: Vec<Background>,
     #[cfg(target_os = "macos")]
     delegate: Option<usernotifications::UserNotificationCenter>,
+    #[cfg(target_os = "macos")]
+    dock_count: Option<u64>,
+    #[cfg(target_os = "macos")]
+    access_warning: Option<&'static str>,
     #[cfg(target_os = "windows")]
     clicks: Option<Sender<Request>>,
 }
 
 impl Desktop {
+    pub(super) fn apply_delivery(&mut self, delivery: Delivery, tag: String) {
+        self.generation = Arc::new(());
+        self.settings = NoticeSettings { delivery, tag };
+    }
+
     pub(super) fn keep_running(&self) -> bool {
         self.settings.delivery != Delivery::Off || !self.background.is_empty()
     }
@@ -71,7 +80,26 @@ impl Desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn update_dock(&mut self, rooms: &[Chat]) {
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::{MainThreadMarker, NSString};
+        let count = dock_count(rooms);
+        if self.dock_count == Some(count) {
+            return;
+        }
+        if let Some(main) = MainThreadMarker::new() {
+            let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+            NSApplication::sharedApplication(main)
+                .dockTile()
+                .setBadgeLabel(label.as_deref());
+            self.dock_count = Some(count);
+        }
+    }
+
     pub fn reset(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.update_dock(&[]);
         self.settings = NoticeSettings::default();
         self.ready = false;
         self.background.clear();
@@ -80,6 +108,14 @@ impl Desktop {
         self.generation = Arc::new(());
         clear();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn dock_count(rooms: &[Chat]) -> u64 {
+    rooms
+        .iter()
+        .filter(|room| !room.space && !room.invited)
+        .fold(0u64, |total, room| total.saturating_add(room.unread))
 }
 
 #[cfg(target_os = "macos")]
@@ -143,7 +179,9 @@ fn authorize() -> Result<(), ChatError> {
     use usernotifications::*;
     let center = UserNotificationCenter::current().map_err(|_| ChatError::Notifications)?;
     if center
-        .request_authorization(AuthorizationOptions::ALERT | AuthorizationOptions::SOUND)
+        .request_authorization(
+            AuthorizationOptions::ALERT | AuthorizationOptions::SOUND | AuthorizationOptions::BADGE,
+        )
         .unwrap_or(false)
     {
         Ok(())
@@ -163,6 +201,57 @@ fn authorize() -> Result<(), ChatError> {
 }
 
 impl Messenger {
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_notification_access(
+        &self,
+        request: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use usernotifications::*;
+        let task = cx.background_spawn(async move {
+            let center = UserNotificationCenter::current().ok()?;
+            let mut settings = center.notification_settings().ok()?;
+            if request && settings.authorization_status == AuthorizationStatus::NotDetermined {
+                let _ = authorize();
+                settings = center.notification_settings().ok()?;
+            }
+            Some(settings)
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let warning = match task.await {
+                None => Some(tr(
+                    "Не удалось проверить разрешения macOS.",
+                    "Could not check macOS permissions.",
+                )),
+                Some(s) if s.authorization_status == AuthorizationStatus::Denied => Some(tr(
+                    "macOS не разрешает уведомления Federra.",
+                    "macOS blocks Federra notifications.",
+                )),
+                Some(s) if s.authorization_status == AuthorizationStatus::NotDetermined => None,
+                Some(s)
+                    if s.alert_setting == NotificationSetting::Disabled
+                        || s.alert_style == AlertStyle::None =>
+                {
+                    Some(tr(
+                        "Баннеры Federra отключены в macOS.",
+                        "Federra banners are disabled in macOS.",
+                    ))
+                }
+                Some(s) if s.badge_setting == NotificationSetting::Disabled => Some(tr(
+                    "Значок счётчика отключён в macOS.",
+                    "Dock badges are disabled in macOS.",
+                )),
+                _ => None,
+            };
+            let _ = this.update_in(cx, |v, _, cx| {
+                v.desktop.access_warning = warning;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn retry_offline_accounts(&self) {
         if self.connection == Some(Connection::Offline)
             && let Some(s) = &self.session
@@ -494,8 +583,7 @@ impl Messenger {
             }
         }
         // Keep unfinished forms and recordings intact.
-        if self.global.is_some()
-            || self.media.is_some()
+        if self.media.is_some()
             || self.poll_draft.is_some()
             || self.editing.is_some()
             || self.forward.is_some()
@@ -649,36 +737,35 @@ impl Messenger {
         })
     }
     pub(super) fn notice_controls(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .when(self.desktop.keep_running(), |d| d.child(div().px_3().text_sm().child(tr(
-                "После закрытия окна Federra продолжит получать уведомления. Для выхода выберите «Завершить Federra» в настройках.",
-                "Federra keeps receiving notifications when you close the window. To exit, choose Quit Federra in Settings.",
-            ))))
-            .child(drawer::heading(crate::tr(
-                "На этом компьютере",
-                "On this computer",
-            )))
-            .child(
-                div().flex().flex_col().gap_2().py_3().children(
-                    [
-                        (Delivery::Off, crate::tr("Выключить уведомления", "Turn off notifications")),
-                        (Delivery::Hidden, crate::tr("Скрыть текст", "Hide text")),
-                        (Delivery::Preview, crate::tr("Показать текст", "Show text")),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (mode, label))| {
-                        Button::new(("delivery", i))
-                            .label(label)
-                            .when(self.desktop.settings.delivery == mode, |b| b.primary())
-                            .on_click(cx.listener(move |v, _, w, cx| {
+        use component::switch::Switch;
+        use gpui_kit::base::Disableable;
+        let selected = self.desktop.settings.delivery;
+        let enabled = selected != Delivery::Off;
+        let toggle =
+            |id: &'static str, label: &'static str, checked: bool, available: bool, on, off| {
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .when(!available, |d| d.text_color(tone(0x567085)))
+                            .child(label),
+                    )
+                    .child(
+                        Switch::new(id)
+                            .accessibility_label(label)
+                            .color(rgb(0x1678dc))
+                            .checked(checked)
+                            .disabled(!available || !self.desktop.ready || self.busy)
+                            .on_change(cx.listener(move |v, checked: &bool, w, cx| {
+                                let mode = if *checked { on } else { off };
                                 let Some(session) = v.session.clone() else {
                                     return;
                                 };
-                                if !v.desktop.ready {
+                                if !v.desktop.ready || v.desktop.settings.delivery == mode {
                                     return;
                                 }
                                 v.run(
@@ -686,12 +773,11 @@ impl Messenger {
                                     cx,
                                     move || {
                                         if mode != Delivery::Off {
-                                            authorize()?
+                                            authorize()?;
                                         }
-                                        let prefs = session.set_delivery(mode)?;
-                                        Ok(prefs)
+                                        session.set_delivery(mode)
                                     },
-                                    |v, prefs, _, _| {
+                                    |v, prefs, _w, cx| {
                                         if v.connection == Some(Connection::Expired) {
                                             return;
                                         }
@@ -699,22 +785,98 @@ impl Messenger {
                                         if prefs.delivery != Delivery::Preview {
                                             clear()
                                         }
+                                        if v.in_settings {
+                                            cx.emit(settings::Change::Delivery(
+                                                prefs.delivery,
+                                                prefs.tag.clone(),
+                                            ));
+                                        }
                                         v.desktop.settings = prefs;
+                                        #[cfg(target_os = "macos")]
+                                        v.check_notification_access(false, _w, cx);
                                     },
                                 );
-                            }))
-                    }),
-                ),
-            )
-            .child(div().px_3().text_sm().text_color(tone(0x567085)).child(crate::tr(
-                "Если показывать текст, сообщения могут быть видны на заблокированном экране. Настройки отдельных чатов доступны по значку колокольчика в чате.",
-                "Message previews may appear on the lock screen. Use the bell in a chat to change its notification rules.",
+                            })),
+                    )
+            };
+        let controls = div().flex().flex_col().gap_2().child(
+            drawer::settings_card(div())
+                .child(toggle(
+                    "delivery-enabled",
+                    tr("Разрешить уведомления", "Allow notifications"),
+                    enabled,
+                    true,
+                    Delivery::Hidden,
+                    Delivery::Off,
+                ))
+                .child(drawer::separator())
+                .child(toggle(
+                    "delivery-preview",
+                    tr("Показывать текст сообщений", "Show message previews"),
+                    selected == Delivery::Preview,
+                    enabled,
+                    Delivery::Preview,
+                    Delivery::Hidden,
+                )),
+        );
+        #[cfg(target_os = "macos")]
+        let controls = controls.child(
+            div().flex().flex_wrap().items_center().justify_between().gap_2().px_3()
+                .when_some(self.desktop.access_warning, |d, warning| d.child(div().text_sm().child(warning)))
+                .child(Button::new("mac-notification-settings").compact()
+                    .label(tr("Настройки уведомлений macOS…", "macOS Notification Settings…"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
+                            v.error = Some(ChatError::Notifications);
+                            cx.notify();
+                        }
+                    })))
+        );
+        controls.child(drawer::heading(tr("На экране блокировки", "On the lock screen")))
+            .child(match notice_example(selected) {
+                Some((title, body)) => drawer::settings_card(div())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().child(body)),
+                None => div().px_3().child(tr("Баннеры не появятся.", "No banners will appear.")),
+            })
+            .when(selected != Delivery::Off, |d| d.child(div().px_3().text_size(rems(12. / 13.)).text_color(tone(0x567085)).child(tr(
+                "После закрытия окна Federra продолжит получать уведомления. Для выхода выберите «Завершить Federra» в настройках.",
+                "Federra keeps receiving notifications when you close the window. To exit, choose Quit Federra in Settings.",
+            ))))
+            .child(div().px_3().text_size(rems(12. / 13.)).text_color(tone(0x567085)).child(tr(
+                "Настройки отдельных чатов доступны по значку колокольчика в чате.",
+                "Use the bell in a chat to change its notification rules.",
             )))
+    }
+}
+
+fn notice_example(mode: Delivery) -> Option<(&'static str, &'static str)> {
+    match mode {
+        Delivery::Off => None,
+        Delivery::Hidden => Some(("Federra", tr("Новое сообщение", "New message"))),
+        Delivery::Preview => Some(("Anna Reed", tr("Встретимся в 10 утра?", "Meet at 10 am?"))),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "desktop-tests", target_os = "macos"))]
+    #[test]
+    fn dock_counts_messages_and_clears_after_reading() {
+        let mut rooms = vec![crate::view::tests::room(); 4];
+        for (i, room) in rooms.iter_mut().enumerate() {
+            room.unread = i as u64 + 2;
+        }
+        rooms[2].space = true;
+        rooms[3].invited = true;
+        assert_eq!(super::dock_count(&rooms), 5);
+        rooms[0].unread = 0;
+        assert_eq!(super::dock_count(&rooms), 3);
+        rooms[1].unread = 0;
+        assert_eq!(super::dock_count(&rooms), 0);
+        assert_eq!(super::dock_count(&[]), 0);
+    }
+
     #[test]
     fn closing_only_keeps_notification_sessions_running() {
         let mut desktop = super::Desktop::default();
@@ -885,5 +1047,17 @@ mod tests {
                 }
             })
         });
+    }
+
+    #[test]
+    fn settings_notice_example_respects_privacy() {
+        use super::{Delivery, notice_example, tr};
+        assert_eq!(notice_example(Delivery::Off), None);
+        assert_eq!(
+            notice_example(Delivery::Hidden),
+            Some(("Federra", tr("Новое сообщение", "New message")))
+        );
+        let (title, body) = notice_example(Delivery::Preview).unwrap();
+        assert!(title.contains("Anna") && body.contains("10"));
     }
 }

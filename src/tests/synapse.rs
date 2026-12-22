@@ -490,20 +490,33 @@ fn synapse_encrypted_round_trip() {
     image::DynamicImage::new_rgb8(256, 256)
         .save(&avatar)
         .unwrap();
+    let rights = alice.group_permissions(&id).unwrap();
+    assert!(rights.name && rights.avatar && rights.topic);
     alice
-        .runtime
-        .block_on(alice.joined(&id).unwrap().upload_avatar(
-            &"image/jpeg".parse().unwrap(),
-            std::fs::read(&avatar).unwrap(),
-            None,
-        ))
+        .manage(Manage::Rename { id: id.clone() }, "Updated group".into())
         .unwrap();
+    alice
+        .set_group_photo(&id, &std::fs::read(&avatar).unwrap())
+        .unwrap();
+    alice.set_group_topic(&id, "Group topic").unwrap();
     for _ in 0..10 {
-        if bob.joined(&id).unwrap().avatar_url().is_some() {
+        let room = bob.joined(&id).unwrap();
+        if room.name().as_deref() == Some("Updated group")
+            && room.avatar_url().is_some()
+            && room.topic().as_deref() == Some("Group topic")
+        {
             break;
         }
         wait(&bob);
     }
+    assert_eq!(
+        bob.joined(&id).unwrap().name().as_deref(),
+        Some("Updated group")
+    );
+    assert_eq!(
+        bob.joined(&id).unwrap().topic().as_deref(),
+        Some("Group topic")
+    );
     let avatar = image::load_from_memory(&bob.avatar_thumbnail(Some(&id)).unwrap()).unwrap();
     assert!(avatar.width() <= 128 && avatar.height() <= 128);
     assert!(bob.member_thumbnail(&id, "@alice:localhost").is_err());
@@ -631,6 +644,15 @@ fn synapse_encrypted_round_trip() {
             .is_empty()
     );
     let archive = Timeline::new(alice.clone(), id.clone());
+    let mut history = archive.load(false).unwrap();
+    for _ in 0..5 {
+        if !history.has_older {
+            break;
+        }
+        history = archive.load(true).unwrap();
+    }
+    assert!(!history.has_older && !history.posts.is_empty());
+    assert!(!archive.load(false).unwrap().has_older);
     assert!(
         archive.archive_event(msg.id.clone()).is_err(),
         "deleted original must stay hidden after restart"

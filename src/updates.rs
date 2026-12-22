@@ -9,7 +9,16 @@ impl Messenger {
         self.desktop.ready = false;
         cx.spawn_in(window, async move |this, cx| {
             let prefs = cx
-                .background_spawn(async move { client.notice_settings() })
+                .background_spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    {
+                        client.mac_notice_settings()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        client.notice_settings()
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |v, w, cx| {
                 let Some(session) = v
@@ -19,7 +28,14 @@ impl Messenger {
                 else {
                     return;
                 };
-                v.desktop.settings = prefs.unwrap_or_default();
+                v.desktop.settings = prefs.unwrap_or_else(|error| {
+                    v.error = Some(error);
+                    Default::default()
+                });
+                #[cfg(target_os = "macos")]
+                if v.desktop.settings.delivery != element_native::Delivery::Off {
+                    v.check_notification_access(true, w, cx);
+                }
                 v.watch_feed(feed, w, cx);
                 v.load_background(session, w, cx);
             });
@@ -49,6 +65,11 @@ impl Messenger {
                     }
                     view.connection = Some(state);
                     if state == Connection::Expired {
+                        view.panel = Panel::Chats;
+                        view.manager = Default::default();
+                        view.room_menu = None;
+                        view.forward = None;
+                        view.devices = Default::default();
                         view.global = None;
                         view.revision += 1;
                         view.rooms_loading = None;
@@ -66,20 +87,9 @@ impl Messenger {
                             .update(cx, |field, cx| field.set_value("", window, cx));
                     }
                     if state != Connection::Expired {
-                        let active = if window.is_window_active()
-                            && view.panel == Panel::Chats
-                            && !view.rooms_only
-                            && view.media.is_none()
-                            && view.forward.is_none()
-                            && view.thread.is_none()
-                            && view.global.is_none()
-                            && view.archive.is_none()
-                            && view.scroll.is_following_tail()
-                        {
-                            view.current.as_ref().map(|r| r.id.clone())
-                        } else {
-                            None
-                        };
+                        let active = view
+                            .reading_latest(window.is_window_active())
+                            .map(|chat| chat.id.clone());
                         view.deliver(
                             &view.desktop.settings.tag,
                             feed.take_notices(view.desktop.settings.delivery, active),
@@ -99,12 +109,140 @@ impl Messenger {
         .detach();
     }
 
+    fn reading_latest(&self, active: bool) -> Option<&Chat> {
+        self.current.as_ref().filter(|_| {
+            active
+                && self.panel == Panel::Chats
+                && !self.rooms_only
+                && self.media.is_none()
+                && self.forward.is_none()
+                && self.thread.is_none()
+                && self.archive.is_none()
+                && self.scroll.is_following_tail()
+        })
+    }
+
+    fn auto_read_target(&self, active: bool) -> Option<&str> {
+        if self.connection != Some(Connection::Online)
+            || self.query.is_some()
+            || self.read_target.is_some()
+        {
+            return None;
+        }
+        let chat = self.reading_latest(active)?;
+        let last = self.posts.last()?;
+        // The server can count notifications even without a loaded receipt boundary.
+        let start = if let Some(unread) = &self.first_unread {
+            unread.index
+        } else {
+            if chat.unread == 0 {
+                return None;
+            }
+            0
+        };
+        (!self.posts.get(start..)?.iter().any(|p| p.undecrypted)).then_some(last.id.as_str())
+    }
+
+    fn should_load_older(&mut self) -> bool {
+        // Rearm only after leaving the top, even if a page was empty or failed.
+        if self.scroll.is_following_tail() || self.scroll.logical_scroll_top().item_ix > 5 {
+            self.auto_older = false;
+            return false;
+        }
+        if self.auto_older
+            || !self.older
+            || self.loading_older
+            || self.loading_history
+            || self.panel != Panel::Chats
+            || self.rooms_only
+            || self.archive.is_some()
+            || self.media.is_some()
+            || self.thread.is_some()
+            || self.connection == Some(Connection::Expired)
+        {
+            return false;
+        }
+        self.auto_older = true;
+        true
+    }
+
+    pub(super) fn schedule_older(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.should_load_older() {
+            self.load_older(w, cx);
+        }
+    }
+
+    pub(super) fn schedule_read(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.auto_read_target(w.is_window_active()) else {
+            self.auto_read = None;
+            return;
+        };
+        if self.auto_read.as_deref() == Some(target) {
+            return;
+        }
+        let (Some(session), Some(chat), Some(timeline)) =
+            (self.session.clone(), &self.current, self.timeline.clone())
+        else {
+            return;
+        };
+        let target = target.to_owned();
+        let id = chat.id.clone();
+        #[cfg(target_os = "macos")]
+        let tag = self.desktop.settings.tag.clone();
+        self.auto_read = Some(target.clone());
+        let delay = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(500));
+        cx.spawn_in(w, async move |this, cx| {
+            delay.await;
+            let visible = this.update_in(cx, |v, w, _| {
+                v.timeline
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &timeline))
+                    && v.auto_read_target(w.is_window_active()) == Some(target.as_str())
+                    && v.scroll.viewport_bounds().size.height > px(0.)
+            });
+            if matches!(visible, Ok(true)) {
+                let event = target.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        #[cfg(target_os = "macos")]
+                        let before = std::time::SystemTime::now();
+                        let result = session.mark_read(
+                            id.clone(),
+                            event,
+                            element_native::ReadVisibility::Private,
+                        );
+                        #[cfg(target_os = "macos")]
+                        if result.is_ok() {
+                            desktop_notifications::clear_read(&id, &tag, before);
+                        }
+                        result
+                    })
+                    .await;
+                if result.is_ok() {
+                    return;
+                }
+            }
+            // Let the next sync or redraw retry, without blocking the composer.
+            let _ = this.update_in(cx, |v, _, _| {
+                if v.timeline
+                    .as_ref()
+                    .is_some_and(|t| Arc::ptr_eq(t, &timeline))
+                    && v.auto_read.as_ref() == Some(&target)
+                {
+                    v.auto_read = None;
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn offer_recovery(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.recovery_deferred = self.busy;
         if !self.busy
             && self.panel == Panel::Chats
             && self.media.is_none()
-            && self.global.is_none()
             && self.forward.is_none()
             && self.connection != Some(Connection::Expired)
         {
@@ -121,15 +259,23 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) {
         let client = session.clone();
-        let task = cx.background_spawn(async move { client.needs_recovery() });
+        let task = cx.background_spawn(async move {
+            let needed = client.needs_recovery();
+            let trusted = matches!(needed, Ok(true))
+                && client
+                    .devices()
+                    .is_ok_and(|devices| devices.iter().any(|d| !d.current && d.verified));
+            (needed, trusted)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let needed = task.await;
+            let (needed, trusted) = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
                 if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
                     || v.connection == Some(Connection::Expired)
                 {
                     return;
                 }
+                v.trusted_device = trusted;
                 v.recovery_pending = !matches!(needed, Ok(false));
                 if matches!(needed, Ok(true)) {
                     v.offer_recovery(w, cx);
@@ -165,6 +311,12 @@ impl Messenger {
                             && view.connection == Some(Connection::Online)
                         {
                             view.desktop.rooms_updated(&rooms);
+                        }
+                        if let Some(chat) = &mut view.current {
+                            chat.unread = rooms
+                                .iter()
+                                .find(|r| r.id == chat.id)
+                                .map_or(0, |r| r.unread);
                         }
                         view.replace_rooms(rooms);
                         view.follow_notice(w, cx);
@@ -284,5 +436,85 @@ impl Messenger {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::{Connection, Messenger, Panel, Unread};
+    use gpui_kit::{FollowMode, ListOffset, TestAppContext};
+
+    #[test]
+    fn scroll_requests_one_page_per_visit_to_the_top() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|_, cx| {
+            view.update(cx, |v, _| {
+                v.panel = Panel::Chats;
+                v.connection = Some(Connection::Online);
+                v.show(crate::scroll::page(50..52, true));
+                assert!(!v.should_load_older());
+
+                v.show(crate::scroll::page(50..100, true));
+                v.scroll.scroll_to(ListOffset::default());
+                v.loading_history = true;
+                assert!(!v.should_load_older());
+                v.loading_history = false;
+                v.loading_older = true;
+                assert!(!v.should_load_older());
+                v.loading_older = false;
+                assert!(v.should_load_older());
+                assert!(!v.should_load_older());
+
+                v.show(crate::scroll::page(49..100, true));
+                assert!(!v.should_load_older());
+                v.show(crate::scroll::page(20..100, true));
+                assert!(!v.should_load_older());
+                v.scroll.scroll_to(ListOffset::default());
+                assert!(v.should_load_older());
+                v.show(crate::scroll::page(0..100, false));
+                assert!(!v.should_load_older());
+                v.scroll.scroll_to(ListOffset::default());
+                assert!(!v.should_load_older());
+            })
+        });
+    }
+
+    #[test]
+    fn auto_read_requires_visible_tail_and_includes_our_reply() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|_, cx| {
+            view.update(cx, |v, _| {
+                let mut room = crate::view::tests::room();
+                room.unread = 1;
+                v.current = Some(room);
+                v.connection = Some(Connection::Online);
+                v.panel = Panel::Chats;
+                v.show(crate::scroll::page(0..3, false));
+                assert_eq!(v.auto_read_target(true), Some("$2"));
+                assert_eq!(v.auto_read_target(false), None);
+                v.rooms_only = true;
+                assert_eq!(v.auto_read_target(true), None);
+                v.rooms_only = false;
+                v.panel = Panel::Account;
+                assert_eq!(v.auto_read_target(true), None);
+                v.panel = Panel::Chats;
+                v.scroll.scroll_to(ListOffset::default());
+                assert_eq!(v.auto_read_target(true), None);
+                v.scroll.set_follow_mode(FollowMode::Tail);
+                v.posts[2].mine = true;
+                assert_eq!(v.auto_read_target(true), Some("$2"));
+                v.posts[1].undecrypted = true;
+                assert_eq!(v.auto_read_target(true), None);
+                v.posts[1].undecrypted = false;
+                v.current.as_mut().unwrap().unread = 0;
+                assert_eq!(v.auto_read_target(true), None);
+                v.first_unread = Some(Unread { index: 1, count: 1 });
+                assert_eq!(v.auto_read_target(true), Some("$2"));
+            });
+        });
     }
 }

@@ -13,7 +13,7 @@ mod mentions;
 pub use mentions::{MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
-pub use search_index::{SearchHit, SearchIndex};
+pub use search_index::{SearchHit, SearchIndex, ServerPage};
 mod formatting;
 mod polls;
 pub use archive::ArchiveHit;
@@ -37,7 +37,7 @@ pub use devices::{DeviceChallenge, DeviceInfo};
 mod organize;
 mod outbox;
 mod rooms;
-pub use organize::{Choice, Manage, Management, Moderation};
+pub use organize::{Choice, GroupPermissions, Manage, Management, Moderation};
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::Alerts;
 mod notifications;
@@ -51,7 +51,7 @@ mod text;
 mod threads;
 mod timeline;
 #[cfg(feature = "desktop")]
-pub use store::DesktopSso;
+pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
 pub use store::{
     LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
     resume_session, saved_accounts, select_account,
@@ -104,6 +104,8 @@ pub struct Post {
     pub body: String,
     pub mine: bool,
     pub seen: bool,
+    pub readers: Vec<String>,
+    pub reader_count: u64,
     pub pinned: bool,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
@@ -200,6 +202,8 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         poll,
         mine: msg.sender() == me,
         seen: false,
+        readers: Vec::new(),
+        reader_count: 0,
         pinned: false,
         edited: false,
         reactions: Vec::new(),

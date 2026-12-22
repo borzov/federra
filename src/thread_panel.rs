@@ -170,13 +170,14 @@ impl Messenger {
             return div().into_any_element();
         };
         let target = post.id.clone();
-        div()
+        self.appearance
+            .message_style(div())
             .p_3()
             .bg(tone(if i == 0 { 0xe3f0ff } else { 0xffffff }))
             .mb_1()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(self.appearance.message_caption())
                     .text_color(tone(0x14689e))
                     .child(self.sender_name(&post.sender)),
             )
@@ -187,7 +188,7 @@ impl Messenger {
                         .id(("thread-quote", i))
                         .cursor_pointer()
                         .truncate()
-                        .text_xs()
+                        .text_size(self.appearance.message_caption())
                         .child(quote(&t.posts, id))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(t) = &v.thread
@@ -204,19 +205,23 @@ impl Messenger {
             })
             .children(self.inline_media(post, cx))
             .when(post.filename.as_ref() != Some(&post.body), |d| {
-                d.child(rich_text::body(post))
+                d.child(rich_text::body(post, Some(cx.weak_entity())))
             })
             .when(post.mentions_me, |d| {
                 d.child(
                     div()
-                        .text_xs()
+                        .text_size(self.appearance.message_caption())
                         .text_color(tone(0x14689e))
                         .child(crate::tr("@ Вас упомянули", "@ You were mentioned")),
                 )
             })
             .when(!post.mine, |d| d.child(self.mention_button(post, i, cx)))
             .when(post.edited, |d| {
-                d.child(div().text_xs().child(crate::tr("изменено", "edited")))
+                d.child(
+                    div()
+                        .text_size(self.appearance.message_caption())
+                        .child(crate::tr("изменено", "edited")),
+                )
             })
             .child(
                 Button::new(("thread-reply", i))
@@ -315,7 +320,7 @@ impl Messenger {
                 ),
             )
             .child(self.pending_messages(cx))
-            .child(self.suggestions(cx))
+            .children(self.suggestions(cx))
             .when_some(t.reply.as_ref(), |d, id| {
                 d.child(
                     div()
@@ -344,6 +349,7 @@ impl Messenger {
                     .bg(tone(0xffffff))
                     .child(
                         Textarea::new(&t.input)
+                            .text_size(rems(1.))
                             .aria_label(crate::tr("Сообщение в ветке", "Message in thread"))
                             .flex_1(),
                     )

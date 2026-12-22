@@ -1,5 +1,17 @@
 use super::*;
 
+fn period_enabled() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let settings = NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str("NSAutomaticPeriodSubstitutionEnabled");
+        settings.objectForKey(&key).is_none() || settings.boolForKey(&key)
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    true
+}
+
 impl Messenger {
     pub(super) fn show_rooms(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
@@ -27,12 +39,92 @@ impl Messenger {
         cx.notify();
     }
 
+    fn composer_key(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.space_key.take();
+        if self.panel != Panel::Chats
+            || self.connection == Some(Connection::Expired)
+            || self.media.is_some()
+            || self.forward.is_some()
+            || !self.selected_posts.is_empty()
+            || event.keystroke.modifiers != Modifiers::default()
+        {
+            return false;
+        }
+        let input = self.composer().clone();
+        let field = input.read(cx);
+        if !field.focus_handle(cx).is_focused(w) || !field.selected_range().is_empty() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        if self.mention_key(key, w, cx) {
+            return true;
+        }
+        if event.is_held || !matches!(key, "space" | " ") {
+            return false;
+        }
+        let field = input.read(cx);
+        let cursor = field.cursor();
+        let value = field.value();
+        let before = &value[..cursor];
+        if previous.is_some_and(|(at, id, pos)| {
+            id == input.entity_id()
+                && pos + 1 == cursor
+                && at.elapsed() < std::time::Duration::from_millis(500)
+        }) && before
+            .strip_suffix(' ')
+            .and_then(|s| s.chars().next_back())
+            .is_some_and(char::is_alphanumeric)
+            && value[cursor..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+            && period_enabled()
+        {
+            input.update(cx, |field, cx| {
+                field.set_selected_range(cursor - 1..cursor, cx);
+                field.replace(". ", w, cx);
+            });
+            self.composer_changed(cx);
+            return true;
+        }
+        self.space_key = Some((std::time::Instant::now(), input.entity_id(), cursor));
+        false
+    }
+
     pub(super) fn shortcuts(
         &mut self,
         event: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.group_editing() {
+            if event.keystroke.key == "escape" && !event.is_held {
+                self.cancel_group_edit(w, cx);
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
+        if self.in_settings
+            && event.keystroke.key == "w"
+            && event.keystroke.modifiers.platform
+            && !self.busy
+        {
+            w.remove_window();
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.composer_key(event, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         let key = &event.keystroke;
         let m = key.modifiers;
         let primary = if cfg!(target_os = "macos") {
@@ -46,8 +138,6 @@ impl Messenger {
             if !event.is_held {
                 self.escape(w, cx);
             }
-        } else if self.global.is_some() {
-            return;
         } else if key.key == "enter"
             && m == Modifiers::default()
             && self.focus.is_focused(w)
@@ -122,9 +212,7 @@ impl Messenger {
                 ("k", false) | ("f", false) => self.focus_search(w, cx),
                 ("n", false) if !event.is_held => self.new_chat(w, cx),
                 (",", false) => {
-                    self.panel = Panel::Account;
-                    self.drawer_focus.focus(w, cx);
-                    cx.notify();
+                    self.open_settings(w, cx);
                 }
                 _ => return,
             }
@@ -136,15 +224,24 @@ impl Messenger {
     }
 
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_group_edit(w, cx) {
+            return;
+        }
+        if self.room_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+
         if self.sso.is_some() {
             return self.cancel_sso(cx);
         }
         if self.busy {
             return;
         }
-        if self.global.take().is_some() {
+        if self.connection == Some(Connection::Expired) {
+            self.panel = Panel::Chats;
+            self.local_data = false;
             self.error = None;
-            self.focus_composer(w, cx);
             cx.notify();
             return;
         }
@@ -155,11 +252,16 @@ impl Messenger {
             return self.leave_viewer(w, cx);
         } else {
             match self.panel {
+                Panel::Account if self.in_settings => return w.remove_window(),
                 Panel::Manage => self.management_back(cx),
                 Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }
                 Panel::Devices => return self.device_back(w, cx),
+                Panel::Start if self.room_review.take().is_some() => {
+                    self.address.update(cx, |f, cx| f.focus(w, cx));
+                    return;
+                }
                 Panel::Start if self.creating_group => {
                     self.creating_group = false;
                     self.address.update(cx, |f, cx| f.focus(w, cx));
@@ -168,6 +270,13 @@ impl Messenger {
                     self.invitation = None;
                     self.panel = Panel::Chats;
                     self.error = None;
+                }
+                Panel::Chats
+                    if self.session.is_none()
+                        && self.target.is_none()
+                        && self.parked_slot.is_some() =>
+                {
+                    return self.cancel_relogin(w, cx);
                 }
                 Panel::Chats if self.session.is_none() && self.target.is_some() => {
                     return self.login_back(w, cx);
@@ -181,16 +290,19 @@ impl Messenger {
                         return self.end_selection(w, cx);
                     }
                     if self.search.read(cx).focus_handle(cx).is_focused(w) {
-                        self.search.update(cx, |f, cx| f.set_value("", w, cx));
-                        self.search_choice = None;
+                        self.clear_sidebar_search(w, cx);
                         self.search_visible = false;
                     } else if self.rooms_only && self.current.is_some() {
                         self.rooms_only = false;
                     } else if self.reaction_target.take().is_some() {
                         cx.notify();
                         return;
-                    } else if self.previous_global.is_some() && self.query.is_none() {
-                        self.show_global(w, cx);
+                    } else if self.global.is_some()
+                        && self.archive.is_some()
+                        && self.query.is_none()
+                    {
+                        self.return_to_reading(cx);
+                        self.focus_search(w, cx);
                     } else if self.query.is_some() || self.found.is_some() || self.archive.is_some()
                     {
                         self.return_to_reading(cx);
@@ -271,6 +383,34 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn double_space_after_word_inserts_one_period() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            Composer(cx.new(|cx| {
+                let v = Messenger::new(w, cx);
+                v.draft.update(cx, |f, cx| f.focus(w, cx));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("Привет", cx);
+            w.press("space", cx);
+            w.press("space", cx);
+            assert_eq!(
+                scene.read(cx).0.read(cx).draft.read(cx).value().as_ref(),
+                "Привет. "
+            );
+            w.input("  мир", cx);
+            assert_eq!(
+                scene.read(cx).0.read(cx).draft.read(cx).value().as_ref(),
+                "Привет.   мир"
+            );
+        });
+    }
+
     #[test]
     fn shift_enter_adds_a_line_and_plain_enter_does_not() {
         let mut app = TestAppContext::single();
@@ -484,6 +624,12 @@ mod tests {
             v
         });
         cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_post("$missing", w, cx);
+                v.copy_posts(w, cx);
+                assert!(v.selected_posts.contains("$missing"));
+                v.end_selection(w, cx);
+            });
             for action in ["escape", "cancel-selection", "copy-selection", "toggle"] {
                 view.update(cx, |v, cx| v.toggle_post("$0", w, cx));
                 w.render_frame(cx);
@@ -514,13 +660,14 @@ mod tests {
             w.render_frame(cx);
             w.click("appearance", cx);
             w.render_frame(cx);
-            assert!(w.try_find("theme-system").is_some());
+            assert!(w.try_find("theme-choice").is_some());
             w.press("escape", cx);
             assert!(view.read(cx).panel == Panel::Account);
             w.render_frame(cx);
             w.click("notifications", cx);
             w.render_frame(cx);
-            assert!(w.try_find(("delivery", 0usize)).is_some());
+            assert!(w.try_find("delivery-enabled").is_some());
+            assert!(w.try_find("delivery-preview").is_some());
             w.press("escape", cx);
             assert!(view.read(cx).panel == Panel::Account);
             w.render_frame(cx);

@@ -135,32 +135,38 @@ impl Messenger {
             .map(crate::rich_text::displayed)
             .collect::<Vec<_>>()
             .join("\n");
-        if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if text.is_empty() {
+            return;
         }
-        self.end_selection(w, cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        if cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref()
+            == Some(&text)
+        {
+            self.end_selection(w, cx);
+        }
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_2()
+            .flex_wrap()
             .p_3()
             .bg(tone(0xffffff))
             .child(
-                view::tool(
-                    "cancel-selection",
-                    include_bytes!("icons/x.svg"),
-                    crate::tr("Отменить выделение", "Cancel selection"),
-                )
-                .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
+                Button::new("cancel-selection")
+                    .label(crate::tr("Отмена", "Cancel"))
+                    .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
             )
-            .child(format!(
+            .child(div().flex_1().child(format!(
                 "{} {}",
                 crate::tr("Выбрано", "Selected"),
                 self.selected_posts.len()
-            ))
+            )))
             .child(
                 Button::new("copy-selection")
                     .primary()
@@ -170,18 +176,23 @@ impl Messenger {
     }
 
     pub(super) fn editor(&self, cx: &Context<Self>) -> impl IntoElement {
-        let row = div().flex().gap_2().items_center().p_3().bg(tone(0xffffff));
+        let row = div()
+            .id("composer-row")
+            .test_support()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .items_end()
+            .p_3()
+            .bg(tone(0xffffff));
         let Some((_, input)) = &self.editing else {
             return row
                 .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
                     if v.draft.read(cx).focus_handle(cx).is_focused(w)
-                        && let Some(item) = cx.read_from_clipboard()
-                        && let Some(ClipboardEntry::Image(image)) = item
-                            .into_entries()
-                            .find(|e| matches!(e, ClipboardEntry::Image(_)))
+                        && let Some(source) = file_picker::pasted_media(cx)
                     {
                         cx.stop_propagation();
-                        v.prepare_upload(file_picker::UploadSource::Clipboard(image.bytes), w, cx);
+                        v.prepare_upload(source, w, cx);
                     }
                 }))
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
@@ -214,6 +225,7 @@ impl Messenger {
                 .child(self.new_poll_button(cx))
                 .child(
                     Textarea::new(&self.draft)
+                        .text_size(rems(1.))
                         .appearance(false)
                         .aria_label(crate::tr("Сообщение", "Message"))
                         .flex_1(),
@@ -231,6 +243,7 @@ impl Messenger {
         };
         row.child(
             Textarea::new(input)
+                .text_size(rems(1.))
                 .aria_label(crate::tr("Изменить сообщение", "Edit message"))
                 .flex_1(),
         )
@@ -526,7 +539,7 @@ impl Messenger {
             )
         });
         let row = row.when(post.reactions.is_empty(), |d| {
-            d.child(self.reaction_button(post, index, cx))
+            d.child(self.reaction_button(post, index, false, cx))
         });
         let row = row.when_some(post.coordinates.clone(), |d, point| {
             d.child(

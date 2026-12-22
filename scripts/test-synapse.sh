@@ -30,7 +30,7 @@ with sqlite3.connect("file:/data/homeserver.db?mode=ro", uri=True) as db:
 assert profile_file.read_bytes().startswith(b"\x89PNG")
 uploads.remove(profile_file)
 [avatar_file] = [p for p in uploads if "".join(p.parts[-3:]) == avatar.rsplit("/", 1)[1]]
-assert avatar_file.read_bytes().startswith(b"\xff\xd8\xff")
+assert avatar_file.read_bytes().startswith(b"\x89PNG")
 uploads.remove(avatar_file)
 assert len(uploads) == 9, "expected two offline files, document, forward, photo, thumbnail, sticker, voice and video"
 assert len({p.read_bytes() for p in uploads}) == len(uploads)

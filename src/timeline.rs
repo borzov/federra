@@ -151,7 +151,7 @@ async fn snapshot(
     let mut receipts = receipts::Boundaries::load(room, me).await;
     let mut polls = polls::Polls::default();
     let mut reactions = reactions::Reactions::default();
-    // Stop at the first extra displayable message. State events do not count.
+    // Sync can include the creation event before the SDK has paginated.
     let more_cached = cache
         .rfind_map_event_in_memory_by(|event| {
             let required = keep > 0;
@@ -162,6 +162,12 @@ async fn snapshot(
             }
             receipts.record(id, posts.len());
             let event = event.raw().deserialize().ok()?;
+            if matches!(
+                event,
+                AnySyncTimelineEvent::State(ruma::events::AnySyncStateEvent::RoomCreate(_))
+            ) {
+                return Some(false);
+            }
             reactions.collect(&event);
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
@@ -174,7 +180,7 @@ async fn snapshot(
                 limit = limit.max(posts.len() + 1);
             }
             if posts.len() >= limit + extra {
-                return Some(());
+                return Some(true);
             }
             // Sync may arrive before the send response removes the local echo.
             if item.mine
@@ -186,8 +192,7 @@ async fn snapshot(
             None
         })
         .await
-        .map_err(|_| ChatError::Storage)?
-        .is_some();
+        .map_err(|_| ChatError::Storage)?;
     receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
@@ -198,13 +203,14 @@ async fn snapshot(
     });
     posts.reverse();
     receipts::thread_counts(room, me, &mut posts).await;
-    let has_older = more_cached
-        || !matches!(
+    let has_older = more_cached.unwrap_or_else(|| {
+        !matches!(
             cache.pagination().status().get(),
             PaginationStatus::Idle {
                 hit_timeline_start: true
             }
-        );
+        )
+    });
     Ok((
         History {
             people: RoomPeople::default(),
@@ -225,19 +231,22 @@ impl Timeline {
             joined: room.joined_members_count(),
             ..Default::default()
         };
-        for post in posts {
-            if people.names.contains_key(&post.sender) {
+        for id in posts
+            .iter()
+            .flat_map(|post| std::iter::once(&post.sender).chain(&post.readers))
+        {
+            if people.names.contains_key(id) {
                 continue;
             }
-            let Ok(user) = <&UserId>::try_from(post.sender.as_str()) else {
+            let Ok(user) = <&UserId>::try_from(id.as_str()) else {
                 continue;
             };
             let name = match room.get_member_no_sync(user).await {
-                Ok(Some(m)) if m.name_ambiguous() => post.sender.clone(),
+                Ok(Some(m)) if m.name_ambiguous() => id.clone(),
                 Ok(Some(m)) if !m.name().trim().is_empty() => m.name().to_owned(),
                 _ => user.localpart().to_owned(),
             };
-            people.names.insert(post.sender.clone(), name);
+            people.names.insert(id.clone(), name);
         }
         let Some(feed) = self.session.feed.get() else {
             return people;

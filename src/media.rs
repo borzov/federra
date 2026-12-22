@@ -220,7 +220,10 @@ async fn clear(client: &Client) -> Result<(), ChatError> {
         .media_retention_policy()
         .await
         .map_err(|_| ChatError::Storage)?;
-    let policy = MediaRetentionPolicy::new().with_max_cache_size(Some(0));
+    // The SDK skips explicit cleanup if changing the policy starts an automatic one.
+    let policy = MediaRetentionPolicy::new()
+        .with_cleanup_frequency(None)
+        .with_max_cache_size(Some(0));
     media
         .set_media_retention_policy(policy)
         .await
@@ -381,6 +384,40 @@ enum Download {
     Inline,
 }
 
+async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>, ChatError> {
+    use matrix_sdk::media::{
+        MediaFormat, MediaRequestParameters, MediaThumbnailSettings,
+        store::IgnoreMediaRetentionPolicy,
+    };
+    let request = MediaRequestParameters {
+        source: MediaSource::Plain(uri),
+        format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+            ruma::media::Method::Crop,
+            128u32.into(),
+            128u32.into(),
+        )),
+    };
+    // Read the exact thumbnail key, never the send queue's local file fallback.
+    let cached = match client.media_store().lock().await {
+        Ok(store) => store.get_media_content(&request).await.ok().flatten(),
+        Err(_) => None,
+    };
+    if let Some(data) = cached
+        && data.len() <= SMALL_LIMIT
+        && let Ok(image) = resized_image(&data, 128)
+    {
+        return Ok(image.data);
+    }
+    let data = bounded(client, request.source.clone(), RequestKind::Avatar).await?;
+    let image = resized_image(&data, 128)?.data;
+    if let Ok(store) = client.media_store().lock().await {
+        let _ = store
+            .add_media_content(&request, image.clone(), IgnoreMediaRetentionPolicy::No)
+            .await;
+    }
+    Ok(image)
+}
+
 impl Session {
     /// None selects the signed-in user's profile. Room photos require membership.
     pub fn avatar_thumbnail(&self, id: Option<&str>) -> Result<Vec<u8>, ChatError> {
@@ -437,8 +474,7 @@ impl Session {
                 }
             }
             .ok_or(ChatError::Attachment)?;
-            let data = bounded(&self.client, MediaSource::Plain(uri), RequestKind::Avatar).await?;
-            Ok(resized_image(&data, 128)?.data)
+            avatar_data(&self.client, uri).await
         })
     }
 
@@ -615,6 +651,49 @@ mod limits {
                 "{:?}",
                 result.err()
             );
+        });
+    }
+
+    #[test]
+    fn avatar_cache_tracks_mxc_and_respects_clear() {
+        use matrix_sdk::test_utils::{mocks::MatrixMockServer, wiremock::ResponseTemplate};
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let open = || {
+                server
+                    .client_builder()
+                    .on_builder(|b| b.sqlite_store(dir.path(), Some("fixture")))
+                    .build()
+            };
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(256, 256)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            server
+                .mock_authed_media_thumbnail(ruma::media::Method::Crop, 128, 128, false)
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(png.into_inner(), "image/png"),
+                )
+                .expect(3)
+                .mount()
+                .await;
+            let client = open().await;
+            avatar_data(&client, "mxc://example.org/first".into())
+                .await
+                .unwrap();
+            drop(client);
+            let client = open().await;
+            for id in ["first", "second"] {
+                let data = avatar_data(&client, format!("mxc://example.org/{id}").into())
+                    .await
+                    .unwrap();
+                assert_eq!(image::load_from_memory(&data).unwrap().width(), 128);
+            }
+            clear(&client).await.unwrap();
+            avatar_data(&client, "mxc://example.org/first".into())
+                .await
+                .unwrap();
         });
     }
 
