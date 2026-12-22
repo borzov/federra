@@ -145,7 +145,7 @@ fn encrypted_round_trip() {
         if name == "open" {
             assert_eq!(result.unwrap(), room.room_id().as_str());
         } else {
-            assert!(matches!(result, Err(ChatError::Membership)));
+            assert!(matches!(result, Err(ChatError::JoinForbidden)));
         }
     }
 }

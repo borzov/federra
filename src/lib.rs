@@ -403,6 +403,14 @@ pub enum ChatError {
         )
     )]
     Membership,
+    #[error(
+        "{}",
+        crate::tr(
+            "Сервер отклонил вход в комнату. Уточните у администратора, нужно ли приглашение.",
+            "The server denied access to the room. Ask the administrator if you need an invitation."
+        )
+    )]
+    JoinForbidden,
     #[error("{}", crate::tr("Комната недоступна", "Room unavailable"))]
     MissingRoom,
     #[error(
