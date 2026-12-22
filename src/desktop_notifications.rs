@@ -163,6 +163,19 @@ fn authorize() -> Result<(), ChatError> {
 }
 
 impl Messenger {
+    fn retry_offline_accounts(&self) {
+        if self.connection == Some(Connection::Offline)
+            && let Some(s) = &self.session
+        {
+            s.sync_feed().retry();
+        }
+        for device in &self.desktop.background {
+            if device.state == Connection::Offline {
+                device.session.sync_feed().retry();
+            }
+        }
+    }
+
     pub(super) fn init_notices(
         &mut self,
         tx: Sender<Request>,
@@ -185,18 +198,16 @@ impl Messenger {
             }
             false
         });
+        let owner = cx.weak_entity();
+        cx.on_system_wake(move |cx| {
+            if let Some(view) = owner.upgrade() {
+                view.read(cx).retry_offline_accounts();
+            }
+        })
+        .detach();
         cx.observe_window_activation(w, |v, w, _| {
             if w.is_window_active() {
-                if v.connection == Some(Connection::Offline)
-                    && let Some(s) = &v.session
-                {
-                    s.sync_feed().retry();
-                }
-                for device in &v.desktop.background {
-                    if device.state == Connection::Offline {
-                        device.session.sync_feed().retry();
-                    }
-                }
+                v.retry_offline_accounts();
             }
         })
         .detach();
