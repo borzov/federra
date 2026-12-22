@@ -83,6 +83,7 @@ pub(crate) struct Store {
     root: PathBuf,
     entry: Arc<std::sync::Mutex<Entry>>,
     retired: std::sync::OnceLock<Uuid>,
+    slot: Uuid,
     _lock: File,
 }
 
@@ -128,6 +129,7 @@ impl Store {
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
             retired: Default::default(),
+            slot: Uuid::nil(),
             _lock: lock,
         })
     }
@@ -207,7 +209,10 @@ pub fn login(account: String, password: String) -> Result<Arc<Session>, ChatErro
 /// Resume the same Matrix device, including its SDK encryption store.
 #[uniffi::export]
 pub fn resume_session() -> Result<Option<Arc<Session>>, ChatError> {
-    let store = Store::open()?;
+    restore_device(Store::open()?)
+}
+
+fn restore_device(store: Store) -> Result<Option<Arc<Session>>, ChatError> {
     let Some(saved) = store.saved()? else {
         return Ok(None);
     };

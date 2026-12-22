@@ -355,25 +355,29 @@ impl Messenger {
                 Ok((session, rooms, drafts))
             },
             |v, (session, rooms, drafts), w, cx| {
-                v.drafts = drafts
-                    .into_iter()
-                    .map(|d| {
-                        (
-                            d.room,
-                            Draft {
-                                text: d.text.into(),
-                                reply: d.reply,
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
+                v.restore_drafts(drafts);
                 v.restored = true;
                 v.replace_rooms(rooms);
                 v.session = session;
                 v.listen(w, cx);
             },
         );
+    }
+
+    fn restore_drafts(&mut self, drafts: Vec<element_native::SavedDraft>) {
+        self.drafts = drafts
+            .into_iter()
+            .map(|d| {
+                (
+                    d.room,
+                    Draft {
+                        text: d.text.into(),
+                        reply: d.reply,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
     }
 
     fn recover(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -13,12 +13,19 @@ pub(super) fn link(sender: &Sender<Target>, url: String) {
     }
 }
 
+struct Background {
+    session: Arc<Session>,
+    settings: NoticeSettings,
+    state: Connection,
+}
+
 #[derive(Default)]
 pub(super) struct Desktop {
     pub settings: NoticeSettings,
     pub ready: bool,
     pending: Option<Target>,
     generation: Arc<()>,
+    background: Vec<Background>,
     #[cfg(target_os = "macos")]
     delegate: Option<usernotifications::UserNotificationCenter>,
     #[cfg(target_os = "windows")]
@@ -27,11 +34,13 @@ pub(super) struct Desktop {
 
 impl Desktop {
     pub(super) fn rooms_updated(&mut self, rooms: &[Chat]) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|target| !rooms.iter().any(|room| room.id == target.room))
-        {
+        if self.pending.as_ref().is_some_and(|target| {
+            target
+                .tag
+                .as_ref()
+                .is_none_or(|tag| tag == &self.settings.tag)
+                && !rooms.iter().any(|room| room.id == target.room)
+        }) {
             self.pending = None;
         }
     }
@@ -39,6 +48,7 @@ impl Desktop {
     pub fn reset(&mut self) {
         self.settings = NoticeSettings::default();
         self.ready = false;
+        self.background.clear();
         self.pending = None;
         self.generation = Arc::new(());
         clear();
@@ -182,6 +192,138 @@ impl Messenger {
         .detach();
     }
 
+    pub(super) fn load_background(
+        &self,
+        owner: Arc<Session>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = Arc::downgrade(&owner);
+        let task = cx.background_spawn(async move { owner.notification_sessions() });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if v.connection == Some(Connection::Expired)
+                    || !v
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| weak.ptr_eq(&Arc::downgrade(s)))
+                {
+                    return;
+                }
+                match result {
+                    Ok(devices) => {
+                        for (session, settings) in devices {
+                            v.watch_feed(session.sync_feed(), w, cx);
+                            v.desktop.background.push(Background {
+                                session,
+                                settings,
+                                state: Connection::Offline,
+                            });
+                        }
+                    }
+                    Err(e) => v.error = Some(e),
+                }
+                v.desktop.ready = true;
+                v.follow_notice(w, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn background_update(
+        &mut self,
+        feed: &Arc<element_native::SyncFeed>,
+        state: Connection,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(i) = self
+            .desktop
+            .background
+            .iter()
+            .position(|b| Arc::ptr_eq(&b.session.sync_feed(), feed))
+        else {
+            return false;
+        };
+        if state == Connection::Expired {
+            self.desktop.background.swap_remove(i);
+            self.desktop.generation = Arc::new(());
+            clear();
+            return false;
+        }
+        let device = &mut self.desktop.background[i];
+        device.state = state;
+        let items = feed.take_notices(device.settings.delivery, None);
+        self.deliver(&self.desktop.background[i].settings.tag, items, w, cx);
+        true
+    }
+
+    fn switch_for_notice(&mut self, next: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.session.clone() else {
+            return;
+        };
+        let Some(target) = self.desktop.pending.take() else {
+            return;
+        };
+        self.save_draft(cx);
+        self.run(
+            w,
+            cx,
+            move || {
+                let rooms = next.cached_chats()?;
+                if !rooms
+                    .iter()
+                    .any(|r| r.id == target.room && !r.invited && !r.space)
+                {
+                    return Err(ChatError::MissingRoom);
+                }
+                let drafts = next.saved_drafts()?;
+
+                Ok((next, rooms, drafts, target))
+            },
+            move |v, (next, rooms, drafts, target), w, cx| {
+                let Some(i) = v
+                    .desktop
+                    .background
+                    .iter()
+                    .position(|b| Arc::ptr_eq(&b.session, &next))
+                else {
+                    v.error = Some(ChatError::Revoked);
+                    return;
+                };
+                // Commit the active slot only while both live sessions still belong to this window.
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current)) {
+                    return;
+                }
+                if let Err(e) = current.switch_device(&next) {
+                    v.error = Some(e);
+                    return;
+                }
+                let device = v.desktop.background.swap_remove(i);
+                if let Some(session) = v.session.take()
+                    && v.desktop.settings.delivery != Delivery::Off
+                {
+                    v.desktop.background.push(Background {
+                        session,
+                        settings: std::mem::take(&mut v.desktop.settings),
+                        state: v.connection.unwrap_or(Connection::Offline),
+                    });
+                }
+                v.clear_account(w, cx);
+                v.session = Some(next.clone());
+                v.desktop.settings = device.settings;
+                v.connection = Some(device.state);
+                v.restore_drafts(drafts);
+                v.replace_rooms(rooms);
+                v.desktop.pending.get_or_insert(target);
+                v.check_recovery(next, w, cx);
+                v.refresh(w, cx);
+            },
+        );
+    }
+
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.desktop.ready || self.connection == Some(Connection::Expired) {
             return;
@@ -189,21 +331,24 @@ impl Messenger {
         let Some(target) = &self.desktop.pending else {
             return;
         };
-        if target.tag.as_ref().is_some_and(|tag| {
-            self.desktop.settings.delivery == Delivery::Off
-                || tag.is_empty()
-                || tag != &self.desktop.settings.tag
-        }) {
-            self.desktop.pending = None;
-            return;
-        }
-        let Some(room) = self.rooms.iter().find(|r| r.id == target.room).cloned() else {
-            // Online can precede the room snapshot containing the tapped notification.
-            return;
-        };
-        if room.invited || room.space {
-            self.desktop.pending = None;
-            return;
+        let mut switch = None;
+        if let Some(tag) = &target.tag {
+            if tag != &self.desktop.settings.tag {
+                switch = self
+                    .desktop
+                    .background
+                    .iter()
+                    .find(|b| b.settings.tag == *tag)
+                    .map(|b| b.session.clone());
+            }
+            if tag.is_empty()
+                || (switch.is_none()
+                    && (self.desktop.settings.delivery == Delivery::Off
+                        || tag != &self.desktop.settings.tag))
+            {
+                self.desktop.pending = None;
+                return;
+            }
         }
         // Keep unfinished forms and recordings intact.
         if self.global.is_some()
@@ -216,17 +361,35 @@ impl Messenger {
             cx.notify();
             return;
         }
+        if let Some(next) = switch {
+            self.switch_for_notice(next, w, cx);
+            return;
+        }
+        let Some(room) = self.rooms.iter().find(|r| r.id == target.room).cloned() else {
+            // Online can precede the room snapshot containing the tapped notification.
+            return;
+        };
+        if room.invited || room.space {
+            self.desktop.pending = None;
+            return;
+        }
         self.desktop.pending = None;
         cx.activate(true);
         w.activate_window();
         self.open(room, w, cx);
     }
 
-    pub(super) fn deliver(&self, items: Vec<Notice>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn deliver(
+        &self,
+        tag: &str,
+        items: Vec<Notice>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if items.is_empty() {
             return;
         }
-        let tag = self.desktop.settings.tag.clone();
+        let tag = tag.to_owned();
         #[cfg(target_os = "windows")]
         let Some(clicks) = self.desktop.clicks.clone() else {
             return;
@@ -366,6 +529,21 @@ impl Messenger {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn active_snapshot_does_not_discard_a_different_accounts_tap() {
+        let mut desktop = super::Desktop::default();
+        desktop.settings.tag = "first".into();
+        desktop.pending = Some(super::Target {
+            room: "!other:server".into(),
+            tag: Some("second".into()),
+        });
+        desktop.rooms_updated(&[]);
+        assert!(desktop.pending.is_some());
+        desktop.settings.tag = "second".into();
+        desktop.rooms_updated(&[]);
+        assert!(desktop.pending.is_none());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_request_retains_opaque_route_through_swift_bridge() {

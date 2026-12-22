@@ -54,6 +54,17 @@ impl Slots {
         }
         self.select(index, id)
     }
+    #[cfg(any(feature = "desktop", test))]
+    fn swap(&mut self, index: &Entry, target: Uuid) -> Result<(), ChatError> {
+        let parked = self
+            .parked
+            .iter_mut()
+            .find(|id| **id == target)
+            .ok_or(ChatError::Storage)?;
+        std::mem::swap(&mut self.current, parked);
+        self.save(index)
+    }
+
     fn select(&mut self, index: &Entry, id: Uuid) -> Result<(), ChatError> {
         let pos = self
             .parked
@@ -68,10 +79,58 @@ impl Slots {
 impl Store {
     pub(super) fn select_current(&mut self) -> Result<(), ChatError> {
         let id = Slots::read(&index()?)?.current;
+        self.slot = id;
         if !id.is_nil() {
             self.entry = Arc::new(std::sync::Mutex::new(device(id)?));
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl Session {
+    /// Share the process lock, never the device key, SQLite directory or token callbacks.
+    pub fn notification_sessions(&self) -> Result<Vec<(Arc<Session>, NoticeSettings)>, ChatError> {
+        let slots = Slots::read(&index()?)?;
+        let mut sessions = Vec::new();
+        let mut seen = std::collections::HashSet::from([self.store.slot]);
+        for slot in slots.parked {
+            if !seen.insert(slot) {
+                continue;
+            }
+            let store = Store {
+                root: self.store.root.clone(),
+                slot,
+                entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
+                retired: Default::default(),
+                _lock: self
+                    .store
+                    ._lock
+                    .try_clone()
+                    .map_err(|_| ChatError::Storage)?,
+            };
+            // A revoked or missing device must not block other accounts.
+            if let Ok(Some(session)) = restore_device(store)
+                && let Ok(settings) = session.notice_settings()
+                && settings.delivery != Delivery::Off
+                && !settings.tag.is_empty()
+            {
+                sessions.push((session, settings));
+            }
+        }
+        Ok(sessions)
+    }
+
+    pub fn switch_device(&self, target: &Session) -> Result<(), ChatError> {
+        let index = index()?;
+        let mut slots = Slots::read(&index)?;
+        if slots.current != self.store.slot
+            || target.store.root != self.store.root
+            || target.store.saved()?.is_none()
+        {
+            return Err(ChatError::Storage);
+        }
+        slots.swap(&index, target.store.slot)
     }
 }
 
@@ -114,7 +173,9 @@ impl Session {
         let index = index()?;
         let mut slots = Slots::read(&index)?;
         let saved = self.store.saved()?.ok_or(ChatError::Storage)?;
-        if read(&device(slots.current)?)?.is_none_or(|d| d.folder != saved.folder) {
+        if slots.current != self.store.slot
+            || read(&device(slots.current)?)?.is_none_or(|d| d.folder != saved.folder)
+        {
             return Err(ChatError::Existing);
         }
         self.runtime
@@ -169,6 +230,21 @@ mod tests {
         assert_eq!(Slots::read(&index).unwrap().current, Uuid::nil());
         assert_eq!(read(&target).unwrap().unwrap().folder, saved.folder);
     }
+    #[test]
+    fn swapping_live_devices_preserves_both_slots_and_rejects_stale_targets() {
+        let index = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let mut slots = Slots::default();
+        slots.park(&index).unwrap();
+        let other = slots.current;
+        slots.swap(&index, Uuid::nil()).unwrap();
+        assert!(slots.swap(&index, Uuid::nil()).is_err());
+        let mut saved = Slots::read(&index).unwrap();
+        assert_eq!(saved.current, Uuid::nil());
+        assert_eq!(saved.parked, [other]);
+        saved.swap(&index, other).unwrap();
+        assert_eq!(Slots::read(&index).unwrap().parked, [Uuid::nil()]);
+    }
+
     #[test]
     fn switching_never_reuses_a_parked_device() {
         let index = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
