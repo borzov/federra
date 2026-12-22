@@ -189,6 +189,8 @@ impl Messenger {
                     } else if self.reaction_target.take().is_some() {
                         cx.notify();
                         return;
+                    } else if self.previous_global.is_some() && self.query.is_none() {
+                        self.show_global(w, cx);
                     } else if self.query.is_some() || self.found.is_some() || self.archive.is_some()
                     {
                         self.return_to_reading(cx);

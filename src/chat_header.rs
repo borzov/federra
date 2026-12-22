@@ -47,6 +47,7 @@ impl Messenger {
     }
 
     pub(super) fn close_search(&mut self) {
+        self.previous_global = None;
         self.return_to = None;
         self.archive_task = None;
         self.archive = None;
@@ -171,13 +172,17 @@ impl Messenger {
             .flex()
             .flex_col()
             .size_full()
-            .child(
+            .child(if self.previous_global.is_some() {
+                Button::new("back-global")
+                    .label(tr("К результатам поиска", "Back to search results"))
+                    .on_click(cx.listener(|v, _, w, cx| v.show_global(w, cx)))
+            } else {
                 Button::new("archive-back")
                     .label(crate::tr("Вернуться в чат", "Return to chat"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.return_to_reading(cx);
-                    })),
-            )
+                    }))
+            })
             .child(
                 div()
                     .id(format!("archive-context-{}", hit.target))

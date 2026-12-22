@@ -88,6 +88,17 @@ impl Messenger {
             return;
         }
         base::TextSelection::clear(w, cx);
+        if let Some(mut search) = self.previous_global.take() {
+            self.return_to_reading(cx);
+            search.retain_rooms(&self.rooms);
+            self.global = Some(search);
+            self.error = None;
+        }
+        if let Some(g) = &self.global {
+            g.fields[0].update(cx, |field, cx| field.focus(w, cx));
+            cx.notify();
+            return;
+        }
         let fields = [
             tr("Текст или имя файла", "Text or filename"),
             tr("Автор · @имя:сервер", "Sender · @user:server"),
@@ -272,10 +283,17 @@ impl Messenger {
                     v.error = Some(ChatError::MissingRoom);
                     return;
                 };
-                v.global = None;
+                let search = v.take_global_results();
                 v.open_at(chat, Some(hit), w, cx);
+                v.previous_global = search;
             },
         );
+    }
+
+    fn take_global_results(&mut self) -> Option<Global> {
+        let mut search = self.global.take()?;
+        search.request = None;
+        Some(search)
     }
 
     fn scope_menu(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -593,6 +611,57 @@ mod tests {
         room.invited = false;
         room.space = true;
         assert!(!Scope::All.includes(&room));
+    }
+
+    #[test]
+    fn back_from_message_restores_filtered_results_until_account_reset() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.restored = true;
+            v.preview = true;
+            let mut room = crate::view::tests::room();
+            room.folders.push("Work".into());
+            v.current = Some(room.clone());
+            v.replace_rooms(vec![room]);
+            v.show_global(w, cx);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("private", cx);
+            view.update(cx, |v, cx| {
+                let g = v.global.as_mut().unwrap();
+                g.scope = Scope::Folder("Work".into());
+                g.hits.push(element_native::SearchHit {
+                    room: v.rooms[0].id.clone(),
+                    event: "$old".into(),
+                    sender: "@a:test".into(),
+                    timestamp: 7,
+                    media: None,
+                    preview: "private".into(),
+                });
+                v.previous_global = v.take_global_results();
+                v.archive = Some(element_native::ArchiveHit {
+                    target: "$old".into(),
+                    posts: vec![],
+                });
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.click("back-global", cx);
+            w.render_frame(cx);
+            view.update(cx, |v, cx| {
+                let g = v.global.as_ref().unwrap();
+                assert_eq!(g.fields[0].read(cx).value().as_ref(), "private");
+                assert!(g.scope == Scope::Folder("Work".into()));
+                assert_eq!(g.hits[0].event, "$old");
+                v.previous_global = v.take_global_results();
+                v.clear_account(w, cx);
+                assert!(v.previous_global.is_none());
+            });
+        });
     }
 
     #[test]
