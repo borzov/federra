@@ -278,18 +278,24 @@ impl Session {
 /// Only resolve immutable room IDs. The UI also requires current membership.
 #[uniffi::export]
 pub fn linked_room(link: String) -> Option<String> {
+    linked_target(&link).map(|(room, _)| room)
+}
+
+pub fn linked_target(link: &str) -> Option<(String, Option<String>)> {
     use ruma::{MatrixToUri, MatrixUri, matrix_uri::MatrixId};
-    let id = if let Ok(uri) = MatrixUri::parse(&link) {
+    let id = if let Ok(uri) = MatrixUri::parse(link) {
         if uri.action().is_some() {
             return None;
         }
         uri.id().clone()
     } else {
-        MatrixToUri::parse(&link).ok()?.id().clone()
+        MatrixToUri::parse(link).ok()?.id().clone()
     };
     match id {
-        MatrixId::Room(room) => Some(room.to_string()),
-        MatrixId::Event(room, _) => RoomId::parse(room.as_str()).ok().map(|id| id.to_string()),
+        MatrixId::Room(room) => Some((room.to_string(), None)),
+        MatrixId::Event(room, event) => RoomId::parse(room.as_str())
+            .ok()
+            .map(|id| (id.to_string(), Some(event.to_string()))),
         _ => None,
     }
 }
@@ -467,6 +473,15 @@ mod tests {
 
 #[test]
 fn room_links_never_turn_into_a_join_or_external_redirect() {
+    for uri in [
+        "matrix:roomid/abc:server/e/event",
+        "https://matrix.to/#/!abc:server/$event",
+    ] {
+        assert_eq!(
+            linked_target(uri),
+            Some(("!abc:server".into(), Some("$event".into())))
+        );
+    }
     for uri in [
         "matrix:roomid/abc:server",
         "https://matrix.to/#/!abc:server/$event",

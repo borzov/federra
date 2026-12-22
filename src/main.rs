@@ -773,8 +773,25 @@ fn main() {
     ) {
         return screenshots::run();
     }
-    let application = gpui_kit::application();
     let (tx, rx) = tokio::sync::mpsc::channel(16);
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = dirs::data_local_dir()
+        && matches!(
+            desktop_notifications::instance::forward(
+                &dir.join("ElementNative"),
+                tx.clone(),
+                std::env::args().nth(1).as_deref()
+            ),
+            Ok(true)
+        )
+    {
+        return;
+    }
+    let application = gpui_kit::application();
+    let reopen = tx.clone();
+    application.on_reopen(move |_| {
+        let _ = reopen.try_send(desktop_notifications::Request::Activate);
+    });
     let links = tx.clone();
     application.on_open_urls(move |urls| {
         for url in urls {

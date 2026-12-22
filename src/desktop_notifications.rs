@@ -2,7 +2,11 @@ use super::*;
 use element_native::{Delivery, Notice, NoticeSettings};
 use tokio::sync::mpsc::{Receiver, Sender};
 
+#[cfg(any(target_os = "windows", test))]
+pub(super) mod instance;
+
 pub(super) enum Request {
+    Activate,
     Open(Target),
     Action(QuickRequest),
 }
@@ -57,13 +61,18 @@ impl QuickRequest {
 }
 
 pub(super) struct Target {
+    event: Option<String>,
     room: String,
     tag: Option<String>,
 }
 
 pub(super) fn link(sender: &Sender<Request>, url: String) {
-    if let Some(room) = element_native::linked_room(url) {
-        let _ = sender.try_send(Request::Open(Target { room, tag: None }));
+    if let Some((room, event)) = element_native::linked_target(&url) {
+        let _ = sender.try_send(Request::Open(Target {
+            room,
+            event,
+            tag: None,
+        }));
     }
 }
 
@@ -255,6 +264,7 @@ impl Messenger {
                         if open {
                             let _ = tx.try_send(Request::Open(Target {
                                 room: room.into(),
+                                event: None,
                                 tag: Some(tag.into()),
                             }));
                         } else if let Some(action) =
@@ -307,7 +317,20 @@ impl Messenger {
                 if this
                     .update_in(cx, |v, w, cx| {
                         match target {
-                            Request::Open(target) => v.desktop.pending = Some(target),
+                            Request::Activate => {
+                                cx.activate(true);
+                                w.activate_window();
+                            }
+                            Request::Open(target) => {
+                                v.desktop.pending = Some(target);
+                                if v.panel != Panel::Chats
+                                    || v.media.is_some()
+                                    || v.global.is_some()
+                                {
+                                    cx.activate(true);
+                                    w.activate_window();
+                                }
+                            }
                             Request::Action(action) => v.desktop.actions.push_back(action),
                         }
                         v.follow_notice(w, cx);
@@ -522,10 +545,48 @@ impl Messenger {
             self.desktop.pending = None;
             return;
         }
-        self.desktop.pending = None;
+        let event = self.desktop.pending.take().and_then(|target| target.event);
         cx.activate(true);
         w.activate_window();
-        self.open(room, w, cx);
+        self.open_linked(room, event, w, cx);
+    }
+
+    pub(super) fn open_linked(
+        &mut self,
+        room: Chat,
+        event: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(event), Some(session)) = (event, self.session.clone()) else {
+            return self.open(room, w, cx);
+        };
+        let timeline = Timeline::new(session.clone(), room.id.clone());
+        self.run(
+            w,
+            cx,
+            move || Ok(timeline.archive_event(event)),
+            move |v, result, w, cx| {
+                if v.connection == Some(Connection::Expired)
+                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                {
+                    return;
+                }
+                if let Some(chat) = v
+                    .rooms
+                    .iter()
+                    .find(|r| r.id == room.id && !r.invited && !r.space)
+                    .cloned()
+                {
+                    let (hit, error) = match result {
+                        Ok(hit) => (Some(hit), None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    v.open_at(chat, hit, w, cx);
+                    v.error = error;
+                }
+            },
+        );
     }
 
     pub(super) fn deliver(
@@ -712,6 +773,7 @@ mod tests {
         desktop.settings.tag = "first".into();
         desktop.pending = Some(super::Target {
             room: "!other:server".into(),
+            event: None,
             tag: Some("second".into()),
         });
         desktop.rooms_updated(&[]);
@@ -803,6 +865,7 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.desktop.pending = Some(Target {
                     room: "!new:host".into(),
+                    event: None,
                     tag: Some("current".into()),
                 });
                 v.follow_notice(window, cx);
@@ -816,6 +879,7 @@ mod tests {
                 v.rooms[0].invited = false;
                 v.desktop.pending = Some(Target {
                     room: "!chat:host".into(),
+                    event: None,
                     tag: Some("current".into()),
                 });
                 v.panel = super::Panel::Account;
@@ -827,6 +891,7 @@ mod tests {
                 v.desktop.settings.delivery = Delivery::Hidden;
                 v.desktop.pending = Some(Target {
                     room: "!chat:host".into(),
+                    event: None,
                     tag: Some("current".into()),
                 });
                 v.desktop.rooms_updated(&v.rooms);
@@ -840,6 +905,7 @@ mod tests {
                     v.rooms[0].invited = invited;
                     v.desktop.pending = Some(Target {
                         room: "!chat:host".into(),
+                        event: None,
                         tag: Some(tag.into()),
                     });
                     v.follow_notice(window, cx);

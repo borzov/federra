@@ -160,6 +160,11 @@ impl Messenger {
         let address = self.address.read(cx).value().to_string();
         let group = secondary.then(|| self.group_name.read(cx).value().to_string());
         let invite = self.invitation.clone();
+        let event = if invite.is_none() && group.is_none() {
+            element_native::linked_target(address.trim()).and_then(|(_, event)| event)
+        } else {
+            None
+        };
         self.run(
             w,
             cx,
@@ -172,7 +177,7 @@ impl Messenger {
                 };
                 Ok((target, session.cached_chats()?))
             },
-            |v, (target, rooms), w, cx| {
+            move |v, (target, rooms), w, cx| {
                 v.replace_rooms(rooms);
                 v.panel = Panel::Chats;
                 v.invitation = None;
@@ -187,7 +192,7 @@ impl Messenger {
                     .find(|c| Some(&c.id) == target.as_ref() && !c.invited)
                     .cloned()
                 {
-                    v.open(chat, w, cx)
+                    v.open_linked(chat, event, w, cx)
                 } else {
                     v.refresh(w, cx)
                 }

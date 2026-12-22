@@ -54,6 +54,7 @@ pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core
             let request = if id.is_empty() {
                 Request::Open(Target {
                     room: n.room.clone(),
+                    event: None,
                     tag: Some(tag.clone()),
                 })
             } else {
