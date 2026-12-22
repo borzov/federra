@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub(super) struct DevicePanel {
     rows: Vec<DeviceInfo>,
+    backup: Option<Result<bool, ChatError>>,
     selected: Option<DeviceInfo>,
     removal: Removal,
     check: Option<(Arc<DeviceCheck>, CheckState)>,
@@ -175,7 +176,50 @@ impl Messenger {
                 .child(activity(device.last_seen, now))
                 .when_some(device.ip.clone(), |d, ip| d.child(format!("IP · {ip}")));
             if device.current {
-                return details.child(crate::tr("Это устройство", "This device"));
+                let trust = if device.verified {
+                    crate::tr("Это устройство проверено", "This device is verified")
+                } else {
+                    crate::tr(
+                        "Проверка этого устройства не подтверждена",
+                        "Verification of this device is unconfirmed",
+                    )
+                };
+                let backup = match &self.devices.backup {
+                    None => crate::tr("Проверяем резервную копию…", "Checking backup…"),
+                    Some(Ok(true)) => crate::tr(
+                        "Копия создана. Проверьте загрузку ключей в разделе «Резервная копия ключей».",
+                        "Backup created. Check the upload in Key backup.",
+                    ),
+                    Some(Ok(false)) => crate::tr(
+                        "На сервере нет резервной копии ключей.",
+                        "No key backup on the server.",
+                    ),
+                    Some(Err(ChatError::BackupPending)) => crate::tr(
+                        "Настройка копии не завершена. Введите сохранённый ключ в разделе «Резервная копия ключей».",
+                        "Setup incomplete. Enter your saved key in Key backup.",
+                    ),
+                    Some(Err(_)) => crate::tr(
+                        "Не удалось проверить копию. Проверьте соединение и откройте устройство снова.",
+                        "Could not check the backup. Check your connection and reopen this device.",
+                    ),
+                };
+                return details
+                    .child(
+                        div()
+                            .id("current-trust")
+                            .role(Role::Status)
+                            .aria_label(trust)
+                            .child(trust)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .id("current-backup")
+                            .role(Role::Status)
+                            .aria_label(backup)
+                            .child(backup)
+                            .test_support(),
+                    );
             }
             if let Some((check, state)) = &self.devices.check {
                 let yes = check.clone();
@@ -311,8 +355,21 @@ impl Messenger {
                 } else {
                     activity(device.last_seen, now)
                 }))
-                .on_click(cx.listener(move |v, _, _, cx| {
+                .on_click(cx.listener(move |v, _, w, cx| {
                     if !v.busy {
+                        v.devices.backup = None;
+                        if item.current
+                            && let Some(session) = v.session.clone()
+                        {
+                            v.run(
+                                w,
+                                cx,
+                                move || Ok(session.backup_exists()),
+                                |v, result, _, _| {
+                                    v.devices.backup = Some(result);
+                                },
+                            );
+                        }
                         v.devices.selected = Some(item.clone());
                         v.error = None;
                         cx.notify();
@@ -368,6 +425,8 @@ mod tests {
         cx.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("device-back").is_some());
+            assert!(window.try_find("current-trust").is_some());
+            assert!(window.try_find("current-backup").is_some());
             assert!(window.try_find("verify-device").is_none());
             assert!(window.try_find("show-qr").is_none());
             assert!(window.try_find("request-revoke").is_none());
@@ -380,6 +439,8 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("revoke").is_none());
+            assert!(window.try_find("current-trust").is_none());
+            assert!(window.try_find("current-backup").is_none());
             assert!(window.try_find("verify-device").is_some());
             assert!(window.try_find("show-qr").is_some());
             window.click("request-revoke", cx);

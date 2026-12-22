@@ -189,6 +189,9 @@ impl Session {
     /// Only offer an existing recovery key. Never create or reset a backup here.
     pub fn needs_recovery(&self) -> Result<bool, ChatError> {
         self.runtime.block_on(async {
+            if Pending::read(&self.client).await?.is_some() {
+                return Ok(true);
+            }
             let encryption = self.client.encryption();
             encryption.wait_for_e2ee_initialization_tasks().await;
             if encryption.backups().are_enabled().await {
@@ -237,6 +240,15 @@ impl Session {
 }
 
 impl Session {
+    pub fn backup_exists(&self) -> Result<bool, ChatError> {
+        self.runtime.block_on(async {
+            if Pending::read(&self.client).await?.is_some() {
+                return Err(ChatError::BackupPending);
+            }
+            Ok(version(&self.client).await?.is_some())
+        })
+    }
+
     async fn upload(&self) -> Result<(), ChatError> {
         let backups = self.client.encryption().backups();
         if !backups.are_enabled().await {
