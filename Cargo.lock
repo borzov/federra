@@ -2578,7 +2578,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
- "tauri-winrt-notification",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

@@ -24,6 +24,7 @@ pub struct NoticeSettings {
 
 #[derive(uniffi::Record)]
 pub struct Notice {
+    pub event: String,
     pub room: String,
     pub title: String,
     pub body: String,
@@ -85,6 +86,7 @@ impl Inbox {
                 self.pending.pop_front();
             }
             self.pending.push_back(Notice {
+                event: post.id,
                 room: room.to_owned(),
                 title: line(&post.sender),
                 body: line(&post.body),
@@ -341,6 +343,7 @@ mod tests {
         assert_eq!(batch[0].body, "Новое сообщение");
         assert_eq!(batch[0].title, "Federra");
         assert_eq!(batch[0].room, room);
+        assert_eq!(batch[0].event, "$b");
         inbox.collect(me, room, &[message("$b", other)], false);
         assert!(inbox.take(Delivery::Preview, None).is_empty());
         inbox.collect(me, room, &[message("$c", other)], false);

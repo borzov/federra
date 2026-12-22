@@ -1,4 +1,4 @@
-use super::{ChatError, Notice, Sender, Target};
+use super::{ChatError, Notice, Quick, QuickRequest, Request, Sender, Target, tr};
 use windows::UI::Notifications::ToastNotificationManager;
 const APP_ID: &str = "org.example.ElementNative";
 
@@ -17,17 +17,70 @@ pub(super) fn authorize() -> Result<(), ChatError> {
         .map_err(|_| ChatError::Notifications)
 }
 
-pub(super) fn show(n: Notice, tag: String, tx: Sender<Target>) -> bool {
-    tauri_winrt_notification::Toast::new(APP_ID)
-        .title(&n.title)
-        .text1(&n.body)
-        .on_activated(move |_| {
-            let _ = tx.try_send(Target {
-                room: n.room.clone(),
-                tag: Some(tag.clone()),
-            });
+pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core::Result<()> {
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        Foundation::{IPropertyValue, TypedEventHandler},
+        UI::Notifications::{ToastActivatedEventArgs, ToastNotification},
+        core::{IInspectable, Interface, h},
+    };
+    let xml = XmlDocument::new()?;
+    // Only application labels belong in the template. Message data is always text.
+    xml.LoadXml(
+        &format!(
+            r#"<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual>
+        <actions><input id="body" type="text" placeHolderContent="{}"/>
+        <action content="{}" arguments="reply" hint-inputId="body"/>
+        <action content="{}" arguments="read"/>
+        <action content="{}" arguments="mute"/></actions></toast>"#,
+            tr("Сообщение", "Message"),
+            tr("Ответить", "Reply"),
+            tr("Прочитано", "Mark as read"),
+            tr("Отключить уведомления", "Mute chat")
+        )
+        .into(),
+    )?;
+    let texts = xml.GetElementsByTagName(h!("text"))?;
+    for (i, text) in [n.title, n.body].into_iter().enumerate() {
+        texts
+            .Item(i as u32)?
+            .AppendChild(&xml.CreateTextNode(&text.into())?)?;
+    }
+    let toast = ToastNotification::CreateToastNotification(&xml)?;
+    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+        move |_, args| {
+            let args = args.ok()?.cast::<ToastActivatedEventArgs>()?;
+            let id = args.Arguments()?.to_string();
+            let request = if id.is_empty() {
+                Request::Open(Target {
+                    room: n.room.clone(),
+                    tag: Some(tag.clone()),
+                })
+            } else {
+                let text = if id == "reply" {
+                    Some(
+                        args.UserInput()?
+                            .Lookup(h!("body"))?
+                            .cast::<IPropertyValue>()?
+                            .GetString()?
+                            .to_string(),
+                    )
+                } else {
+                    None
+                };
+                let Some(action) = Quick::parse(&id, text) else {
+                    return Ok(());
+                };
+                Request::Action(QuickRequest {
+                    room: n.room.clone(),
+                    event: n.event.clone(),
+                    tag: tag.clone(),
+                    action,
+                })
+            };
+            let _ = tx.try_send(request);
             Ok(())
-        })
-        .show()
-        .is_ok()
+        },
+    ))?;
+    ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())?.Show(&toast)
 }

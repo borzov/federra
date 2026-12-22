@@ -2,14 +2,68 @@ use super::*;
 use element_native::{Delivery, Notice, NoticeSettings};
 use tokio::sync::mpsc::{Receiver, Sender};
 
+pub(super) enum Request {
+    Open(Target),
+    Action(QuickRequest),
+}
+
+pub(super) struct QuickRequest {
+    tag: String,
+    room: String,
+    event: String,
+    action: Quick,
+}
+
+enum Quick {
+    Reply(String),
+    Read,
+    Mute,
+}
+
+impl Quick {
+    fn parse(id: &str, text: Option<String>) -> Option<Self> {
+        match id {
+            "reply" => text.filter(|s| !s.trim().is_empty()).map(Self::Reply),
+            "read" => Some(Self::Read),
+            "mute" => Some(Self::Mute),
+            _ => None,
+        }
+    }
+}
+
+impl QuickRequest {
+    fn apply(self, session: Arc<Session>) -> Result<(), ChatError> {
+        let Self {
+            tag,
+            room,
+            event,
+            action,
+        } = self;
+        let prefs = session.notice_settings()?;
+        if tag.is_empty() || prefs.tag != tag || prefs.delivery == Delivery::Off {
+            return Err(ChatError::Notifications);
+        }
+        match action {
+            Quick::Reply(text) => {
+                // Refuse stale replies if the event was deleted or we left the room.
+                Timeline::new(session.clone(), room.clone()).archive_event(event.clone())?;
+                session.enqueue_message(room, text, Some(event))?;
+                Ok(())
+            }
+            Quick::Read => session.mark_read(room, event, element_native::ReadVisibility::Private),
+            Quick::Mute => session.set_alerts(room, element_native::Alerts::Silent),
+        }
+    }
+}
+
 pub(super) struct Target {
     room: String,
     tag: Option<String>,
 }
 
-pub(super) fn link(sender: &Sender<Target>, url: String) {
+pub(super) fn link(sender: &Sender<Request>, url: String) {
     if let Some(room) = element_native::linked_room(url) {
-        let _ = sender.try_send(Target { room, tag: None });
+        let _ = sender.try_send(Request::Open(Target { room, tag: None }));
     }
 }
 
@@ -24,12 +78,13 @@ pub(super) struct Desktop {
     pub settings: NoticeSettings,
     pub ready: bool,
     pending: Option<Target>,
+    actions: std::collections::VecDeque<QuickRequest>,
     generation: Arc<()>,
     background: Vec<Background>,
     #[cfg(target_os = "macos")]
     delegate: Option<usernotifications::UserNotificationCenter>,
     #[cfg(target_os = "windows")]
-    clicks: Option<Sender<Target>>,
+    clicks: Option<Sender<Request>>,
 }
 
 impl Desktop {
@@ -49,6 +104,7 @@ impl Desktop {
         self.settings = NoticeSettings::default();
         self.ready = false;
         self.background.clear();
+        self.actions.clear();
         self.pending = None;
         self.generation = Arc::new(());
         clear();
@@ -59,10 +115,12 @@ impl Desktop {
 fn mac_request(n: Notice, tag: &str) -> usernotifications::NotificationRequest {
     use usernotifications::*;
     let content = NotificationContent::new(n.title, n.body)
+        .with_category_identifier("message")
         .with_sound(NotificationSound::Default)
         .with_thread_identifier(format!("{tag}/{}", n.room))
         .with_user_info(NotificationUserInfo::from([
             ("room_id".into(), n.room.into()),
+            ("event_id".into(), n.event.into()),
             ("element_device".into(), tag.into()),
         ]));
     NotificationRequest::new(uuid::Uuid::new_v4().to_string(), content, None)
@@ -136,8 +194,8 @@ fn authorize() -> Result<(), ChatError> {
 impl Messenger {
     pub(super) fn init_notices(
         &mut self,
-        tx: Sender<Target>,
-        mut rx: Receiver<Target>,
+        tx: Sender<Request>,
+        mut rx: Receiver<Request>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -151,9 +209,7 @@ impl Messenger {
                         | NotificationPresentationOptions::SOUND
                 })
                 .on_response(move |response| {
-                    if !response.is_default_action() {
-                        return;
-                    }
+                    let open = response.is_default_action();
                     let Some(info) = response.notification.request.content.user_info else {
                         return;
                     };
@@ -162,13 +218,49 @@ impl Messenger {
                         info.get("element_device")
                             .and_then(NotificationValue::as_str),
                     ) {
-                        let _ = tx.try_send(Target {
-                            room: room.into(),
-                            tag: Some(tag.into()),
-                        });
+                        if open {
+                            let _ = tx.try_send(Request::Open(Target {
+                                room: room.into(),
+                                tag: Some(tag.into()),
+                            }));
+                        } else if let Some(action) =
+                            Quick::parse(&response.action_identifier, response.user_text)
+                            && let Some(event) =
+                                info.get("event_id").and_then(NotificationValue::as_str)
+                        {
+                            let _ = tx.try_send(Request::Action(QuickRequest {
+                                tag: tag.into(),
+                                room: room.into(),
+                                event: event.into(),
+                                action,
+                            }));
+                        }
                     }
                 });
             self.desktop.delegate = UserNotificationCenter::with_callbacks(callbacks).ok();
+            if let Some(center) = &self.desktop.delegate {
+                let auth = NotificationActionOptions::AUTHENTICATION_REQUIRED;
+                let actions = vec![
+                    NotificationAction::new_text_input(
+                        "reply",
+                        tr("Ответить", "Reply"),
+                        auth,
+                        tr("Отправить", "Send"),
+                        tr("Сообщение", "Message"),
+                    ),
+                    NotificationAction::new("read", tr("Прочитано", "Mark as read"), auth),
+                    NotificationAction::new("mute", tr("Отключить уведомления", "Mute chat"), auth),
+                ];
+                let category = NotificationCategory::new(
+                    "message",
+                    actions,
+                    vec![],
+                    NotificationCategoryOptions::NONE,
+                );
+                if center.set_notification_categories(&[category]).is_err() {
+                    self.error = Some(ChatError::Notifications);
+                }
+            }
         }
         #[cfg(target_os = "windows")]
         {
@@ -180,7 +272,10 @@ impl Messenger {
             while let Some(target) = rx.recv().await {
                 if this
                     .update_in(cx, |v, w, cx| {
-                        v.desktop.pending = Some(target);
+                        match target {
+                            Request::Open(target) => v.desktop.pending = Some(target),
+                            Request::Action(action) => v.desktop.actions.push_back(action),
+                        }
                         v.follow_notice(w, cx);
                     })
                     .is_err()
@@ -328,6 +423,26 @@ impl Messenger {
         if self.busy || !self.desktop.ready || self.connection == Some(Connection::Expired) {
             return;
         }
+        while let Some(action) = self.desktop.actions.pop_front() {
+            let session = if action.tag == self.desktop.settings.tag {
+                self.session.clone()
+            } else {
+                self.desktop
+                    .background
+                    .iter()
+                    .find(|b| b.settings.tag == action.tag)
+                    .map(|b| b.session.clone())
+            };
+            if let Some(session) = session {
+                self.run(
+                    w,
+                    cx,
+                    move || action.apply(session),
+                    |v, _, w, cx| v.refresh(w, cx),
+                );
+                return;
+            }
+        }
         let Some(target) = &self.desktop.pending else {
             return;
         };
@@ -419,7 +534,8 @@ impl Messenger {
             #[cfg(target_os = "windows")]
             {
                 items.into_iter().all(|n| {
-                    generation.strong_count() == 0 || windows::show(n, tag.clone(), clicks.clone())
+                    generation.strong_count() == 0
+                        || windows::show(n, tag.clone(), clicks.clone()).is_ok()
                 })
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -530,6 +646,19 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn quick_actions_reject_unknown_buttons_and_empty_replies() {
+        use super::Quick;
+        assert!(Quick::parse("reply", Some("  ".into())).is_none());
+        assert!(Quick::parse("reply", None).is_none());
+        assert!(Quick::parse("open", Some("text".into())).is_none());
+        assert!(
+            matches!(Quick::parse("reply",Some("ok".into())),Some(Quick::Reply(text)) if text == "ok")
+        );
+        assert!(matches!(Quick::parse("read", None), Some(Quick::Read)));
+        assert!(matches!(Quick::parse("mute", None), Some(Quick::Mute)));
+    }
+
+    #[test]
     fn active_snapshot_does_not_discard_a_different_accounts_tap() {
         let mut desktop = super::Desktop::default();
         desktop.settings.tag = "first".into();
@@ -548,6 +677,7 @@ mod tests {
     #[test]
     fn mac_request_retains_opaque_route_through_swift_bridge() {
         let n = element_native::Notice {
+            event: "$msg".into(),
             room: "!room:server".into(),
             title: "Federra".into(),
             body: "Новое сообщение".into(),
@@ -585,6 +715,7 @@ mod tests {
             now - std::time::Duration::from_secs(1)
         ));
         let info = notice.request.content.user_info.unwrap();
+        assert_eq!(info["event_id"].as_str(), Some("$msg"));
         assert_eq!(info["room_id"].as_str(), Some("!room:server"));
         assert_eq!(info["element_device"].as_str(), Some("device"));
     }

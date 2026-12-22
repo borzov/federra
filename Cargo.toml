@@ -22,7 +22,7 @@ path = "src/bindgen.rs"
 required-features = ["bindings"]
 
 [features]
-desktop = ["dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:tauri-winrt-notification", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
+desktop = ["dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
@@ -55,8 +55,7 @@ url = "2"
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-tauri-winrt-notification = { version = "0.8", optional = true }
-windows = { version = "0.62", features = ["UI_Notifications"], optional = true }
+windows = { version = "0.62", features = ["UI_Notifications", "Foundation_Collections", "Data_Xml_Dom"], optional = true }
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]
