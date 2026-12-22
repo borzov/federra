@@ -18,6 +18,38 @@ pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'stati
         .tooltip(label)
 }
 
+pub(super) fn sidebar_tabs() -> Div {
+    div()
+        .flex()
+        .justify_between()
+        .items_center()
+        .px_4()
+        .border_b_1()
+        .border_color(tone(0xe6ecf2))
+}
+
+pub(super) fn sidebar_tab(
+    id: (&'static str, usize),
+    name: &'static str,
+    selected: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_selected(selected)
+        .cursor_pointer()
+        .py_3()
+        .text_size(rems(1.))
+        .text_color(tone(if selected { 0x2484e8 } else { 0x718196 }))
+        .border_b(px(3.))
+        .border_color(tone(if selected { 0x2484e8 } else { 0xffffff }))
+        .hover(|d| d.text_color(tone(0x146fc8)))
+        .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+        .child(name)
+}
+
 fn room_line(text: &str) -> String {
     // GPUI truncates long lines but still lays out explicit line breaks.
     if text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
@@ -53,7 +85,7 @@ fn grouped(a: &Post, b: &Post) -> bool {
         && b.poll.is_none()
 }
 
-fn time(ms: u64, sidebar: bool) -> String {
+pub(super) fn time(ms: u64, sidebar: bool) -> String {
     if ms == 0 {
         return String::new();
     }
@@ -121,6 +153,9 @@ impl Messenger {
     }
 
     fn move_result(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.global.is_some() {
+            return self.move_global(down, cx);
+        }
         let rooms: Vec<_> = self.visible_rooms(cx).collect();
         if rooms.is_empty() {
             return;
@@ -166,6 +201,7 @@ impl Messenger {
             .or_else(|| self.current.as_ref().map(|c| &c.id))
             == Some(&chat.id);
         let room = chat.clone();
+        let target = chat.id.clone();
         let draft = self
             .drafts
             .get(&chat.id)
@@ -179,6 +215,8 @@ impl Messenger {
                 .or(chat.topic.as_deref())
                 .unwrap_or_default()
         };
+        let font = self.appearance.font();
+        let line = font + px(3.);
         div()
             .id(format!("room-{}", chat.id))
             .test_support()
@@ -197,10 +235,11 @@ impl Messenger {
             .focus_visible(|s| s.border_2().border_color(tone(0x174c86)))
             .flex()
             .items_center()
-            .gap_3()
-            .px_4()
-            .py(px(11.))
-            .h(px(74.))
+            .gap(px(12.))
+            .px(px(13.))
+            .h(line * 3. + px(26.))
+            .text_size(font)
+            .line_height(line)
             .cursor_pointer()
             .bg(if active {
                 tone(0x1976d2)
@@ -210,7 +249,7 @@ impl Messenger {
             .text_color(if active {
                 rgb(0xffffff)
             } else {
-                tone(0x17334b)
+                tone(0x101010)
             })
             .hover(|s| {
                 s.bg(if active {
@@ -219,7 +258,7 @@ impl Messenger {
                     tone(0xeef5fa)
                 })
             })
-            .child(self.avatar(chat, 51., cx))
+            .child(self.avatar(chat, 50., cx))
             .child(
                 div()
                     .id("room-text")
@@ -228,7 +267,7 @@ impl Messenger {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(2.))
                     .child(
                         div()
                             .flex()
@@ -238,12 +277,14 @@ impl Messenger {
                                 div()
                                     .flex_1()
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(font + px(1.))
+                                    .line_height(line + px(1.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(room_line(&chat.title)),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(font - px(1.))
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
                                     .child(time(chat.latest, true)),
                             ),
@@ -251,12 +292,12 @@ impl Messenger {
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_start()
+                            .h(line * 2.)
                             .gap_2()
                             .when(draft.is_some(), |row| {
                                 row.child(
                                     div()
-                                        .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(if active {
                                             rgb(0xffffff)
@@ -270,17 +311,19 @@ impl Messenger {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_sm()
+                                    .line_clamp(2)
+                                    .text_ellipsis()
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
                                     .child(room_line(subtitle)),
                             )
                             .when(chat.unread > 0, |d| {
                                 d.child(
                                     div()
+                                        .self_end()
                                         .rounded_full()
-                                        .px_2()
-                                        .text_xs()
+                                        .px(px(6.))
+                                        .line_height(line + px(4.))
+                                        .text_size(font - px(1.))
                                         .bg(rgb(if active { 0xffffff } else { 0x2484e8 }))
                                         .text_color(rgb(if active { 0x146fc8 } else { 0xffffff }))
                                         .child(chat.unread.to_string()),
@@ -288,13 +331,192 @@ impl Messenger {
                             }),
                     ),
             )
+            .when(!chat.invited && !chat.space, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                        if v.panel == Panel::Chats && !v.busy {
+                            v.action_menu = None;
+                            v.pending_delete = None;
+                            v.room_menu = Some((target.clone(), e.position));
+                            v.load_menu_rights(target.clone(), w, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
+    }
+
+    fn room_actions(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        use element_native::{Alerts, Manage};
+        let (id, position) = self.room_menu.as_ref()?;
+        let chat = self
+            .rooms
+            .iter()
+            .find(|r| r.id == *id && !r.invited && !r.space)?;
+        let muted = chat.alerts == Alerts::Silent;
+        let item =
+            |name,
+             icon,
+             label: &'static str,
+             action: fn(&mut Self, Chat, &mut Window, &mut Context<Self>)| {
+                let room = chat.clone();
+                actions::menu_item((name, 0), icon, label)
+                    .w_full()
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.room_menu = None;
+                        cx.notify();
+                        action(v, room.clone(), w, cx);
+                    }))
+            };
+        Some(deferred(
+            anchored()
+                .position(*position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .id("room-actions")
+                        .test_support()
+                        .occlude()
+                        .bg(tone(0xffffff))
+                        .rounded_xl()
+                        .shadow_lg()
+                        .w(px(242.))
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                            v.room_menu = None;
+                            if e.button == MouseButton::Left {
+                                cx.stop_propagation();
+                                w.prevent_default();
+                            }
+                            cx.notify();
+                        }))
+                        .child(item(
+                            "room-open",
+                            include_bytes!("icons/message-circle.svg"),
+                            tr("Открыть чат", "Open chat"),
+                            Self::open,
+                        ))
+                        .child(item(
+                            "room-info",
+                            include_bytes!("icons/users.svg"),
+                            tr("Информация о чате", "Chat information"),
+                            |v, r, w, cx| {
+                                v.manage(Manage::Room { id: r.id }, String::new(), w, cx);
+                            },
+                        ))
+                        .when(self.can_edit_group(chat), |d| {
+                            d.child(item(
+                                "room-edit",
+                                include_bytes!("icons/pencil.svg"),
+                                tr("Редактировать", "Edit"),
+                                Self::edit_group,
+                            ))
+                        })
+                        .child(item(
+                            "room-star",
+                            include_bytes!("icons/star.svg"),
+                            if chat.favourite {
+                                tr("Убрать из избранного", "Remove from favorites")
+                            } else {
+                                tr("В избранное", "Add to favorites")
+                            },
+                            |v, r, w, cx| {
+                                if let Some(s) = v.session.clone() {
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || s.set_favourite(r.id, !r.favourite),
+                                        |v, _, w, cx| v.refresh(w, cx),
+                                    );
+                                }
+                            },
+                        ))
+                        .child(item(
+                            "room-mute",
+                            if muted {
+                                include_bytes!("icons/bell.svg")
+                            } else {
+                                include_bytes!("icons/bell-off.svg")
+                            },
+                            if muted {
+                                tr("Включить уведомления", "Unmute")
+                            } else {
+                                tr("Отключить уведомления", "Mute")
+                            },
+                            |v, r, w, cx| {
+                                let mode = if r.alerts == Alerts::Silent {
+                                    Alerts::Default
+                                } else {
+                                    Alerts::Silent
+                                };
+                                if let Some(s) = v.session.clone() {
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || s.set_alerts(r.id, mode),
+                                        |v, _, w, cx| v.refresh(w, cx),
+                                    );
+                                }
+                            },
+                        ))
+                        .child(item(
+                            "room-archive",
+                            include_bytes!("icons/archive.svg"),
+                            if chat.archived {
+                                tr("Вернуть из архива", "Unarchive")
+                            } else {
+                                tr("В архив", "Archive")
+                            },
+                            |v, r, w, cx| {
+                                if let Some(s) = v.session.clone() {
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || {
+                                            s.manage(
+                                                Manage::Archive {
+                                                    id: r.id,
+                                                    enabled: !r.archived,
+                                                },
+                                                String::new(),
+                                            )
+                                            .map(|_| ())
+                                        },
+                                        |v, _, w, cx| v.refresh(w, cx),
+                                    );
+                                }
+                            },
+                        ))
+                        .child(item(
+                            "room-copy",
+                            include_bytes!("icons/copy.svg"),
+                            tr("Скопировать ID чата", "Copy room ID"),
+                            |_, r, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(r.id));
+                            },
+                        )),
+                ),
+        ))
     }
 
     pub(super) fn replace_rooms(&mut self, rooms: Vec<Chat>) {
         self.rooms_loading = None;
         if let Some(search) = &mut self.global {
             search.retain_rooms(&rooms);
+        }
+        if let Some((id, _)) = &self.room_menu
+            && !rooms.iter().any(|r| r.id == *id && !r.invited && !r.space)
+        {
+            self.room_menu = None;
+        }
+        #[cfg(target_os = "macos")]
+        if !self.in_settings {
+            self.desktop.update_dock(&rooms);
         }
         self.rooms = rooms;
         self.sidebar_cache.take();
@@ -376,8 +598,8 @@ impl Messenger {
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::BOLD)
-                            .text_xl()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(rems(14. / 13.))
                             .child(tr("Чаты", "Chats")),
                     )
                     .when(self.connection == Some(Connection::Offline), |d| {
@@ -395,14 +617,6 @@ impl Messenger {
                             })),
                         )
                     })
-                    .child(
-                        tool(
-                            "global-search",
-                            include_bytes!("icons/globe.svg"),
-                            tr("Глобальный поиск", "Global search"),
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.show_global(w, cx))),
-                    )
                     .when(!self.search_visible, |d| {
                         d.child(
                             tool(
@@ -449,71 +663,96 @@ impl Messenger {
                         )
                         .child(
                             Input::new(&self.search)
+                                .text_size(rems(1.))
                                 .appearance(false)
                                 .flex_1()
-                                .aria_label(tr("Поиск чатов", "Search chats"))
-                                .cleanable(true),
-                        ),
+                                .aria_label(tr(
+                                    "Чаты, авторы и сообщения",
+                                    "Chats, authors and messages",
+                                )),
+                        )
+                        .when(!self.search.read(cx).value().is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .id("clear-sidebar-search")
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .aria_label(tr("Очистить поиск", "Clear search"))
+                                    .cursor_pointer()
+                                    .flex_none()
+                                    .size(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .focus_visible(|d| d.bg(tone(0xb7dcff)))
+                                    .child(
+                                        div()
+                                            .rounded_full()
+                                            .size(px(15.))
+                                            .bg(tone(0x8496ab))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                svg()
+                                                    .data(include_bytes!("icons/x.svg"))
+                                                    .size(px(13.))
+                                                    .text_color(tone(0xffffff)),
+                                            ),
+                                    )
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.clear_sidebar_search(w, cx);
+                                        v.focus_search(w, cx);
+                                    })),
+                            )
+                        }),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(tone(0xe6ecf2))
-                    .children(
-                        [
-                            tr("Все", "All"),
-                            tr("Личные", "Direct"),
-                            tr("Группы", "Groups"),
-                            tr("Новые", "New"),
-                            tr("Важные", "Favorites"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| {
-                            let selected = self.filter == i;
+            .map(|d| {
+                if let Some(g) = &self.global {
+                    d.child(self.global_view(g, cx))
+                } else {
+                    d.child(
+                        sidebar_tabs().children(
+                            [
+                                tr("Все", "All"),
+                                tr("Личные", "Direct"),
+                                tr("Группы", "Groups"),
+                                tr("Новые", "New"),
+                                tr("Важные", "Favorites"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                sidebar_tab(("filter", i), name, self.filter == i)
+                                    .test_support()
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.search_choice = None;
+                                        v.filter = i;
+                                        v.search_scroll
+                                            .scroll_to_item_strict(0, ScrollStrategy::Top);
+                                        cx.notify()
+                                    }))
+                            }),
+                        ),
+                    )
+                    .when_some(empty, |d, message| {
+                        d.child(
                             div()
-                                .id(("filter", i))
-                                .tab_index(0)
-                                .role(Role::Button)
-                                .aria_label(name)
-                                .aria_selected(selected)
-                                .cursor_pointer()
+                                .px_4()
                                 .py_3()
                                 .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tone(if selected { 0x2484e8 } else { 0x718196 }))
-                                .border_b(px(3.))
-                                .border_color(tone(if selected { 0x2484e8 } else { 0xffffff }))
-                                .hover(|d| d.text_color(tone(0x146fc8)))
-                                .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                                .child(name)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.search_choice = None;
-                                    v.filter = i;
-                                    v.search_scroll
-                                        .scroll_to_item_strict(0, ScrollStrategy::Top);
-                                    cx.notify()
-                                }))
-                        }),
-                    ),
-            )
-            .when_some(empty, |d, message| {
-                d.child(
-                    div()
-                        .px_4()
-                        .py_3()
-                        .text_sm()
-                        .text_color(tone(0x536980))
-                        .id("empty-chats")
-                        .test_support()
-                        .child(message),
-                )
+                                .text_color(tone(0x536980))
+                                .id("empty-chats")
+                                .test_support()
+                                .child(message),
+                        )
+                    })
+                    .child(rows.flex_1().min_h_0())
+                }
             })
-            .child(rows.flex_1().min_h_0())
             .child(
                 div()
                     .flex()
@@ -562,8 +801,7 @@ impl Messenger {
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     match id {
                                         "account" => {
-                                            v.panel = Panel::Account;
-                                            v.drawer_focus.focus(w, cx);
+                                            v.open_settings(w, cx);
                                         }
                                         "spaces" => v.manage(
                                             element_native::Manage::Spaces,
@@ -626,7 +864,7 @@ impl Messenger {
             return root;
         };
         // A media message can expose up to 13 rows, including quick reactions.
-        let two_columns = viewport.height < self.appearance.font() * 30. + px(16.)
+        let two_columns = viewport.height < self.appearance.font().max(px(16.)) * 30. + px(16.)
             && self.pending_delete.is_none();
         let width = if two_columns { 426. } else { 215. };
         root.child(deferred(
@@ -672,6 +910,7 @@ impl Messenger {
 
     fn quote_card(
         &self,
+        blue: bool,
         target: &str,
         id: impl Into<ElementId>,
         cx: &Context<Self>,
@@ -697,24 +936,171 @@ impl Messenger {
             .aria_label(tr("К исходному сообщению", "Original message"))
             .cursor_pointer()
             .border_l(px(3.))
-            .border_color(rgb(0x2584d5))
+            .border_color(rgb(if blue { 0xe2f3ff } else { 0x2584d5 }))
             .rounded_md()
             .mb_1()
             .px_2()
             .py_1()
-            .bg(rgba(0x348eda14))
+            .bg(rgba(if blue { 0x001d481f } else { 0x348eda14 }))
             .hover(|d| d.bg(rgba(0x348eda26)))
             .focus_visible(|d| d.bg(rgba(0x348eda33)))
-            .text_xs()
+            .text_size(self.appearance.message_size())
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tone(0x196fb3))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x196fb3) })
                     .truncate()
                     .child(sender),
             )
             .child(div().truncate().child(text))
             .on_click(cx.listener(move |v, _, w, cx| v.jump_to_event(target.clone(), w, cx)))
+    }
+
+    fn bubble(&self, mine: bool, selected: bool, found: bool) -> Div {
+        self.appearance
+            .message_style(div())
+            .rounded(px(16.))
+            .when(mine, |d| d.rounded_br(px(5.)))
+            .when(!mine, |d| d.rounded_bl(px(5.)))
+            .px(px(11.))
+            .py(px(8.))
+            .min_w_0()
+            .max_w(px(469.))
+            .flex_shrink_1()
+            .overflow_hidden()
+            .when(mine && !selected && !found, |d| d.text_color(rgb(0xffffff)))
+            .when(selected, |d| d.border_2().border_color(tone(0x2484e8)))
+            .bg(tone(if selected {
+                0xb7dcff
+            } else if found {
+                0xffe6a1
+            } else if mine {
+                0x1565c0
+            } else {
+                0xffffff
+            }))
+    }
+    fn author_label(&self) -> Div {
+        let size = self.appearance.message_size().min(px(15.));
+        div()
+            .text_size(size)
+            .line_height(size + px(3.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(tone(0x2479b3))
+    }
+    fn message_status(&self, blue: bool, inline: bool) -> Div {
+        let size = self.appearance.message_caption();
+        div()
+            .flex()
+            .items_center()
+            .when(inline, |d| d.flex_none().ml_auto().pl(px(6.)))
+            .justify_end()
+            .gap(px(4.))
+            .text_size(size)
+            .line_height(size + px(3.))
+            .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x718196) })
+    }
+    fn delivery(
+        &self,
+        i: usize,
+        seen: bool,
+        blue: bool,
+        readers: &[String],
+        count: u64,
+    ) -> impl IntoElement {
+        let (icon, status) = if seen {
+            (
+                include_bytes!("icons/check-check.svg").as_slice(),
+                tr("Прочитано", "Read"),
+            )
+        } else {
+            (
+                include_bytes!("icons/check.svg").as_slice(),
+                tr("Отправлено", "Sent"),
+            )
+        };
+        let label = if readers.is_empty() {
+            status.to_owned()
+        } else {
+            let mut names = readers
+                .iter()
+                .map(|id| self.sender_name(id))
+                .collect::<Vec<_>>();
+            if count > names.len() as u64 {
+                names.push(format!("+{}", count - names.len() as u64));
+            }
+            format!("{} · {}", status, names.join(", "))
+        };
+        div()
+            .id(("delivery", i))
+            .test_support()
+            .aria_label(label.clone())
+            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .when(count > 1, |d| d.child(count.to_string()))
+            .child(svg().data(icon).size(px(16.)).text_color(if blue {
+                rgb(0xe2f3ff)
+            } else {
+                tone(0x146fc8)
+            }))
+    }
+    fn inline_text(text: impl IntoElement, status: Div) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .child(div().min_w_0().child(text))
+            .child(status)
+    }
+
+    pub(super) fn message_preview(&self, cx: &Context<Self>) -> Div {
+        let name = tr("Анна", "Anna");
+        let sample = |mine: bool, text: &'static str, stamp: &'static str| {
+            let status = self
+                .message_status(mine, true)
+                .child(stamp)
+                .when(mine, |d| d.child(self.delivery(1, true, true, &[], 0)));
+            let body =
+                base::SelectableText::new(if mine { "preview-out" } else { "preview-in" }, text);
+            div()
+                .flex()
+                .items_end()
+                .gap(px(8.))
+                .w_full()
+                .px(px(10.))
+                .pt(px(4.))
+                .when(mine, |d| d.justify_end())
+                .when(!mine, |d| {
+                    d.child(self.search_portrait("preview", None, name, cx))
+                })
+                .child(
+                    self.bubble(mine, false, false)
+                        .id(("bubble", usize::from(mine)))
+                        .test_support()
+                        .when(!mine, |d| d.child(self.author_label().child(name)))
+                        .child(Self::inline_text(body, status)),
+                )
+        };
+        div()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(10.))
+            .bg(tone(0xdeecf6))
+            .py(px(6.))
+            .pb(px(14.))
+            .child(wallpaper(size(px(1500.), px(504.))))
+            .child(sample(
+                false,
+                tr("Встретимся в десять?", "Meet at ten?"),
+                "09:41",
+            ))
+            .child(sample(
+                true,
+                tr("Да, у входа!", "Yes, by the entrance!"),
+                "09:42",
+            ))
     }
 
     fn timeline_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -724,9 +1110,16 @@ impl Messenger {
                 .py_2()
                 .flex()
                 .justify_center()
-                .child(
+                .child(if self.loading_older || self.loading_history {
+                    div()
+                        .py_1()
+                        .text_xs()
+                        .child(crate::tr("Загружаем историю…", "Loading history…"))
+                        .into_any_element()
+                } else {
                     div()
                         .id("older")
+                        .test_support()
                         .tab_index(0)
                         .role(Role::Button)
                         .cursor_pointer()
@@ -739,13 +1132,14 @@ impl Messenger {
                         .text_xs()
                         .hover(|d| d.bg(rgb(0x567d9d)))
                         .focus_visible(|d| d.bg(rgb(0x567d9d)))
-                        .child(if self.loading_older {
-                            crate::tr("Загружаем историю…", "Loading history…")
+                        .child(if self.auto_older && self.error.is_some() {
+                            crate::tr("Повторить загрузку", "Retry loading")
                         } else {
-                            crate::tr("Ранние сообщения", "Earlier messages")
+                            crate::tr("Загрузить ранние сообщения", "Load earlier messages")
                         })
-                        .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx))),
-                )
+                        .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx)))
+                        .into_any_element()
+                })
                 .into_any_element();
         }
         let i = index - usize::from(self.older);
@@ -783,16 +1177,28 @@ impl Messenger {
         };
         let selecting = !self.selected_posts.is_empty();
         let selected = self.selected_posts.contains(&post.id);
+        let found = self.found.as_ref() == Some(&post.id);
+        let blue = post.mine && !selected && !found;
+        let inline = !post.undecrypted
+            && !post.pinned
+            && !post.mentions_me
+            && post.reactions.is_empty()
+            && post.media.is_none()
+            && post.poll.is_none()
+            && !post.body.contains('\n');
         let bubble = div()
             .group("message-row")
             .flex()
             .items_end()
-            .gap_2()
+            .gap(px(8.))
             .w_full()
-            .px_4()
-            .pt(px(if continued { 2. } else { 8. }))
-            .when(post.mine, |d| d.justify_end())
-            .when_some(group, |d, chat| {
+            .px(px(10.))
+            .pt(px(4.))
+            .when(post.mine, |d| d.flex_row_reverse())
+            .when(group.is_some() && continued, |d| {
+                d.child(div().flex_none().w(px(34.)))
+            })
+            .when_some(group.filter(|_| !continued), |d, chat| {
                 let name = self.sender_name(&post.sender);
                 d.child(
                     div().flex_none().w(px(34.)).child(
@@ -806,7 +1212,7 @@ impl Messenger {
                 )
             })
             .child(
-                div()
+                self.bubble(post.mine, selected, found)
                     .id(("bubble", i))
                     .test_support()
                     .on_mouse_down(
@@ -815,34 +1221,11 @@ impl Messenger {
                             v.show_actions(&menu_id, e.position, cx);
                         }),
                     )
-                    .rounded_2xl()
-                    .shadow_sm()
-                    .when(post.mine, |d| d.rounded_br(px(5.)))
-                    .when(!post.mine, |d| d.rounded_bl(px(5.)))
-                    .px_3()
-                    .py_2()
-                    .min_w_0()
-                    .max_w(px(510.))
-                    .flex_shrink_1()
-                    .overflow_hidden()
-                    .bg(tone(if selected {
-                        0xb7dcff
-                    } else if self.found.as_ref() == Some(&post.id) {
-                        0xffe6a1
-                    } else if post.mine {
-                        0xd5eeff
-                    } else {
-                        0xffffff
-                    }))
                     .when(continued && post.mine, |d| d.rounded_tr(px(5.)))
                     .when(continued && !post.mine, |d| d.rounded_tl(px(5.)))
-                    .when(group.is_some(), |d| {
+                    .when(group.is_some() && !continued, |d| {
                         d.child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .mb(px(3.))
-                                .text_color(tone(0x2479b3))
+                            self.author_label()
                                 .id(("author", index))
                                 .cursor_pointer()
                                 .on_click(cx.listener(profile))
@@ -850,9 +1233,9 @@ impl Messenger {
                         )
                     })
                     .when_some(post.reply_to.as_ref(), |d, id| {
-                        d.child(self.quote_card(id, ("quote", index), cx))
+                        d.child(self.quote_card(blue, id, ("quote", index), cx))
                     })
-                    .children(self.inline_media(post, cx))
+                    .children(self.inline_media_on(post, blue, cx))
                     .when(
                         post.filename.is_some()
                             && !matches!(
@@ -863,7 +1246,13 @@ impl Messenger {
                                         | element_native::MediaKind::Voice
                                 )
                             ),
-                        |d| d.child(div().text_xs().child(media_panel::label(post))),
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_size(self.appearance.message_caption())
+                                    .child(media_panel::label(post)),
+                            )
+                        },
                     )
                     .when(post.undecrypted, |d| {
                         d.child(
@@ -872,7 +1261,7 @@ impl Messenger {
                                 .gap_1()
                                 .items_center()
                                 .text_sm()
-                                .text_color(tone(0x536980))
+                                .when(!blue, |d| d.text_color(tone(0x536980)))
                                 .child(
                                     component::Icon::default()
                                         .data(include_bytes!("icons/lock-keyhole.svg").as_slice()),
@@ -881,8 +1270,8 @@ impl Messenger {
                         )
                     })
                     .when(
-                        !post.undecrypted && post.filename.as_ref() != Some(&post.body),
-                        |d| d.child(rich_text::body(post)),
+                        !inline && !post.undecrypted && post.filename.as_ref() != Some(&post.body),
+                        |d| d.child(rich_text::body_on(post, Some(cx.weak_entity()), blue)),
                     )
                     .when(post.poll.is_some(), |d| {
                         d.child(self.poll_card(post, index, cx))
@@ -890,59 +1279,46 @@ impl Messenger {
                     .when(post.mentions_me, |d| {
                         d.child(
                             div()
-                                .text_xs()
-                                .text_color(tone(0x14689e))
+                                .text_size(self.appearance.message_caption())
+                                .when(!blue, |d| d.text_color(tone(0x14689e)))
                                 .child(crate::tr("@ Вас упомянули", "@ You were mentioned")),
                         )
                     })
                     .when(post.pinned, |d| {
                         d.child(
                             div()
-                                .text_xs()
-                                .text_color(tone(0x14689e))
+                                .text_size(self.appearance.message_caption())
+                                .when(!blue, |d| d.text_color(tone(0x14689e)))
                                 .child(crate::tr("Закреплено", "Pinned")),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_1()
+                    .child({
+                        let status = self
+                            .message_status(blue, inline)
                             .when(!post.reactions.is_empty(), |d| {
-                                d.child(self.reaction_button(post, i, cx))
+                                d.child(self.reaction_button(post, i, blue, cx))
                                     .child(div().flex_1())
                             })
-                            .text_size(px(11.))
-                            .text_color(tone(if post.mine { 0x146fc8 } else { 0x718196 }))
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
                             .child(time(post.timestamp, false))
                             .when(post.mine, |d| {
-                                let (icon, status) = if post.seen {
-                                    (
-                                        include_bytes!("icons/check-check.svg").as_slice(),
-                                        tr("Прочитано", "Read"),
-                                    )
-                                } else {
-                                    (
-                                        include_bytes!("icons/check.svg").as_slice(),
-                                        tr("Отправлено", "Sent"),
-                                    )
-                                };
-                                d.child(
-                                    div()
-                                        .id(("delivery", i))
-                                        .test_support()
-                                        .aria_label(status)
-                                        .child(
-                                            svg()
-                                                .data(icon)
-                                                .size(px(16.))
-                                                .text_color(tone(0x146fc8)),
-                                        ),
-                                )
-                            }),
-                    ),
+                                d.child(self.delivery(
+                                    i,
+                                    post.seen,
+                                    blue,
+                                    &post.readers,
+                                    post.reader_count,
+                                ))
+                            });
+                        if inline {
+                            Self::inline_text(
+                                rich_text::body_on(post, Some(cx.weak_entity()), blue),
+                                status,
+                            )
+                        } else {
+                            status
+                        }
+                    }),
             )
             .child({
                 let id = post.id.clone();
@@ -988,6 +1364,8 @@ impl Messenger {
                     .flex()
                     .flex_none()
                     .self_center()
+                    // Keep the 30 pt hit targets from stretching small single-line messages.
+                    .h(px(24.))
                     .gap_1()
                     .when(quick_reply, |d| {
                         let reply = id.clone();
@@ -1081,12 +1459,7 @@ impl Messenger {
                         if self.archive.is_some() {
                             d.child(self.archive_view(cx))
                         } else {
-                            d.flex().justify_center().child(
-                                div()
-                                    .size_full()
-                                    .max_w(px(798.))
-                                    .child(self.timeline_list(viewport, cx)),
-                            )
+                            d.child(self.timeline_list(viewport, cx))
                         }
                     }),
             )
@@ -1110,6 +1483,7 @@ impl Messenger {
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(self.quote_card(
+                                false,
                                 id,
                                 "reply-quote",
                                 cx,
@@ -1132,7 +1506,9 @@ impl Messenger {
                     )
                 },
             )
-            .when(self.poll_draft.is_none(), |d| d.child(self.suggestions(cx)))
+            .when(self.poll_draft.is_none(), |d| {
+                d.children(self.suggestions(cx))
+            })
             .map(|d| {
                 if !self.selected_posts.is_empty() {
                     d.child(self.selection_bar(cx))
@@ -1158,6 +1534,15 @@ impl Render for Messenger {
             self.rooms_only = false;
         }
         let list_only = compact && (self.current.is_none() || self.rooms_only);
+        let rows = ((window.viewport_size().height / self.appearance.font()) * 0.30) as usize;
+        let limit = (self.composer().entity_id(), rows.clamp(4, 24));
+        if self.composer_limit != Some(limit) {
+            self.composer()
+                .update(cx, |input, cx| input.set_auto_grow(1, limit.1, cx));
+            self.composer_limit = Some(limit);
+        }
+        self.schedule_read(window, cx);
+        self.schedule_older(window, cx);
         let drawer = matches!(
             self.panel,
             Panel::Start
@@ -1172,6 +1557,7 @@ impl Render for Messenger {
         let root = div();
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
+        let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();
         let root = root
             .capture_action(cx.listener(|v, _: &component::input::Copy, w, cx| {
                 if !v.selected_posts.is_empty() && v.focus.is_focused(w) {
@@ -1191,8 +1577,12 @@ impl Render for Messenger {
             .flex()
             .flex_col()
             .bg(tone(0xdeecf6))
-            .text_size(self.appearance.font() - px(1.))
-            .text_color(tone(0x172438))
+            .when(restoring, |d| {
+                d.bg(tone(0xf1f5fa))
+                    .child(wallpaper(window.viewport_size()).opacity(0.38))
+            })
+            .text_size(self.appearance.font())
+            .text_color(tone(0x101010))
             .child(self.notice_banner(cx))
             .when_some(
                 self.connection.and_then(|state| match state {
@@ -1204,7 +1594,7 @@ impl Render for Messenger {
                 }),
                 |d, text| d.child(div().p_2().bg(tone(0xffefd4)).child(text)),
             )
-            .children(self.error_banner().filter(|_| !drawer))
+            .children(self.error_banner().filter(|_| !drawer && !restoring))
             .when_some(self.transfer.clone(), |d, request| {
                 d.child(
                     Button::new("cancel-download")
@@ -1213,7 +1603,7 @@ impl Render for Messenger {
                 )
             })
             .when(
-                self.busy && (self.current.is_none() || self.panel != Panel::Chats),
+                self.busy && !restoring && (self.current.is_none() || self.panel != Panel::Chats),
                 |d| {
                     d.child(
                         div()
@@ -1226,26 +1616,14 @@ impl Render for Messenger {
                     )
                 },
             );
-        if self.connection == Some(Connection::Expired) && self.panel != Panel::Logout {
+        if self.in_settings && drawer {
+            return root.child(self.drawer(true, cx));
+        }
+        if self.connection == Some(Connection::Expired) && self.panel != Panel::Forget {
             return root
                 .items_center()
                 .justify_center()
-                .gap_4()
-                .child(crate::tr(
-                    "Сессия завершена. Для повторного входа выйдите из аккаунта.",
-                    "Session expired. Sign out to sign in again.",
-                ))
-                .child(
-                    Button::new("expired-logout")
-                        .label(crate::tr("Выйти…", "Sign out…"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.panel = Panel::Logout;
-                            cx.notify()
-                        })),
-                );
-        }
-        if let Some(search) = &self.global {
-            return root.child(self.global_view(search, cx));
+                .child(self.expired_panel(cx));
         }
         if let Some(panel) = &self.media {
             return root.child(self.media_view(panel, window.is_fullscreen(), cx));
@@ -1324,6 +1702,7 @@ impl Render for Messenger {
                     ),
                 }),
         )
+        .children(self.room_actions(cx))
         .when(drawer, |d| d.child(self.drawer(docked, cx)))
         .when_some(forwarding, |d, f| {
             d.child(
@@ -1340,6 +1719,7 @@ impl Render for Messenger {
                     .child(self.forward_panel(f, cx)),
             )
         })
+        .children(self.group_editor(cx))
     }
 }
 
@@ -1381,6 +1761,30 @@ pub(crate) mod tests {
             latest: 0,
         }
     }
+    #[test]
+    fn sidebar_menu_tracks_clicked_room_without_switching_chats() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.rooms = vec![room()];
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.right_click("room-!one:example.org", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("room-actions").is_some());
+            assert!(view.read(cx).current.is_none());
+            w.press("escape", cx);
+            assert!(view.read(cx).room_menu.is_none());
+            w.right_click("room-!one:example.org", cx);
+            view.update(cx, |v, _| v.replace_rooms(vec![]));
+            assert!(view.read(cx).room_menu.is_none());
+        });
+    }
+
     #[test]
     fn search_input_captures_arrows_and_resets_selection_on_change() {
         use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Window};
@@ -1536,7 +1940,7 @@ pub(crate) mod tests {
             v.rooms = vec![
                 element_native::Chat {
                     unread: 1,
-                    preview: Some("Первая строка\nВторая строка".into()),
+                    preview: Some("Первая строка\nВторая строка ".repeat(10)),
                     ..room()
                 },
                 element_native::Chat {
@@ -1565,6 +1969,7 @@ pub(crate) mod tests {
             for id in ["room-!one:example.org", "room-!two:test"] {
                 let row = w.find(id).bounds();
                 let text = w.within(id).find("room-text").bounds();
+                assert_eq!(row.size.height, super::px(74.));
                 assert_eq!(text.size.height, normal);
                 assert!(text.top() >= row.top() && text.bottom() <= row.bottom());
             }

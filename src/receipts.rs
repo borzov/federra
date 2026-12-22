@@ -139,8 +139,10 @@ pub(super) async fn thread_counts(room: &Room, me: &UserId, posts: &mut [Post]) 
 // The SDK exposes one lookup per user or event. For small rooms, match
 // receipt IDs during the existing reverse scan, even across many pages.
 pub(super) enum Boundaries {
-    Users(std::collections::HashSet<OwnedEventId>),
-    Found(usize),
+    Users {
+        pending: std::collections::HashMap<OwnedEventId, Vec<String>>,
+        found: Vec<(usize, String)>,
+    },
     Recent(Vec<(OwnedEventId, usize)>),
 }
 
@@ -154,25 +156,32 @@ impl Boundaries {
             // A partial sync can omit our own membership event.
             && users.iter().filter(|u| *u != me).count() as u64 == count - 1
         {
-            let mut ids = std::collections::HashSet::new();
+            let mut ids = std::collections::HashMap::<_, Vec<String>>::new();
             for user in users.into_iter().filter(|u| u != me) {
                 for thread in THREADS {
                     if let Ok(Some((id, _))) = room
                         .load_user_receipt(ReceiptType::Read, &thread, &user)
                         .await
                     {
-                        ids.insert(id);
+                        ids.entry(id).or_default().push(user.to_string());
                     }
                 }
             }
-            return Self::Users(ids);
+            return Self::Users {
+                pending: ids,
+                found: Vec::new(),
+            };
         }
         Self::Recent(Vec::new())
     }
 
     pub(super) fn record(&mut self, id: &EventId, newer: usize) {
         match self {
-            Self::Users(ids) if ids.contains(id) => *self = Self::Found(newer),
+            Self::Users { pending, found } => {
+                if let Some(users) = pending.remove(id) {
+                    found.extend(users.into_iter().map(|user| (newer, user)));
+                }
+            }
             Self::Recent(events) if events.len() < timeline::PAGE => {
                 events.push((id.to_owned(), newer))
             }
@@ -180,36 +189,46 @@ impl Boundaries {
         }
     }
 
-    async fn boundary(self, room: &Room, me: &UserId, oldest: usize) -> Option<usize> {
-        let events = match self {
-            Self::Found(index) => return Some(index),
-            Self::Users(_) => return None,
-            Self::Recent(events) => events,
-        };
-        for (id, newer) in events {
-            if newer > oldest {
-                break;
-            }
-            for thread in THREADS {
-                if let Ok(readers) = room
-                    .load_event_receipts(ReceiptType::Read, &thread, &id)
-                    .await
-                    && readers.iter().any(|(user, _)| user != me)
-                {
-                    return Some(newer);
-                }
-            }
-        }
-        None
-    }
-
     pub(super) async fn apply(self, room: &Room, me: &UserId, posts: &mut [Post]) {
-        if let Some(oldest) = posts.iter().rposition(|p| p.mine)
-            && let Some(newer) = self.boundary(room, me, oldest).await
-        {
-            for post in &mut posts[newer..] {
-                post.seen = post.mine;
+        let Some(oldest) = posts.iter().rposition(|p| p.mine) else {
+            return;
+        };
+        let mut found = match self {
+            Self::Users { found, .. } => found,
+            Self::Recent(events) => {
+                let mut found = Vec::new();
+                for (id, newer) in events {
+                    if newer > oldest {
+                        break;
+                    }
+                    for thread in THREADS {
+                        if let Ok(readers) = room
+                            .load_event_receipts(ReceiptType::Read, &thread, &id)
+                            .await
+                        {
+                            found.extend(
+                                readers
+                                    .into_iter()
+                                    .filter(|(user, _)| user != me)
+                                    .map(|(user, _)| (newer, user.to_string())),
+                            );
+                        }
+                    }
+                }
+                found
             }
+        };
+        // Both scans run newest first. A public receipt also covers earlier posts.
+        found.reverse();
+        let mut readers = std::collections::BTreeSet::new();
+        for (index, post) in posts.iter_mut().enumerate().filter(|(_, p)| p.mine) {
+            while found.last().is_some_and(|(at, _)| *at <= index) {
+                readers.insert(found.pop().unwrap().1);
+            }
+            post.seen = !readers.is_empty();
+            post.reader_count = readers.len() as u64;
+            // Keep the tooltip bounded even when thousands of members read a post.
+            post.readers = readers.iter().take(16).cloned().collect();
         }
     }
 }
@@ -321,6 +340,9 @@ mod tests {
             assert_eq!(page.posts.len(),57);
             assert_eq!(page.first_unread.as_deref(),Some("$incoming"));
             assert!(page.posts[0].seen);
+            assert_eq!(page.posts[0].readers, [reader]);
+            assert_eq!(page.posts[0].reader_count, 1);
+            assert!(page.posts[1..].iter().all(|p| p.readers.is_empty()));
             assert!(page.posts[1..].iter().all(|p| !p.seen));
         });
     }

@@ -10,7 +10,10 @@ pub use server::SsoLogin;
 
 use super::*;
 use keyring::Entry;
-use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::authentication::{
+    matrix::MatrixSession,
+    oauth::{ClientId, OAuthSession, UserSession},
+};
 use serde::{Deserialize, Serialize};
 pub use server::{LoginTarget, discover_login};
 use std::fs::{self, File};
@@ -27,6 +30,8 @@ enum Credential<'a> {
 struct Saved {
     homeserver: String,
     session: MatrixSession,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_client_id: Option<ClientId>,
     folder: Uuid,
     passphrase: String,
 }
@@ -70,8 +75,18 @@ impl Saved {
             return Err(ChatError::Revoked);
         }
         store.track_tokens(&client, self.folder)?;
+        let session = match self.oauth_client_id {
+            Some(client_id) => matrix_sdk::AuthSession::from(OAuthSession {
+                client_id,
+                user: UserSession {
+                    meta: self.session.meta,
+                    tokens: self.session.tokens,
+                },
+            }),
+            None => self.session.into(),
+        };
         client
-            .restore_session(self.session)
+            .restore_session(session)
             .await
             .map_err(|_| ChatError::Storage)?;
         Ok(client)
@@ -108,14 +123,18 @@ impl Store {
         let root = dirs::data_local_dir()
             .ok_or(ChatError::Storage)?
             .join("ElementNative");
-        let entry = Entry::new("org.element-native.matrix", "active-device")
-            .map_err(|_| ChatError::Storage)?;
-        let mut store = Self::lock(root, entry)?;
-        store.select_current()?;
-        Ok(store)
+        Self::lock_with(root, accounts::current)
     }
 
+    #[cfg(test)]
     pub(crate) fn lock(root: PathBuf, entry: Entry) -> Result<Self, ChatError> {
+        Self::lock_with(root, || Ok((Uuid::nil(), entry)))
+    }
+
+    fn lock_with(
+        root: PathBuf,
+        current: impl FnOnce() -> Result<(Uuid, Entry), ChatError>,
+    ) -> Result<Self, ChatError> {
         fs::create_dir_all(&root).map_err(|_| ChatError::Storage)?;
         let lock = File::options()
             .create(true)
@@ -125,11 +144,12 @@ impl Store {
             .open(root.join("device.lock"))
             .map_err(|_| ChatError::Storage)?;
         lock.try_lock().map_err(|_| ChatError::InUse)?;
+        let (slot, entry) = current()?;
         Ok(Self {
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
             retired: Default::default(),
-            slot: Uuid::nil(),
+            slot,
             _lock: lock,
         })
     }
@@ -153,43 +173,83 @@ impl Store {
         target: &LoginTarget,
         credential: Credential<'_>,
     ) -> Result<Client, ChatError> {
+        let pending = self.prepare(target).await?;
+        credential.login(&pending.client, target).await?;
+        pending.finish(self, target).await
+    }
+
+    async fn prepare(&self, target: &LoginTarget) -> Result<PendingDevice, ChatError> {
         if self.saved()?.is_some() {
             return Err(ChatError::Existing);
         }
         let folder = Uuid::new_v4();
         let path = self.root.join(folder.to_string());
         fs::create_dir(&path).map_err(|_| ChatError::Storage)?;
+        let cleanup = UnclaimedFolder(Some(path.clone()));
         let passphrase = Uuid::new_v4().to_string();
-        let result = async {
-            let client = server::session_builder(&target.server())?
-                .sqlite_store(&path, Some(&passphrase))
-                .build()
-                .await
-                .map_err(|_| ChatError::Network)?;
-            self.track_tokens(&client, folder)?;
-            let auth = client.matrix_auth();
-            credential.login(&client, target).await?;
-            if client.user_id() != Some(target.user.as_ref()) {
-                auth.logout().await.map_err(|_| ChatError::Orphaned)?;
-                return Err(ChatError::AccountMismatch);
-            }
-            let saved = Saved {
-                homeserver: client.homeserver().to_string(),
-                session: auth.session().ok_or(ChatError::Login)?,
-                folder,
-                passphrase,
-            };
-            if let Err(error) = self.save(&saved) {
-                auth.logout().await.map_err(|_| ChatError::Orphaned)?;
-                return Err(error);
-            }
-            Ok(client)
-        }
-        .await;
-        if result.is_err() {
+        let client = server::session_builder(&target.server())?
+            .sqlite_store(path, Some(&passphrase))
+            .build()
+            .await
+            .map_err(|_| ChatError::Network)?;
+        self.track_tokens(&client, folder)?;
+        Ok(PendingDevice {
+            client,
+            folder,
+            passphrase,
+            cleanup,
+        })
+    }
+}
+
+// Cancellation can drop a browser login before the session reaches the keychain.
+struct UnclaimedFolder(Option<PathBuf>);
+impl Drop for UnclaimedFolder {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
             let _ = fs::remove_dir_all(path);
         }
-        result
+    }
+}
+
+struct PendingDevice {
+    client: Client,
+    folder: Uuid,
+    passphrase: String,
+    cleanup: UnclaimedFolder,
+}
+
+impl PendingDevice {
+    async fn finish(mut self, store: &Store, target: &LoginTarget) -> Result<Client, ChatError> {
+        let client = self.client;
+        if client.user_id() != Some(target.user.as_ref()) {
+            client.logout().await.map_err(|_| ChatError::Orphaned)?;
+            return Err(ChatError::AccountMismatch);
+        }
+        let (session, oauth_client_id) = match client.session().ok_or(ChatError::Login)? {
+            matrix_sdk::AuthSession::Matrix(session) => (session, None),
+            matrix_sdk::AuthSession::OAuth(session) => (
+                MatrixSession {
+                    meta: session.user.meta,
+                    tokens: session.user.tokens,
+                },
+                Some(session.client_id),
+            ),
+            _ => return Err(ChatError::Login),
+        };
+        let saved = Saved {
+            homeserver: client.homeserver().to_string(),
+            session,
+            oauth_client_id,
+            folder: self.folder,
+            passphrase: self.passphrase,
+        };
+        if let Err(error) = store.save(&saved) {
+            client.logout().await.map_err(|_| ChatError::Orphaned)?;
+            return Err(error);
+        }
+        self.cleanup.0 = None;
+        Ok(client)
     }
 }
 
@@ -213,18 +273,59 @@ pub fn resume_session() -> Result<Option<Arc<Session>>, ChatError> {
 }
 
 fn restore_device(store: Store) -> Result<Option<Arc<Session>>, ChatError> {
+    match load_profile(store)? {
+        Some(Profile::Active(session)) => Ok(Some(session)),
+        #[cfg(any(feature = "desktop", test))]
+        Some(Profile::Locked(_)) => Err(ChatError::Revoked),
+        None => Ok(None),
+    }
+}
+
+pub enum Profile {
+    Active(Arc<Session>),
+    #[cfg(any(feature = "desktop", test))]
+    Locked(Arc<LockedDevice>),
+}
+
+// Keep the process lock through the user's decision, including after a restart.
+#[cfg(any(feature = "desktop", test))]
+pub struct LockedDevice {
+    store: Store,
+    pub label: String,
+}
+
+#[cfg(feature = "desktop")]
+pub fn desktop_profile() -> Result<Option<Profile>, ChatError> {
+    load_profile(Store::open()?)
+}
+
+fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
     let Some(saved) = store.saved()? else {
         return Ok(None);
     };
     let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
-    let client = runtime.block_on(saved.restore(&store))?;
-    Ok(Some(Arc::new(Session {
+    #[cfg(any(feature = "desktop", test))]
+    let label = format!(
+        "{} · {}",
+        saved.session.meta.user_id, saved.session.meta.device_id
+    );
+    let client = match runtime.block_on(saved.restore(&store)) {
+        #[cfg(any(feature = "desktop", test))]
+        Err(ChatError::Revoked) => {
+            return Ok(Some(Profile::Locked(Arc::new(LockedDevice {
+                store,
+                label,
+            }))));
+        }
+        result => result?,
+    };
+    Ok(Some(Profile::Active(Arc::new(Session {
         drafts: Default::default(),
         feed: Default::default(),
         client,
         runtime,
         store,
-    })))
+    }))))
 }
 
 /// Local-only escape hatch for a missing store. Requires confirmation in the UI.
@@ -266,6 +367,7 @@ mod tests {
         let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
         Saved {
             session: client.matrix_auth().session().unwrap(),
+            oauth_client_id: None,
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
             passphrase: Uuid::new_v4().to_string(),
@@ -348,6 +450,7 @@ mod tests {
             let session = client.matrix_auth().session().unwrap();
             let saved = Saved {
                 session,
+                oauth_client_id: None,
                 folder,
                 passphrase,
                 homeserver: server.uri(),
@@ -412,13 +515,34 @@ mod tests {
                 ),
                 Err(ChatError::InUse)
             ));
-            store.forget().unwrap();
-            assert!(store.saved().unwrap().is_none());
             (dir, folder, store)
         });
         // Match Session drop order so Windows releases SQLite handles before cleanup.
         drop(runtime);
-        drop(store);
+        let Some(Profile::Locked(device)) = load_profile(store).unwrap() else {
+            panic!("revoked profile must stay locked")
+        };
+        assert!(!device.label.is_empty());
+        assert_eq!(device.store.saved().unwrap().unwrap().folder, folder);
+        #[cfg(feature = "desktop")]
+        {
+            let index =
+                Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+            let saved = device.store.handle_expired(&index, false).unwrap();
+            assert_eq!(saved.slot, Uuid::nil().to_string());
+            assert_eq!(device.store.saved().unwrap().unwrap().folder, folder);
+            assert!(dir.path().join(folder.to_string()).exists());
+            assert!(matches!(
+                device.store.handle_expired(&index, true),
+                Err(ChatError::Existing)
+            ));
+            index.delete_credential().unwrap();
+            device.store.handle_expired(&index, true).unwrap();
+        }
+        #[cfg(not(feature = "desktop"))]
+        device.store.forget().unwrap();
+        assert!(device.store.saved().unwrap().is_none());
+        drop(device);
         assert!(!dir.path().join(folder.to_string()).exists());
     }
 }

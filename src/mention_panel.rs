@@ -1,11 +1,13 @@
 use super::*;
-use element_native::{MentionOption, complete_mention, mention_query};
+use element_native::{MentionOption, mention_query};
 
 #[derive(Default)]
 pub(super) struct Suggestions {
     task: Option<Task<()>>,
     options: Vec<MentionOption>,
     text: String,
+    cursor: usize,
+    selected: usize,
 }
 
 impl Messenger {
@@ -27,6 +29,11 @@ impl Messenger {
             field.set_selected_range(end..end, cx);
             field.focus(w, cx);
         });
+        self.composer_changed(cx);
+    }
+
+    pub(super) fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        self.suggestions = Default::default();
         if self.thread.is_some() {
             self.save_discussion(cx);
         } else if self.editing.is_none() {
@@ -44,11 +51,16 @@ impl Messenger {
         };
         let input = self.composer().clone();
         let value = input.read(cx).value();
-        let Some(query) = mention_query(value.to_string()) else {
+        let cursor = input.read(cx).cursor();
+        if !input.read(cx).selected_range().is_empty() {
+            return;
+        }
+        let Some(query) = mention_query(value[..cursor].to_owned()) else {
             return;
         };
         let text = value.to_string();
         let id = chat.id.clone();
+        let room = id.clone();
         let delay = cx
             .background_executor()
             .timer(std::time::Duration::from_millis(150));
@@ -58,7 +70,13 @@ impl Messenger {
                 .background_spawn(async move { s.mention_options(id, query) })
                 .await;
             let _ = this.update_in(cx, |v, _, cx| {
-                if v.composer() == &input && input.read(cx).value().as_ref() == text {
+                if v.composer() == &input
+                    && input.read(cx).cursor() == cursor
+                    && input.read(cx).value().as_ref() == text
+                    && v.current.as_ref().map(|r| &r.id) == Some(&room)
+                {
+                    v.suggestions.cursor = cursor;
+                    v.suggestions.selected = 0;
                     v.suggestions.options = options.unwrap_or_default();
                     v.suggestions.text = text;
                     cx.notify();
@@ -67,31 +85,178 @@ impl Messenger {
         }));
     }
 
-    pub(super) fn suggestions(&self, cx: &Context<Self>) -> impl IntoElement {
-        let input = self.composer();
-        let visible = input.read(cx).value().as_ref() == self.suggestions.text;
-        div()
+    fn has_suggestions(&self, cx: &App) -> bool {
+        let field = self.composer().read(cx);
+        !self.suggestions.options.is_empty()
+            && field.cursor() == self.suggestions.cursor
+            && field.selected_range().is_empty()
+            && field.value().as_ref() == self.suggestions.text
+    }
+
+    fn choose_mention(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_suggestions(cx) {
+            return;
+        }
+        let Some(m) = self.suggestions.options.get(index) else {
+            return;
+        };
+        let cursor = self.suggestions.cursor;
+        let text = &self.suggestions.text;
+        let Some(start) = text[..cursor].rfind('@') else {
+            return;
+        };
+        let tail = &text[cursor..];
+        let end = cursor
+            + tail
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let end = end + usize::from(text[end..].starts_with(' '));
+        let replacement = format!("{} ", m.id);
+        self.composer().update(cx, |f, cx| {
+            f.set_selected_range(start..end, cx);
+            f.replace(replacement, w, cx);
+            f.focus(w, cx);
+        });
+        self.composer_changed(cx);
+    }
+
+    pub(super) fn mention_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.has_suggestions(cx) {
+            return false;
+        }
+        let s = &mut self.suggestions;
+        let count = s.options.len();
+        match key {
+            "up" => s.selected = (s.selected + count - 1) % count,
+            "down" => s.selected = (s.selected + 1) % count,
+            "enter" | "tab" => {
+                let i = s.selected;
+                self.choose_mention(i, w, cx);
+            }
+            "escape" => self.suggestions = Default::default(),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn suggestions(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.has_suggestions(cx) || self.panel != Panel::Chats {
+            return None;
+        }
+        let caret = self.composer().read(cx).prepaint_caret_geometry()?;
+        let pos = caret.cursor_bounds().origin;
+        let panel = div()
+            .id("mention-popup")
+            .test_support()
+            .occlude()
             .flex()
             .flex_col()
+            .rounded_lg()
+            .shadow_lg()
+            .w(px(272.))
+            .p_1()
             .bg(tone(0xffffff))
-            .when(visible, |d| {
-                d.children(self.suggestions.options.iter().enumerate().map(|(i, m)| {
-                    let sender = m.id.clone();
-                    let input = input.clone();
-                    Button::new(("mention-suggestion", i))
-                        .ghost()
-                        .compact()
-                        .label(format!("{}  {}", m.name, m.id))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.composer() != &input
-                                || input.read(cx).value().as_ref() != v.suggestions.text
-                            {
-                                return;
-                            }
-                            let text = complete_mention(v.suggestions.text.clone(), sender.clone());
-                            v.apply_mention(text, w, cx);
-                        }))
-                }))
-            })
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.suggestions = Default::default();
+                cx.notify()
+            }))
+            .children(self.suggestions.options.iter().enumerate().map(|(i, m)| {
+                div()
+                    .id(("mention-suggestion", i))
+                    .cursor_pointer()
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .when(i == self.suggestions.selected, |d| d.bg(tone(0xe6f2ff)))
+                    .hover(|d| d.bg(tone(0xeff4f9)))
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(
+                        if m.name.is_empty() {
+                            m.id.clone()
+                        } else {
+                            m.name.clone()
+                        },
+                    ))
+                    .when(!m.name.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(tone(0x536980))
+                                .truncate()
+                                .child(m.id.clone()),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                            v.choose_mention(i, w, cx)
+                        }),
+                    )
+            }));
+        Some(deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .position(point(
+                    pos.x + px(8.),
+                    pos.y + caret.scroll_offset().y - px(3.),
+                ))
+                .snap_to_window_with_margin(px(6.))
+                .child(panel),
+        ))
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::{MentionOption, Messenger};
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    #[test]
+    fn completion_at_caret_keeps_the_rest_of_the_message() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.draft.update(cx, |field, cx| {
+                field.set_value("До @an после", w, cx);
+                let pos = "До @an".len();
+                field.set_selected_range(pos..pos, cx);
+                field.focus(w, cx);
+            });
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.suggestions.text = "До @an после".into();
+                v.suggestions.cursor = "До @an".len();
+                v.suggestions.options = vec![MentionOption {
+                    name: "Anna".into(),
+                    id: "@anna:test".into(),
+                }];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("mention-popup").is_some());
+            w.press("enter", cx);
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "До @anna:test после"
+            );
+            assert_eq!(
+                view.read(cx).draft.read(cx).cursor(),
+                "До @anna:test ".len()
+            );
+        });
     }
 }

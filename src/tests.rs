@@ -64,6 +64,13 @@ fn sync_read_and_send() {
                 "content":{"body":body,"msgtype":"m.text"}
             })
         };
+        server
+            .mock_room_messages()
+            .match_from("before")
+            .error_unrecognized()
+            .mock_once()
+            .mount()
+            .await;
         server.mock_room_messages().match_from("before").ok_json(json!({
             "start":"before","chunk":[message("$new","Встреча в пятницу"),message("$old","один"),message("$first","ноль")]
         })).expect(1).mount().await;
@@ -97,6 +104,11 @@ fn sync_read_and_send() {
     let timeline = Timeline::new(session.clone(), id.clone());
     let page = timeline.load(false).unwrap();
     assert_eq!(page.people.names["@bob:localhost"], "Борис");
+    let senders = std::collections::HashMap::from([("@bob:localhost".into(), id.clone())]);
+    assert_eq!(
+        session.search_names(&senders, || false)["@bob:localhost"],
+        "Борис"
+    );
     assert_eq!(page.people.joined, 2);
     assert_eq!(page.people.online, Some(1));
     let posts = page.posts;
@@ -105,6 +117,8 @@ fn sync_read_and_send() {
         1,
         "cached message must be available without /messages"
     );
+    assert!(matches!(timeline.load(true), Err(ChatError::Network)));
+    assert!(timeline.load(false).unwrap().has_older);
     assert!(!timeline.load(true).unwrap().has_older);
     let updated = timeline.load(false).unwrap();
     assert_eq!(updated.posts.len(), 3);
@@ -301,10 +315,14 @@ fn cached_history_window() {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room = server.sync_default_joined_room(&client).await;
-        let events: Vec<_> = (0..count).map(|i|json!({
+        let mut events: Vec<_> = (0..count).map(|i|json!({
             "event_id":format!("$post{i}"),"sender":"@bob:localhost","origin_server_ts":i+1,
             "type":"m.room.message","content":{"body":format!("Сообщение {i}"),"msgtype":"m.text"}
         })).collect();
+        events.insert(0, json!({
+            "event_id":"$create","sender":"@bob:localhost","origin_server_ts":0,
+            "type":"m.room.create","state_key":"","content":{"creator":"@bob:localhost"}
+        }));
         server
             .mock_sync()
             .ok_json(json!({"next_batch":"large","rooms":{"join":{
@@ -401,6 +419,12 @@ fn cached_history_window() {
     assert_eq!(older.posts[0].id, format!("$post{}", count - 100));
     assert_eq!(timeline.load(false).unwrap().posts.len(), 100);
     assert_eq!(session.history(id.clone()).unwrap().len(), 50);
+    let at_start = || {
+        timeline
+            .load_anchored(false, Some("$post0".into()))
+            .unwrap()
+    };
+    assert!(!at_start().has_older);
     session.runtime.block_on(async {
         let arriving: Vec<_> = (0..60).map(|i|json!({
             "event_id":format!("$live{i}"),"sender":"@bob:localhost","origin_server_ts":count+i+1,
@@ -419,6 +443,7 @@ fn cached_history_window() {
             .await
             .unwrap();
     });
+    assert!(!at_start().has_older);
     let incoming = index
         .search(&session, &rooms, "Новое", None, |_| true, || false)
         .unwrap();
@@ -447,6 +472,7 @@ fn cached_history_window() {
 }
 
 mod devices;
+mod federation;
 
 fn check_thread_pages(session: &Arc<Session>, server: &MatrixMockServer, id: &str) {
     use matrix_sdk::test_utils::mocks::RoomRelationsResponseTemplate;
@@ -696,4 +722,88 @@ fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
     assert_eq!(page.posts.len(), 2);
     assert_eq!(page.pending.len(), 1);
     assert_eq!(page.pending[0].id, remaining);
+}
+
+#[test]
+fn empty_history_end_survives_incremental_sync() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server.sync_default_joined_room(&client).await;
+        let id = room.room_id().as_str();
+        let read = async |older| {
+            timeline::read(&client, id, 50, older, None, &mut Default::default()).await.unwrap()
+        };
+        for (i, limited) in [true, false].into_iter().enumerate() {
+            server.mock_sync().ok_json(json!({
+                "next_batch":format!("batch{i}"),"rooms":{"join":{(id):{
+                    "timeline":{"limited":limited,"prev_batch":format!("before{i}"),"events":[{
+                        "event_id":format!("$post{i}"),"sender":"@bob:localhost","origin_server_ts":i+1,
+                        "type":"m.room.message","content":{"body":"test","msgtype":"m.text"}
+                    }]}
+                }}}
+            })).mock_once().mount().await;
+            client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
+            if limited {
+                server.mock_room_messages().match_from("before0")
+                    .ok_json(json!({"start":"before0","chunk":[]})).mock_once().mount().await;
+                assert!(!read(true).await.has_older);
+            }
+            let page = read(false).await;
+            assert_eq!(page.posts.len(), i + 1);
+            assert!(!page.has_older);
+        }
+    });
+}
+
+#[test]
+fn server_search_scopes_requests_and_rejects_unrelated_events() {
+    use matrix_sdk::test_utils::wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{body_partial_json, method, path_regex},
+    };
+    let runtime = Runtime::new().unwrap();
+    let (server,client,id)=runtime.block_on(async{
+        let server=MatrixMockServer::new().await;
+        let client=server.client_builder().build().await;
+        let room=server.sync_default_joined_room(&client).await;
+        server.mock_room_state_encryption().plain().mount().await;
+        room.latest_encryption_state().await.unwrap();
+        let id=room.room_id().to_string();
+        let event=|room:&str,event:&str|json!({"room_id":room,"type":"m.room.message","sender":"@anna:localhost","event_id":event,"origin_server_ts":123,"content":{"body":"meeting","msgtype":"m.text"}});
+        Mock::given(method("POST")).and(path_regex("/search$"))
+            .and(body_partial_json(json!({"search_categories":{"room_events":{"search_term":"meeting","filter":{"rooms":[&id]},"event_context":{"after_limit":6}}}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"search_categories":{"room_events":{"next_batch":"next","results":[
+                {"result":event(&id,"$ok"),"context":{"events_after":[event(&id,"$neighbor"),event("!other:test","$bad")]}},
+                {"result":event("!other:test","$other")}
+            ]}}}))).expect(1).mount(server.server()).await;
+        (server,client,id)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Session {
+        runtime,
+        client,
+        drafts: Default::default(),
+        feed: Default::default(),
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+    };
+    assert!(
+        session
+            .search_server("meeting".into(), &[], None)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    let page = session
+        .search_server("meeting".into(), &[id, "!unknown:test".into()], None)
+        .unwrap();
+    assert_eq!(page.next.as_deref(), Some("next"));
+    assert_eq!(page.hits.len(), 1);
+    let (hit, context) = &page.hits[0];
+    assert_eq!(hit.event, "$ok");
+    assert_eq!(context.posts.len(), 2);
+    assert_eq!(context.posts[1].id, "$neighbor");
+    session.runtime.block_on(server.verify_and_reset());
 }

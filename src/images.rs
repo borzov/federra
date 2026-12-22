@@ -56,9 +56,10 @@ impl Images {
         }
     }
 
-    pub(super) fn clear_profile(&mut self, cx: &mut App) {
-        self.remove(&Key::Avatar(None), cx);
-        self.pending.remove(&Key::Avatar(None));
+    pub(super) fn clear_avatar(&mut self, room: Option<String>, cx: &mut App) {
+        let key = Key::Avatar(room);
+        self.remove(&key, cx);
+        self.pending.remove(&key);
     }
 
     fn insert(&mut self, key: Key, image: Option<Arc<RenderImage>>, cx: &mut App) {
@@ -80,7 +81,26 @@ impl Images {
         self.ready.insert(key, (Instant::now(), image));
     }
 
+    fn finish(&mut self, key: Key, result: Result<Arc<RenderImage>, ChatError>, cx: &mut App) {
+        if matches!(result, Err(ChatError::Network))
+            && !matches!(key, Key::Attachment(..))
+            && let Some((time, Some(_))) = self.ready.get_mut(&key)
+        {
+            *time = Instant::now();
+            return;
+        }
+        self.insert(key, result.ok(), cx);
+    }
+
     fn cached(&self, key: &Key) -> Option<&Option<Arc<RenderImage>>> {
+        // Keep the previous portrait while its current Matrix URL is checked.
+        match key {
+            Key::Attachment(..) => self.fresh(key),
+            _ => self.ready.get(key).map(|(_, image)| image),
+        }
+    }
+
+    fn fresh(&self, key: &Key) -> Option<&Option<Arc<RenderImage>>> {
         let (time, image) = self.ready.get(key)?;
         let ttl = if image.is_none() { 30 } else { 300 };
         (time.elapsed() < Duration::from_secs(ttl)).then_some(image)
@@ -94,7 +114,7 @@ impl Messenger {
         };
         if self.images.pending.len() >= 3
             || self.images.pending.contains_key(&key)
-            || self.images.cached(&key).is_some()
+            || self.images.fresh(&key).is_some()
             || self.connection == Some(Connection::Expired)
         {
             return;
@@ -107,10 +127,10 @@ impl Messenger {
                 Key::Avatar(room) => session.avatar_thumbnail(room.as_deref()),
                 Key::Attachment(room, event) => session.inline_thumbnail(&room, &event),
             };
-            bytes.ok().and_then(|data| {
+            bytes.and_then(|data| {
                 Image::from_bytes(ImageFormat::Png, data)
                     .to_image_data(renderer)
-                    .ok()
+                    .map_err(|_| ChatError::Attachment)
             })
         });
         self.images.pending.insert(
@@ -119,7 +139,7 @@ impl Messenger {
                 let image = task.await;
                 let _ = this.update(cx, |v, cx| {
                     v.images.pending.remove(&key);
-                    v.images.insert(key, image, cx);
+                    v.images.finish(key, image, cx);
                     cx.notify();
                 });
             }),
@@ -134,23 +154,21 @@ impl Messenger {
         cx: &Context<Self>,
     ) -> Div {
         let avatar = matches!(key, Key::Avatar(_) | Key::Member(..));
-        if let Some(image) = self.images.cached(&key) {
-            return match image {
-                Some(image) => slot.child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(if avatar {
-                            ObjectFit::Cover
-                        } else {
-                            ObjectFit::Contain
-                        })
-                        .when(avatar, |d| d.rounded_full()),
-                ),
-                None => slot.child(fallback),
-            };
-        }
-        let slot = slot.child(fallback);
-        if self.session.is_none()
+        let slot = match self.images.cached(&key) {
+            Some(Some(image)) => slot.child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(if avatar {
+                        ObjectFit::Cover
+                    } else {
+                        ObjectFit::Contain
+                    })
+                    .when(avatar, |d| d.rounded_full()),
+            ),
+            _ => slot.child(fallback),
+        };
+        if self.images.fresh(&key).is_some()
+            || self.session.is_none()
             || self.images.pending.len() >= 3
             || self.images.pending.contains_key(&key)
         {
@@ -175,6 +193,14 @@ impl Messenger {
     }
 
     pub(super) fn inline_media(&self, post: &Post, cx: &Context<Self>) -> Option<impl IntoElement> {
+        self.inline_media_on(post, false, cx)
+    }
+    pub(super) fn inline_media_on(
+        &self,
+        post: &Post,
+        blue: bool,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
         let kind = post.media?;
         let target = post.id.clone();
         if matches!(
@@ -246,7 +272,12 @@ impl Messenger {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(caption),
                             )
-                            .child(div().text_xs().text_color(tone(0x1265a4)).child(detail)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x1265a4) })
+                                    .child(detail),
+                            ),
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
                         if kind == MediaKind::Document {
@@ -275,7 +306,7 @@ impl Messenger {
             .rounded_lg()
             .bg(rgba(0x7094af18))
             .text_sm()
-            .text_color(tone(0x2479b3));
+            .when(!blue, |d| d.text_color(tone(0x2479b3)));
         Some(
             self.image_slot(slot, key, label, cx)
                 .id(format!("inline-{}", post.id))
@@ -327,6 +358,22 @@ impl Messenger {
         )
     }
 
+    pub(super) fn search_portrait(
+        &self,
+        room: &str,
+        user: Option<&str>,
+        name: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = match user {
+            Some(id) => Key::Member(room.into(), id.into()),
+            None => Key::Avatar(Some(room.into())),
+        };
+        // Searching local history must not request thumbnails for every match.
+        let cached = self.images.fresh(&key).is_some().then_some(key);
+        self.portrait(user.unwrap_or(room), name, 34., cached, cx)
+    }
+
     fn portrait(
         &self,
         id: &str,
@@ -368,6 +415,32 @@ impl Messenger {
 mod tests {
     use super::{Duration, Images, Instant, Key};
     #[test]
+    fn avatar_stays_visible_during_refresh_until_removed() {
+        gpui_kit::TestAppContext::single().update(|cx| {
+            let mut images = Images::default();
+            let image = super::Image::from_bytes(
+                super::ImageFormat::Png,
+                element_native::display_photo(include_bytes!("../prototype/img/44.jpg")).unwrap(),
+            )
+            .to_image_data(cx.svg_renderer())
+            .unwrap();
+            for key in [
+                Key::Avatar(Some("room".into())),
+                Key::Member("room".into(), "user".into()),
+            ] {
+                images.insert(key.clone(), Some(image.clone()), cx);
+                images.ready.get_mut(&key).unwrap().0 = Instant::now() - Duration::from_secs(301);
+                assert!(images.fresh(&key).is_none());
+                assert!(matches!(images.cached(&key), Some(Some(_))));
+                images.finish(key.clone(), Err(super::ChatError::Network), cx);
+                assert!(matches!(images.fresh(&key), Some(Some(_))));
+                images.finish(key.clone(), Err(super::ChatError::Attachment), cx);
+                assert!(matches!(images.cached(&key), Some(None)));
+            }
+        });
+    }
+
+    #[test]
     fn failed_images_retry_and_cache_stays_bounded() {
         gpui_kit::TestAppContext::single().update(|cx| {
             let mut images = Images::default();
@@ -375,7 +448,7 @@ mod tests {
             images.insert(key.clone(), None, cx);
             assert!(matches!(images.cached(&key), Some(None)));
             images.ready.get_mut(&key).unwrap().0 = Instant::now() - Duration::from_secs(31);
-            assert!(images.cached(&key).is_none());
+            assert!(images.fresh(&key).is_none());
             for i in 0..128 {
                 images.insert(Key::Attachment("room".into(), i.to_string()), None, cx);
             }

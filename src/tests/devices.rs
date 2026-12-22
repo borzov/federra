@@ -199,9 +199,66 @@ fn existing_room_backup_without_secret_storage_cannot_be_replaced() {
             .mount()
             .await;
     });
+    assert!(session.backup_exists().unwrap());
     assert!(matches!(
         session.clone().prepare_backup(),
         Err(ChatError::BackupExists)
+    ));
+    session.runtime.block_on(server.verify_and_reset());
+}
+
+#[test]
+fn interrupted_backup_prompts_for_saved_key_even_before_publication() {
+    use matrix_sdk::ruma::events::GlobalAccountDataEventType::SecretStorageDefaultKey;
+    let (_dir, server, session) = fixture();
+    session.runtime.block_on(async {
+        session
+            .client
+            .encryption()
+            .wait_for_e2ee_initialization_tasks()
+            .await;
+        server
+            .mock_get_global_account_data(
+                session.client.user_id().unwrap(),
+                &SecretStorageDefaultKey,
+            )
+            .respond_with_code_and_json(404, json!({"errcode":"M_NOT_FOUND","error":"missing"}))
+            .mount()
+            .await;
+        server.mock_room_keys_version().none().mount().await;
+        for event in ["m.key_backup", "m.org.matrix.custom.backup_disabled"] {
+            server
+                .mock_set_global_account_data(session.client.user_id().unwrap(), &event.into())
+                .ok()
+                .mount()
+                .await;
+        }
+        server
+            .mock_add_room_keys_version()
+            .respond_with_code_and_json(403, json!({"errcode":"M_FORBIDDEN","error":"denied"}))
+            .expect(1)
+            .mount()
+            .await;
+    });
+    assert!(!session.backup_exists().unwrap());
+    let draft = session.clone().prepare_backup().unwrap();
+    assert!(matches!(
+        session.runtime.block_on(draft.start()),
+        Err(ChatError::BackupSetup)
+    ));
+    drop(draft);
+    assert!(session.needs_recovery().unwrap());
+    assert!(matches!(
+        session.backup_exists(),
+        Err(ChatError::BackupPending)
+    ));
+    assert!(matches!(
+        session.wait_for_backup(),
+        Err(ChatError::BackupPending)
+    ));
+    assert!(matches!(
+        session.clone().prepare_backup(),
+        Err(ChatError::BackupPending)
     ));
     session.runtime.block_on(server.verify_and_reset());
 }

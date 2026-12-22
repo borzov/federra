@@ -20,6 +20,7 @@ impl Messenger {
         &self,
         post: &Post,
         index: usize,
+        blue: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let target = post.id.clone();
@@ -68,7 +69,7 @@ impl Messenger {
                                 .child(r.count.to_string())
                         })),
                 )
-                .child("+")
+                .child(div().when(blue, |d| d.text_color(rgb(0xffffff))).child("+"))
         };
         button.on_click(cx.listener(move |v, _, _, cx| {
             v.action_menu = None;

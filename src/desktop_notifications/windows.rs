@@ -14,7 +14,14 @@ pub(super) fn authorize() -> Result<(), ChatError> {
         .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
         .map_err(|_| ChatError::Notifications)?;
     key.set_value("DisplayName", &"Federra")
-        .map_err(|_| ChatError::Notifications)
+        .map_err(|_| ChatError::Notifications)?;
+    let setting = ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())
+        .and_then(|notifier| notifier.Setting())
+        .map_err(|_| ChatError::Notifications)?;
+    if setting != windows::UI::Notifications::NotificationSetting::Enabled {
+        return Err(ChatError::Notifications);
+    }
+    Ok(())
 }
 
 pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core::Result<()> {

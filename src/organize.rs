@@ -224,7 +224,58 @@ impl Session {
         self.runtime.block_on(self.apply_management(action, text))
     }
 }
+#[derive(Clone, Copy, Default)]
+pub struct GroupPermissions {
+    pub name: bool,
+    pub avatar: bool,
+    pub topic: bool,
+}
+
+impl GroupPermissions {
+    fn new(pl: &RoomPowerLevels, me: &UserId) -> Self {
+        Self {
+            name: pl.user_can_send_state(me, StateEventType::RoomName),
+            avatar: pl.user_can_send_state(me, StateEventType::RoomAvatar),
+            topic: pl.user_can_send_state(me, StateEventType::RoomTopic),
+        }
+    }
+}
+
 impl Session {
+    pub fn group_permissions(&self, id: &str) -> Result<GroupPermissions, ChatError> {
+        let room = self.joined(id)?;
+        if room.is_space() || room.direct_targets_length() > 0 {
+            return Ok(GroupPermissions::default());
+        }
+        let pl = self.runtime.block_on(room.power_levels()).map_err(denied)?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        Ok(GroupPermissions::new(&pl, me))
+    }
+
+    pub fn set_group_photo(&self, id: &str, data: &[u8]) -> Result<(), ChatError> {
+        if !self.group_permissions(id)?.avatar {
+            return Err(ChatError::Membership);
+        }
+        let image = media::thumbnail(data)?;
+        self.runtime
+            .block_on(
+                self.joined(id)?
+                    .upload_avatar(&image.content_type, image.data, None),
+            )
+            .map_err(denied)?;
+        Ok(())
+    }
+
+    pub fn set_group_topic(&self, id: &str, topic: &str) -> Result<(), ChatError> {
+        if !self.group_permissions(id)?.topic {
+            return Err(ChatError::Membership);
+        }
+        self.runtime
+            .block_on(self.joined(id)?.set_room_topic(topic))
+            .map_err(denied)?;
+        Ok(())
+    }
+
     async fn profile_page(&self) -> Result<Management, ChatError> {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;

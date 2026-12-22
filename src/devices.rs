@@ -33,6 +33,8 @@ impl Session {
                 .devices()
                 .await
                 .map_err(|_| ChatError::Network)?;
+            let verified = self.client.encryption().verification_state().get()
+                == matrix_sdk::encryption::VerificationState::Verified;
             let known = self
                 .client
                 .encryption()
@@ -43,10 +45,14 @@ impl Session {
                 .devices
                 .into_iter()
                 .map(|d| DeviceInfo {
-                    verified: known
-                        .as_ref()
-                        .and_then(|devices| devices.get(&d.device_id))
-                        .is_some_and(|device| device.is_verified()),
+                    verified: if d.device_id.as_str() == current.as_str() {
+                        verified
+                    } else {
+                        known
+                            .as_ref()
+                            .and_then(|devices| devices.get(&d.device_id))
+                            .is_some_and(|device| device.is_verified())
+                    },
                     current: d.device_id.as_str() == current.as_str(),
                     id: d.device_id.to_string(),
                     name: d

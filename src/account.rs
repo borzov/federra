@@ -3,10 +3,177 @@ use super::*;
 
 mod login;
 
+pub(super) struct BrowserAttempt {
+    handle: matrix_sdk::utils::local_server::LocalServerShutdownHandle,
+    url: String,
+    deadline: std::time::SystemTime,
+}
+
+impl BrowserAttempt {
+    fn remaining(&self) -> u64 {
+        self.deadline
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default()
+            .as_secs()
+            .min(300)
+    }
+}
+
 impl Messenger {
+    pub(super) fn login_ready(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.account.update(cx, |field, cx| field.focus(w, cx));
+        let task = cx.background_spawn(async { element_native::saved_accounts() });
+        cx.spawn_in(w, async move |this, cx| {
+            let list = task.await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                if v.session.is_none() && v.restored && v.connection.is_none() {
+                    match list {
+                        Ok(list) => v.accounts = Some(list),
+                        Err(err) if !v.busy && v.error.is_none() => v.error = Some(err),
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn select_saved(&mut self, slot: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            w,
+            cx,
+            move || element_native::select_account(slot),
+            |v, _, w, cx| {
+                v.parked_slot = None;
+                v.accounts = None;
+                v.show_accounts = false;
+                v.restored = false;
+                v.resume(w, cx)
+            },
+        );
+    }
+
+    pub(super) fn cancel_relogin(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(slot) = self.parked_slot.clone() {
+            self.select_saved(slot, w, cx);
+        }
+    }
+
+    fn expired_action(&mut self, forget: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connection != Some(Connection::Expired) || (forget && self.panel != Panel::Forget) {
+            return;
+        }
+        let live = self.session.clone();
+        let locked = self.locked.clone();
+        self.run(
+            w,
+            cx,
+            move || match (live, locked) {
+                (Some(client), _) => client.handle_expired(forget),
+                (_, Some(device)) => device.handle_expired(forget),
+                _ => Err(ChatError::Storage),
+            },
+            move |v, account, w, cx| {
+                v.clear_account(w, cx);
+                if !forget {
+                    v.parked_slot = Some(account.slot);
+                    v.account
+                        .update(cx, |f, cx| f.set_value(account.label, w, cx));
+                }
+                v.login_ready(w, cx);
+            },
+        );
+    }
+
+    fn device_identity(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.device_label())
+            .or_else(|| self.locked.as_ref().map(|d| d.label.clone()))
+            .unwrap_or_else(|| {
+                tr(
+                    "Локальная сессия на этом компьютере",
+                    "Local session on this computer",
+                )
+                .into()
+            })
+    }
+
+    pub(super) fn expired_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let reason = tr(
+            "Сервер отозвал доступ. Переписка на этом компьютере заблокирована.",
+            "The server revoked access. Chats are locked on this computer.",
+        );
+        let local_help = tr(
+            "Повторный вход сохранит старый профиль отдельно. Удаление затронет только его данные на этом компьютере.",
+            "Signing in again keeps the old profile separate. Removing it affects only its data on this computer.",
+        );
+        div()
+            .id("locked-profile")
+            .max_h(relative(0.9))
+            .overflow_y_scroll()
+            .w(px(380.))
+            .rounded_2xl()
+            .bg(tone(0xffffff))
+            .p_8()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                svg()
+                    .data(include_bytes!("icons/lock-keyhole.svg"))
+                    .size(px(34.))
+                    .text_color(tone(0x2484e8)),
+            )
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("Сессия завершена", "Session ended")),
+            )
+            .child(reason)
+            .child(
+                div()
+                    .rounded_lg()
+                    .bg(tone(0xeff4f9))
+                    .p_3()
+                    .child(self.device_identity()),
+            )
+            .child(
+                Button::new("reauthenticate")
+                    .primary()
+                    .label(tr("Войти снова", "Sign in again"))
+                    .on_click(cx.listener(|v, _, w, cx| v.expired_action(false, w, cx))),
+            )
+            .child(
+                Button::new("local-data")
+                    .ghost()
+                    .label(tr("Локальные данные", "Local data"))
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.local_data = !v.local_data;
+                        cx.notify();
+                    })),
+            )
+            .when(self.local_data, |d| {
+                d.child(local_help).child(
+                    Button::new("forget")
+                        .label(tr("Удалить локальный профиль…", "Remove local profile…"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.panel = Panel::Forget;
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
     pub(super) fn check_server(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let account = self.account.read(cx).value().to_string();
-        let server = self.server.read(cx).value().to_string();
+        let server = if self.manual_server {
+            self.server.read(cx).value().to_string()
+        } else {
+            String::new()
+        };
         self.run(
             w,
             cx,
@@ -48,6 +215,10 @@ impl Messenger {
     fn signed_in(&mut self, session: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
         self.target = None;
         self.registration = None;
+        self.parked_slot = None;
+        self.accounts = None;
+        self.manual_server = false;
+        self.show_accounts = false;
         for input in [&self.account, &self.server] {
             input.update(cx, |field, cx| field.set_value("", w, cx));
         }
@@ -56,32 +227,73 @@ impl Messenger {
     }
 
     pub(super) fn cancel_sso(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.sso.take() {
-            handle.shutdown();
+        if let Some(attempt) = self.sso.take() {
+            attempt.handle.shutdown();
             cx.notify();
         }
     }
 
-    fn browser_login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn browser_login(&mut self, oidc: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else {
             return;
         };
+        self.timed_out = None;
         self.password
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.run(
             w,
             cx,
-            move || element_native::DesktopSso::start(target),
-            |v, flow, w, cx| {
-                v.sso = Some(flow.cancel_handle());
+            move || {
+                if oidc {
+                    element_native::DesktopSso::oidc(target)
+                } else {
+                    element_native::DesktopSso::start(target)
+                }
+            },
+            move |v, flow, w, cx| {
+                let deadline = flow.deadline();
+                v.sso = Some(BrowserAttempt {
+                    handle: flow.cancel_handle(),
+                    url: flow.browser_url().to_owned(),
+                    deadline,
+                });
+                cx.spawn_in(w, async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        if !matches!(
+                            this.update_in(cx, |v, _, cx| {
+                                if !v.sso.as_ref().is_some_and(|b| b.deadline == deadline) {
+                                    return false;
+                                }
+                                cx.notify();
+                                if std::time::SystemTime::now() >= deadline {
+                                    v.cancel_sso(cx);
+                                    v.timed_out = Some(oidc);
+                                    return false;
+                                }
+                                true
+                            }),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 cx.open_url(flow.browser_url());
                 v.run(
                     w,
                     cx,
                     move || Ok(flow.wait()),
-                    |v, result, w, cx| {
+                    move |v, result, w, cx| {
                         // A cancelled attempt must not exchange a callback already in flight.
                         if v.sso.take().is_none() {
+                            return;
+                        }
+                        if std::time::SystemTime::now() >= deadline {
+                            v.timed_out = Some(oidc);
                             return;
                         }
                         match result {
@@ -92,6 +304,20 @@ impl Messenger {
                 );
             },
         );
+    }
+
+    pub(super) fn check_backup_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.backup_status = None;
+        if let Some(session) = self.session.clone() {
+            self.run(
+                w,
+                cx,
+                move || Ok(session.backup_exists()),
+                |v, result, _, _| {
+                    v.backup_status = Some(result);
+                },
+            );
+        }
     }
 
     fn prepare_backup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -124,7 +350,11 @@ impl Messenger {
             return;
         }
         self.backup_note = None;
+        self.show_recovery = false;
+        self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
         let draft = self.backup_draft.clone();
+        let draft_created = draft.is_some();
         self.run(
             w,
             cx,
@@ -134,8 +364,11 @@ impl Messenger {
                 }
                 Ok(session.wait_for_backup())
             },
-            |v, result, _, _| {
+            move |v, result, _, _| {
                 v.backup_draft = None;
+                if result.is_ok() || draft_created {
+                    v.backup_status = Some(Ok(true));
+                }
                 match result {
                     Ok(()) => {
                         v.backup_note = Some(crate::tr(
@@ -143,7 +376,13 @@ impl Messenger {
                             "All available keys uploaded.",
                         ))
                     }
-                    Err(error) => v.error = Some(error),
+                    Err(error) => {
+                        v.backup_note = Some(tr(
+                            "Загрузку ключей подтвердить не удалось.",
+                            "Key upload could not be confirmed.",
+                        ));
+                        v.error = Some(error);
+                    }
                 }
             },
         );
@@ -154,6 +393,8 @@ impl Messenger {
             return;
         }
         self.backup_draft = None;
+        self.show_recovery = false;
+        self.local_data = false;
         self.backup_note = None;
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
@@ -173,7 +414,7 @@ impl Messenger {
             .flex_col()
             .map(|d| {
                 if self.panel == Panel::Backup {
-                    d.w_full().px_2()
+                    d.w_full().when(!self.in_settings, |d| d.px_2())
                 } else {
                     d.max_h(relative(0.9))
                         .overflow_y_scroll()
@@ -195,19 +436,103 @@ impl Messenger {
             }));
         if self.panel == Panel::Forget || self.panel == Panel::Logout {
             let local = self.panel == Panel::Forget;
-            return card.child(div().text_xl().child(if local {crate::tr("Забыть устройство?", "Forget device?")}else{crate::tr("Выйти из Matrix?", "Sign out of Matrix?")}))
-                .child(crate::tr("Вы потеряете доступ к локальным ключам. Убедитесь, что у вас есть другое устройство или ключ восстановления.", "You will lose access to local keys. Make sure you have another device or a recovery key."))
-                .when(local,|d|d.child(crate::tr("Это действие не завершает активную сессию на сервере.", "Your session will remain active on the server.")))
-                .child(Button::new("confirm").label(if local{crate::tr("Забыть на этом компьютере", "Forget on this computer")}else{crate::tr("Выйти", "Sign out")}).on_click(cx.listener(|v,_,w,cx|v.sign_out(false,w,cx))))
-                .child(back);
+            let expired = self.connection == Some(Connection::Expired);
+            let warning = tr(
+                "Локальные ключи будут удалены. Для чтения старых сообщений могут понадобиться ключ восстановления или другое устройство.",
+                "Local keys will be removed. You may need a recovery key or another device to read older messages.",
+            );
+            return card
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if local {
+                            tr("Удалить локальный профиль?", "Remove local profile?")
+                        } else {
+                            tr("Выйти на этом компьютере?", "Sign out on this computer?")
+                        }),
+                )
+                .child(
+                    div()
+                        .p_3()
+                        .bg(tone(0xeff4f9))
+                        .rounded_lg()
+                        .child(self.device_identity()),
+                )
+                .child(warning)
+                .when(local && !expired, |d| {
+                    d.child(tr(
+                        "Активная сессия на сервере сохранится.",
+                        "Your server session will remain active.",
+                    ))
+                })
+                .when(!local, |d| {
+                    d.child(tr(
+                        "Остальные устройства останутся в аккаунте.",
+                        "Other devices will stay signed in.",
+                    ))
+                    .child(
+                        Button::new("review-backup")
+                            .label(tr("Проверить копию ключей", "Check key backup"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if !v.busy {
+                                    v.panel = Panel::Backup;
+                                    v.check_backup_status(w, cx);
+                                    v.drawer_focus.focus(w, cx);
+                                }
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("cancel")
+                        .label(tr("Отмена", "Cancel"))
+                        .on_click(cx.listener(|v, _, w, cx| v.account_back(w, cx))),
+                )
+                .child(
+                    Button::new("confirm")
+                        .danger()
+                        .label(if local {
+                            tr("Удалить с этого компьютера", "Remove from this computer")
+                        } else {
+                            tr("Выйти на этом компьютере", "Sign out on this computer")
+                        })
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if expired {
+                                v.expired_action(true, w, cx)
+                            } else {
+                                v.sign_out(false, w, cx)
+                            }
+                        })),
+                );
         }
         if self.panel == Panel::Recover {
-            let card = card.shadow_lg()
-                .child(svg().data(include_bytes!("icons/key-round.svg")).size(px(36.)).text_color(tone(0x2484e8)))
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::tr("Восстановить историю", "Restore history")))
-                .child(div().text_color(tone(0x536980)).child(crate::tr(
-                    "Введите ключ восстановления Matrix, чтобы прочитать зашифрованные сообщения на этом устройстве.",
-                    "Enter your Matrix recovery key to read encrypted messages on this device.")));
+            let key_help = tr(
+                "Используйте ключ, который вы сохранили при настройке резервной копии Matrix. Пароль аккаунта не подойдёт.",
+                "Use the recovery key saved when setting up Matrix key backup. Your account password will not work.",
+            );
+            let trust_help = tr(
+                "Подтверждение устройства не гарантирует расшифровку всей истории.",
+                "Device verification alone does not guarantee access to all history.",
+            );
+            let later_help = tr(
+                "Если выбрать «Позже», часть истории останется зашифрованной. Вернуться можно через настройки → Резервная копия ключей.",
+                "If you choose Later, some history may stay encrypted. Return via Settings → Key backup.",
+            );
+            let card = card
+                .shadow_lg()
+                .child(
+                    svg()
+                        .data(include_bytes!("icons/key-round.svg"))
+                        .size(px(36.))
+                        .text_color(tone(0x2484e8)),
+                )
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(crate::tr("Восстановить историю", "Restore history")),
+                )
+                .child(div().text_color(tone(0x536980)).child(key_help));
             if self.busy {
                 return card.child(crate::tr("Восстанавливаем ключи…", "Restoring keys…"));
             }
@@ -222,6 +547,18 @@ impl Messenger {
                         .label(crate::tr("Восстановить", "Restore"))
                         .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
                 )
+                .when(self.trusted_device, |d| {
+                    d.child(
+                        Button::new("verify-device")
+                            .label(tr(
+                                "Подтвердить с другого устройства",
+                                "Verify with another device",
+                            ))
+                            .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
+                    )
+                    .child(div().text_sm().child(trust_help))
+                })
+                .child(div().text_sm().text_color(tone(0x536980)).child(later_help))
                 .child(back);
         }
         if self.panel == Panel::Backup {
@@ -235,7 +572,8 @@ impl Messenger {
                 return card
                     .child(
                         div()
-                            .text_xl()
+                            .text_size(rems(14. / 13.))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(crate::tr("Сохраните ключ", "Save your key")),
                     )
                     .child(crate::tr(
@@ -255,6 +593,8 @@ impl Messenger {
                     )
                     .child(
                         Button::new("enable-backup")
+                            .compact()
+                            .self_start()
                             .primary()
                             .label(if self.error.is_some() {
                                 crate::tr("Повторить настройку", "Retry setup")
@@ -267,43 +607,175 @@ impl Messenger {
                             .on_click(cx.listener(|v, _, w, cx| v.upload_backup(w, cx))),
                     );
             }
+            let status = match &self.backup_status {
+                Some(Ok(true)) => tr(
+                    "На сервере есть копия ключей",
+                    "Key backup found on the server",
+                ),
+                Some(Ok(false)) => tr("На сервере пока нет копии", "No backup on the server yet"),
+                Some(Err(ChatError::BackupPending)) => {
+                    tr("Настройка копии не завершена", "Backup setup is incomplete")
+                }
+                Some(Err(_)) => tr(
+                    "Не удалось проверить копию. Проверьте соединение.",
+                    "Could not check the backup. Check your connection.",
+                ),
+                None => tr("Статус копии неизвестен", "Backup status unknown"),
+            };
+            let retry = matches!(self.backup_status,Some(Err(ref err)) if !matches!(err,ChatError::BackupPending));
+            let upload_help = tr(
+                "Проверяются только доступные на этом устройстве ключи. Для части истории их может не хватить.",
+                "Only keys available on this device are checked. Some history may still be missing.",
+            );
+            let resume_help = tr(
+                "Введите сохранённый ключ для восстановления или продолжения настройки.",
+                "Enter your saved key to recover or resume setup.",
+            );
             return card
-                .child(crate::tr(
-                    "Создайте первую зашифрованную копию ключей комнат на сервере Matrix.",
-                    "Create the first encrypted backup of room keys on your Matrix server.",
-                ))
                 .child(
-                    Button::new("prepare-backup")
-                        .label(crate::tr("Создать резервную копию…", "Create backup…"))
-                        .on_click(cx.listener(|v, _, w, cx| v.prepare_backup(w, cx))),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(tone(0xeff4f9))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(status))
+                        .when(matches!(self.backup_status, None | Some(Ok(false))), |d| {
+                            d.child(
+                                Button::new("prepare-backup")
+                                    .compact()
+                                    .self_start()
+                                    .label(tr("Создать резервную копию…", "Create backup…"))
+                                    .on_click(cx.listener(|v, _, w, cx| v.prepare_backup(w, cx))),
+                            )
+                        })
+                        .children(self.backup_note)
+                        .when(retry, |d| {
+                            d.child(
+                                Button::new("retry-status")
+                                    .compact()
+                                    .self_start()
+                                    .label(tr("Повторить проверку", "Retry check"))
+                                    .on_click(
+                                        cx.listener(|v, _, w, cx| v.check_backup_status(w, cx)),
+                                    ),
+                            )
+                        })
+                        .when(
+                            !retry && matches!(self.backup_status, None | Some(Ok(true))),
+                            |d| {
+                                d.child(
+                                    Button::new("check-backup")
+                                        .compact()
+                                        .self_start()
+                                        .label(if self.backup_note.is_some() {
+                                            tr("Проверить ещё раз", "Check again")
+                                        } else {
+                                            tr("Проверить загрузку ключей", "Check key upload")
+                                        })
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| v.upload_backup(w, cx)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(rems(12. / 13.))
+                                        .text_color(tone(0x567085))
+                                        .child(upload_help),
+                                )
+                            },
+                        ),
                 )
                 .child(
-                    Button::new("check-backup")
-                        .label(crate::tr("Проверить загрузку ключей", "Check key upload"))
-                        .on_click(cx.listener(|v, _, w, cx| v.upload_backup(w, cx))),
+                    Button::new("show-recovery")
+                        .compact()
+                        .self_start()
+                        .label(if self.show_recovery {
+                            tr("Скрыть ввод ключа", "Hide recovery field")
+                        } else {
+                            tr("Восстановить по ключу…", "Restore with a key…")
+                        })
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.show_recovery = !v.show_recovery;
+                            v.recovery.update(cx, |field, cx| {
+                                if v.show_recovery {
+                                    field.focus(w, cx)
+                                } else {
+                                    field.set_value("", w, cx)
+                                }
+                            });
+                            cx.notify();
+                        })),
                 )
-                .child(crate::tr(
-                    "Для восстановления или продолжения настройки введите сохранённый ключ.",
-                    "Enter the key you saved to recover keys or resume setup.",
-                ))
-                .child(
-                    Input::new(&self.recovery)
-                        .aria_label(crate::tr("Ключ восстановления", "Recovery key")),
-                )
-                .child(
-                    Button::new("recover")
-                        .primary()
-                        .label(crate::tr(
-                            "Восстановить или продолжить",
-                            "Recover or resume",
-                        ))
-                        .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
-                )
-                .children(self.backup_note);
+                .when(self.show_recovery, |d| {
+                    d.child(resume_help)
+                        .child(
+                            Input::new(&self.recovery)
+                                .aria_label(tr("Ключ восстановления", "Recovery key")),
+                        )
+                        .child(
+                            Button::new("recover")
+                                .primary()
+                                .label(tr("Восстановить или продолжить", "Recover or resume"))
+                                .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
+                        )
+                });
         }
         if !self.restored {
+            static ICON: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    include_bytes!(
+                        "../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+                    )
+                    .to_vec(),
+                ))
+            });
             return card
-                .child(crate::tr("Восстановление сессии", "Restore session"))
+                .max_w_full()
+                .when(self.busy, |d| d.bg(rgba(0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .rounded(px(24.))
+                                .shadow_lg()
+                                .child(img(ICON.clone()).size(px(104.)).rounded(px(24.))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(30.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Federra"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_color(tone(0x536980))
+                                .when(self.busy, |d| {
+                                    d.child(
+                                        component::spinner::Spinner::new()
+                                            .icon(component::Icon::default().data(
+                                                include_bytes!("icons/refresh-cw.svg").as_slice(),
+                                            ))
+                                            .color(tone(0x146fc8).into()),
+                                    )
+                                })
+                                .child(if self.busy {
+                                    tr("Восстанавливаем сессию…", "Restoring session…")
+                                } else {
+                                    tr("Не удалось восстановить сессию", "Couldn’t restore session")
+                                }),
+                        ),
+                )
+                .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .when(!self.busy, |d| {
                     d.child(
                         Button::new("resume")
@@ -329,18 +801,56 @@ impl Messenger {
         } else {
             crate::tr("Вход в Matrix", "Sign in to Matrix")
         }));
-        if self.sso.is_some() {
+        if let Some(attempt) = &self.sso {
+            let left = attempt.remaining();
             return card
-                .child(crate::tr(
-                    "Завершите вход в браузере в течение пяти минут.",
-                    "Finish signing in through your browser within five minutes.",
+                .when_some(self.target.as_ref(), |d, t| d.child(t.server()))
+                .child(tr(
+                    "Завершите вход в браузере и вернитесь в Federra.",
+                    "Finish signing in in your browser and return to Federra.",
                 ))
+                .child(div().text_xl().child(format!(
+                    "{} {}:{:02}",
+                    tr("Осталось", "Time left"),
+                    left / 60,
+                    left % 60
+                )))
+                .child(
+                    Button::new("reopen-browser")
+                        .primary()
+                        .label(tr("Вернуться в браузер", "Return to browser"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(b) = &v.sso
+                                && b.remaining() > 0
+                            {
+                                cx.open_url(&b.url);
+                            }
+                        })),
+                )
                 .child(
                     Button::new("cancel-sso")
-                        .label(crate::tr("Отменить", "Cancel"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.cancel_sso(cx);
-                        })),
+                        .label(tr("Отменить", "Cancel"))
+                        .on_click(cx.listener(|v, _, _, cx| v.cancel_sso(cx))),
+                );
+        }
+        if let Some(oidc) = self.timed_out
+            && !self.busy
+        {
+            return card
+                .child(tr(
+                    "Время для входа истекло. Прежняя ссылка больше не действует.",
+                    "Sign-in timed out. The previous link has expired.",
+                ))
+                .child(
+                    Button::new("retry-sso")
+                        .primary()
+                        .label(tr("Начать заново", "Start again"))
+                        .on_click(cx.listener(move |v, _, w, cx| v.browser_login(oidc, w, cx))),
+                )
+                .child(
+                    Button::new("cancel")
+                        .label(tr("Назад", "Back"))
+                        .on_click(cx.listener(|v, _, w, cx| v.login_back(w, cx))),
                 );
         }
         if self.busy {
@@ -355,55 +865,86 @@ impl Messenger {
         let Some(target) = &self.target else {
             return card
                 .child(
-                    Button::new("saved")
-                        .label(crate::tr("Сохранённые аккаунты", "Saved accounts"))
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::MEDIUM).child("Matrix ID"))
+                        .child(Input::new(&self.account).aria_label("Matrix ID")),
+                )
+                .when(!self.manual_server, |d| {
+                    d.child(div().text_sm().text_color(tone(0x536980)).child(tr(
+                        "Сервер определится по части после двоеточия.",
+                        "The part after the colon identifies your server.",
+                    )))
+                })
+                .child(
+                    Button::new("manual-server")
+                        .ghost()
+                        .label(if self.manual_server {
+                            tr(
+                                "Определить сервер по Matrix ID",
+                                "Detect server from Matrix ID",
+                            )
+                        } else {
+                            tr("Указать сервер вручную", "Enter server manually")
+                        })
                         .on_click(cx.listener(|v, _, w, cx| {
-                            v.run(w, cx, element_native::saved_accounts, |v, list, _, _| {
-                                v.accounts = Some(list)
-                            })
+                            v.manual_server = !v.manual_server;
+                            if v.manual_server {
+                                &v.server
+                            } else {
+                                &v.account
+                            }
+                            .update(cx, |field, cx| field.focus(w, cx));
+                            cx.notify();
                         })),
                 )
-                .when_some(self.accounts.as_ref(), |d, list| {
-                    d.when(list.is_empty(), |d| {
-                        d.child(crate::tr("Нет сохранённых аккаунтов", "No saved accounts"))
-                    })
-                    .children(list.iter().enumerate().map(|(i, a)| {
-                        let slot = a.slot.clone();
-                        Button::new(("slot", i))
-                            .label(a.label.clone())
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                let slot = slot.clone();
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || element_native::select_account(slot),
-                                    |v, _, w, cx| {
-                                        v.accounts = None;
-                                        v.restored = false;
-                                        v.resume(w, cx)
-                                    },
-                                )
-                            }))
-                    }))
+                .when(self.manual_server, |d| {
+                    d.child(tr("Сервер Matrix", "Matrix server")).child(
+                        Input::new(&self.server).aria_label(tr("Сервер Matrix", "Matrix server")),
+                    )
                 })
-                .child(crate::tr(
-                    "Сессия сохранится на этом устройстве. Используйте тестовый аккаунт.",
-                    "Your session will be saved on this device. Use a test account.",
-                ))
-                .child(Input::new(&self.account).aria_label("Matrix ID"))
-                .child(crate::tr(
-                    "Оставьте сервер пустым для поиска по Matrix ID.",
-                    "Leave the server blank to discover it from your Matrix ID.",
-                ))
-                .child(
-                    Input::new(&self.server)
-                        .aria_label(crate::tr("Сервер Matrix", "Matrix server")),
-                )
                 .child(
                     Button::new("check-server")
                         .primary()
-                        .label(crate::tr("Продолжить", "Continue"))
+                        .label(tr("Продолжить", "Continue"))
                         .on_click(cx.listener(|v, _, w, cx| v.check_server(w, cx))),
+                )
+                .when(self.parked_slot.is_some(), |d| {
+                    d.child(tr(
+                        "Прежний профиль сохранён на этом компьютере.",
+                        "The previous profile is saved on this computer.",
+                    ))
+                    .child(
+                        Button::new("cancel-relogin")
+                            .label(tr("Отменить повторный вход", "Cancel sign-in"))
+                            .on_click(cx.listener(|v, _, w, cx| v.cancel_relogin(w, cx))),
+                    )
+                })
+                .when_some(
+                    self.accounts.as_ref().filter(|a| !a.is_empty()),
+                    |d, list| {
+                        d.child(
+                            Button::new("saved")
+                                .ghost()
+                                .label(tr("Сохранённые аккаунты", "Saved accounts"))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.show_accounts = !v.show_accounts;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(self.show_accounts, |d| {
+                            d.children(list.iter().enumerate().map(|(i, a)| {
+                                let slot = a.slot.clone();
+                                Button::new(("slot", i)).label(a.label.clone()).on_click(
+                                    cx.listener(move |v, _, w, cx| {
+                                        v.select_saved(slot.clone(), w, cx)
+                                    }),
+                                )
+                            }))
+                        })
+                    },
                 );
         };
         self.login_form(card, target, cx)
@@ -419,7 +960,7 @@ mod tests {
     fn login_requires_server_check_before_password_entry() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
-        let (_, cx) = app.add_window_view(|window, cx| {
+        let (view, cx) = app.add_window_view(|window, cx| {
             let mut view = Messenger::new(window, cx);
             view.restored = true;
             view
@@ -428,6 +969,49 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("check-server").is_some());
             assert!(window.try_find("login").is_none());
+            assert!(window.try_find("saved").is_none());
+            view.update(cx, |v, cx| {
+                v.account
+                    .update(cx, |f, cx| f.set_value("@alice:example.org", window, cx));
+                v.accounts = Some(vec![element_native::LocalAccount {
+                    slot: "fixture".into(),
+                    label: "Example".into(),
+                }]);
+                cx.notify();
+            });
+            window.click("manual-server", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("saved").is_some());
+            assert_eq!(
+                view.read(cx).account.read(cx).value().as_ref(),
+                "@alice:example.org"
+            );
+            assert!(window.try_find("check-server").is_some());
+        });
+    }
+
+    #[test]
+    fn expired_device_requires_explicit_local_confirmation() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut view = Messenger::new(w, cx);
+            view.connection = Some(Connection::Expired);
+            view
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("reauthenticate").is_some());
+            assert!(w.try_find("confirm").is_none());
+            w.click("local-data", cx);
+            w.render_frame(cx);
+            w.click("forget", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("confirm").is_some());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).connection == Some(Connection::Expired));
+            assert!(w.try_find("reauthenticate").is_some());
         });
     }
 
@@ -443,11 +1027,17 @@ mod tests {
             let mut view = Messenger::new(window, cx);
             view.restored = true;
             view.busy = true;
-            view.sso = Some(listener.shutdown_handle());
+            view.sso = Some(super::BrowserAttempt {
+                handle: listener.shutdown_handle(),
+                url: "https://example.org/".into(),
+                deadline: std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+            });
             view
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
+            window.click("reopen-browser", cx);
+            assert!(view.read(cx).sso.is_some());
             window.click("cancel-sso", cx);
             assert!(view.read(cx).sso.is_none());
         });
@@ -457,6 +1047,26 @@ mod tests {
                     .await
                     .unwrap();
             assert!(result.is_none());
+        });
+    }
+
+    #[test]
+    fn expired_attempt_offers_retry_without_reopening_the_old_link() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut view = Messenger::new(w, cx);
+            view.restored = true;
+            view.timed_out = Some(true);
+            view
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("retry-sso").is_some());
+            assert!(w.try_find("reopen-browser").is_none());
+            w.click("cancel", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("check-server").is_some());
         });
     }
 
@@ -504,9 +1114,20 @@ mod tests {
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
+            assert!(window.try_find("recover").is_none());
             assert!(window.try_find("prepare-backup").is_some());
             assert!(window.try_find("enable-backup").is_none());
             assert!(window.try_find("check-backup").is_some());
+            view.update(cx, |v, cx| {
+                v.backup_status = Some(Ok(true));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("prepare-backup").is_none());
+            assert!(window.try_find("check-backup").is_some());
+            window.click("show-recovery", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("recover").is_some());
             window.click("cancel", cx);
             assert!(view.read(cx).panel == Panel::Account);
             assert!(view.read(cx).recovery.read(cx).value().is_empty());

@@ -7,9 +7,24 @@ struct Slots {
     parked: Vec<Uuid>,
 }
 
+const LEGACY: &str = "org.element-native.matrix";
+
+#[cfg(target_os = "macos")]
+mod macos;
+
 fn entry(name: &str) -> Result<Entry, ChatError> {
-    Entry::new("org.element-native.matrix", name).map_err(|_| ChatError::Storage)
+    #[cfg(target_os = "macos")]
+    let service = macos::service(name)?;
+    #[cfg(not(target_os = "macos"))]
+    let service = LEGACY;
+    Entry::new(service, name).map_err(|_| ChatError::Storage)
 }
+
+pub(super) fn current() -> Result<(Uuid, Entry), ChatError> {
+    let id = Slots::read(&index()?)?.current;
+    Ok((id, device(id)?))
+}
+
 fn device(id: Uuid) -> Result<Entry, ChatError> {
     if id.is_nil() {
         entry("active-device")
@@ -77,18 +92,52 @@ impl Slots {
 }
 
 impl Store {
-    pub(super) fn select_current(&mut self) -> Result<(), ChatError> {
-        let id = Slots::read(&index()?)?.current;
-        self.slot = id;
-        if !id.is_nil() {
-            self.entry = Arc::new(std::sync::Mutex::new(device(id)?));
+    #[cfg(feature = "desktop")]
+    pub(super) fn handle_expired(
+        &self,
+        index: &Entry,
+        forget: bool,
+    ) -> Result<LocalAccount, ChatError> {
+        let mut slots = Slots::read(index)?;
+        if slots.current != self.slot {
+            return Err(ChatError::Existing);
         }
-        Ok(())
+        let saved = self.saved()?.ok_or(ChatError::Storage)?;
+        let account = LocalAccount {
+            slot: self.slot.to_string(),
+            label: saved.session.meta.user_id.to_string(),
+        };
+        if forget {
+            self.forget()?;
+        } else {
+            slots.park(index)?;
+        }
+        Ok(account)
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl LockedDevice {
+    pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
+        self.store.handle_expired(&index()?, forget)
     }
 }
 
 #[cfg(feature = "desktop")]
 impl Session {
+    pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
+        if self
+            .runtime
+            .block_on(self.client.state_store().get_custom_value(sync::REVOKED))
+            .map_err(|_| ChatError::Storage)?
+            .is_none()
+        {
+            return Err(ChatError::Storage);
+        }
+        self.stop_sending();
+        self.store.handle_expired(&index()?, forget)
+    }
+
     /// Share the process lock, never the device key, SQLite directory or token callbacks.
     pub fn notification_sessions(&self) -> Result<Vec<(Arc<Session>, NoticeSettings)>, ChatError> {
         let slots = Slots::read(&index()?)?;
@@ -204,6 +253,7 @@ mod tests {
             (server, client)
         });
         let saved = Saved {
+            oauth_client_id: None,
             session: client.matrix_auth().session().unwrap(),
             homeserver: server.uri(),
             folder: Uuid::new_v4(),

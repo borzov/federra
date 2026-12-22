@@ -107,7 +107,16 @@ impl Session {
                 self.client.create_dm(&user).await
             } else {
                 let id = RoomOrAliasId::parse(address).map_err(|_| ChatError::Address)?;
-                self.client.join_room_by_id_or_alias(&id, &[]).await
+                return self
+                    .client
+                    .join_room_by_id_or_alias(&id, &[])
+                    .await
+                    .map(|room| room.room_id().to_string())
+                    .map_err(|error| match error.client_api_error_kind() {
+                        Some(ErrorKind::Forbidden) => ChatError::JoinForbidden,
+                        Some(ErrorKind::NotFound) => ChatError::MissingRoom,
+                        _ => ChatError::Membership,
+                    });
             }
             .map_err(|_| ChatError::Membership)?;
             Ok(room.room_id().to_string())

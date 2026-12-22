@@ -30,7 +30,7 @@ with sqlite3.connect("file:/data/homeserver.db?mode=ro", uri=True) as db:
 assert profile_file.read_bytes().startswith(b"\x89PNG")
 uploads.remove(profile_file)
 [avatar_file] = [p for p in uploads if "".join(p.parts[-3:]) == avatar.rsplit("/", 1)[1]]
-assert avatar_file.read_bytes().startswith(b"\xff\xd8\xff")
+assert avatar_file.read_bytes().startswith(b"\x89PNG")
 uploads.remove(avatar_file)
 assert len(uploads) == 9, "expected two offline files, document, forward, photo, thumbnail, sticker, voice and video"
 assert len({p.read_bytes() for p in uploads}) == len(uploads)
@@ -43,7 +43,7 @@ assert all(b"private attachment" not in p.read_bytes() for p in uploads), "plain
 with sqlite3.connect("file:/data/homeserver.db?mode=ro", uri=True) as db:
     counts = dict(db.execute("SELECT type, count(*) FROM events GROUP BY type"))
     assert counts.get("m.room.encrypted") == 23, "expected twenty-three encrypted events"
-    assert counts.get("m.room.pinned_events") == 4, "expected two pins and two unpins"
+    assert counts.get("m.room.pinned_events") == 6, "expected three pins and three unpins"
     assert counts.get("m.reaction") == 2, "expected one reaction per user"
     assert counts.get("m.room.redaction") == 2, "expected message and reaction redactions"
     assert not counts.get("m.sticker")

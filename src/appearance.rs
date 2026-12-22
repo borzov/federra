@@ -11,12 +11,35 @@ enum Mode {
     Dark,
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Appearance {
     mode: Mode,
-    size: SizeChoice,
-    #[serde(default)]
     sidebar: SidebarWidth,
+    interface: Typeface,
+    messages: Typeface,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Typeface {
+    family: String,
+    points: u8,
+}
+impl Default for Typeface {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            points: 13,
+        }
+    }
+}
+impl Typeface {
+    fn name(&self) -> SharedString {
+        if self.family.is_empty() {
+            ".SystemUIFont".into()
+        } else {
+            self.family.clone().into()
+        }
+    }
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,14 +48,6 @@ enum SidebarWidth {
     #[default]
     Automatic,
     Wide,
-}
-
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum SizeChoice {
-    Small,
-    #[default]
-    Normal,
-    Large,
 }
 
 // GPUI uses one application theme, including callbacks that draw outside Render.
@@ -44,15 +59,16 @@ pub(super) fn tone(light: u32) -> Rgba {
 
 fn dark_color(light: u32) -> u32 {
     match light {
+        0xececf0 => 0x304152,
         0x1976d2 => 0x285a87,
         0xffffff => 0x202e3d,
-        0xdeecf6 | 0xe4eff8 | 0xf1f5fa => 0x101a24,
-        0xd5eeff => 0x244e70,
+        0xdeecf6 | 0xe4eff8 | 0xf1f5fa | 0xf5f5f7 => 0x101a24,
+        0x1565c0 => 0x1667bd,
         0xb7dcff => 0x1d527e,
         0xe6ecf2 | 0xe4e9ef | 0xcbdfef => 0x35485d,
         0xeff4f9 | 0xeef5fa | 0xf4f8fc | 0xeff6ff | 0xe7f1fa => 0x2b4056,
         0xe4f0ff | 0xe6f2ff | 0xe3f0ff | 0xeaf4ff | 0xbcdaf1 | 0x174c86 => 0x345576,
-        0x172438 | 0x17334b => 0xeff6ff,
+        0x101010 | 0x172438 | 0x17334b => 0xeff6ff,
         0x718196 | 0x567085 | 0x536980 | 0x8496ab | 0x56728c | 0x6184a0 => 0xb2c6dc,
         0x2484e8 | 0x146fc8 | 0x2479b3 | 0x14689e | 0x205d92 | 0x1265a4 | 0x196fb3 => 0x8dd2ff,
         0xffe6a1 | 0xffefd4 => 0x694d1e,
@@ -63,7 +79,7 @@ fn dark_color(light: u32) -> u32 {
 }
 
 impl Appearance {
-    pub(super) fn sidebar_width(self, window: f32) -> f32 {
+    pub(super) fn sidebar_width(&self, window: f32) -> f32 {
         match self.sidebar {
             SidebarWidth::Narrow => 326.,
             SidebarWidth::Automatic => (window * 0.29).clamp(326., 405.),
@@ -71,6 +87,45 @@ impl Appearance {
         }
     }
 
+    fn load(bytes: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Stored {
+            size: Option<String>,
+            #[serde(flatten)]
+            appearance: Appearance,
+        }
+        let Stored {
+            size,
+            mut appearance,
+        } = serde_json::from_slice(bytes).ok()?;
+        // Earlier versions stored a single scale for both areas.
+        if let Some(size) = size {
+            let points = match size.as_str() {
+                "Small" => 12,
+                "Large" => 17,
+                _ => 13,
+            };
+            appearance.interface.points = points;
+            appearance.messages.points = points;
+        }
+        appearance.interface.points = appearance.interface.points.clamp(12, 17);
+        appearance.messages.points = appearance.messages.points.clamp(11, 24);
+        Some(appearance)
+    }
+    fn typeface(&self, messages: bool) -> &Typeface {
+        if messages {
+            &self.messages
+        } else {
+            &self.interface
+        }
+    }
+    fn typeface_mut(&mut self, messages: bool) -> &mut Typeface {
+        if messages {
+            &mut self.messages
+        } else {
+            &mut self.interface
+        }
+    }
     fn path() -> Option<std::path::PathBuf> {
         Some(
             dirs::config_dir()?
@@ -78,21 +133,29 @@ impl Appearance {
                 .join("appearance.json"),
         )
     }
-    fn save(self) -> Result<(), ChatError> {
+    fn save(&self) -> Result<(), ChatError> {
         let path = Self::path().ok_or(ChatError::Storage)?;
         let dir = path.parent().ok_or(ChatError::Storage)?;
         std::fs::create_dir_all(dir).map_err(|_| ChatError::Storage)?;
         let file = tempfile::NamedTempFile::new_in(dir).map_err(|_| ChatError::Storage)?;
-        serde_json::to_writer(&file, &self).map_err(|_| ChatError::Storage)?;
+        serde_json::to_writer(&file, self).map_err(|_| ChatError::Storage)?;
         file.persist(path).map_err(|_| ChatError::Storage)?;
         Ok(())
     }
-    pub(super) fn font(self) -> Pixels {
-        px(match self.size {
-            SizeChoice::Small => 14.,
-            SizeChoice::Normal => 16.,
-            SizeChoice::Large => 18.,
-        })
+    pub(super) fn font(&self) -> Pixels {
+        px(f32::from(self.interface.points))
+    }
+    pub(super) fn message_size(&self) -> Pixels {
+        px(f32::from(self.messages.points))
+    }
+    pub(super) fn message_caption(&self) -> Pixels {
+        (self.message_size() - px(2.)).clamp(px(10.), px(14.))
+    }
+    pub(super) fn message_style(&self, d: Div) -> Div {
+        let size = self.message_size();
+        d.font_family(self.messages.name())
+            .text_size(size)
+            .line_height((size * 1.25).round())
     }
 
     #[cfg(feature = "desktop-tests")]
@@ -101,7 +164,7 @@ impl Appearance {
         self.apply(w, cx);
     }
 
-    fn apply(self, w: &mut Window, cx: &mut App) {
+    fn apply(&self, w: &mut Window, cx: &mut App) {
         let mode = match self.mode {
             Mode::Light => ThemeMode::Light,
             Mode::Dark => ThemeMode::Dark,
@@ -111,6 +174,7 @@ impl Appearance {
         Theme::change(mode, Some(w), cx);
         Theme::update(cx, |theme| {
             theme.font_size = self.font();
+            theme.font_family = self.interface.name();
             let colors = &mut theme.colors;
             colors.button_primary = rgb(0x1976d2).into();
             colors.button_primary_hover = rgb(0x146fc8).into();
@@ -125,8 +189,21 @@ impl Messenger {
     pub(super) fn init_appearance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.appearance = Appearance::path()
             .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| Appearance::load(&bytes))
             .unwrap_or_default();
+        if !self.appearance.interface.family.is_empty()
+            || !self.appearance.messages.family.is_empty()
+        {
+            let names = cx.text_system().all_font_names();
+            for style in [
+                &mut self.appearance.interface,
+                &mut self.appearance.messages,
+            ] {
+                if !names.contains(&style.family) {
+                    style.family.clear();
+                }
+            }
+        }
         self.appearance.apply(w, cx);
         cx.observe_window_appearance(w, |v, w, cx| {
             if v.appearance.mode == Mode::System {
@@ -136,117 +213,259 @@ impl Messenger {
         .detach();
     }
 
-    pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
-        let current = self.appearance;
-        let option = |id: &'static str, label: &'static str, value: Appearance| {
-            Button::new(id)
-                .label(label)
-                .when(current == value, |b| b.primary())
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    if v.appearance == value {
-                        return;
-                    }
-                    if let Err(e) = value.save() {
-                        v.error = Some(e);
-                        cx.notify();
-                        return;
-                    }
-                    v.appearance = value;
-                    value.apply(w, cx);
-                    v.scroll.remeasure();
-                    cx.notify();
-                }))
+    fn change_appearance(&mut self, value: Appearance, w: &mut Window, cx: &mut Context<Self>) {
+        if self.appearance == value {
+            return;
+        }
+        if let Err(e) = value.save() {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        value.apply(w, cx);
+        self.appearance = value;
+        if self.in_settings {
+            cx.emit(settings::Change::Appearance(self.appearance.clone()));
+        }
+        self.scroll.remeasure();
+        cx.notify();
+    }
+
+    fn font_row(&self, messages: bool, cx: &Context<Self>) -> Div {
+        use component::menu::{DropdownMenu, PopupMenuItem};
+        let owner = cx.weak_entity();
+        let style = self.appearance.typeface(messages);
+        let family = style.family.clone();
+        let points = style.points;
+        let label = if messages {
+            tr("Сообщения", "Messages")
+        } else {
+            tr("Интерфейс", "Interface")
         };
+        let system = tr("Системный", "System");
+        let caption = if family.is_empty() {
+            system.to_owned()
+        } else {
+            family.clone()
+        };
+        let id = if messages {
+            "message-font"
+        } else {
+            "font-choice"
+        };
+        let family_owner = owner.clone();
+        let family_button = Button::new((id, 0usize))
+            .compact()
+            .w(px(167.))
+            .overflow_hidden()
+            .accessibility_label(format!("{label} · {caption}"))
+            .tooltip(caption.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w(px(144.))
+                    .child(div().truncate().min_w_0().flex_1().child(caption))
+                    .child(
+                        svg()
+                            .data(include_bytes!("icons/chevron-down.svg"))
+                            .size(px(13.))
+                            .text_color(tone(0x536980))
+                            .flex_none(),
+                    ),
+            )
+            .dropdown_menu(move |menu, _, cx| {
+                let mut menu = menu.scrollable(true).max_h(px(260.));
+                let names = cx.text_system().all_font_names();
+                for name in std::iter::once(String::new()).chain(
+                    names
+                        .into_iter()
+                        .filter(|n| !n.is_empty() && !n.starts_with('.')),
+                ) {
+                    let title = if name.is_empty() {
+                        system.to_owned()
+                    } else {
+                        name.clone()
+                    };
+                    let target = family_owner.clone();
+                    menu = menu.item(PopupMenuItem::new(title).checked(name == family).on_click(
+                        move |_, w, cx| {
+                            let _ = target.update(cx, |v, cx| {
+                                let mut value = v.appearance.clone();
+                                value.typeface_mut(messages).family = name.clone();
+                                v.change_appearance(value, w, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
+        let sizes = if messages { 11..=24 } else { 12..=17 };
+        let size_button = Button::new((id, 1usize))
+            .compact()
+            .w(px(78.))
+            .accessibility_label(format!("{label} · {points} pt"))
+            .label(format!("{points} pt ▾"))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.scrollable(true).max_h(px(260.));
+                for n in sizes.clone() {
+                    let target = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{n} pt"))
+                            .checked(points == n)
+                            .on_click(move |_, w, cx| {
+                                let _ = target.update(cx, |v, cx| {
+                                    let mut value = v.appearance.clone();
+                                    value.typeface_mut(messages).points = n;
+                                    v.change_appearance(value, w, cx);
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .min_h(px(40.))
+            .py_1()
+            .child(label)
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(family_button)
+                    .child(size_button),
+            )
+    }
+
+    pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
+        let current = &self.appearance;
+        use component::tab::{Tab, TabBar};
+        let group =
+            |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
+                let selected = choices
+                    .iter()
+                    .position(|(_, value)| value == current)
+                    .unwrap();
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(40.))
+                    .py_1()
+                    .child(title)
+                    .child(
+                        div().id(id).test_support().child(
+                            TabBar::new((id, 0usize))
+                                .segmented()
+                                .children(choices.iter().map(|&(label, _)| {
+                                    Tab::new()
+                                        .label(label)
+                                        .w(px(82.))
+                                        .text_size(rems(12. / 13.))
+                                }))
+                                .selected_index(selected)
+                                .on_click(cx.listener(move |v, index: &usize, w, cx| {
+                                    v.change_appearance(choices[*index].1.clone(), w, cx);
+                                })),
+                        ),
+                    )
+            };
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(drawer::heading(tr("Тема", "Theme")))
-            .child(option(
-                "theme-system",
-                tr("Как в системе", "System"),
-                Appearance {
-                    mode: Mode::System,
-                    ..current
-                },
-            ))
-            .child(option(
-                "theme-light",
-                tr("Светлая", "Light"),
-                Appearance {
-                    mode: Mode::Light,
-                    ..current
-                },
-            ))
-            .child(option(
-                "theme-dark",
-                tr("Тёмная", "Dark"),
-                Appearance {
-                    mode: Mode::Dark,
-                    ..current
-                },
-            ))
-            .child(drawer::heading(tr("Размер текста", "Text size")))
-            .child(option(
-                "font-small",
-                tr("Мелкий", "Small"),
-                Appearance {
-                    size: SizeChoice::Small,
-                    ..current
-                },
-            ))
-            .child(option(
-                "font-normal",
-                tr("Обычный", "Default"),
-                Appearance {
-                    size: SizeChoice::Normal,
-                    ..current
-                },
-            ))
-            .child(option(
-                "font-large",
-                tr("Крупный", "Large"),
-                Appearance {
-                    size: SizeChoice::Large,
-                    ..current
-                },
-            ))
-            .child(drawer::heading(tr(
-                "Ширина списка чатов",
-                "Chat list width",
-            )))
-            .children(
-                [
-                    (
-                        "sidebar-narrow",
-                        tr("Узкая", "Narrow"),
-                        SidebarWidth::Narrow,
-                    ),
-                    (
-                        "sidebar-auto",
-                        tr("Автоматически", "Automatic"),
-                        SidebarWidth::Automatic,
-                    ),
-                    ("sidebar-wide", tr("Широкая", "Wide"), SidebarWidth::Wide),
-                ]
-                .into_iter()
-                .map(|(id, label, sidebar)| option(id, label, Appearance { sidebar, ..current })),
+            .child(self.message_preview(cx))
+            .child(
+                drawer::settings_card(div())
+                    .child(group(
+                        "theme-choice",
+                        tr("Тема", "Theme"),
+                        [
+                            (tr("Светлая", "Light"), Mode::Light),
+                            (tr("Тёмная", "Dark"), Mode::Dark),
+                            (tr("Система", "System"), Mode::System),
+                        ]
+                        .map(|(label, mode)| {
+                            (
+                                label,
+                                Appearance {
+                                    mode,
+                                    ..current.clone()
+                                },
+                            )
+                        }),
+                    ))
+                    .child(drawer::separator())
+                    .child(self.font_row(false, cx))
+                    .child(drawer::separator())
+                    .child(self.font_row(true, cx))
+                    .child(drawer::separator())
+                    .child(group(
+                        "width-choice",
+                        tr("Ширина списка чатов", "Chat list width"),
+                        [
+                            (tr("Узкая", "Narrow"), SidebarWidth::Narrow),
+                            (tr("Авто", "Auto"), SidebarWidth::Automatic),
+                            (tr("Широкая", "Wide"), SidebarWidth::Wide),
+                        ]
+                        .map(|(label, sidebar)| {
+                            (
+                                label,
+                                Appearance {
+                                    sidebar,
+                                    ..current.clone()
+                                },
+                            )
+                        }),
+                    )),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("reset-fonts")
+                        .compact()
+                        .label(tr("Сбросить шрифты", "Reset fonts"))
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.change_appearance(
+                                Appearance {
+                                    mode: v.appearance.mode,
+                                    sidebar: v.appearance.sidebar,
+                                    ..Default::default()
+                                },
+                                w,
+                                cx,
+                            )
+                        })),
+                ),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Mode, SizeChoice, dark_color};
+    use super::{Appearance, Mode, Typeface, dark_color};
     #[test]
     fn sidebar_width_preserves_legacy_settings_and_room_for_messages() {
-        let settings: Appearance =
-            serde_json::from_str(r#"{"mode":"Dark","size":"Large"}"#).unwrap();
-        assert!(settings.mode == Mode::Dark && settings.size == SizeChoice::Large);
+        let settings: Appearance = Appearance::load(br#"{"mode":"Dark","size":"Large"}"#).unwrap();
+        assert!(
+            settings.mode == Mode::Dark
+                && settings.interface.points == 17
+                && settings.messages.points == 17
+        );
         assert_eq!(settings.sidebar_width(1200.), 348.);
         assert_eq!(settings.sidebar_width(1800.), 405.);
         let wide: Appearance =
-            serde_json::from_str(r#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
+            Appearance::load(br#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
         assert_eq!(wide.sidebar_width(1200.), 440.);
         assert_eq!(wide.sidebar_width(760.), 326.);
     }
@@ -255,7 +474,14 @@ mod tests {
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
             mode: Mode::Dark,
-            size: SizeChoice::Large,
+            interface: Typeface {
+                family: "Georgia".into(),
+                points: 15,
+            },
+            messages: Typeface {
+                family: "Menlo".into(),
+                points: 18,
+            },
             sidebar: super::SidebarWidth::Narrow,
         };
         assert!(
@@ -273,13 +499,16 @@ mod tests {
             };
             0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
         }
+        for background in [0x1565c0, dark_color(0x1565c0)] {
+            for foreground in [0xffffff, 0xe2f3ff] {
+                assert!((luminance(foreground) + 0.05) / (luminance(background) + 0.05) > 4.5);
+            }
+        }
         for (text, bg) in [
             (0x172438, 0xffffff),
             (0xe7f4ff, 0x1976d2),
             (0x718196, 0xffffff),
-            (0x172438, 0xd5eeff),
-            (0x146fc8, 0xd5eeff),
-            (0x172438, 0xb7dcff),
+            (0x101010, 0xb7dcff),
             (0x146fc8, 0xb7dcff),
             (0xa93324, 0xffede9),
         ] {
@@ -287,5 +516,22 @@ mod tests {
                 (luminance(dark_color(text)) + 0.05) / (luminance(dark_color(bg)) + 0.05) > 4.5
             );
         }
+    }
+
+    #[test]
+    fn font_preferences_are_independent_and_bounded() {
+        let mut a = Appearance::default();
+        assert_eq!(a.font(), gpui_kit::px(13.));
+        assert_eq!(a.message_size(), a.font());
+        a.typeface_mut(true).points = 20;
+        a.typeface_mut(false).family = "Georgia".into();
+        let b = Appearance::load(&serde_json::to_vec(&a).unwrap()).unwrap();
+        assert!(b == a);
+        assert!(b.messages.family.is_empty());
+        assert_eq!(b.interface.points, 13);
+        a.interface.points = 0;
+        a.messages.points = 255;
+        let b = Appearance::load(&serde_json::to_vec(&a).unwrap()).unwrap();
+        assert_eq!((b.interface.points, b.messages.points), (12, 24));
     }
 }

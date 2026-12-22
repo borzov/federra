@@ -6,18 +6,20 @@ identity=-
 case "${1:-}" in
   "") ;;
   --release) profile=release ;;
-  --distribution)
+  --signed-local|--distribution)
     profile=release
     identity=${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}
-    : "${MACOS_NOTARY_PROFILE:?Set a notarytool keychain profile}"
+    if [[ $1 == --distribution ]]; then
+        : "${MACOS_NOTARY_PROFILE:?Set a notarytool keychain profile}"
+    fi
     [[ "$identity" != "-" ]] || exit 2 ;;
-  *) echo "Usage: $0 [--release|--distribution]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--release|--signed-local|--distribution]" >&2; exit 2 ;;
 esac
 build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-15}
+number=${BUILD_NUMBER:-16}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 if [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra
@@ -85,12 +87,12 @@ if [[ $profile = release ]]; then
     mkdir -p target/dist
     ln -s /Applications "$work/image/Applications"
     image="Federra-$version-$number-$(uname -m)"
-    if [[ $identity = - ]]; then image="$image-local"; fi
+    if [[ $1 != --distribution ]]; then image="$image-local"; fi
     dmg="$work/$image.dmg"
     # Leave space for filesystem metadata when hdiutil underestimates the volume.
     size_kb=$(du -sk "$work/image" | cut -f1)
     hdiutil create -size "$((size_kb + 32768))k" -volname "Federra" -srcfolder "$work/image" -format UDZO "$dmg"
-    if [[ $identity != - ]]; then
+    if [[ $1 == --distribution ]]; then
         codesign --timestamp --sign "$identity" "$dmg"
         xcrun notarytool submit "$dmg" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
         xcrun stapler staple "$dmg"

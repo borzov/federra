@@ -296,3 +296,133 @@ fn desktop_sso_accepts_loopback_and_cancel_stops_waiting() {
 mod rotation;
 
 mod registration;
+
+#[cfg(feature = "desktop")]
+#[test]
+fn oidc_only_discovery_and_cancel_leave_no_profile() {
+    let rt = Runtime::new().unwrap();
+    let server = rt.block_on(MatrixMockServer::new());
+    let target = rt.block_on(async {
+        server.oauth().mock_server_metadata().ok().mount().await;
+        server.oauth().mock_registration().ok().mount().await;
+        Arc::new(target(&server, "@example:localhost").await)
+    });
+    assert!(target.oidc_available() && !target.password_available());
+    let dir = tempfile::tempdir().unwrap();
+    let flow = DesktopSso::oidc_with_store(target, store(&dir)).unwrap();
+    let url = Url::parse(flow.browser_url()).unwrap();
+    assert!(
+        url.query_pairs()
+            .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+    );
+    flow.cancel_handle().shutdown();
+    assert!(flow.wait().is_err());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn oidc_callback_rotation_restart_and_revocation() {
+    let rt = Runtime::new().unwrap();
+    let server = rt.block_on(MatrixMockServer::new());
+    let target = rt.block_on(async {
+        let oauth = server.oauth();
+        oauth.mock_server_metadata().ok().mount().await;
+        oauth.mock_registration().ok().mount().await;
+        oauth
+            .mock_token()
+            .ok_with_tokens("unconfirmed", "unconfirmed-refresh")
+            .mock_once()
+            .mount()
+            .await;
+        server
+            .mock_who_am_i()
+            .expect_access_token("unconfirmed")
+            .respond_with_code_and_json(
+                403,
+                serde_json::json!({"errcode":"M_FORBIDDEN","error":"denied"}),
+            )
+            .mount()
+            .await;
+        oauth
+            .mock_token()
+            .ok_with_tokens("initial", "first")
+            .mock_once()
+            .mount()
+            .await;
+        server
+            .mock_who_am_i()
+            .expect_access_token("initial")
+            .ok_with_user_id(matrix_sdk::ruma::user_id!("@example:localhost"))
+            .mount()
+            .await;
+        Arc::new(target(&server, "@example:localhost").await)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let login = |valid: bool| {
+        let flow = DesktopSso::oidc_with_store(target.clone(), store(&dir)).unwrap();
+        let url = Url::parse(flow.browser_url()).unwrap();
+        let field = |key: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        let mut callback = Url::parse(&field("redirect_uri")).unwrap();
+        let state = if valid {
+            field("state")
+        } else {
+            "wrong".into()
+        };
+        callback
+            .query_pairs_mut()
+            .append_pair("state", &state)
+            .append_pair("code", "fixture");
+        rt.block_on(async {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(callback)
+                .send()
+                .await
+                .unwrap()
+        });
+        flow.wait().unwrap()()
+    };
+    assert!(matches!(login(false), Err(ChatError::Sso)));
+    // No revocation endpoint is mounted. A token issued before whoami failed needs a warning.
+    assert!(matches!(login(true), Err(ChatError::Orphaned)));
+    let session = login(true).unwrap();
+    session.runtime.block_on(async {
+        server
+            .oauth()
+            .mock_token()
+            .ok_with_tokens("rotated", "second")
+            .mock_once()
+            .mount()
+            .await;
+        session.client.refresh_access_token().await.unwrap();
+        let saved = session.store.saved().unwrap().unwrap();
+        assert!(saved.oauth_client_id.is_some());
+        assert!(saved.session.tokens.refresh_token.as_deref() == Some("second"));
+        let restored = saved.restore(&session.store).await.unwrap();
+        assert!(restored.oauth().full_session().is_some());
+        assert!(restored.access_token().as_deref() == Some("rotated"));
+        server
+            .mock_sync()
+            .expect_access_token("rotated")
+            .error_unknown_token(false)
+            .mount()
+            .await;
+        server.oauth().mock_token().invalid_grant().mount().await;
+        let feed = sync::SyncFeed::start(restored);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(8), feed.next())
+                .await
+                .unwrap(),
+            Some(Connection::Expired)
+        );
+    });
+}

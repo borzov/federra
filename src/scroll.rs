@@ -66,6 +66,8 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
             timestamp: 123,
             mine: false,
             seen: false,
+            readers: Vec::new(),
+            reader_count: 0,
             pinned: false,
             edited: false,
             reactions: Vec::new(),
@@ -165,6 +167,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn short_history_allows_manual_loading_and_retry_after_failure() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.show(page(0..1, true));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("older").is_some());
+            view.update(cx, |v, cx| {
+                v.loading_older = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("older").is_none());
+            view.update(cx, |v, cx| {
+                v.loading_older = false;
+                v.error = Some(crate::ChatError::Network);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("older").is_some());
+        });
+    }
+
+    #[test]
     fn quote_return_tracks_the_original_event_after_prepend_and_keeps_reply() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
@@ -202,7 +234,7 @@ pub(crate) mod tests {
                 div()
                     .size_full()
                     .track_focus(&self.0)
-                    .child(crate::rich_text::body(&post))
+                    .child(crate::rich_text::body(&post, None))
             }
         }
         let mut app = TestAppContext::single();
@@ -336,6 +368,63 @@ pub(crate) mod tests {
             w.render_frame(cx);
             assert!(w.try_find("first-unread").is_none());
             assert!(w.try_find("latest").is_none());
+        });
+    }
+
+    #[test]
+    fn long_drafts_grow_wrap_scroll_and_shrink() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let draft = view.read(cx).draft.clone();
+            let mut height = |text: &str| {
+                draft.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
+                w.render_frame(cx);
+                assert_eq!(draft.read(cx).value().as_ref(), text);
+                w.find("composer-row").bounds().size.height
+            };
+            let small = height("Привет");
+            let large = height(&"абзац ".repeat(600));
+            assert!(large > small + px(100.), "{small:?} {large:?}");
+            assert_eq!(large, height(&"строка\n".repeat(150)));
+            assert_eq!(small, height(""));
+            assert!(large < w.viewport_size().height * 0.65);
+        });
+    }
+
+    #[test]
+    fn short_messages_share_a_line_with_time_and_keep_group_spacing() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..3, false);
+            history.posts[2].mine = true;
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let first = w.find(("bubble", 0usize)).bounds();
+            let next = w.find(("bubble", 1usize)).bounds();
+            let reply = w.find(("bubble", 2usize)).bounds();
+            assert_eq!(next.left(), first.left());
+            assert!(next.size.height < first.size.height);
+            assert_eq!(reply.size.height, px(32.));
+            assert!(
+                (w.find("timeline").bounds().right() - reply.right() - px(10.)).abs() <= px(1.)
+            );
+            assert!((next.top() - first.bottom() - px(4.)).abs() <= px(1.));
+            assert!((reply.top() - next.bottom() - px(4.)).abs() <= px(1.));
         });
     }
 

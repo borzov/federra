@@ -13,7 +13,7 @@ mod mentions;
 pub use mentions::{MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
-pub use search_index::{SearchHit, SearchIndex};
+pub use search_index::{SearchHit, SearchIndex, ServerPage};
 mod formatting;
 mod polls;
 pub use archive::ArchiveHit;
@@ -37,7 +37,7 @@ pub use devices::{DeviceChallenge, DeviceInfo};
 mod organize;
 mod outbox;
 mod rooms;
-pub use organize::{Choice, Manage, Management, Moderation};
+pub use organize::{Choice, GroupPermissions, Manage, Management, Moderation};
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::Alerts;
 mod notifications;
@@ -51,7 +51,7 @@ mod text;
 mod threads;
 mod timeline;
 #[cfg(feature = "desktop")]
-pub use store::DesktopSso;
+pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
 pub use store::{
     LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
     resume_session, saved_accounts, select_account,
@@ -104,6 +104,8 @@ pub struct Post {
     pub body: String,
     pub mine: bool,
     pub seen: bool,
+    pub readers: Vec<String>,
+    pub reader_count: u64,
     pub pinned: bool,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
@@ -200,6 +202,8 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         poll,
         mine: msg.sender() == me,
         seen: false,
+        readers: Vec::new(),
+        reader_count: 0,
         pinned: false,
         edited: false,
         reactions: Vec::new(),
@@ -403,6 +407,14 @@ pub enum ChatError {
         )
     )]
     Membership,
+    #[error(
+        "{}",
+        crate::tr(
+            "Сервер отклонил вход в комнату. Уточните у администратора, нужно ли приглашение.",
+            "The server denied access to the room. Ask the administrator if you need an invitation."
+        )
+    )]
+    JoinForbidden,
     #[error("{}", crate::tr("Комната недоступна", "Room unavailable"))]
     MissingRoom,
     #[error(
@@ -432,8 +444,8 @@ pub enum ChatError {
     #[error(
         "{}",
         crate::tr(
-            "На этом устройстве резервная копия не подключена.",
-            "Backup is not enabled on this device."
+            "Введите ключ восстановления. Если резервной копии ещё нет, создайте её.",
+            "Enter your recovery key. If you have no backup yet, create one."
         )
     )]
     BackupInactive,
@@ -781,11 +793,9 @@ impl Session {
 
     /// Invalidate this device on the server before discarding the session.
     pub fn logout(&self) -> Result<(), ChatError> {
-        let result = self
-            .runtime
-            .block_on(async { self.client.matrix_auth().logout().await });
+        let result = self.runtime.block_on(self.client.logout());
         if let Err(e) = result
-            && !sync::rejected(&e)
+            && !matches!(e, matrix_sdk::Error::Http(ref error) if sync::rejected(error))
         {
             return Err(ChatError::Network);
         }

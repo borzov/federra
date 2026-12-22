@@ -1,6 +1,6 @@
 [package]
 name = "federra"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "MIT"
 
@@ -22,7 +22,7 @@ path = "src/bindgen.rs"
 required-features = ["bindings"]
 
 [features]
-desktop = ["dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
+desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
@@ -52,6 +52,9 @@ uniffi = "0.31"
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString", "NSUserDefaults"], optional = true }
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

@@ -12,11 +12,11 @@ We’re building Federra to make everyday conversations feel fast and simple. De
 
 Federra works with your existing [Matrix](https://matrix.org/) account. Sign in to a server you run, join your community's server or use a public homeserver. Keep your rooms and contacts when you switch clients.
 
-Live calls and direct Matrix OIDC sign-in are still in development.
+Live calls are still in development.
 
 ## What you can do
 
-- **Pick up where you left off.** Each room keeps its own draft. Search messages and filenames already on your device, follow a reply and press Escape to return to your reading position.
+- **Pick up where you left off.** Each room keeps its own draft. On desktop, search chats, authors, messages and filenames in one place. Search runs locally unless you explicitly include your server for unencrypted rooms.
 - **Organize a busy inbox.** Filter direct messages, groups and unread rooms. Pin important messages, group rooms into folders, browse Spaces and archive quiet conversations.
 - **Work through a connection drop.** Read cached history and keep track of queued messages. Review failed sends and retry them when you reconnect.
 - **Plan together.** Start a thread, run a poll, react with emoji or share a voice note, photo, file or location. Find shared attachments in the room gallery.
@@ -53,7 +53,9 @@ cd federra
 cargo run --locked --features desktop --bin federra
 ```
 
-For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell to build a per-user installer.
+For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. To sign the app locally with Developer ID, set `MACOS_SIGN_IDENTITY` and run `bash scripts/package-macos.sh --signed-local`. This skips notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
+
+On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell to build a per-user installer.
 
 ### iOS simulator
 
@@ -68,7 +70,7 @@ Select the Federra scheme and an iOS simulator in Xcode. Device builds need sign
 ### First sign-in
 
 1. Enter your full Matrix ID, such as `@alex:example.org`. Leave the server field blank for discovery or enter the HTTPS address of your homeserver.
-2. Check the server address before entering your password. If your server offers Matrix SSO, you can sign in through the browser.
+2. Check the server address before entering your password. For Matrix SSO, choose browser sign-in. On desktop, select **Sign in with OIDC** if your server supports Matrix OAuth with dynamic client registration.
 3. Keep a verified device and your recovery key available. For encrypted rooms, verify your new device and restore the key backup if prompted. Messages whose keys are unavailable may remain unreadable.
 
 ### Desktop shortcuts
