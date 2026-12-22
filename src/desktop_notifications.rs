@@ -1,5 +1,5 @@
 use super::*;
-use element_native::{Delivery, Notice, NoticeSettings};
+use element_native::{Delivery, Notice, NoticeAction as Quick, NoticeSettings};
 use tokio::sync::mpsc::{Receiver, Sender};
 
 #[cfg(any(target_os = "windows", test))]
@@ -16,48 +16,6 @@ pub(super) struct QuickRequest {
     room: String,
     event: String,
     action: Quick,
-}
-
-enum Quick {
-    Reply(String),
-    Read,
-    Mute,
-}
-
-impl Quick {
-    fn parse(id: &str, text: Option<String>) -> Option<Self> {
-        match id {
-            "reply" => text.filter(|s| !s.trim().is_empty()).map(Self::Reply),
-            "read" => Some(Self::Read),
-            "mute" => Some(Self::Mute),
-            _ => None,
-        }
-    }
-}
-
-impl QuickRequest {
-    fn apply(self, session: Arc<Session>) -> Result<(), ChatError> {
-        let Self {
-            tag,
-            room,
-            event,
-            action,
-        } = self;
-        let prefs = session.notice_settings()?;
-        if tag.is_empty() || prefs.tag != tag || prefs.delivery == Delivery::Off {
-            return Err(ChatError::Notifications);
-        }
-        match action {
-            Quick::Reply(text) => {
-                // Refuse stale replies if the event was deleted or we left the room.
-                Timeline::new(session.clone(), room.clone()).archive_event(event.clone())?;
-                session.enqueue_message(room, text, Some(event))?;
-                Ok(())
-            }
-            Quick::Read => session.mark_read(room, event, element_native::ReadVisibility::Private),
-            Quick::Mute => session.set_alerts(room, element_native::Alerts::Silent),
-        }
-    }
 }
 
 pub(super) struct Target {
@@ -494,7 +452,9 @@ impl Messenger {
                 self.run(
                     w,
                     cx,
-                    move || action.apply(session),
+                    move || {
+                        session.apply_notice(&action.tag, action.room, action.event, action.action)
+                    },
                     |v, _, w, cx| v.refresh(w, cx),
                 );
                 return;

@@ -30,6 +30,55 @@ pub struct Notice {
     pub body: String,
 }
 
+pub enum NoticeAction {
+    Reply(String),
+    Read,
+    Mute,
+}
+
+impl NoticeAction {
+    pub fn parse(id: &str, text: Option<String>) -> Option<Self> {
+        match id {
+            "reply" => text.filter(|s| !s.trim().is_empty()).map(Self::Reply),
+            "read" => Some(Self::Read),
+            "mute" => Some(Self::Mute),
+            _ => None,
+        }
+    }
+}
+
+impl Session {
+    pub fn apply_notice(
+        &self,
+        tag: &str,
+        room: String,
+        event: String,
+        action: NoticeAction,
+    ) -> Result<(), ChatError> {
+        let prefs = self.notice_settings()?;
+        if tag.is_empty() || prefs.tag != tag || prefs.delivery == Delivery::Off {
+            return Err(ChatError::Notifications);
+        }
+        match action {
+            NoticeAction::Reply(text) => {
+                let joined = self.joined(&room)?;
+                let target = EventId::parse(&event).map_err(|_| ChatError::Send)?;
+                let (original, _) = self
+                    .runtime
+                    .block_on(self.cached_events(&joined, &target))?;
+                let me = self.client.user_id().ok_or(ChatError::Login)?;
+                if post(original, me).is_none_or(|p| p.mine || p.undecrypted) {
+                    return Err(ChatError::Send);
+                }
+                self.enqueue_message(room, text, Some(event))?;
+                Ok(())
+            }
+            NoticeAction::Read => self.mark_read(room, event, ReadVisibility::Private),
+            NoticeAction::Mute => self.set_alerts(room, Alerts::Silent),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inbox {
     seen: VecDeque<String>,

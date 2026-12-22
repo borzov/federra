@@ -4,6 +4,7 @@ pub(super) fn check_preferences(
     alice: &Session,
     bob: &Session,
     id: &str,
+    event: &str,
     wait: fn(&Session),
     receive: fn(&Session, &str, &str) -> Post,
 ) {
@@ -23,7 +24,18 @@ pub(super) fn check_preferences(
         (false, Alerts::Default),
     ] {
         alice.set_favourite(id.into(), flag).unwrap();
-        alice.set_alerts(id.into(), mode).unwrap();
+        if mode == Alerts::Silent {
+            alice
+                .apply_notice(
+                    &alice.notice_settings().unwrap().tag,
+                    id.into(),
+                    event.into(),
+                    NoticeAction::Mute,
+                )
+                .unwrap();
+        } else {
+            alice.set_alerts(id.into(), mode).unwrap();
+        }
         for _ in 0..10 {
             if settings(alice) == (flag, mode) {
                 break;
@@ -227,7 +239,12 @@ pub(super) fn check_receipts(
             .is_err()
     );
     alice
-        .mark_read(room.into(), event.into(), ReadVisibility::Private)
+        .apply_notice(
+            &alice.notice_settings().unwrap().tag,
+            room.into(),
+            event.into(),
+            NoticeAction::Read,
+        )
         .unwrap();
     for _ in 0..10 {
         if private(alice).as_deref() == Some(event) {

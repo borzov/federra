@@ -194,11 +194,12 @@ fn synapse_encrypted_round_trip() {
         alice.start_chat("matrix:roomid/unknown:localhost".into(), None),
         Err(ChatError::MissingRoom)
     ));
+    let saved_tag = alice.set_delivery(Delivery::Hidden).unwrap().tag;
     let incoming = alice.sync_feed().take_notices(Delivery::Hidden, None);
     assert!(
         incoming
             .iter()
-            .any(|n| n.room == id && n.body == "Новое сообщение"),
+            .any(|n| n.room == id && n.event == msg.id && n.body == "Новое сообщение"),
         "missing private alert for encrypted message"
     );
     assert!(
@@ -210,11 +211,26 @@ fn synapse_encrypted_round_trip() {
     let suggestions = alice.mention_options(id.clone(), "bo".into()).unwrap();
     assert_eq!(suggestions.len(), 1);
     assert_eq!(suggestions[0].id, "@bob:localhost");
+    let foreign = bob.set_delivery(Delivery::Hidden).unwrap().tag;
+    let reply = || NoticeAction::Reply("Ответ".into());
+    assert!(
+        alice
+            .apply_notice(&foreign, id.clone(), msg.id.clone(), reply())
+            .is_err()
+    );
+    assert!(
+        bob.apply_notice(&saved_tag, id.clone(), msg.id.clone(), reply())
+            .is_err()
+    );
+    bob.set_delivery(Delivery::Off).unwrap();
+    assert!(
+        bob.apply_notice(&foreign, id.clone(), msg.id.clone(), reply())
+            .is_err()
+    );
     alice
-        .enqueue_message(id.clone(), "Ответ".into(), Some(msg.id.clone()))
+        .apply_notice(&saved_tag, id.clone(), msg.id.clone(), reply())
         .unwrap();
     assert_eq!(receive(&bob, &id, "Ответ").reply_to, Some(msg.id.clone()));
-    let saved_tag = alice.set_delivery(Delivery::Hidden).unwrap().tag;
     let previous = alice.client.session_tokens().unwrap();
     assert!(previous.refresh_token.is_some());
     alice
@@ -355,7 +371,7 @@ fn synapse_encrypted_round_trip() {
     room::check_thread(&alice, &bob, &id, &edited, &later, receive, wait);
     room::check_pins(&alice, &bob, &id, &msg.id, &later.id, wait);
     room::check_reactions(&alice, &bob, &id, &msg.id, wait);
-    room::check_preferences(&alice, &bob, &id, wait, receive);
+    room::check_preferences(&alice, &bob, &id, &msg.id, wait, receive);
     {
         let c = device(
             port,
