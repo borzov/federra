@@ -447,6 +447,7 @@ fn cached_history_window() {
 }
 
 mod devices;
+mod federation;
 
 fn check_thread_pages(session: &Arc<Session>, server: &MatrixMockServer, id: &str) {
     use matrix_sdk::test_utils::mocks::RoomRelationsResponseTemplate;
