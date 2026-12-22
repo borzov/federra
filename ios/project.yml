@@ -12,6 +12,7 @@ targets:
     sources:
       - Resources
       - Messenger.swift
+      - AppLock.swift
       - OrganizationView.swift
       - Notifications.swift
       - MediaView.swift
@@ -27,22 +28,43 @@ targets:
       - BackupView.swift
       - ../target/ios/element_native.swift
     settings:
-      CURRENT_PROJECT_VERSION: 5
-      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-      INFOPLIST_KEY_CFBundleDisplayName: Federra
-      PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative
-      INFOPLIST_FILE: Info.plist
-      CODE_SIGN_ENTITLEMENTS: $(MATRIX_PUSH_ENTITLEMENTS)
-      APNS_ENVIRONMENT: development
+      configs:
+        Release:
+          APNS_ENVIRONMENT: production
+      base:
+        CURRENT_PROJECT_VERSION: 17
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Federra
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(MATRIX_PUSH_ENTITLEMENTS)
+        APNS_ENVIRONMENT: development
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Координаты нужны для отправки выбранной геопозиции в чат.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Микрофон нужен для записи голосовых сообщений.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Face ID позволяет открывать Federra на этом устройстве.
+        INFOPLIST_KEY_NSCameraUsageDescription: Камера нужна для сканирования QR-кода на вашем другом устройстве Matrix.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        SWIFT_VERSION: "5.0"
+        OTHER_SWIFT_FLAGS: $(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/../target/ios/element_nativeFFI.modulemap
+        OTHER_LDFLAGS: $(inherited) -lelement_native -lc++ -lz -framework Security -framework SystemConfiguration
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/../target/mobile/aarch64-apple-ios-sim/$(CONFIGURATION:lower)
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/../target/mobile/aarch64-apple-ios/$(CONFIGURATION:lower)
+    scheme:
+      testTargets:
+        - FederraTests
+  FederraTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Tests
+    dependencies:
+      - target: Federra
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative.tests
       GENERATE_INFOPLIST_FILE: YES
-      INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Координаты нужны для отправки выбранной геопозиции в чат.
-      INFOPLIST_KEY_NSMicrophoneUsageDescription: Микрофон нужен для записи голосовых сообщений.
-      INFOPLIST_KEY_NSCameraUsageDescription: Камера нужна для сканирования QR-кода на вашем другом устройстве Matrix.
-      INFOPLIST_KEY_UILaunchScreen_Generation: YES
-      INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
       SWIFT_VERSION: "5.0"
       OTHER_SWIFT_FLAGS: $(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/../target/ios/element_nativeFFI.modulemap
-      OTHER_LDFLAGS: $(inherited) -lelement_native -lc++ -lz -framework Security -framework SystemConfiguration
-      LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/../target/mobile/aarch64-apple-ios-sim/$(CONFIGURATION:lower)
-      LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/../target/mobile/aarch64-apple-ios/$(CONFIGURATION:lower)

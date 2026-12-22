@@ -325,3 +325,11 @@
 "Перемотка" = "Seek";
 
 "Остановить" = "Stop";
+"Блокировка приложения" = "App lock";
+"При запуске и после ухода в фон потребуется Face ID, Touch ID или код-пароль устройства." = "Require Face ID, Touch ID or your device passcode at launch and when returning from the background.";
+"Для блокировки Federra настройте код-пароль в настройках устройства." = "Set a passcode in device settings to use app lock.";
+"Разблокируйте Federra, чтобы открыть чаты." = "Unlock Federra to open your chats.";
+"Подтвердите изменение блокировки Federra." = "Authenticate to change app lock settings.";
+"Не удалось подтвердить личность. Повторите попытку." = "Authentication failed. Try again.";
+"Разблокировать" = "Unlock";
+"Настройки уведомлений iOS" = "iOS notification settings";

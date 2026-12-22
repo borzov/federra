@@ -4,6 +4,11 @@ import UserNotifications
 struct NoticeRoute: Equatable {
     let room: String
     let tag: String?
+
+    func matches(_ settings: NoticeSettings) -> Bool {
+        guard let tag else { return true }
+        return !tag.isEmpty && tag == settings.tag && settings.delivery != .off
+    }
 }
 
 @MainActor
@@ -11,12 +16,13 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     @Published private(set) var settings: NoticeSettings?
     @Published private(set) var changing = false
     @Published private(set) var status = ""
+    @Published private(set) var permissionDenied = false
     @Published var route: NoticeRoute?
     private weak var client: Session?
     private let center = UNUserNotificationCenter.current()
     private let gateway = Bundle.main.object(forInfoDictionaryKey: "MatrixPushGateway") as? String ?? ""
     private let appID = Bundle.main.object(forInfoDictionaryKey: "MatrixPushAppID") as? String ?? ""
-    private var hasGateway: Bool { !gateway.isEmpty && !appID.isEmpty }
+    var hasGateway: Bool { !gateway.isEmpty && !appID.isEmpty }
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -26,6 +32,8 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
 
     func attach(_ session: Session) async {
         client = session
+        permissionDenied = false
+        status = ""
         settings = nil
         let saved = try? await Task.detached { try session.noticeSettings() }.value
         guard client === session else { return }
@@ -36,6 +44,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     private func activate(_ session: Session) async {
         let permission = await center.notificationSettings()
         guard client === session, let settings, settings.delivery != .off else { return }
+        permissionDenied = permission.authorizationStatus == .denied
         guard [.authorized, .provisional, .ephemeral].contains(permission.authorizationStatus) else {
             status = String(localized: "Разрешите уведомления в настройках iOS.")
             return
@@ -48,13 +57,30 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         UIApplication.shared.registerForRemoteNotifications()
     }
 
+    func refreshPermission() async {
+        guard let session = client, !changing, let settings else { return }
+        let permission = await center.notificationSettings()
+        guard client === session, self.settings == settings, !changing else { return }
+        if permission.authorizationStatus == .denied {
+            permissionDenied = true
+            status = String(localized: "Уведомления запрещены в настройках iOS.")
+        } else if permissionDenied {
+            permissionDenied = false
+            status = ""
+            if settings.delivery != .off { await activate(session) }
+        }
+    }
+
     func change(_ delivery: Delivery) async {
         guard let session = client, !changing else { return }
         changing = true
         defer { changing = false }
         do {
             if delivery != .off {
-                guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                let granted = try await center.requestAuthorization(options: [.alert, .sound])
+                guard client === session else { return }
+                permissionDenied = !granted
+                guard granted else {
                     status = String(localized: "Уведомления запрещены в настройках iOS.")
                     return
                 }
@@ -98,6 +124,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
 
     func reset() {
         client = nil
+        permissionDenied = false
         settings = nil
         route = nil
         status = ""
@@ -119,8 +146,8 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }
 
-    func present(_ feed: SyncFeed, activeRoom: String?) {
-        guard let settings, !changing, UIApplication.shared.applicationState == .active else {
+    func present(_ feed: SyncFeed, protected: Bool, activeRoom: String?) {
+        guard !protected, let settings, !changing, UIApplication.shared.applicationState == .active else {
             _ = feed.takeNotices(delivery: .off, active: nil)
             return
         }
@@ -156,6 +183,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
 }
 
 struct NoticeControls: View {
+    @Environment(\.scenePhase) private var phase
     @ObservedObject var notifications: Notifications
 
     var body: some View {
@@ -169,9 +197,15 @@ struct NoticeControls: View {
                 Text("С текстом в приложении").tag(Delivery.preview)
             }
             if !notifications.status.isEmpty { Text(notifications.status).font(.footnote) }
-            if let mode = notifications.settings?.delivery, mode != .off {
+            if notifications.permissionDenied {
+                Link("Настройки уведомлений iOS", destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
+            } else if notifications.hasGateway, let mode = notifications.settings?.delivery, mode != .off {
                 Button("Обновить регистрацию") { Task { await notifications.change(mode) } }
             }
-        }.disabled(notifications.changing || notifications.settings == nil)
+        }
+        .disabled(notifications.changing || notifications.settings == nil)
+        .task(id: phase) {
+            if phase == .active { await notifications.refreshPermission() }
+        }
     }
 }

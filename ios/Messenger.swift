@@ -10,7 +10,7 @@ struct Messenger: App {
     @StateObject private var playback = VoicePlayback()
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
     var body: some Scene {
-        WindowGroup { Inbox(notifications: notifications).environmentObject(playback) }
+        WindowGroup { ProtectedInbox(notifications: notifications).environmentObject(playback) }
     }
 }
 
@@ -20,9 +20,12 @@ struct Draft {
 }
 
 struct Inbox: View {
+    @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var phase
     @ObservedObject var notifications: Notifications
     @Environment(\.webAuthenticationSession) private var browser
     @State private var drafts: [String: Draft] = [:]
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = 0
     @State private var checked = false
     @State private var confirmForget = false
@@ -71,13 +74,11 @@ struct Inbox: View {
                     logoutButton(session)
                 }.padding()
             } else if let session {
-                Picker("Показать", selection: $filter) {
-                    Text("Все").tag(0)
-                    Text("Личные").tag(1)
-                    Text("Группы").tag(2)
-                    Text("Новые").tag(3)
-                    Image(systemName: "star.fill").accessibilityLabel("Избранное").tag(4)
-                }.pickerStyle(.segmented).padding(.horizontal)
+                if typeSize.isAccessibilitySize {
+                    chatFilter.pickerStyle(.menu)
+                } else {
+                    chatFilter.pickerStyle(.segmented).padding(.horizontal)
+                }
                 List(filtered, id: \.id) { room in
                     Button {
                         if room.invited {
@@ -87,31 +88,17 @@ struct Inbox: View {
                             selected = room
                         }
                     } label: {
-                        HStack(spacing: 12) {
-                            Text(room.title.prefix(1))
-                                .font(.headline).foregroundStyle(.white)
-                                .frame(width: 48, height: 48).background(.blue.gradient, in: Circle())
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading) {
-                                Text(room.title).font(.headline).lineLimit(1)
-                                if room.invited {
-                                    Text("Приглашение").foregroundStyle(.blue)
-                                } else if let draft = drafts[room.id], !draft.text.isEmpty {
-                                    Text(String(localized: "Черновик · ") + draft.text).foregroundStyle(.orange).lineLimit(1)
-                                } else if let topic = room.preview ?? room.topic {
-                                    Text(verbatim: topic).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                            Spacer()
-                            if room.latest > 0 {
-                                Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                            if room.unread > 0 {
-                                Text(String(room.unread)).font(.caption.bold())
-                                    .padding(6).foregroundStyle(.white).background(.blue, in: Capsule())
-                                    .accessibilityLabel("Непрочитанных сообщений: \(room.unread)")
-                            }
+                        chatRow(room)
+                    }
+                    .buttonStyle(.plain)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if !room.invited {
+                            favouriteButton(room, session).tint(.orange)
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if !room.invited {
+                            archiveButton(room, session).tint(.indigo)
                         }
                     }
                     .contextMenu {
@@ -123,7 +110,6 @@ struct Inbox: View {
                 .listStyle(.plain)
                 .searchable(text: $search, prompt: String(localized: "Поиск чатов"))
                 .navigationTitle("Чаты")
-                .buttonStyle(.plain)
                 .navigationDestination(item: $selected) { room in
                     Conversation(notifications: notifications, session: session, room: room, rooms: rooms, revision: revision, organization: $organization, draft: Binding(
                         get: { drafts[room.id] ?? Draft() },
@@ -171,6 +157,7 @@ struct Inbox: View {
                 .sheet(isPresented: $showAccount) {
                     NavigationStack {
                         Form {
+                            LockControls()
                             NoticeControls(notifications: notifications)
                             Section {
                                 LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
@@ -260,11 +247,8 @@ struct Inbox: View {
                 .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
             }
         }
-        .onOpenURL { url in
-            if let room = linkedRoom(link: url.absoluteString) {
-                notifications.route = NoticeRoute(room: room, tag: nil)
-            }
-        }
+        .onChange(of: lock.locked) { _, _ in followNotice() }
+        .onChange(of: phase) { _, _ in followNotice() }
         .onChange(of: notifications.route) { _, _ in followNotice() }
         .sheet(isPresented: $showRecovery) {
             if let session {
@@ -311,7 +295,7 @@ struct Inbox: View {
                     failure = nil
                 }
                 if state != .expired {
-                    notifications.present(feed, activeRoom: showAccount || showStart ? nil : selected?.id)
+                    notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
                     await refresh(session)
                 }
             }
@@ -424,18 +408,82 @@ struct Inbox: View {
         }
     }
 
+    private var chatFilter: some View {
+        Picker("Показать", selection: $filter) {
+            Text("Все").tag(0)
+            Text("Личные").tag(1)
+            Text("Группы").tag(2)
+            Text("Новые").tag(3)
+            Image(systemName: "star.fill").accessibilityLabel("Избранное").tag(4)
+        }
+    }
+
+    private func chatRow(_ room: Chat) -> some View {
+        let large = typeSize.isAccessibilitySize
+        let layout = large
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            if !large {
+                Text(room.title.prefix(1))
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(width: 48, height: 48).background(.blue.gradient, in: Circle())
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading) {
+                HStack {
+                    Text(room.title).font(.headline).lineLimit(large ? nil : 1)
+                    if room.favourite {
+                        Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
+                            .accessibilityLabel("Избранное")
+                    }
+                }
+                Group {
+                    if room.invited {
+                        Text("Приглашение").foregroundStyle(.blue)
+                    } else if let draft = drafts[room.id], !draft.text.isEmpty {
+                        Text(String(localized: "Черновик · ") + draft.text).foregroundStyle(.orange)
+                    } else if let topic = room.preview ?? room.topic {
+                        Text(verbatim: topic).foregroundStyle(.secondary)
+                    }
+                }.lineLimit(large ? 3 : 1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if room.latest > 0 || room.unread > 0 {
+                HStack {
+                    if room.latest > 0 {
+                        Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if room.unread > 0 {
+                        Text(String(room.unread)).font(.caption.bold())
+                            .padding(6).foregroundStyle(.white).background(.blue, in: Capsule())
+                            .accessibilityLabel("Непрочитанных сообщений: \(room.unread)")
+                    }
+                }.layoutPriority(1)
+            }
+        }.contentShape(Rectangle())
+    }
+
+    private func archiveButton(_ room: Chat, _ client: Session) -> some View {
+        Button(room.archived ? String(localized: "Вернуть из архива") : String(localized: "В архив"), systemImage: "archivebox") {
+            updateRoom(client) { _ = try client.manage(action: .archive(id: room.id, enabled: !room.archived), input: "") }
+        }.disabled(busy)
+    }
+
+    private func favouriteButton(_ room: Chat, _ client: Session) -> some View {
+        Button(room.favourite ? String(localized: "Убрать из избранного") : String(localized: "В избранное"),
+               systemImage: room.favourite ? "star.slash" : "star") {
+            updateRoom(client) { try client.setFavourite(id: room.id, enabled: !room.favourite) }
+        }.disabled(busy)
+    }
+
     @ViewBuilder
     private func roomSettings(_ room: Chat, _ client: Session) -> some View {
         Button("Настройки комнаты", systemImage: "gearshape") {
             organization = OrganizationSelection(action: .room(id: room.id))
         }
-        Button(room.archived ? String(localized: "Вернуть из архива") : String(localized: "В архив"), systemImage: "archivebox") {
-            updateRoom(client) { _ = try client.manage(action: .archive(id: room.id, enabled: !room.archived), input: "") }
-        }
-        Button(room.favourite ? String(localized: "Убрать из избранного") : String(localized: "В избранное"),
-               systemImage: room.favourite ? "star.slash" : "star") {
-            updateRoom(client) { try client.setFavourite(id: room.id, enabled: !room.favourite) }
-        }
+        archiveButton(room, client)
+        favouriteButton(room, client)
         Menu("Уведомления", systemImage: "bell") {
             Picker("Уведомления", selection: Binding(get: { room.alerts }, set: { mode in
                 updateRoom(client) { try client.setAlerts(id: room.id, alerts: mode) }
@@ -461,9 +509,9 @@ struct Inbox: View {
     }
 
     private func followNotice(afterOnlineRefresh: Bool = false) {
-        guard session != nil, connection != .expired, let route = notifications.route,
+        guard phase == .active, !lock.locked, session != nil, connection != .expired, let route = notifications.route,
               let settings = notifications.settings else { return }
-        if let tag = route.tag, tag.isEmpty || tag != settings.tag || settings.delivery == .off {
+        if !route.matches(settings) {
             notifications.route = nil
             return
         }
@@ -546,6 +594,7 @@ private struct AttachmentDocument: FileDocument {
 
 struct Conversation: View {
     let notifications: Notifications
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var archive: ArchiveHit?
     @State private var searching = false
     @State private var found: String?
@@ -681,6 +730,10 @@ struct Conversation: View {
                         .background(found == post.id ? Color.yellow.opacity(0.5) :
                                     (post.mine ? Color.blue.opacity(0.17) : Color(.systemBackground)),
                                     in: RoundedRectangle(cornerRadius: 16))
+                        .accessibilityActions {
+                            replyButton(post)
+                            Button("Реакция") { chooseReaction(post) }.disabled(sending)
+                        }
                         .contextMenu {
                             Button("Реакция", systemImage: "face.smiling") {
                                 chooseReaction(post)
@@ -694,14 +747,7 @@ struct Conversation: View {
                                     composing = true
                                 }.disabled(sending || editing != nil)
                             }
-                            Button("Ответить", systemImage: "arrowshape.turn.up.left") {
-                                if let root = post.threadRoot {
-                                    discussion = DiscussionSelection(id: root, reply: post.id)
-                                } else {
-                                    draft.reply = post.id
-                                    composing = true
-                                }
-                            }.disabled(sending)
+                            replyButton(post)
                             if post.threadRoot == nil {
                                 Button("Открыть ветку", systemImage: "bubble.left.and.bubble.right") {
                                     discussion = DiscussionSelection(id: post.id, reply: nil)
@@ -872,19 +918,27 @@ struct Conversation: View {
                     }
                 }
                 MentionPicker(session: session, room: room.id, text: editing == nil ? $draft.text : $editText)
-                HStack {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
                     if editing == nil {
-                        PollComposer(session: session, room: room.id).disabled(sending)
-                        MediaMenu(session: session, room: room, timeline: timeline,
-                                  importing: $importing, sending: $sending, failure: $failure) {
-                            await load(older: false)
-                        }.disabled(sending)
+                        HStack {
+                            PollComposer(session: session, room: room.id).disabled(sending)
+                            MediaMenu(session: session, room: room, timeline: timeline,
+                                      importing: $importing, sending: $sending, failure: $failure) {
+                                await load(older: false)
+                            }.disabled(sending)
+                        }
                     }
-                    TextField("Сообщение", text: editing == nil ? $draft.text : $editText, axis: .vertical)
-                        .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($composing)
-                    Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
-                        .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
-                        .disabled(sending || (editing == nil ? draft.text : editText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    HStack {
+                        TextField("Сообщение", text: editing == nil ? $draft.text : $editText, axis: .vertical)
+                            .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 5))
+                            .textFieldStyle(.roundedBorder).focused($composing)
+                        Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
+                            .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
+                            .disabled(sending || (editing == nil ? draft.text : editText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
             }.padding().background(.bar)
         }
@@ -892,6 +946,17 @@ struct Conversation: View {
             if timeline == nil { timeline = Timeline(session: session, room: room.id) }
             await load(older: false)
         }
+    }
+
+    private func replyButton(_ post: Post) -> some View {
+        Button("Ответить", systemImage: "arrowshape.turn.up.left") {
+            if let root = post.threadRoot {
+                discussion = DiscussionSelection(id: root, reply: post.id)
+            } else {
+                draft.reply = post.id
+                composing = true
+            }
+        }.disabled(sending)
     }
 
     private func load(older: Bool) async {

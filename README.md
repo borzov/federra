@@ -65,7 +65,7 @@ ios/prepare.sh
 open ios/Federra.xcodeproj
 ```
 
-Select the Federra scheme and an iOS simulator in Xcode. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
+Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R or run the iOS tests with ⌘U. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
 
 ### First sign-in
 

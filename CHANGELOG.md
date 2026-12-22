@@ -4,6 +4,19 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-22
+
+### Added
+
+- Optional Face ID, Touch ID or device passcode protection on iOS. The app switcher hides conversations and open sheets. Notification and link navigation waits for unlock.
+- VoiceOver actions for replies and reactions. At accessibility text sizes the composer places attachment controls above the text field.
+- On iOS, swipe right on a chat to change its favorite status or left to archive it. Tap the revealed action to confirm.
+
+### Changed
+
+- iOS notification preferences link to system settings when permission is denied and check permission again on return.
+- The iOS chat list shows a star for favorites. At accessibility text sizes, chat names can wrap, timestamps and unread counts move below the preview, and filters use a menu.
+
 ## [0.1.6] - 2026-12-22
 
 ### Added
@@ -120,7 +133,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/borzov/federra/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/borzov/federra/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/borzov/federra/compare/v0.1.3...v0.1.4
