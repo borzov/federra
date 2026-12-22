@@ -96,15 +96,46 @@ use matrix_sdk::utils::local_server::{
 };
 
 #[cfg(feature = "desktop")]
+enum BrowserLogin {
+    Sso(SsoLogin),
+    Oidc {
+        target: Arc<LoginTarget>,
+        pending: Box<PendingDevice>,
+        store: Store,
+        url: Url,
+        redirect: Url,
+    },
+}
+
+#[cfg(feature = "desktop")]
 pub struct DesktopSso {
-    login: SsoLogin,
+    login: BrowserLogin,
     handle: LocalServerRedirectHandle,
     runtime: Runtime,
+    deadline: std::time::SystemTime,
 }
 
 #[cfg(feature = "desktop")]
 impl DesktopSso {
     pub fn start(target: Arc<LoginTarget>) -> Result<Self, ChatError> {
+        Self::listen(target, None)
+    }
+
+    pub fn oidc(target: Arc<LoginTarget>) -> Result<Self, ChatError> {
+        Self::oidc_with_store(target, Store::open()?)
+    }
+
+    pub(super) fn oidc_with_store(
+        target: Arc<LoginTarget>,
+        store: Store,
+    ) -> Result<Self, ChatError> {
+        if !target.oidc_available() {
+            return Err(ChatError::Sso);
+        }
+        Self::listen(target, Some(store))
+    }
+
+    fn listen(target: Arc<LoginTarget>, store: Option<Store>) -> Result<Self, ChatError> {
         let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
         let (redirect, handle) = runtime
             .block_on(
@@ -119,16 +150,60 @@ impl DesktopSso {
                     .spawn(),
             )
             .map_err(|_| ChatError::Sso)?;
-        let login = runtime.block_on(SsoLogin::new(target, redirect))?;
+        let login = if let Some(store) = store {
+            use matrix_sdk::{
+                authentication::oauth::registration::{
+                    ApplicationType, ClientMetadata, Localized, OAuthGrantType,
+                },
+                ruma::serde::Raw,
+            };
+            let pending = Box::new(runtime.block_on(store.prepare(&target))?);
+            let mut metadata = ClientMetadata::new(
+                ApplicationType::Native,
+                vec![OAuthGrantType::AuthorizationCode {
+                    redirect_uris: vec![redirect.clone()],
+                }],
+                Localized::new(
+                    Url::parse("https://github.com/borzov/federra").unwrap(),
+                    None,
+                ),
+            );
+            metadata.client_name = Some(Localized::new("Federra".to_owned(), None));
+            let registration = Raw::new(&metadata).map_err(|_| ChatError::Sso)?;
+            let url = runtime
+                .block_on(async {
+                    pending
+                        .client
+                        .oauth()
+                        .login(redirect.clone(), None, Some(registration.into()), None)
+                        .build()
+                        .await
+                })
+                .map_err(|_| ChatError::Sso)?
+                .url;
+            BrowserLogin::Oidc {
+                target,
+                pending,
+                store,
+                url,
+                redirect,
+            }
+        } else {
+            BrowserLogin::Sso(runtime.block_on(SsoLogin::new(target, redirect))?)
+        };
         Ok(Self {
             login,
             handle,
             runtime,
+            deadline: std::time::SystemTime::now() + LIMIT,
         })
     }
 
     pub fn browser_url(&self) -> &str {
-        &self.login.start
+        match &self.login {
+            BrowserLogin::Sso(login) => &login.start,
+            BrowserLogin::Oidc { url, .. } => url.as_str(),
+        }
     }
 
     pub fn cancel_handle(&self) -> LocalServerShutdownHandle {
@@ -143,9 +218,46 @@ impl DesktopSso {
             .block_on(async { tokio::time::timeout(LIMIT, async { self.handle.await }).await })
             .map_err(|_| ChatError::Sso)?
             .ok_or(ChatError::Sso)?;
-        let mut callback = self.login.redirect.clone();
-        callback.set_query(Some(query.as_ref()));
-        let token = self.login.token(callback)?;
-        Ok(move || self.login.target.authenticate(Credential::Token(&token)))
+        let runtime = self.runtime;
+        Ok(move || {
+            if std::time::SystemTime::now() >= self.deadline {
+                return Err(ChatError::Sso);
+            }
+            match self.login {
+                BrowserLogin::Sso(login) => {
+                    let mut callback = login.redirect.clone();
+                    callback.set_query(Some(query.as_ref()));
+                    let token = login.token(callback)?;
+                    login.target.authenticate(Credential::Token(&token))
+                }
+                BrowserLogin::Oidc {
+                    target,
+                    pending,
+                    store,
+                    mut redirect,
+                    ..
+                } => {
+                    redirect.set_query(Some(query.as_ref()));
+                    let client = runtime.block_on(async {
+                        let oauth = pending.client.oauth();
+                        if oauth.finish_login(redirect.into()).await.is_err() {
+                            // The token exchange can succeed before whoami or device setup fails.
+                            if pending.client.session_tokens().is_some() {
+                                oauth.logout().await.map_err(|_| ChatError::Orphaned)?;
+                            }
+                            return Err(ChatError::Sso);
+                        }
+                        pending.finish(&store, &target).await
+                    })?;
+                    Ok(Arc::new(Session {
+                        drafts: Default::default(),
+                        feed: Default::default(),
+                        client,
+                        runtime,
+                        store,
+                    }))
+                }
+            }
+        })
     }
 }

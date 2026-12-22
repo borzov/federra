@@ -62,7 +62,7 @@ impl Messenger {
         }
     }
 
-    fn browser_login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn browser_login(&mut self, oidc: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else {
             return;
         };
@@ -71,7 +71,13 @@ impl Messenger {
         self.run(
             w,
             cx,
-            move || element_native::DesktopSso::start(target),
+            move || {
+                if oidc {
+                    element_native::DesktopSso::oidc(target)
+                } else {
+                    element_native::DesktopSso::start(target)
+                }
+            },
             |v, flow, w, cx| {
                 v.sso = Some(flow.cancel_handle());
                 cx.open_url(flow.browser_url());
@@ -206,8 +212,8 @@ impl Messenger {
                 .child(svg().data(include_bytes!("icons/key-round.svg")).size(px(36.)).text_color(tone(0x2484e8)))
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::tr("Восстановить историю", "Restore history")))
                 .child(div().text_color(tone(0x536980)).child(crate::tr(
-                    "Введите ключ восстановления Matrix, чтобы прочитать зашифрованные сообщения на этом устройстве.",
-                    "Enter your Matrix recovery key to read encrypted messages on this device.")));
+                    "Введите ключ восстановления Matrix. Откроются только сообщения, для которых в копии есть ключи.",
+                    "Enter your Matrix recovery key. Only messages with keys in the backup can be restored.")));
             if self.busy {
                 return card.child(crate::tr("Восстанавливаем ключи…", "Restoring keys…"));
             }

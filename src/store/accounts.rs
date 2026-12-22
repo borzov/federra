@@ -204,6 +204,7 @@ mod tests {
             (server, client)
         });
         let saved = Saved {
+            oauth_client_id: None,
             session: client.matrix_auth().session().unwrap(),
             homeserver: server.uri(),
             folder: Uuid::new_v4(),

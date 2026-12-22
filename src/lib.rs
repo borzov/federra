@@ -432,8 +432,8 @@ pub enum ChatError {
     #[error(
         "{}",
         crate::tr(
-            "На этом устройстве резервная копия не подключена.",
-            "Backup is not enabled on this device."
+            "Введите ключ восстановления. Если резервной копии ещё нет, создайте её.",
+            "Enter your recovery key. If you have no backup yet, create one."
         )
     )]
     BackupInactive,
@@ -781,11 +781,9 @@ impl Session {
 
     /// Invalidate this device on the server before discarding the session.
     pub fn logout(&self) -> Result<(), ChatError> {
-        let result = self
-            .runtime
-            .block_on(async { self.client.matrix_auth().logout().await });
+        let result = self.runtime.block_on(self.client.logout());
         if let Err(e) = result
-            && !sync::rejected(&e)
+            && !matches!(e, matrix_sdk::Error::Http(ref error) if sync::rejected(error))
         {
             return Err(ChatError::Network);
         }

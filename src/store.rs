@@ -10,7 +10,10 @@ pub use server::SsoLogin;
 
 use super::*;
 use keyring::Entry;
-use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::authentication::{
+    matrix::MatrixSession,
+    oauth::{ClientId, OAuthSession, UserSession},
+};
 use serde::{Deserialize, Serialize};
 pub use server::{LoginTarget, discover_login};
 use std::fs::{self, File};
@@ -27,6 +30,8 @@ enum Credential<'a> {
 struct Saved {
     homeserver: String,
     session: MatrixSession,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_client_id: Option<ClientId>,
     folder: Uuid,
     passphrase: String,
 }
@@ -70,8 +75,18 @@ impl Saved {
             return Err(ChatError::Revoked);
         }
         store.track_tokens(&client, self.folder)?;
+        let session = match self.oauth_client_id {
+            Some(client_id) => matrix_sdk::AuthSession::from(OAuthSession {
+                client_id,
+                user: UserSession {
+                    meta: self.session.meta,
+                    tokens: self.session.tokens,
+                },
+            }),
+            None => self.session.into(),
+        };
         client
-            .restore_session(self.session)
+            .restore_session(session)
             .await
             .map_err(|_| ChatError::Storage)?;
         Ok(client)
@@ -153,43 +168,83 @@ impl Store {
         target: &LoginTarget,
         credential: Credential<'_>,
     ) -> Result<Client, ChatError> {
+        let pending = self.prepare(target).await?;
+        credential.login(&pending.client, target).await?;
+        pending.finish(self, target).await
+    }
+
+    async fn prepare(&self, target: &LoginTarget) -> Result<PendingDevice, ChatError> {
         if self.saved()?.is_some() {
             return Err(ChatError::Existing);
         }
         let folder = Uuid::new_v4();
         let path = self.root.join(folder.to_string());
         fs::create_dir(&path).map_err(|_| ChatError::Storage)?;
+        let cleanup = UnclaimedFolder(Some(path.clone()));
         let passphrase = Uuid::new_v4().to_string();
-        let result = async {
-            let client = server::session_builder(&target.server())?
-                .sqlite_store(&path, Some(&passphrase))
-                .build()
-                .await
-                .map_err(|_| ChatError::Network)?;
-            self.track_tokens(&client, folder)?;
-            let auth = client.matrix_auth();
-            credential.login(&client, target).await?;
-            if client.user_id() != Some(target.user.as_ref()) {
-                auth.logout().await.map_err(|_| ChatError::Orphaned)?;
-                return Err(ChatError::AccountMismatch);
-            }
-            let saved = Saved {
-                homeserver: client.homeserver().to_string(),
-                session: auth.session().ok_or(ChatError::Login)?,
-                folder,
-                passphrase,
-            };
-            if let Err(error) = self.save(&saved) {
-                auth.logout().await.map_err(|_| ChatError::Orphaned)?;
-                return Err(error);
-            }
-            Ok(client)
-        }
-        .await;
-        if result.is_err() {
+        let client = server::session_builder(&target.server())?
+            .sqlite_store(path, Some(&passphrase))
+            .build()
+            .await
+            .map_err(|_| ChatError::Network)?;
+        self.track_tokens(&client, folder)?;
+        Ok(PendingDevice {
+            client,
+            folder,
+            passphrase,
+            cleanup,
+        })
+    }
+}
+
+// Cancellation can drop a browser login before the session reaches the keychain.
+struct UnclaimedFolder(Option<PathBuf>);
+impl Drop for UnclaimedFolder {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
             let _ = fs::remove_dir_all(path);
         }
-        result
+    }
+}
+
+struct PendingDevice {
+    client: Client,
+    folder: Uuid,
+    passphrase: String,
+    cleanup: UnclaimedFolder,
+}
+
+impl PendingDevice {
+    async fn finish(mut self, store: &Store, target: &LoginTarget) -> Result<Client, ChatError> {
+        let client = self.client;
+        if client.user_id() != Some(target.user.as_ref()) {
+            client.logout().await.map_err(|_| ChatError::Orphaned)?;
+            return Err(ChatError::AccountMismatch);
+        }
+        let (session, oauth_client_id) = match client.session().ok_or(ChatError::Login)? {
+            matrix_sdk::AuthSession::Matrix(session) => (session, None),
+            matrix_sdk::AuthSession::OAuth(session) => (
+                MatrixSession {
+                    meta: session.user.meta,
+                    tokens: session.user.tokens,
+                },
+                Some(session.client_id),
+            ),
+            _ => return Err(ChatError::Login),
+        };
+        let saved = Saved {
+            homeserver: client.homeserver().to_string(),
+            session,
+            oauth_client_id,
+            folder: self.folder,
+            passphrase: self.passphrase,
+        };
+        if let Err(error) = store.save(&saved) {
+            client.logout().await.map_err(|_| ChatError::Orphaned)?;
+            return Err(error);
+        }
+        self.cleanup.0 = None;
+        Ok(client)
     }
 }
 
@@ -266,6 +321,7 @@ mod tests {
         let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
         Saved {
             session: client.matrix_auth().session().unwrap(),
+            oauth_client_id: None,
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
             passphrase: Uuid::new_v4().to_string(),
@@ -348,6 +404,7 @@ mod tests {
             let session = client.matrix_auth().session().unwrap();
             let saved = Saved {
                 session,
+                oauth_client_id: None,
                 folder,
                 passphrase,
                 homeserver: server.uri(),

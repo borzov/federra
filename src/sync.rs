@@ -135,6 +135,7 @@ async fn listen(
     let mut wait = Duration::ZERO;
     let queue = client.send_queue();
     let mut changes = queue.subscribe();
+    let mut auth = client.subscribe_to_session_changes();
     // Imported keys can replace cached events without a new /sync response.
     let mut history = client
         .event_cache()
@@ -144,11 +145,12 @@ async fn listen(
     let mut offline = false;
     let mut resume = true;
     let mut initial = true;
-    loop {
+    'sync: loop {
         let request = client.sync_once(SyncSettings::new().timeout(wait));
         tokio::pin!(request);
         let result = loop {
             tokio::select! {
+                Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
                 result = &mut request => break result,
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
                     if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
@@ -173,6 +175,12 @@ async fn listen(
                 }
             }
         };
+        // An OAuth invalid_grant can be broadcast while polling the same sync request.
+        while let Ok(change) = auth.try_recv() {
+            if matches!(change, matrix_sdk::SessionChange::UnknownToken(_)) {
+                break 'sync;
+            }
+        }
         let (state, pause, publish) = match result {
             Ok(response) => {
                 if resume {
@@ -228,26 +236,7 @@ async fn listen(
                 // Bound request rate even on servers returning empty responses immediately.
                 (Connection::Online, Duration::from_millis(250), changed)
             }
-            Err(matrix_sdk::Error::Http(e)) if rejected(&e) => {
-                queue.set_enabled(false).await;
-                // Lock the running UI even when the device store is unavailable.
-                if client
-                    .state_store()
-                    .set_custom_value(REVOKED, vec![1])
-                    .await
-                    .is_err()
-                {
-                    eprintln!(
-                        "{}",
-                        crate::tr(
-                            "Не удалось сохранить статус завершённой сессии.",
-                            "Could not save the session termination status."
-                        )
-                    );
-                }
-                let _ = updates.send(Connection::Expired);
-                return;
-            }
+            Err(matrix_sdk::Error::Http(e)) if rejected(&e) => break,
             Err(_) => {
                 presence.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 resume = true;
@@ -267,6 +256,23 @@ async fn listen(
             let _ = timeout(pause, wake.notified()).await;
         }
     }
+    queue.set_enabled(false).await;
+    // Lock the running UI even when the device store is unavailable.
+    if client
+        .state_store()
+        .set_custom_value(REVOKED, vec![1])
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "{}",
+            crate::tr(
+                "Не удалось сохранить статус завершённой сессии.",
+                "Could not save the session termination status."
+            )
+        );
+    }
+    let _ = updates.send(Connection::Expired);
 }
 
 async fn wait_offline(wake: &Notify, pause: Duration, started: std::time::SystemTime) {

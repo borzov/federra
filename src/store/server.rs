@@ -15,6 +15,8 @@ pub struct LoginTarget {
     url: Url,
     password: bool,
     sso: bool,
+    #[cfg(feature = "desktop")]
+    oidc: bool,
 }
 
 fn parse_server(input: &str) -> Result<Url, ChatError> {
@@ -73,13 +75,27 @@ pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget
 }
 
 async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatError> {
-    let flows = client
-        .matrix_auth()
-        .get_login_types()
+    let auth = client.matrix_auth();
+    let login_types = auth.get_login_types();
+    #[cfg(feature = "desktop")]
+    let (login_types, oidc) = tokio::join!(login_types, async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.oauth().server_metadata(),
+        )
         .await
-        .map_err(|_| ChatError::Discovery)?
-        .flows;
+        .is_ok_and(|result| result.is_ok_and(|m| m.registration_endpoint.is_some()))
+    });
+    #[cfg(not(feature = "desktop"))]
+    let (login_types, oidc) = (login_types.await, false);
+    let flows = match login_types {
+        Ok(response) => response.flows,
+        Err(_) if oidc => Vec::new(),
+        Err(_) => return Err(ChatError::Discovery),
+    };
     Ok(LoginTarget {
+        #[cfg(feature = "desktop")]
+        oidc,
         user,
         url: client.homeserver(),
         sso: flows.iter().any(|flow| matches!(flow, LoginType::Sso(_))),
@@ -139,6 +155,11 @@ impl LoginTarget {
 }
 
 impl LoginTarget {
+    #[cfg(feature = "desktop")]
+    pub fn oidc_available(&self) -> bool {
+        self.oidc
+    }
+
     fn authenticate(&self, credential: Credential<'_>) -> Result<Arc<Session>, ChatError> {
         let store = Store::open()?;
         let runtime = Runtime::new().map_err(|_| ChatError::Network)?;

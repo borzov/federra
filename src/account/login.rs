@@ -72,16 +72,23 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, w, cx| v.switch_registration(w, cx))),
                 );
         }
-        let card = card.child(target.account()).child(target.server()).when(
-            target.sso_available(),
-            |card| {
+        let card = card
+            .child(target.account())
+            .child(target.server())
+            .when(target.oidc_available(), |card| {
+                card.child(
+                    Button::new("oidc")
+                        .label(crate::tr("Войти через OIDC", "Sign in with OIDC"))
+                        .on_click(cx.listener(|v, _, w, cx| v.browser_login(true, w, cx))),
+                )
+            })
+            .when(target.sso_available(), |card| {
                 card.child(
                     Button::new("sso")
                         .label(crate::tr("Войти через браузер", "Sign in with a browser"))
-                        .on_click(cx.listener(|v, _, w, cx| v.browser_login(w, cx))),
+                        .on_click(cx.listener(|v, _, w, cx| v.browser_login(false, w, cx))),
                 )
-            },
-        );
+            });
         let card = if target.password_available() {
             card.child(crate::tr(
                 "Перед вводом пароля проверьте адрес сервера.",
@@ -99,7 +106,7 @@ impl Messenger {
                     .label(crate::tr("Создать аккаунт…", "Create account…"))
                     .on_click(cx.listener(|v, _, w, cx| v.switch_registration(w, cx))),
             )
-        } else if target.sso_available() {
+        } else if target.sso_available() || target.oidc_available() {
             card
         } else {
             card.child(crate::tr(
