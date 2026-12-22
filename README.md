@@ -12,7 +12,7 @@ We’re building Federra to make everyday conversations feel fast and simple. De
 
 Federra works with your existing [Matrix](https://matrix.org/) account. Sign in to a server you run, join your community's server or use a public homeserver. Keep your rooms and contacts when you switch clients.
 
-Live calls and direct Matrix OIDC sign-in are still in development.
+Live calls are still in development.
 
 ## What you can do
 
@@ -68,7 +68,7 @@ Select the Federra scheme and an iOS simulator in Xcode. Device builds need sign
 ### First sign-in
 
 1. Enter your full Matrix ID, such as `@alex:example.org`. Leave the server field blank for discovery or enter the HTTPS address of your homeserver.
-2. Check the server address before entering your password. If your server offers Matrix SSO, you can sign in through the browser.
+2. Check the server address before entering your password. For Matrix SSO, choose browser sign-in. On desktop, select **Sign in with OIDC** if your server supports Matrix OAuth with dynamic client registration.
 3. Keep a verified device and your recovery key available. For encrypted rooms, verify your new device and restore the key backup if prompted. Messages whose keys are unavailable may remain unreadable.
 
 ### Desktop shortcuts

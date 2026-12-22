@@ -4,6 +4,16 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Desktop sign-in through Matrix OAuth on servers that support dynamic client registration.
+- Current device details show verification and server backup status. Federra offers to resume interrupted backup setup after restart.
+- Copy a sender’s Matrix ID from message details. Return to filtered global search results from a message with Escape.
+
+### Fixed
+
+- A denied moderation action dismisses the outdated confirmation and refreshes the room. Joining a restricted room now explains when the server refused access.
+
 ## [0.1.5] - 2026-12-22
 
 ### Added
