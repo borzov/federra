@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub(super) struct DevicePanel {
     rows: Vec<DeviceInfo>,
-    backup: Option<Result<bool, ChatError>>,
     selected: Option<DeviceInfo>,
     removal: Removal,
     check: Option<(Arc<DeviceCheck>, CheckState)>,
@@ -184,7 +183,7 @@ impl Messenger {
                         "Verification of this device is unconfirmed",
                     )
                 };
-                let backup = match &self.devices.backup {
+                let backup = match &self.backup_status {
                     None => crate::tr("Проверяем резервную копию…", "Checking backup…"),
                     Some(Ok(true)) => crate::tr(
                         "Копия создана. Проверьте загрузку ключей в разделе «Резервная копия ключей».",
@@ -357,18 +356,8 @@ impl Messenger {
                 }))
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if !v.busy {
-                        v.devices.backup = None;
-                        if item.current
-                            && let Some(session) = v.session.clone()
-                        {
-                            v.run(
-                                w,
-                                cx,
-                                move || Ok(session.backup_exists()),
-                                |v, result, _, _| {
-                                    v.devices.backup = Some(result);
-                                },
-                            );
+                        if item.current {
+                            v.check_backup_status(w, cx);
                         }
                         v.devices.selected = Some(item.clone());
                         v.error = None;

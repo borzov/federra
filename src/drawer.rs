@@ -412,6 +412,7 @@ impl Messenger {
                 .test_support()
                 .on_click(cx.listener(|v, _, w, cx| {
                     v.panel = Panel::Backup;
+                    v.check_backup_status(w, cx);
                     v.recovery.update(cx, |f, cx| f.focus(w, cx));
                     cx.notify();
                 })),

@@ -89,6 +89,7 @@ struct Messenger {
     backup_draft: Option<Arc<element_native::BackupDraft>>,
     recovery_pending: bool,
     recovery_deferred: bool,
+    backup_status: Option<Result<bool, ChatError>>,
     backup_note: Option<&'static str>,
     filter: usize,
     show_alerts: bool,
@@ -258,6 +259,7 @@ impl Messenger {
             backup_draft: None,
             recovery_pending: false,
             recovery_deferred: false,
+            backup_status: None,
             backup_note: None,
             recovery: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -401,6 +403,8 @@ impl Messenger {
                 v.recovery_pending = false;
                 if v.panel == Panel::Recover {
                     v.panel = Panel::Chats;
+                } else if v.panel == Panel::Backup {
+                    v.check_backup_status(w, cx);
                 }
                 v.backup_note = Some(crate::tr(
                     "Ключ принят. Расшифровка истории может занять время.",
@@ -447,6 +451,7 @@ impl Messenger {
         self.recovery_pending = false;
         self.recovery_deferred = false;
         self.backup_draft = None;
+        self.backup_status = None;
         self.backup_note = None;
         self.images.clear(cx);
         self.global = None;

@@ -100,6 +100,20 @@ impl Messenger {
         );
     }
 
+    pub(super) fn check_backup_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.backup_status = None;
+        if let Some(session) = self.session.clone() {
+            self.run(
+                w,
+                cx,
+                move || Ok(session.backup_exists()),
+                |v, result, _, _| {
+                    v.backup_status = Some(result);
+                },
+            );
+        }
+    }
+
     fn prepare_backup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
@@ -131,6 +145,7 @@ impl Messenger {
         }
         self.backup_note = None;
         let draft = self.backup_draft.clone();
+        let draft_created = draft.is_some();
         self.run(
             w,
             cx,
@@ -140,8 +155,11 @@ impl Messenger {
                 }
                 Ok(session.wait_for_backup())
             },
-            |v, result, _, _| {
+            move |v, result, _, _| {
                 v.backup_draft = None;
+                if result.is_ok() || draft_created {
+                    v.backup_status = Some(Ok(true));
+                }
                 match result {
                     Ok(()) => {
                         v.backup_note = Some(crate::tr(
@@ -273,16 +291,25 @@ impl Messenger {
                             .on_click(cx.listener(|v, _, w, cx| v.upload_backup(w, cx))),
                     );
             }
-            return card
-                .child(crate::tr(
-                    "Создайте первую зашифрованную копию ключей комнат на сервере Matrix.",
-                    "Create the first encrypted backup of room keys on your Matrix server.",
-                ))
-                .child(
+            let card = match &self.backup_status {
+                Some(Ok(true)) => card.child(crate::tr(
+                    "Копия ключей есть на сервере. Проверьте, все ли доступные ключи загружены.",
+                    "A backup exists on the server. Check whether all available keys have been uploaded.",
+                )),
+                Some(Err(ChatError::BackupPending)) => card.child(crate::tr(
+                    "Настройка копии не завершена.", "Backup setup is incomplete.",
+                )),
+                Some(Err(_)) => card.child(crate::tr(
+                    "Не удалось проверить копию. Проверьте соединение и откройте раздел снова.",
+                    "Could not check the backup. Check your connection and reopen this section.",
+                )),
+                None | Some(Ok(false)) => card.child(
                     Button::new("prepare-backup")
                         .label(crate::tr("Создать резервную копию…", "Create backup…"))
                         .on_click(cx.listener(|v, _, w, cx| v.prepare_backup(w, cx))),
-                )
+                ),
+            };
+            return card
                 .child(
                     Button::new("check-backup")
                         .label(crate::tr("Проверить загрузку ключей", "Check key upload"))
@@ -512,6 +539,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("prepare-backup").is_some());
             assert!(window.try_find("enable-backup").is_none());
+            assert!(window.try_find("check-backup").is_some());
+            view.update(cx, |v, cx| {
+                v.backup_status = Some(Ok(true));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("prepare-backup").is_none());
             assert!(window.try_find("check-backup").is_some());
             window.click("cancel", cx);
             assert!(view.read(cx).panel == Panel::Account);
