@@ -4,6 +4,16 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Desktop receives notifications from saved accounts with notifications enabled. Click an alert to switch to its account and open the chat.
+- Reply, mark a message as read privately or mute the chat directly from a desktop notification.
+
+### Changed
+
+- Closing the window hides Federra on macOS or minimizes it on Windows while notifications are enabled. Choose Quit Federra in Settings to exit.
+- Desktop opens Matrix links to downloaded messages in context. Windows forwards protocol links to the running window.
+
 ## [0.1.4] - 2026-12-20
 
 ### Added
