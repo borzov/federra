@@ -91,8 +91,12 @@ impl Messenger {
         self.run(
             w,
             cx,
-            move || s.manage(action, text),
-            move |v, page, w, cx| {
+            move || Ok(s.manage(action, text)),
+            move |v, result, w, cx| {
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => return v.management_failed(&route, error, w, cx),
+                };
                 if profile_changed {
                     v.images.clear_profile(cx);
                 }
@@ -109,6 +113,25 @@ impl Messenger {
                 v.manager.pages.push((route, page));
             },
         );
+    }
+
+    fn management_failed(
+        &mut self,
+        action: &Manage,
+        error: ChatError,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(error, ChatError::Membership | ChatError::MissingRoom)
+            && matches!(
+                action,
+                Manage::Moderate { .. } | Manage::Redact { .. } | Manage::Invite { .. }
+            )
+        {
+            self.close_drawer(w, cx);
+            self.refresh(w, cx);
+        }
+        self.error = Some(error);
     }
 
     pub(super) fn management_back(&mut self, cx: &mut Context<Self>) {
@@ -192,6 +215,10 @@ impl Messenger {
                         cx,
                     ))
                 }
+                Message { id, user, .. } => {
+                    subtitle = Some(user.clone());
+                    Some(self.member_photo(id, user, &self.sender_name(user), 42., cx))
+                }
                 Member { id, user } => {
                     subtitle = Some(user.clone());
                     skip = 1;
@@ -237,7 +264,10 @@ impl Messenger {
                         .when_some(room, |d, c| {
                             d.child(div().text_sm().text_color(tone(0x567085)).child(
                                 if c.encrypted {
-                                    tr("Сквозное шифрование", "End-to-end encrypted")
+                                    tr(
+                                        "Сквозное шифрование в Matrix",
+                                        "End-to-end encrypted in Matrix",
+                                    )
                                 } else {
                                     tr("Без шифрования", "Not encrypted")
                                 },
@@ -363,6 +393,13 @@ impl Messenger {
                             .size(px(16.))
                             .text_color(tone(0x718196)),
                     )
+            } else if matches!(route, Message { .. }) && matches!(row.action, Member { .. }) {
+                drawer::row(
+                    ("manage", i),
+                    include_bytes!("icons/user.svg"),
+                    tr("Профиль автора", "Sender profile"),
+                    false,
+                )
             } else if let Member { id, user } = &row.action {
                 let (name, status) = row
                     .label
@@ -479,6 +516,82 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn denied_redaction_discards_the_stale_menu_and_confirmation() {
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            let action = Manage::Redact {
+                id: "!room:test".into(),
+                event: "$msg".into(),
+            };
+            let choice = Choice {
+                label: "Delete".into(),
+                action: action.clone(),
+                prompt: None,
+                confirmation: Some("Delete?".into()),
+            };
+            v.manager.pages.push((
+                Manage::Message {
+                    id: "!room:test".into(),
+                    event: "$msg".into(),
+                    user: "@bob:test".into(),
+                },
+                Management {
+                    title: "Message".into(),
+                    rows: vec![choice.clone()],
+                },
+            ));
+            v.manager.pending = Some((choice, None));
+            v.management_failed(&action, super::ChatError::Membership, w, cx);
+            assert!(v.manager.pending.is_none() && v.manager.pages.is_empty());
+            assert!(v.panel == Panel::Chats);
+            assert!(matches!(v.error, Some(super::ChatError::Membership)));
+            v
+        });
+    }
+
+    #[test]
+    fn message_details_copy_the_sender_id_even_with_matching_display_names() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.panel = Panel::Manage;
+            for user in ["@alex:test", "@alex:bridge.test"] {
+                v.people.names.insert(user.into(), "Alex".into());
+            }
+            v.manager.pages.push((
+                Manage::Message {
+                    id: "!one:example.org".into(),
+                    event: "$msg".into(),
+                    user: "@alex:bridge.test".into(),
+                },
+                Management {
+                    title: "Message".into(),
+                    rows: vec![],
+                },
+            ));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("copy-matrix-id", cx);
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("@alex:bridge.test")
+            );
+        });
+    }
+
     #[test]
     fn member_panel_copies_the_full_id_and_leaves_the_conversation_visible() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};

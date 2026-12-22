@@ -192,6 +192,15 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     run(a, op("bob", Moderator), "");
     until(|| has(b, "charlie", Ban));
     assert!(controls().iter().any(|r| r.action == redact));
+    let pin = |enabled| b.set_pinned(id.clone(), incoming.id.clone(), enabled);
+    pin(true).unwrap();
+    until(|| {
+        b.history(id.clone())
+            .unwrap()
+            .iter()
+            .any(|post| post.id == incoming.id && post.pinned)
+    });
+    pin(false).unwrap();
     assert!(!has(b, "alice", Kick));
     assert!(
         b.manage(op("charlie", Administrator), String::new())
@@ -204,5 +213,9 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     run(a, op("bob", Participant), "");
     until(|| has(a, "bob", Moderator));
     until(|| !controls().iter().any(|r| r.action == redact));
-    assert!(b.manage(redact, String::new()).is_err());
+    assert!(matches!(pin(true), Err(ChatError::Pin)));
+    assert!(matches!(
+        b.manage(redact, String::new()),
+        Err(ChatError::Membership)
+    ));
 }
