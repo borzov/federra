@@ -40,7 +40,9 @@ impl Messenger {
         } else {
             m.control && !m.platform
         };
-        if key.key == "escape" && m == Modifiers::default() {
+        if cfg!(target_os = "windows") && primary && !m.alt && !m.shift && key.key == "q" {
+            cx.quit();
+        } else if key.key == "escape" && m == Modifiers::default() {
             if !event.is_held {
                 self.escape(w, cx);
             }

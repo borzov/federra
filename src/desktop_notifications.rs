@@ -88,6 +88,10 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
+    pub(super) fn keep_running(&self) -> bool {
+        self.settings.delivery != Delivery::Off || !self.background.is_empty()
+    }
+
     pub(super) fn rooms_updated(&mut self, rooms: &[Chat]) {
         if self.pending.as_ref().is_some_and(|target| {
             target
@@ -199,6 +203,36 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let owner = cx.weak_entity();
+        w.on_window_should_close(cx, move |window, cx| {
+            if !owner
+                .upgrade()
+                .is_some_and(|v| v.read(cx).desktop.keep_running())
+            {
+                return true;
+            }
+            if cfg!(target_os = "macos") {
+                cx.hide();
+            } else {
+                window.minimize_window();
+            }
+            false
+        });
+        cx.observe_window_activation(w, |v, w, _| {
+            if w.is_window_active() {
+                if v.connection == Some(Connection::Offline)
+                    && let Some(s) = &v.session
+                {
+                    s.sync_feed().retry();
+                }
+                for device in &v.desktop.background {
+                    if device.state == Connection::Offline {
+                        device.session.sync_feed().retry();
+                    }
+                }
+            }
+        })
+        .detach();
         #[cfg(target_os = "macos")]
         {
             use usernotifications::*;
@@ -587,6 +621,10 @@ impl Messenger {
             .flex()
             .flex_col()
             .gap_1()
+            .when(self.desktop.keep_running(), |d| d.child(div().px_3().text_sm().child(tr(
+                "После закрытия окна Federra продолжит получать уведомления. Для выхода выберите «Завершить Federra» в настройках.",
+                "Federra keeps receiving notifications when you close the window. To exit, choose Quit Federra in Settings.",
+            ))))
             .child(drawer::heading(crate::tr(
                 "На этом компьютере",
                 "On this computer",
@@ -645,6 +683,16 @@ impl Messenger {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_only_keeps_notification_sessions_running() {
+        let mut desktop = super::Desktop::default();
+        assert!(!desktop.keep_running());
+        desktop.settings.delivery = super::Delivery::Hidden;
+        assert!(desktop.keep_running());
+        desktop.settings.delivery = super::Delivery::Off;
+        assert!(!desktop.keep_running());
+    }
+
     #[test]
     fn quick_actions_reject_unknown_buttons_and_empty_replies() {
         use super::Quick;
