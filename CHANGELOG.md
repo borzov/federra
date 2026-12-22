@@ -4,14 +4,30 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-22
+
 ### Added
 
 - Desktop sign-in through Matrix OAuth on servers that support dynamic client registration.
 - Current device details show verification and server backup status. Federra offers to resume interrupted backup setup after restart.
-- Copy a sender’s Matrix ID from message details. Return to filtered global search results from a message with Escape.
+- Search chats, authors, messages and filenames from one desktop search field. Server search is optional and available for unencrypted rooms.
+- Edit a group’s name, picture and description together when your permissions allow it. Right-click a chat for common actions.
+- Adjust interface and message fonts separately in the new settings window and preview both sides of a conversation.
+- See unread counts in the macOS Dock and hover over double checkmarks to see who has publicly marked a message as read.
+- Paste images into the desktop composer and open links, email addresses and Matrix profiles from messages. Copy a sender’s Matrix ID from message details.
+
+### Changed
+
+- Scrolling up loads older messages automatically. Choosing a search result opens the conversation and clears the sidebar query.
+- Desktop remembers window size between launches. Chat rows, message bubbles, settings and the session restoration screen have updated layouts.
+- Long drafts expand as you type or paste. Mention suggestions appear next to the cursor.
+- Federra has a new app icon.
 
 ### Fixed
 
+- Preserve paragraph spacing and display numbered and bulleted lists with the marker beside the text.
+- Reduce avatar flicker, refresh unread counts after reading and hide the history button at the start of a conversation.
+- Desktop notification settings report when system permissions prevent delivery.
 - A denied moderation action dismisses the outdated confirmation and refreshes the room. Joining a restricted room now explains when the server refused access.
 
 ## [0.1.5] - 2026-12-22
@@ -104,7 +120,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/borzov/federra/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/borzov/federra/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/borzov/federra/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/borzov/federra/compare/v0.1.2...v0.1.3
