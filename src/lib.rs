@@ -42,7 +42,9 @@ pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::Alerts;
 mod notifications;
 mod store;
-pub use notifications::{Delivery, Notice, NoticeSettings, linked_room};
+pub use notifications::{
+    Delivery, Notice, NoticeAction, NoticeSettings, linked_room, linked_target,
+};
 mod sync;
 pub use sync::{Connection, SyncFeed};
 mod text;

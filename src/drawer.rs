@@ -428,6 +428,17 @@ impl Messenger {
                     cx.notify();
                 })),
             )
+            .when(self.desktop.keep_running(), |d| {
+                d.child(
+                    row(
+                        "quit",
+                        include_bytes!("icons/x.svg"),
+                        tr("Завершить Federra", "Quit Federra"),
+                        false,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.quit())),
+                )
+            })
             .child(
                 div()
                     .text_center()

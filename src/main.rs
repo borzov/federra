@@ -355,25 +355,29 @@ impl Messenger {
                 Ok((session, rooms, drafts))
             },
             |v, (session, rooms, drafts), w, cx| {
-                v.drafts = drafts
-                    .into_iter()
-                    .map(|d| {
-                        (
-                            d.room,
-                            Draft {
-                                text: d.text.into(),
-                                reply: d.reply,
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
+                v.restore_drafts(drafts);
                 v.restored = true;
                 v.replace_rooms(rooms);
                 v.session = session;
                 v.listen(w, cx);
             },
         );
+    }
+
+    fn restore_drafts(&mut self, drafts: Vec<element_native::SavedDraft>) {
+        self.drafts = drafts
+            .into_iter()
+            .map(|d| {
+                (
+                    d.room,
+                    Draft {
+                        text: d.text.into(),
+                        reply: d.reply,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
     }
 
     fn recover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -769,8 +773,25 @@ fn main() {
     ) {
         return screenshots::run();
     }
-    let application = gpui_kit::application();
     let (tx, rx) = tokio::sync::mpsc::channel(16);
+    #[cfg(target_os = "windows")]
+    if let Some(dir) = dirs::data_local_dir()
+        && matches!(
+            desktop_notifications::instance::forward(
+                &dir.join("ElementNative"),
+                tx.clone(),
+                std::env::args().nth(1).as_deref()
+            ),
+            Ok(true)
+        )
+    {
+        return;
+    }
+    let application = gpui_kit::application();
+    let reopen = tx.clone();
+    application.on_reopen(move |_| {
+        let _ = reopen.try_send(desktop_notifications::Request::Activate);
+    });
     let links = tx.clone();
     application.on_open_urls(move |urls| {
         for url in urls {

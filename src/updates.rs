@@ -12,16 +12,28 @@ impl Messenger {
                 .background_spawn(async move { client.notice_settings() })
                 .await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if v.session
-                    .as_ref()
-                    .is_some_and(|s| Arc::ptr_eq(&s.sync_feed(), &feed))
-                {
-                    v.desktop.settings = prefs.unwrap_or_default();
-                    v.desktop.ready = true;
-                    v.follow_notice(w, cx);
-                    cx.notify();
-                }
+                let Some(session) = v
+                    .session
+                    .clone()
+                    .filter(|s| Arc::ptr_eq(&s.sync_feed(), &feed))
+                else {
+                    return;
+                };
+                v.desktop.settings = prefs.unwrap_or_default();
+                v.watch_feed(feed, w, cx);
+                v.load_background(session, w, cx);
             });
+        })
+        .detach();
+    }
+
+    pub(super) fn watch_feed(
+        &self,
+        feed: Arc<element_native::SyncFeed>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
             let mut checked = false;
             while let Some(state) = feed.next().await {
                 let active = this.update_in(cx, |view, window, cx| {
@@ -29,7 +41,7 @@ impl Messenger {
                         return false;
                     };
                     if !Arc::ptr_eq(&session.sync_feed(), &feed) {
-                        return false;
+                        return view.background_update(&feed, state, window, cx);
                     }
                     if state == Connection::Online && !checked {
                         checked = true;
@@ -69,6 +81,7 @@ impl Messenger {
                             None
                         };
                         view.deliver(
+                            &view.desktop.settings.tag,
                             feed.take_notices(view.desktop.settings.delivery, active),
                             window,
                             cx,
@@ -101,7 +114,12 @@ impl Messenger {
         }
     }
 
-    fn check_recovery(&self, session: Arc<Session>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn check_recovery(
+        &self,
+        session: Arc<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let client = session.clone();
         let task = cx.background_spawn(async move { client.needs_recovery() });
         cx.spawn_in(window, async move |this, cx| {
