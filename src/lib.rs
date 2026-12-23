@@ -10,7 +10,7 @@ pub use backup::BackupDraft;
 mod drafts;
 mod edits;
 mod mentions;
-pub use mentions::{MentionOption, complete_mention, mention_query};
+pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
 pub use search_index::{SearchHit, SearchIndex, ServerPage};

@@ -71,3 +71,81 @@ fn completes_only_the_last_token_and_matches_unicode_names() {
         "Привет @a:example.org\n  @alyona:example.org "
     );
 }
+
+#[derive(Clone, uniffi::Record)]
+pub struct InviteContact {
+    pub id: String,
+    pub name: String,
+    pub room: String,
+    pub recent: bool,
+}
+
+impl InviteContact {
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return self.recent;
+        }
+        self.id.to_lowercase().contains(&q) || self.name.to_lowercase().contains(&q)
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    /// Local membership cache only. Never send a search string to a directory.
+    pub fn invite_contacts(&self, target: String) -> Result<Vec<InviteContact>, ChatError> {
+        let room = self.joined(&target)?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let mut chats = self.cached_chats()?;
+        chats.retain(|c| !c.invited && !c.space && c.id != target);
+        chats.sort_by_key(|c| (!c.direct, std::cmp::Reverse(c.latest)));
+        self.runtime.block_on(async {
+            use matrix_sdk::RoomMemberships as M;
+            let mut seen = std::collections::HashSet::from([me.to_string()]);
+            for m in room
+                .members_no_sync(M::JOIN | M::INVITE | M::BAN)
+                .await
+                .map_err(|_| ChatError::Storage)?
+            {
+                seen.insert(m.user_id().to_string());
+            }
+            let mut contacts = Vec::new();
+            for chat in chats {
+                let Ok(source) = self.joined(&chat.id) else {
+                    continue;
+                };
+                let Ok(members) = source.members_no_sync(M::JOIN).await else {
+                    continue;
+                };
+                for m in members {
+                    let id = m.user_id().to_string();
+                    if seen.insert(id.clone()) {
+                        contacts.push(InviteContact {
+                            name: crate::security::sanitize_display_text(m.name()),
+                            id,
+                            room: chat.id.clone(),
+                            recent: chat.direct && !chat.archived,
+                        });
+                    }
+                }
+            }
+            Ok(contacts)
+        })
+    }
+}
+
+#[test]
+fn invite_matches_recent_names_and_full_ids() {
+    let mut c = InviteContact {
+        id: "@anna:example.org".into(),
+        name: "Анна Иванова".into(),
+        room: "!r:example.org".into(),
+        recent: false,
+    };
+    assert!(!c.matches(""));
+    assert!(c.matches(" ИВАН "));
+    assert!(c.matches("@ANN"));
+    assert!(!c.matches("пётр"));
+    c.recent = true;
+    assert!(c.matches(""));
+}

@@ -16,6 +16,7 @@ pub(super) struct Manager {
     pub(super) from_settings: Option<Panel>,
     pub(super) rights: GroupPermissions,
     editor: Option<GroupEditor>,
+    contacts: Option<Vec<element_native::InviteContact>>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
 }
 
@@ -476,6 +477,12 @@ impl Messenger {
     }
 
     pub(super) fn management_title(&self) -> &'static str {
+        if matches!(
+            self.manager.pending.as_ref().map(|(c, _)| &c.action),
+            Some(Manage::Invite { .. })
+        ) {
+            return tr("Добавить участника", "Add member");
+        }
         match self.manager.pages.last().map(|(route, _)| route) {
             Some(Manage::Room { .. }) => tr("Информация о чате", "Chat information"),
             Some(Manage::Profile) => tr("Мой профиль", "My profile"),
@@ -483,6 +490,140 @@ impl Messenger {
             Some(Manage::Members { .. }) => tr("Участники и роли", "Members and roles"),
             _ => tr("Управление", "Manage"),
         }
+    }
+
+    fn load_invite_contacts(
+        &mut self,
+        id: String,
+        input: Entity<InputState>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.manager.contacts = None;
+        cx.subscribe_in(&input, w, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        cx.spawn_in(w, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { session.invite_contacts(id) })
+                .await;
+            let _ = this.update_in(cx, |v, _, cx| {
+                if v.manager
+                    .pending
+                    .as_ref()
+                    .and_then(|(_, field)| field.as_ref())
+                    != Some(&input)
+                {
+                    return;
+                }
+                v.manager.contacts = Some(result.unwrap_or_default());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn invite_panel(&self, input: &Entity<InputState>, cx: &Context<Self>) -> Div {
+        let value = input.read(cx).value();
+        let query = value.trim();
+        let valid = ruma::UserId::parse(query).is_ok();
+        let contacts = self.manager.contacts.as_deref().unwrap_or_default();
+        let results: Vec<_> = contacts
+            .iter()
+            .filter(|c| c.matches(query))
+            .take(12)
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                Input::new(input)
+                    .disabled(self.busy)
+                    .aria_label(tr("Найти участника", "Find a member")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("invite-cancel")
+                            .label(tr("Отмена", "Cancel"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                    )
+                    .child(
+                        Button::new("invite-send")
+                            .primary()
+                            .label(tr("Пригласить", "Invite"))
+                            .disabled(self.busy || !valid)
+                            .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
+                    ),
+            )
+            .child(drawer::heading(if self.manager.contacts.is_none() {
+                tr("Загрузка…", "Loading…")
+            } else if results.is_empty() {
+                tr("Введите полный Matrix ID", "Enter a full Matrix ID")
+            } else if query.is_empty() {
+                tr("Недавние собеседники", "Recent contacts")
+            } else {
+                tr("Знакомые участники", "Known contacts")
+            }))
+            .children(results.into_iter().map(|c| {
+                let id = c.id.clone();
+                let field = input.clone();
+                div()
+                    .id(format!("invite-{}", c.id))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("{} {}", c.name, c.id))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .hover(|d| d.bg(tone(0xeff4f9)))
+                    .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                    .when(c.id == query, |d| d.bg(tone(0xe6f2ff)))
+                    .child(self.member_photo(&c.room, &c.id, &c.name, 36., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(c.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(tone(0x718196))
+                                    .child(id.clone()),
+                            ),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if !v.busy {
+                            field.update(cx, |f, cx| {
+                                f.set_value(id.clone(), w, cx);
+                                f.focus(w, cx);
+                            });
+                            cx.notify();
+                        }
+                    }))
+            }))
     }
 
     fn apply_choice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -494,6 +635,11 @@ impl Messenger {
             if input.is_some() && text.trim().is_empty() {
                 return;
             }
+            let text = if matches!(item.action, Manage::Invite { .. }) {
+                text.trim().to_owned()
+            } else {
+                text
+            };
             self.manage(item.action.clone(), text, w, cx);
         }
     }
@@ -538,6 +684,16 @@ impl Messenger {
 
     pub(super) fn management_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         use Manage::*;
+        if let Some((
+            Choice {
+                action: Invite { .. },
+                ..
+            },
+            Some(input),
+        )) = &self.manager.pending
+        {
+            return self.invite_panel(input, cx);
+        }
         let (route, page) = self.manager.pages.last().unwrap();
         let room = match route {
             Room { id } => self.rooms.iter().find(|room| room.id == *id),
@@ -883,7 +1039,16 @@ impl Messenger {
                         v.manage(item.action.clone(), String::new(), w, cx);
                     } else {
                         let field = item.prompt.clone().map(|hint| {
-                            let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint));
+                            let input = cx.new(|cx| {
+                                InputState::new(w, cx).placeholder(
+                                    if matches!(item.action, Manage::Invite { .. }) {
+                                        tr("Имя или @имя:сервер", "Name or @user:server")
+                                            .to_string()
+                                    } else {
+                                        hint
+                                    },
+                                )
+                            });
                             input.update(cx, |field, cx| {
                                 if item.action == Manage::RenameProfile
                                     && let Some((_, page)) = v.manager.pages.last()
@@ -919,6 +1084,9 @@ impl Messenger {
                             }
                             input
                         });
+                        if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
+                            v.load_invite_contacts(id.clone(), input.clone(), w, cx);
+                        }
                         v.manager.pending = Some((item.clone(), field));
                         cx.notify();
                     }
@@ -931,6 +1099,39 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn invite_search_selects_without_sending() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt, AppContext};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.panel = Panel::Manage;
+            let room = crate::view::tests::room();
+            let id = room.id.clone();
+            v.rooms.push(room);
+            v.manager.pages.push((Manage::Room {id: id.clone()}, Management {title:"Test".into(), rows:vec![]}));
+            let input = cx.new(|cx| super::InputState::new(w, cx));
+            v.load_invite_contacts(id.clone(),input.clone(),w,cx);
+            v.manager.pending = Some((Choice {action:Manage::Invite{id},label:"Invite".into(), prompt:Some("ID".into()),confirmation:Some("Confirm".into())},Some(input)));
+            v.manager.contacts = Some(vec![element_native::InviteContact {id:"@anna:example.org".into(), name:"Анна".into(), room:"!other:example.org".into(), recent:false}]);
+            v
+        });
+        cx.update(|w,cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("invite-@anna:example.org").is_none());
+            let input = view.read(cx).manager.pending.as_ref().unwrap().1.clone().unwrap();
+            input.update(cx,|f,cx|f.set_value("АНН",w,cx));
+            view.update(cx,|_,cx|cx.notify());
+            w.render_frame(cx);
+            w.click("invite-@anna:example.org",cx);
+            assert_eq!(input.read(cx).value().as_ref(), "@anna:example.org");
+            assert!(!view.read(cx).busy);
+            assert!(view.read(cx).manager.pending.is_some());
+        });
+    }
+
     #[test]
     fn group_editor_requires_permission_and_keeps_draft_separate() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};
