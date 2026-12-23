@@ -92,7 +92,7 @@ impl Messenger {
         use component::menu::{DropdownMenu, PopupMenuItem};
 
         let owner = cx.weak_entity();
-        view::tool(
+        view::toolbar_button(
             "pick-file",
             include_bytes!("icons/paperclip.svg"),
             tr("Вложения", "Attachments"),

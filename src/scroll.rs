@@ -388,6 +388,12 @@ pub(crate) mod tests {
                 draft.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
                 w.render_frame(cx);
                 assert_eq!(draft.read(cx).value().as_ref(), text);
+                let clip = w.find("pick-file").bounds();
+                let action = w
+                    .find(if text.is_empty() { "record" } else { "send" })
+                    .bounds();
+                assert_eq!(clip.center().y, action.center().y, "{clip:?} {action:?}");
+                assert_eq!(clip.size, gpui_kit::size(px(32.), px(32.)));
                 w.find("composer-row").bounds().size.height
             };
             let small = height("Привет");

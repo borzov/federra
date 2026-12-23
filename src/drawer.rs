@@ -128,18 +128,17 @@ pub(super) fn form_label(label: impl Into<SharedString>, detail: impl Into<Share
 }
 
 fn title_area() -> Div {
-    let area = div()
-        .flex()
-        .items_center()
-        .flex_none()
-        .h(px(55.))
-        .relative();
+    title_row(px(55.))
+}
+
+pub(super) fn title_row(height: Pixels) -> Div {
+    let area = div().flex().items_center().flex_none().h(height).relative();
     #[cfg(target_os = "macos")]
     let area = area.child(
         div()
             .absolute()
             .inset_0()
-            .child(component::TitleBar::new().h(px(55.)).bg(rgba(0)).border_0()),
+            .child(component::TitleBar::new().h(height).bg(rgba(0)).border_0()),
     );
     area
 }

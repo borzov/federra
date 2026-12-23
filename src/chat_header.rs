@@ -415,15 +415,109 @@ impl Messenger {
         }))
     }
 
+    fn room_commands(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement {
+        use component::menu::{DropdownMenu, PopupMenuItem};
+        let owner = cx.weak_entity();
+        let id = chat.id.clone();
+        let favourite = chat.favourite;
+        let has_posts = !self.posts.is_empty();
+        view::toolbar_button(
+            "room-settings",
+            include_bytes!("icons/ellipsis.svg"),
+            tr("Действия чата", "Chat actions"),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let item =
+                |label: &'static str,
+                 icon: &'static [u8],
+                 action: fn(&mut Self, Chat, &mut Window, &mut Context<Self>)| {
+                    let owner = owner.clone();
+                    let id = id.clone();
+                    PopupMenuItem::new(label)
+                        .icon(component::Icon::default().data(icon))
+                        .on_click(move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                if !v.privacy.locked
+                                    && v.panel == Panel::Chats
+                                    && !v.busy
+                                    && v.connection != Some(Connection::Expired)
+                                    && let Some(current) = v.current.as_ref().filter(|r| r.id == id)
+                                {
+                                    let chat =
+                                        v.rooms.iter().find(|r| r.id == id).unwrap_or(current);
+                                    action(v, chat.clone(), w, cx);
+                                }
+                            });
+                        })
+                };
+            menu.min_w(px(232.))
+                .item(item(
+                    tr("Информация о чате", "Chat information"),
+                    include_bytes!("icons/users.svg"),
+                    |v, c, w, cx| {
+                        v.manage(
+                            element_native::Manage::Room { id: c.id },
+                            String::new(),
+                            w,
+                            cx,
+                        )
+                    },
+                ))
+                .item(item(
+                    if favourite {
+                        tr("Убрать из избранного", "Remove from favorites")
+                    } else {
+                        tr("В избранное", "Add to favorites")
+                    },
+                    include_bytes!("icons/star.svg"),
+                    |v, c, w, cx| {
+                        if let Some(s) = v.session.clone() {
+                            v.run(
+                                w,
+                                cx,
+                                move || s.set_favourite(c.id, !c.favourite),
+                                |v, _, w, cx| v.refresh(w, cx),
+                            );
+                        }
+                    },
+                ))
+                .item(item(
+                    tr("Уведомления", "Notifications"),
+                    include_bytes!("icons/bell.svg"),
+                    |v, _, _, cx| {
+                        v.show_alerts = !v.show_alerts;
+                        cx.notify();
+                    },
+                ))
+                .when(has_posts, |m| {
+                    m.item(item(
+                        tr("Отметить чат прочитанным", "Mark chat as read"),
+                        include_bytes!("icons/check-check.svg"),
+                        |v, _, _, cx| {
+                            v.read_target = v.posts.last().map(|p| p.id.clone());
+                            cx.notify();
+                        },
+                    ))
+                })
+                .separator()
+                .item(item(
+                    tr("Настройки комнаты", "Room settings"),
+                    include_bytes!("icons/settings.svg"),
+                    |v, c, w, cx| v.open_room_settings(c.id, w, cx),
+                ))
+        })
+    }
+
     pub(super) fn chat_header(
         &self,
         chat: &Chat,
-        compact: bool,
+        width: Pixels,
+        lights: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use element_native::Alerts;
         let chat = self.rooms.iter().find(|r| r.id == chat.id).unwrap_or(chat);
-        let favourite = chat.favourite;
+
         let open_info = || {
             let room_id = chat.id.clone();
             cx.listener(move |v, _, w, cx| {
@@ -441,20 +535,14 @@ impl Messenger {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .px_4()
-                    .h(px(66.))
-                    .flex_none()
-                    .gap_2()
-                    .when(compact, |d| d.px_1().gap_0())
-                    .bg(tone(0xffffff))
+                view::window_header(lights)
+                    .id("chat-header")
+                    .test_support()
                     .border_b_1()
                     .border_color(tone(0xe6ecf2))
-                    .flex()
-                    .items_center()
-                    .when(compact, |d| {
+                    .when(width < px(view::COMPACT_WIDTH), |d| {
                         d.child(
-                            view::tool(
+                            view::toolbar_button(
                                 "back-rooms",
                                 include_bytes!("icons/arrow-left.svg"),
                                 tr("К чатам", "Back to chats"),
@@ -462,20 +550,25 @@ impl Messenger {
                             .on_click(cx.listener(|v, _, w, cx| v.show_rooms(w, cx))),
                         )
                     })
-                    .child(
-                        self.avatar(chat, 43., cx)
-                            .id("chat-photo")
-                            .cursor_pointer()
-                            .on_click(open_info()),
-                    )
+                    .when(width >= px(460.), |d| {
+                        d.child(
+                            self.avatar(chat, 37., cx)
+                                .id("chat-photo")
+                                .test_support()
+                                .occlude()
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_click(open_info()),
+                        )
+                    })
                     .child(
                         div()
                             .id("chat-title")
+                            .occlude()
                             .cursor_pointer()
                             .on_click(open_info())
-                            .flex_1()
                             .min_w_0()
-                            .ml_1()
+                            .flex_shrink(1.)
                             .child(
                                 div()
                                     .flex()
@@ -485,7 +578,7 @@ impl Messenger {
                                         div()
                                             .truncate()
                                             .text_size(rems(14. / 13.))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .child(chat.title.clone()),
                                     )
                                     .when(chat.encrypted, |d| {
@@ -493,6 +586,7 @@ impl Messenger {
                                             svg()
                                                 .data(include_bytes!("icons/lock-keyhole.svg"))
                                                 .size(px(14.))
+                                                .flex_none()
                                                 .text_color(tone(0x718196)),
                                         )
                                     }),
@@ -515,84 +609,14 @@ impl Messenger {
                                         group_summary(
                                             self.people.joined,
                                             self.people.online.filter(|_| {
-                                                self.connection == Some(Connection::Online)
+                                                width >= px(460.)
+                                                    && self.connection == Some(Connection::Online)
                                             }),
                                         )
                                     }),
                             ),
                     )
-                    .child(
-                        view::tool(
-                            "find",
-                            if self.query.is_some() {
-                                include_bytes!("icons/x.svg")
-                            } else {
-                                include_bytes!("icons/search.svg")
-                            },
-                            if self.query.is_some() {
-                                tr("Закрыть поиск", "Close search")
-                            } else {
-                                tr("Поиск в этом чате", "Search this chat")
-                            },
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
-                    )
-                    .child(
-                        view::tool(
-                            "favourite",
-                            include_bytes!("icons/star.svg"),
-                            if favourite {
-                                tr("Убрать из избранного", "Remove from favorites")
-                            } else {
-                                tr("В избранное", "Add to favorites")
-                            },
-                        )
-                        .when(favourite, |b| b.primary())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            let (Some(s), Some(c)) = (v.session.clone(), v.current.as_ref()) else {
-                                return;
-                            };
-                            let id = c.id.clone();
-                            v.run(
-                                w,
-                                cx,
-                                move || s.set_favourite(id, !favourite),
-                                |v, _, w, cx| v.refresh(w, cx),
-                            );
-                        })),
-                    )
-                    .child(
-                        view::tool(
-                            "alerts",
-                            if chat.alerts == Alerts::Silent {
-                                include_bytes!("icons/bell-off.svg")
-                            } else {
-                                include_bytes!("icons/bell.svg")
-                            },
-                            if chat.alerts == Alerts::Silent {
-                                tr("Без звука", "Muted")
-                            } else {
-                                tr("Уведомления", "Notifications")
-                            },
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.show_alerts = !v.show_alerts;
-                            cx.notify();
-                        })),
-                    )
-                    .when(!self.posts.is_empty(), |header| {
-                        header.child(
-                            view::tool(
-                                "mark-read",
-                                include_bytes!("icons/check-check.svg"),
-                                tr("Отметить чат прочитанным", "Mark chat as read"),
-                            )
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.read_target = v.posts.last().map(|p| p.id.clone());
-                                cx.notify();
-                            })),
-                        )
-                    })
+                    .child(div().flex_1().min_w(px(12.)))
                     .when(self.archive.is_some(), |header| {
                         header.child(self.latest_button(cx))
                     })
@@ -626,15 +650,31 @@ impl Messenger {
                         },
                     )
                     .child(
-                        view::tool(
-                            "room-settings",
-                            include_bytes!("icons/ellipsis-vertical.svg"),
-                            tr("Настройки комнаты", "Room settings"),
-                        )
-                        .on_click({
-                            let id = chat.id.clone();
-                            cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))
-                        }),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .rounded_full()
+                            .bg(tone(0xeff4f9))
+                            .px(px(4.))
+                            .py(px(1.))
+                            .child(
+                                view::toolbar_button(
+                                    "find",
+                                    if self.query.is_some() {
+                                        include_bytes!("icons/x.svg")
+                                    } else {
+                                        include_bytes!("icons/search.svg")
+                                    },
+                                    if self.query.is_some() {
+                                        tr("Закрыть поиск", "Close search")
+                                    } else {
+                                        tr("Поиск в этом чате", "Search this chat")
+                                    },
+                                )
+                                .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
+                            )
+                            .child(self.room_commands(chat, cx)),
                     ),
             )
             .when(

@@ -41,16 +41,19 @@ impl Kind {
             bounds.origin.y = bounds.origin.y.round();
             bounds
         });
+        #[cfg(not(target_os = "macos"))]
         let options = WindowOptions::default();
         #[cfg(target_os = "macos")]
-        let options = if matches!(self, Self::Settings) {
+        let options = {
             let mut custom = component::TitleBar::window_options();
             if let Some(titlebar) = custom.titlebar.as_mut() {
-                titlebar.traffic_light_position = Some(point(px(22.), px(20.)));
+                let left = match self {
+                    Self::Main => 15.,
+                    Self::Settings => 22.,
+                };
+                titlebar.traffic_light_position = Some(point(px(left), px(20.)));
             }
             custom
-        } else {
-            options
         };
         WindowOptions {
             window_bounds: bounds.map(WindowBounds::Windowed),
@@ -61,7 +64,7 @@ impl Kind {
 
     pub(super) fn observe(self, w: &mut Window, cx: &mut Context<Messenger>) {
         let Some(path) = self.path(cx) else { return };
-        // macOS opens a content rect, while window_bounds includes the title bar.
+        // Persist the visible viewport, including the integrated toolbar on macOS.
         let initial = w.viewport_size();
         let mut state = WindowSize {
             path,
@@ -138,7 +141,17 @@ mod tests {
 
         app.new_app().update(|cx| {
             cx.set_global(WindowDirectory(dir.path().into()));
-            let saved = Kind::Main.options(cx).window_bounds.unwrap().get_bounds();
+            let main = Kind::Main.options(cx);
+            #[cfg(target_os = "macos")]
+            {
+                let bar = main.titlebar.unwrap();
+                assert!(bar.appears_transparent && main.app_owns_titlebar_drag);
+                assert_eq!(
+                    bar.traffic_light_position,
+                    Some(gpui_kit::point(px(15.), px(20.)))
+                );
+            }
+            let saved = main.window_bounds.unwrap().get_bounds();
             let visible = cx.primary_display().unwrap().visible_bounds();
             assert_eq!(saved.size, size(visible.size.width, px(780.)));
         });

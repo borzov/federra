@@ -1,6 +1,7 @@
 //! Desktop layout and controls.
 use super::*;
 use appearance::Readers;
+use component::Sizable;
 use std::rc::Rc;
 
 pub(super) struct SidebarCache {
@@ -17,6 +18,23 @@ pub(super) fn tool(id: impl Into<ElementId>, data: &'static [u8], label: &'stati
         .icon(component::Icon::default().data(data))
         .accessibility_label(label)
         .tooltip(label)
+}
+
+pub(super) fn toolbar_button(id: &'static str, data: &'static [u8], label: &'static str) -> Button {
+    tool(id, data, label)
+        .with_size(px(23.))
+        .size(px(32.))
+        .rounded_full()
+}
+
+pub(super) const COMPACT_WIDTH: f32 = 760.;
+
+pub(super) fn window_header(lights: bool) -> Div {
+    drawer::title_row(px(54.))
+        .px(px(12.))
+        .when(lights, |d| d.pl(px(84.)))
+        .gap(px(7.))
+        .bg(tone(0xffffff))
 }
 
 pub(super) fn sidebar_tabs() -> Div {
@@ -235,9 +253,10 @@ impl Messenger {
             .focus_visible(|s| s.border_2().border_color(tone(0x174c86)))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .px(px(13.))
-            .h(line * 3. + px(26.))
+            .gap(px(11.))
+            .px(px(9.))
+            .rounded(px(12.))
+            .h(line * 3. + px(24.))
             .text_size(font)
             .line_height(line)
             .cursor_pointer()
@@ -258,7 +277,7 @@ impl Messenger {
                     tone(0xeef5fa)
                 })
             })
-            .child(self.avatar(chat, 50., cx))
+            .child(self.avatar(chat, 46., cx))
             .child(
                 div()
                     .id("room-text")
@@ -538,7 +557,7 @@ impl Messenger {
         indices
     }
 
-    fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, width: Pixels, lights: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let indices = self.sidebar_indices(cx);
         let empty = if !indices.is_empty() {
             None
@@ -550,8 +569,8 @@ impl Messenger {
                 2 => tr("Пока нет групп", "No groups yet"),
                 3 => tr("Все сообщения прочитаны", "All caught up"),
                 4 => tr(
-                    "Добавьте чат в важные с помощью звезды",
-                    "Star a chat to add it to Favorites",
+                    "Выберите «В избранное» в меню чата",
+                    "Choose Add to favorites in the chat menu",
                 ),
                 _ => tr("Начните новый чат", "Start a new chat"),
             })
@@ -564,7 +583,7 @@ impl Messenger {
             cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|i| v.rooms.get(*indices.get(i)?))
-                    .map(|chat| v.room_row(chat, cx))
+                    .map(|chat| div().px(px(5.)).py(px(1.)).child(v.room_row(chat, cx)))
                     .collect()
             }),
         )
@@ -578,14 +597,11 @@ impl Messenger {
             .border_r_1()
             .border_color(tone(0xe6ecf2))
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .px_4()
-                    .h(px(62.))
-                    .items_center()
+                window_header(lights)
+                    .id("sidebar-header")
+                    .test_support()
                     .child(
-                        tool(
+                        toolbar_button(
                             "folders",
                             include_bytes!("icons/menu.svg"),
                             tr("Папки и архив", "Folders and archive"),
@@ -597,13 +613,15 @@ impl Messenger {
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_size(rems(14. / 13.))
                             .child(tr("Чаты", "Chats")),
                     )
                     .when(self.connection == Some(Connection::Offline), |d| {
                         d.child(
-                            tool(
+                            toolbar_button(
                                 "refresh",
                                 include_bytes!("icons/refresh-cw.svg"),
                                 tr("Обновить", "Refresh"),
@@ -618,7 +636,7 @@ impl Messenger {
                     })
                     .when(!self.search_visible, |d| {
                         d.child(
-                            tool(
+                            toolbar_button(
                                 "open-search",
                                 include_bytes!("icons/search.svg"),
                                 tr("Поиск чатов", "Search chats"),
@@ -627,7 +645,7 @@ impl Messenger {
                         )
                     })
                     .child(
-                        tool(
+                        toolbar_button(
                             "start",
                             include_bytes!("icons/square-pen.svg"),
                             tr("Новый чат", "New chat"),
@@ -638,8 +656,10 @@ impl Messenger {
             .when(self.search_visible, |d| {
                 d.child(
                     div()
-                        .mx_4()
-                        .px_3()
+                        .mx(px(13.))
+                        .mt(px(2.))
+                        .px(px(10.))
+                        .min_h(px(32.))
                         .py_1()
                         .flex()
                         .items_center()
@@ -1769,7 +1789,7 @@ impl Messenger {
         &self,
         chat: &Chat,
         viewport: Size<Pixels>,
-        compact: bool,
+        lights: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -1785,7 +1805,7 @@ impl Messenger {
                     cx,
                 )
             }))
-            .child(self.chat_header(chat, compact, cx))
+            .child(self.chat_header(chat, viewport.width, lights, cx))
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
             .child(
@@ -1866,7 +1886,16 @@ impl Messenger {
 impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.privacy.locked {
-            return self.lock_view(cx);
+            return self.lock_view(cx).when(cfg!(target_os = "macos"), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .child(drawer::title_row(px(54.))),
+                )
+            });
         }
         if self.room_settings.is_some() {
             return self
@@ -1882,7 +1911,7 @@ impl Render for Messenger {
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }
-        let compact = window.viewport_size().width < px(760.);
+        let compact = window.viewport_size().width < px(COMPACT_WIDTH);
         if !compact {
             self.rooms_only = false;
         }
@@ -1913,6 +1942,27 @@ impl Render for Messenger {
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
         let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();
+        let pending = self
+            .session
+            .as_ref()
+            .and_then(|s| s.sync_feed().pending_device());
+        let notice = self.notice_banner(cx);
+        let error = self.error_banner().filter(|_| !drawer && !restoring);
+        let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
+        // These screens can put controls or banners above the normal chat header.
+        let separate = windowed
+            && (self.media.is_some()
+                || compact && self.thread.is_some()
+                || notice.is_some()
+                || error.is_some()
+                || self.transfer.is_some()
+                || matches!(
+                    self.connection,
+                    Some(Connection::Expired | Connection::Offline)
+                )
+                || self.recovery_pending
+                || pending.is_some());
+        let lights = windowed && !separate;
         let root = root
             .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
                 if v.paste_format(false, w, cx) {
@@ -1978,7 +2028,8 @@ impl Render for Messenger {
             })
             .text_size(self.appearance.font())
             .text_color(tone(0x101010))
-            .child(self.notice_banner(cx))
+            .when(separate, |d| d.child(drawer::title_row(px(40.))))
+            .children(notice)
             .when_some(
                 self.connection.and_then(|state| match state {
                     Connection::Online | Connection::Expired => None,
@@ -1989,7 +2040,7 @@ impl Render for Messenger {
                 }),
                 |d, text| d.child(div().p_2().bg(tone(0xffefd4)).child(text)),
             )
-            .children(self.error_banner().filter(|_| !drawer && !restoring))
+            .children(error)
             .when_some(self.transfer.clone(), |d, request| {
                 d.child(
                     Button::new("cancel-download")
@@ -2036,12 +2087,18 @@ impl Render for Messenger {
             return root
                 .items_center()
                 .justify_center()
+                .when(lights, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .child(drawer::title_row(px(54.))),
+                    )
+                })
                 .child(self.account_panel(cx));
         }
-        let pending = self
-            .session
-            .as_ref()
-            .and_then(|s| s.sync_feed().pending_device());
         root.when(self.recovery_pending, |d| {
             d.child(
                 Button::new("restore-history")
@@ -2080,13 +2137,16 @@ impl Render for Messenger {
                 })
                 .child(self.appearance.wallpaper(window.viewport_size()))
                 .when(!compact || list_only, |d| {
-                    d.child(self.sidebar(px(if compact { width } else { sidebar }), cx))
+                    d.child(self.sidebar(px(if compact { width } else { sidebar }), lights, cx))
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => d.child(self.discussion(cx)),
-                    Some(chat) => {
-                        d.child(self.conversation(chat, window.viewport_size(), compact, cx))
-                    }
+                    Some(chat) => d.child(self.conversation(
+                        chat,
+                        window.viewport_size(),
+                        lights && compact,
+                        cx,
+                    )),
                     None => d.child(
                         div()
                             .flex_1()
@@ -2158,6 +2218,49 @@ pub(crate) mod tests {
             latest: 0,
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unified_header_keeps_controls_clear_of_traffic_lights() {
+        use gpui_kit::{px, size};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(element_native::Chat {
+                title: "Очень длинное название группы ".repeat(5),
+                ..room()
+            });
+            v
+        });
+        for width in [1100., 760., 540., 375.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let wide = width >= 760.;
+                let first = w.find(if wide { "folders" } else { "back-rooms" }).bounds();
+                assert!(first.left() >= px(80.), "{first:?}");
+                let header = w.find("chat-header").bounds();
+                assert_eq!(w.try_find("chat-photo").is_some(), width >= 460.);
+                assert_eq!(header.size.height, px(54.));
+                if wide {
+                    assert_eq!(w.find("sidebar-header").bounds().bottom(), header.bottom());
+                }
+                assert!(
+                    w.find("room-settings").bounds().right() <= header.right(),
+                    "{header:?} {:?}",
+                    w.find("room-settings").bounds()
+                );
+                assert!(w.find("find").bounds().left() > first.right());
+            });
+        }
+        cx.update(|w, cx| {
+            w.click("room-settings", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_some());
+        });
+    }
+
     #[test]
     fn reader_modes_respect_direct_chats_and_latest_outgoing_boundary() {
         use super::Readers;
@@ -2303,7 +2406,7 @@ pub(crate) mod tests {
         impl Render for Sidebar {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 self.0.update(cx, |v, cx| {
-                    v.sidebar(gpui_kit::px(350.), cx).into_any_element()
+                    v.sidebar(gpui_kit::px(350.), false, cx).into_any_element()
                 })
             }
         }
@@ -2517,7 +2620,7 @@ pub(crate) mod tests {
             for id in ["room-!one:example.org", "room-!two:test"] {
                 let row = w.find(id).bounds();
                 let text = w.within(id).find("room-text").bounds();
-                assert_eq!(row.size.height, super::px(74.));
+                assert_eq!(row.size.height, super::px(72.));
                 assert_eq!(text.size.height, normal);
                 assert!(text.top() >= row.top() && text.bottom() <= row.bottom());
             }

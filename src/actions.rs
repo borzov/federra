@@ -206,7 +206,8 @@ impl Messenger {
             .flex_none()
             .gap_2()
             .items_end()
-            .p_3()
+            .px(px(12.))
+            .py(px(8.))
             .bg(tone(0xffffff));
         let Some((_, input)) = &self.editing else {
             return row
@@ -238,22 +239,21 @@ impl Messenger {
                 )
                 .child(
                     if self.draft.read(cx).value().trim().is_empty() {
-                        view::tool(
+                        view::toolbar_button(
                             "record",
                             include_bytes!("icons/mic.svg"),
                             tr("Записать голосовое", "Record voice message"),
                         )
                         .on_click(cx.listener(|v, _, w, cx| v.record(w, cx)))
                     } else {
-                        view::tool(
+                        view::toolbar_button(
                             "send",
                             include_bytes!("icons/send-horizontal.svg"),
                             tr("Отправить", "Send"),
                         )
                         .on_click(cx.listener(|v, _, w, cx| v.send(w, cx)))
                     }
-                    .primary()
-                    .rounded(px(20.)),
+                    .primary(),
                 );
         };
         row.child(

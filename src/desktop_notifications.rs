@@ -753,8 +753,9 @@ impl Messenger {
         .detach();
     }
 
-    pub(super) fn notice_banner(&self, cx: &Context<Self>) -> impl IntoElement {
-        div().when(self.desktop.pending.is_some() && self.desktop.ready, |d| {
+    pub(super) fn notice_banner(&self, cx: &Context<Self>) -> Option<Div> {
+        (self.desktop.pending.is_some() && self.desktop.ready).then(|| {
+            let d = div();
             d.flex()
                 .gap_2()
                 .items_center()
