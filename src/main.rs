@@ -125,7 +125,7 @@ struct Messenger {
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
     room_menu: Option<(String, Point<Pixels>)>,
-    reader_list: Option<String>,
+    reader_list: Option<(String, bool)>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
@@ -690,7 +690,7 @@ impl Messenger {
                 .map(|p| p.id.clone())
                 .collect();
         }
-        if let Some(id) = &self.reader_list
+        if let Some((id, _)) = &self.reader_list
             && !page
                 .posts
                 .iter()

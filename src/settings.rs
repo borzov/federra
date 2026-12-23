@@ -174,6 +174,7 @@ impl Messenger {
                     match change {
                         Change::OpenNotifications => v.open_notification_settings(w, cx),
                         Change::Appearance(value) => {
+                            v.reader_list = None;
                             v.appearance = value.clone();
                             v.apply_enter_mode(cx);
                             v.scroll.remeasure();

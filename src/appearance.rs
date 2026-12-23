@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Readers {
+    Inline,
+    #[default]
+    Below,
+    Checks,
+    Boundary,
+}
+#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 enum Mode {
     #[default]
     System,
@@ -15,6 +23,7 @@ enum Mode {
 #[serde(default)]
 pub(super) struct Appearance {
     mode: Mode,
+    pub(super) readers: Readers,
     pub(super) hide_preview: bool,
     pub(super) modified_enter: bool,
     pub(super) language: Option<String>,
@@ -138,6 +147,10 @@ fn dark_color(light: u32) -> u32 {
 
 pub(super) fn dark() -> bool {
     DARK.get()
+}
+
+fn appearance_row() -> Div {
+    drawer::form_row().min_h(px(34.)).py_0()
 }
 
 impl Appearance {
@@ -434,20 +447,16 @@ impl Messenger {
                 }
                 menu
             });
-        drawer::form_row()
-            .py(px(5.))
-            .flex_wrap()
-            .child(label)
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(family_button)
-                    .child(size_button),
-            )
+        appearance_row().flex_wrap().child(label).child(
+            div()
+                .id(id)
+                .test_support()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(family_button)
+                .child(size_button),
+        )
     }
 
     fn wallpaper_controls(&self, cx: &Context<Self>) -> Div {
@@ -507,7 +516,7 @@ impl Messenger {
                 .find(|(color, _)| *color == selected)
                 .unwrap()
                 .1;
-            drawer::form_row().py(px(5.)).child(label).child(
+            appearance_row().child(label).child(
                 Button::new(id)
                     .compact()
                     .accessibility_label(format!("{label} · {name}"))
@@ -540,39 +549,36 @@ impl Messenger {
         };
         drawer::form_group()
             .child(
-                drawer::form_row()
-                    .py(px(5.))
-                    .child(tr("Узор", "Pattern"))
-                    .child(
-                        Button::new("wallpaper-pattern")
-                            .compact()
-                            .label(format!(
-                                "{} ▾",
-                                patterns.iter().find(|(p, _)| *p == current).unwrap().1
-                            ))
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for (pattern, name) in patterns {
-                                    let owner = owner.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(name)
-                                            .checked(pattern == current)
-                                            .on_click(move |_, w, cx| {
-                                                let _ = owner.update(cx, |v, cx| {
-                                                    v.change_appearance(
-                                                        Appearance {
-                                                            pattern,
-                                                            ..v.appearance.clone()
-                                                        },
-                                                        w,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
-                    ),
+                appearance_row().child(tr("Узор", "Pattern")).child(
+                    Button::new("wallpaper-pattern")
+                        .compact()
+                        .label(format!(
+                            "{} ▾",
+                            patterns.iter().find(|(p, _)| *p == current).unwrap().1
+                        ))
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (pattern, name) in patterns {
+                                let owner = owner.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(name)
+                                        .checked(pattern == current)
+                                        .on_click(move |_, w, cx| {
+                                            let _ = owner.update(cx, |v, cx| {
+                                                v.change_appearance(
+                                                    Appearance {
+                                                        pattern,
+                                                        ..v.appearance.clone()
+                                                    },
+                                                    w,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        }),
+                ),
             )
             .child(drawer::separator())
             .child(palette(false))
@@ -590,34 +596,54 @@ impl Messenger {
                     .iter()
                     .position(|(_, value)| value == current)
                     .unwrap();
-                drawer::form_row()
-                    .py(px(5.))
-                    .flex_wrap()
-                    .child(title)
-                    .child(
-                        div().id(id).test_support().child(
-                            TabBar::new((id, 0usize))
-                                .segmented()
-                                .children(choices.iter().map(|&(label, _)| {
-                                    Tab::new()
-                                        .label(label)
-                                        .w(px(72.))
-                                        .text_size(rems(12. / 13.))
-                                }))
-                                .selected_index(selected)
-                                .on_click(cx.listener(move |v, index: &usize, w, cx| {
-                                    v.change_appearance(choices[*index].1.clone(), w, cx);
-                                })),
-                        ),
-                    )
+                appearance_row().flex_wrap().child(title).child(
+                    div().id(id).test_support().child(
+                        TabBar::new((id, 0usize))
+                            .segmented()
+                            .children(choices.iter().map(|&(label, _)| {
+                                Tab::new()
+                                    .label(label)
+                                    .w(px(72.))
+                                    .text_size(rems(12. / 13.))
+                            }))
+                            .selected_index(selected)
+                            .on_click(cx.listener(move |v, index: &usize, w, cx| {
+                                v.change_appearance(choices[*index].1.clone(), w, cx);
+                            })),
+                    ),
+                )
             };
         div()
             .flex()
             .flex_col()
-            .child(self.message_preview(cx).rounded(px(12.)).pb(px(8.)))
+            .child(self.message_preview(cx).rounded(px(12.)).py(px(4.)))
             .child(
                 drawer::form_group()
-                    .mt(px(10.))
+                    .mt(px(6.))
+                    .child(
+                        appearance_row()
+                            .child(tr("Прочтение в группах", "Group read receipts"))
+                            .child(self.preference_menu(
+                                "reader-style",
+                                &[
+                                    tr("Рядом со временем", "Beside time"),
+                                    tr("Под сообщением", "Below message"),
+                                    tr("Только галочки", "Checks only"),
+                                    tr("Граница прочтения", "Reading position"),
+                                ],
+                                self.appearance.readers as usize,
+                                |v, i| {
+                                    v.readers = [
+                                        Readers::Inline,
+                                        Readers::Below,
+                                        Readers::Checks,
+                                        Readers::Boundary,
+                                    ][i]
+                                },
+                                cx,
+                            )),
+                    )
+                    .child(drawer::separator())
                     .child(group(
                         "theme-choice",
                         tr("Тема", "Theme"),
@@ -661,7 +687,7 @@ impl Messenger {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .mt(px(5.))
+                    .mt(px(2.))
                     .mb(px(2.))
                     .child(drawer::heading(tr("Текст", "Text")).py_0())
                     .child(
@@ -716,7 +742,10 @@ mod tests {
         cx.update(|w, cx| {
             w.render_frame(cx);
             assert!(
-                w.find("wallpaper-ink").bounds().bottom() <= w.find("info-panel").bounds().bottom()
+                w.find("wallpaper-ink").bounds().bottom() <= w.find("info-panel").bounds().bottom(),
+                "{:?} {:?}",
+                w.find("wallpaper-ink").bounds(),
+                w.find("info-panel").bounds()
             );
             assert!(w.try_find(("wallpaper-bg", 0usize)).is_none());
             w.click("wallpaper-bg", cx);
@@ -736,6 +765,7 @@ mod tests {
         );
         assert_eq!(settings.sidebar_width(1200.), 348.);
         assert_eq!(settings.sidebar_width(1800.), 405.);
+        assert!(settings.readers == super::Readers::Below);
         let wide: Appearance =
             Appearance::load(br#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
         assert_eq!(wide.sidebar_width(1200.), 440.);
@@ -745,6 +775,7 @@ mod tests {
     #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
+            readers: super::Readers::Boundary,
             hide_preview: true,
             modified_enter: true,
             language: Some("ru".into()),

@@ -1,5 +1,6 @@
 //! Desktop layout and controls.
 use super::*;
+use appearance::Readers;
 use std::rc::Rc;
 
 pub(super) struct SidebarCache {
@@ -1022,47 +1023,125 @@ impl Messenger {
             }))
     }
 
+    fn reader_stack(&self, count: usize, photo: impl Fn(usize, f32) -> Div) -> Div {
+        let inline = self.appearance.readers == Readers::Inline;
+        let shown = count.min(if inline { 1 } else { 3 });
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(inline, |d| {
+                d.pr(px(8.))
+                    .mr(px(3.))
+                    .border_r_1()
+                    .border_color(tone(0x8496ab))
+            })
+            .when(!inline, |d| {
+                d.rounded_full()
+                    .bg(tone(0xffffff))
+                    .text_color(tone(0x536980))
+                    .p(px(2.))
+                    .shadow_sm()
+            })
+            .children((0..shown).map(|j| {
+                if inline {
+                    photo(j, 16.)
+                } else {
+                    div()
+                        .rounded_full()
+                        .p(px(1.))
+                        .bg(tone(0xffffff))
+                        .when(j > 0, |d| d.ml(px(-5.)))
+                        .child(photo(j, 18.))
+                }
+            }))
+            .when(count > shown, |d| {
+                d.child(
+                    div()
+                        .pl(px(4.))
+                        .pr(px(3.))
+                        .child(format!("+{}", count - shown)),
+                )
+            })
+    }
+
+    fn below_readers() -> Div {
+        div().flex().justify_end().pr(px(10.)).pt(px(3.))
+    }
+
     fn reader_badge(
         &self,
         i: usize,
+        checks: Option<bool>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let post = &self.posts[i];
         let count = post.reader_count as usize;
-        let user = self.people.readers.get(..count)?.first()?;
-        let chat = self.current.as_ref()?;
-        let id = post.id.clone();
+        let chat = self
+            .current
+            .as_ref()
+            .filter(|chat| !chat.direct && post.mine)?;
+        let boundary = checks.is_none() && self.appearance.readers == Readers::Boundary;
+        // Newest receipts come first. The next outgoing message already covers this prefix.
+        let start = if boundary {
+            self.posts[i + 1..]
+                .iter()
+                .find(|p| p.mine)
+                .map_or(0, |p| p.reader_count as usize)
+        } else {
+            0
+        };
+        let readers = self.people.readers.get(start..count)?;
+        let count = readers.len();
+        if count == 0 {
+            return None;
+        }
+        let id = (post.id.clone(), boundary);
         let owner = cx.weak_entity();
-        let state = w.use_keyed_state(SharedString::from(format!("readers-{id}")), cx, |w, cx| {
-            let focus = cx.focus_handle().tab_stop(true);
-            let owner_in = owner.clone();
-            let open_id = id.clone();
-            cx.on_focus(&focus, w, move |_, _, cx| {
-                let _ = owner_in.update(cx, |v, cx| {
-                    v.reader_list = Some(open_id.clone());
-                    cx.notify();
-                });
-            })
-            .detach();
-            let close_id = id.clone();
-            cx.on_blur(&focus, w, move |_, _, cx| {
-                let _ = owner.update(cx, |v, cx| {
-                    if v.reader_list.as_ref() == Some(&close_id) {
-                        v.reader_list = None;
+        let state = w.use_keyed_state(
+            SharedString::from(format!("readers-{}-{boundary}", post.id)),
+            cx,
+            |w, cx| {
+                let focus = cx.focus_handle().tab_stop(true);
+                let owner_in = owner.clone();
+                let open_id = id.clone();
+                cx.on_focus(&focus, w, move |_, _, cx| {
+                    let _ = owner_in.update(cx, |v, cx| {
+                        v.reader_list = Some(open_id.clone());
                         cx.notify();
-                    }
-                });
-            })
-            .detach();
-            (
-                focus,
-                UniformListScrollHandle::new(),
-                Rc::new(std::cell::Cell::new(Bounds::default())),
-            )
-        });
+                    });
+                })
+                .detach();
+                let close_id = id.clone();
+                cx.on_blur(&focus, w, move |_, _, cx| {
+                    let _ = owner.update(cx, |v, cx| {
+                        if v.reader_list.as_ref() == Some(&close_id) {
+                            v.reader_list = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                (
+                    focus,
+                    UniformListScrollHandle::new(),
+                    Rc::new(std::cell::Cell::new(Bounds::default())),
+                )
+            },
+        );
         let (focus, scroll, bounds) = state.read(cx).clone();
-        let title = format!("{} · {count}", tr("Прочитали", "Read by"));
+        let title = format!(
+            "{} · {count}",
+            if boundary {
+                tr("Дочитали до этого места", "Read up to here")
+            } else {
+                tr("Прочитали", "Read by")
+            }
+        );
         let open = self.reader_list.as_ref() == Some(&id);
         let popup = open.then(|| {
             let bounds = bounds.clone();
@@ -1074,8 +1153,10 @@ impl Messenger {
                 cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|index| {
-                            let user = v.people.readers.get(index)?;
+                            let user = v.people.readers.get(start + index)?;
                             let name = v.sender_name(user);
+                            let full = (name.chars().count() > 23 || user.chars().count() > 30)
+                                .then(|| format!("{name} · {user}"));
                             Some(
                                 div()
                                     .id(("reader", index))
@@ -1083,27 +1164,56 @@ impl Messenger {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .px_2()
-                                    .h(px(32.))
+                                    .px(px(8.))
+                                    .rounded(px(7.))
+                                    .h(px(44.))
+                                    .hover(|d| d.bg(tone(0xe6f2ff)))
                                     .child(v.member_photo(
                                         &v.current.as_ref()?.id,
                                         user,
                                         &name,
-                                        24.,
+                                        30.,
                                         cx,
                                     ))
-                                    .child(div().truncate().child(name)),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_size(px(13.))
+                                            .line_height(px(16.))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(11.))
+                                                    .text_color(tone(0x536980))
+                                                    .child(user.clone()),
+                                            ),
+                                    )
+                                    .when_some(full, |d, full| {
+                                        d.tooltip({
+                                            move |w, cx| {
+                                                component::tooltip::Tooltip::new(full.clone())
+                                                    .build(w, cx)
+                                            }
+                                        })
+                                    }),
                             )
                         })
                         .collect()
                 }),
             )
             .track_scroll(&scroll)
-            .h(px(32. * count.min(7) as f32));
+            .h(px(44. * count.min(6) as f32));
             deferred(
                 anchored()
                     .anchor(Anchor::BottomRight)
-                    .offset(point(px(64.), px(0.)))
+                    .offset(point(px(78.), px(0.)))
                     .snap_to_window_with_margin(px(6.))
                     .child(
                         div()
@@ -1113,13 +1223,15 @@ impl Messenger {
                                     .id("reader-list")
                                     .test_support()
                                     .occlude()
-                                    .w(px(224.))
-                                    .rounded_lg()
+                                    .w(px(270.))
+                                    .p(px(5.))
+                                    .rounded(px(13.))
+                                    .border_1()
+                                    .border_color(tone(0xe6f2ff))
                                     .shadow_lg()
                                     .bg(tone(0xffffff))
-                                    .text_color(tone(0x26374a))
+                                    .text_color(tone(0x172438))
                                     .text_sm()
-                                    .py_1()
                                     .on_hover(cx.listener(move |v, over: &bool, w, cx| {
                                         if !*over
                                             && !focus.is_focused(w)
@@ -1132,8 +1244,12 @@ impl Messenger {
                                     .child(
                                         div()
                                             .px_2()
-                                            .py_1()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .py(px(7.))
+                                            .mb(px(3.))
+                                            .border_b_1()
+                                            .border_color(tone(0xe6f2ff))
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .child(title.clone()),
                                     )
                                     .child(rows),
@@ -1142,7 +1258,14 @@ impl Messenger {
             )
         });
         let trigger = div()
-            .id(("readers", i))
+            .id((
+                if boundary {
+                    "reader-boundary"
+                } else {
+                    "readers"
+                },
+                i,
+            ))
             .test_support()
             .track_focus(&focus)
             .role(Role::Button)
@@ -1152,9 +1275,20 @@ impl Messenger {
             .focus_visible(|d| d.bg(tone(0xe6f2ff)))
             .flex()
             .items_center()
-            .gap(px(2.))
-            .child(self.member_photo(&chat.id, user, &self.sender_name(user), 18., cx))
-            .when(count > 1, |d| d.child(format!("+{}", count - 1)))
+            .when_some(checks, |d, outgoing| {
+                d.child(
+                    svg()
+                        .data(include_bytes!("icons/check-check.svg").as_slice())
+                        .size(px(16.))
+                        .text_color(tone(if outgoing { 0x276049 } else { 0x146fc8 })),
+                )
+            })
+            .when(checks.is_none(), |d| {
+                d.child(self.reader_stack(count, |j, size| {
+                    let user = &readers[j];
+                    self.member_photo(&chat.id, user, &self.sender_name(user), size, cx)
+                }))
+            })
             .on_hover(cx.listener({
                 let id = id.clone();
                 let focus = focus.clone();
@@ -1170,7 +1304,8 @@ impl Messenger {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |v, _, _, cx| {
+            .on_click(cx.listener(move |v, _, w, cx| {
+                w.focus(&focus, cx);
                 v.reader_list = Some(id.clone());
                 cx.notify();
             }))
@@ -1180,10 +1315,10 @@ impl Messenger {
                 }
                 let handle = &scroll.0.borrow().base_handle;
                 let dy = match event.keystroke.key.as_str() {
-                    "down" => -32.,
-                    "up" => 32.,
-                    "pagedown" => -224.,
-                    "pageup" => 224.,
+                    "down" => -44.,
+                    "up" => 44.,
+                    "pagedown" => -264.,
+                    "pageup" => 264.,
                     _ => return,
                 };
                 handle.set_offset(handle.offset() + point(px(0.), px(dy)));
@@ -1203,9 +1338,22 @@ impl Messenger {
 
     pub(super) fn message_preview(&self, cx: &Context<Self>) -> Div {
         let name = tr("Анна", "Anna");
+        let stack = || {
+            let count = if self.appearance.readers == Readers::Boundary {
+                2
+            } else {
+                4
+            };
+            self.reader_stack(count, |i, size| {
+                self.sample_reader(["Anna", "Max", "Leo"][i], size, cx)
+            })
+        };
         let sample = |mine: bool, text: &'static str, stamp: &'static str| {
             let status = self
                 .message_status(mine, true)
+                .when(mine && self.appearance.readers == Readers::Inline, |d| {
+                    d.child(stack())
+                })
                 .child(stamp)
                 .when(mine, |d| d.child(self.delivery(1, true, true)));
             let body =
@@ -1246,6 +1394,10 @@ impl Messenger {
                 tr("Да, у входа!", "Yes, by the entrance!"),
                 "09:42",
             ))
+            .when(
+                matches!(self.appearance.readers, Readers::Below | Readers::Boundary),
+                |d| d.child(Self::below_readers().child(stack())),
+            )
     }
 
     fn timeline_row(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1332,6 +1484,7 @@ impl Messenger {
             && post.media.is_none()
             && post.poll.is_none()
             && !post.body.contains('\n');
+        let readers = self.appearance.readers;
         let bubble = div()
             .group("message-row")
             .flex()
@@ -1451,9 +1604,17 @@ impl Messenger {
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
-                            .when(post.mine, |d| d.children(self.reader_badge(i, w, cx)))
+                            .when(post.mine && readers == Readers::Inline, |d| {
+                                d.children(self.reader_badge(i, None, w, cx))
+                            })
                             .child(time(post.timestamp, false))
                             .when(post.mine, |d| {
+                                if matches!(readers, Readers::Checks | Readers::Boundary)
+                                    && let Some(trigger) =
+                                        self.reader_badge(i, Some(outgoing), w, cx)
+                                {
+                                    return d.child(trigger);
+                                }
                                 d.child(self.delivery(i, post.seen, outgoing))
                             });
                         if inline {
@@ -1569,6 +1730,15 @@ impl Messenger {
                 )
             })
             .child(bubble)
+            .when(
+                post.mine && matches!(readers, Readers::Below | Readers::Boundary),
+                |d| {
+                    d.children(
+                        self.reader_badge(i, None, w, cx)
+                            .map(|badge| Self::below_readers().child(badge)),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -1933,6 +2103,61 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn reader_modes_respect_direct_chats_and_latest_outgoing_boundary() {
+        use super::Readers;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(room());
+            let mut history = crate::scroll::page(0..4, false);
+            history.people.readers = (0..3).map(|i| format!("@reader{i}:test")).collect();
+            for (post, count) in history.posts.iter_mut().zip([3, 0, 3, 1]) {
+                post.mine = count > 0;
+                post.seen = post.mine;
+                post.reader_count = count;
+            }
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            for direct in [true, false] {
+                for mode in [
+                    Readers::Inline,
+                    Readers::Below,
+                    Readers::Checks,
+                    Readers::Boundary,
+                ] {
+                    view.update(cx, |v, cx| {
+                        v.current.as_mut().unwrap().direct = direct;
+                        v.appearance.readers = mode;
+                        v.scroll.remeasure();
+                        cx.notify();
+                    });
+                    w.render_frame(cx);
+                    assert_eq!(w.try_find(("readers", 0usize)).is_some(), !direct);
+                    assert!(w.try_find(("readers", 1usize)).is_none());
+                    assert!(w.try_find(("reader-boundary", 0usize)).is_none());
+                    assert_eq!(
+                        w.try_find(("reader-boundary", 2usize)).is_some(),
+                        !direct && mode == Readers::Boundary
+                    );
+                }
+            }
+            w.hover(("reader-boundary", 2usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find(("reader", 1usize)).is_some());
+            assert!(w.try_find(("reader", 2usize)).is_none());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            w.hover(("readers", 2usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find(("reader", 2usize)).is_some());
+        });
+    }
+
+    #[test]
     fn reader_badge_shows_all_readers_on_hover_and_focus() {
         use gpui_kit::{ScrollDelta, point, px};
         let mut app = TestAppContext::single();
@@ -1975,14 +2200,17 @@ pub(crate) mod tests {
             if cx.update(|w, cx| {
                 w.focus_next(cx);
                 w.render_frame(cx);
-                view.read(cx).reader_list.as_deref() == Some("$1")
+                view.read(cx).reader_list.as_ref().map(|r| r.0.as_str()) == Some("$1")
             }) {
                 break;
             }
         }
         cx.update(|w, cx| {
             w.render_frame(cx);
-            assert_eq!(view.read(cx).reader_list.as_deref(), Some("$1"));
+            assert_eq!(
+                view.read(cx).reader_list.as_ref().map(|r| r.0.as_str()),
+                Some("$1")
+            );
             assert!(w.try_find(("reader", 0usize)).is_some());
             assert!(w.try_find(("reader", 1usize)).is_none());
         });

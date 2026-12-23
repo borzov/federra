@@ -374,6 +374,10 @@ impl Messenger {
         self.portrait(user.unwrap_or(room), name, 34., cached, cx)
     }
 
+    pub(super) fn sample_reader(&self, name: &str, size: f32, cx: &Context<Self>) -> Div {
+        self.portrait(name, name, size, None, cx)
+    }
+
     fn portrait(
         &self,
         id: &str,

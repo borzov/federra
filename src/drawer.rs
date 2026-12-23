@@ -715,7 +715,7 @@ impl Messenger {
                 tr("Оформление", "Appearance"),
                 tr(
                     "тема фон обои узор цвет шрифт размер текста сообщений интерфейса ширина списка чатов",
-                    "theme wallpaper background pattern color font text size messages interface chat list width",
+                    "readers receipts прочитали галочки аватары theme wallpaper background pattern color font text size messages interface chat list width",
                 ),
             ),
             (
@@ -975,7 +975,7 @@ impl Messenger {
             )
     }
 
-    fn preference_menu(
+    pub(super) fn preference_menu(
         &self,
         id: &'static str,
         choices: &[&'static str],
@@ -1240,7 +1240,10 @@ mod window_tests {
             ] {
                 let segment = w.find(id).bounds();
                 assert!(segment.left() >= area.left() && segment.right() <= area.right());
-                assert!(segment.bottom() <= area.bottom());
+                assert!(
+                    segment.bottom() <= area.bottom(),
+                    "{id}: {segment:?} {area:?}"
+                );
             }
         });
     }
