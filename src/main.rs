@@ -121,6 +121,7 @@ struct Messenger {
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
     room_menu: Option<(String, Point<Pixels>)>,
+    reader_list: Option<String>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
@@ -292,6 +293,7 @@ impl Messenger {
             drafts: HashMap::new(),
             reply: None,
             selected_posts: Default::default(),
+            reader_list: None,
             action_menu: None,
             room_menu: None,
             pending_delete: None,
@@ -571,6 +573,7 @@ impl Messenger {
         self.global = None;
         self.session = None;
         self.target = None;
+        self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;
         self.pending_delete = None;
@@ -680,6 +683,14 @@ impl Messenger {
                 .map(|p| p.id.clone())
                 .collect();
         }
+        if let Some(id) = &self.reader_list
+            && !page
+                .posts
+                .iter()
+                .any(|post| &post.id == id && post.reader_count > 0)
+        {
+            self.reader_list = None;
+        }
         if let Some((id, _)) = &self.action_menu
             && !page.posts.iter().any(|post| &post.id == id)
         {
@@ -771,6 +782,7 @@ impl Messenger {
         let saved = self.positions.get(&chat.id).cloned();
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
+        self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;
         self.pending_delete = None;

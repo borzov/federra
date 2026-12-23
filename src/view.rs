@@ -824,7 +824,7 @@ impl Messenger {
     pub(super) fn timeline_list(&self, viewport: Size<Pixels>, cx: &Context<Self>) -> Div {
         let list = list(
             self.scroll.clone(),
-            cx.processor(|view, index, _, cx| view.timeline_row(index, cx)),
+            cx.processor(|view, index, w, cx| view.timeline_row(index, w, cx)),
         )
         .size_full()
         .pb(px(12.));
@@ -996,14 +996,7 @@ impl Messenger {
                 tone(0x718196)
             })
     }
-    fn delivery(
-        &self,
-        i: usize,
-        seen: bool,
-        outgoing: bool,
-        readers: &[String],
-        count: u64,
-    ) -> impl IntoElement {
+    fn delivery(&self, i: usize, seen: bool, outgoing: bool) -> impl IntoElement {
         let (icon, status) = if seen {
             (
                 include_bytes!("icons/check-check.svg").as_slice(),
@@ -1015,32 +1008,187 @@ impl Messenger {
                 tr("Отправлено", "Sent"),
             )
         };
-        let label = if readers.is_empty() {
-            status.to_owned()
-        } else {
-            let mut names = readers
-                .iter()
-                .map(|id| self.sender_name(id))
-                .collect::<Vec<_>>();
-            if count > names.len() as u64 {
-                names.push(format!("+{}", count - names.len() as u64));
-            }
-            format!("{} · {}", status, names.join(", "))
-        };
         div()
             .id(("delivery", i))
             .test_support()
-            .aria_label(label.clone())
-            .tooltip(move |w, cx| component::tooltip::Tooltip::new(label.clone()).build(w, cx))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .when(count > 1, |d| d.child(count.to_string()))
+            .aria_label(status)
+            .tooltip(move |w, cx| component::tooltip::Tooltip::new(status).build(w, cx))
             .child(svg().data(icon).size(px(16.)).text_color(if outgoing {
                 tone(0x276049)
             } else {
                 tone(0x146fc8)
             }))
+    }
+
+    fn reader_badge(
+        &self,
+        i: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let post = &self.posts[i];
+        let count = post.reader_count as usize;
+        let user = self.people.readers.get(..count)?.first()?;
+        let chat = self.current.as_ref()?;
+        let id = post.id.clone();
+        let owner = cx.weak_entity();
+        let state = w.use_keyed_state(SharedString::from(format!("readers-{id}")), cx, |w, cx| {
+            let focus = cx.focus_handle().tab_stop(true);
+            let owner_in = owner.clone();
+            let open_id = id.clone();
+            cx.on_focus(&focus, w, move |_, _, cx| {
+                let _ = owner_in.update(cx, |v, cx| {
+                    v.reader_list = Some(open_id.clone());
+                    cx.notify();
+                });
+            })
+            .detach();
+            let close_id = id.clone();
+            cx.on_blur(&focus, w, move |_, _, cx| {
+                let _ = owner.update(cx, |v, cx| {
+                    if v.reader_list.as_ref() == Some(&close_id) {
+                        v.reader_list = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            (
+                focus,
+                UniformListScrollHandle::new(),
+                Rc::new(std::cell::Cell::new(Bounds::default())),
+            )
+        });
+        let (focus, scroll, bounds) = state.read(cx).clone();
+        let title = format!("{} · {count}", tr("Прочитали", "Read by"));
+        let open = self.reader_list.as_ref() == Some(&id);
+        let popup = open.then(|| {
+            let bounds = bounds.clone();
+            let focus = focus.clone();
+            let id = id.clone();
+            let rows = uniform_list(
+                "reader-names",
+                count,
+                cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            let user = v.people.readers.get(index)?;
+                            let name = v.sender_name(user);
+                            Some(
+                                div()
+                                    .id(("reader", index))
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2()
+                                    .h(px(32.))
+                                    .child(v.member_photo(
+                                        &v.current.as_ref()?.id,
+                                        user,
+                                        &name,
+                                        24.,
+                                        cx,
+                                    ))
+                                    .child(div().truncate().child(name)),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&scroll)
+            .h(px(32. * count.min(7) as f32));
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomRight)
+                    .offset(point(px(64.), px(0.)))
+                    .snap_to_window_with_margin(px(6.))
+                    .child(
+                        div()
+                            .on_children_prepainted(move |children, _, _| bounds.set(children[0]))
+                            .child(
+                                div()
+                                    .id("reader-list")
+                                    .test_support()
+                                    .occlude()
+                                    .w(px(224.))
+                                    .rounded_lg()
+                                    .shadow_lg()
+                                    .bg(tone(0xffffff))
+                                    .text_color(tone(0x26374a))
+                                    .text_sm()
+                                    .py_1()
+                                    .on_hover(cx.listener(move |v, over: &bool, w, cx| {
+                                        if !*over
+                                            && !focus.is_focused(w)
+                                            && v.reader_list.as_ref() == Some(&id)
+                                        {
+                                            v.reader_list = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_1()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(title.clone()),
+                                    )
+                                    .child(rows),
+                            ),
+                    ),
+            )
+        });
+        let trigger = div()
+            .id(("readers", i))
+            .test_support()
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(title)
+            .cursor_pointer()
+            .rounded_full()
+            .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(self.member_photo(&chat.id, user, &self.sender_name(user), 18., cx))
+            .when(count > 1, |d| d.child(format!("+{}", count - 1)))
+            .on_hover(cx.listener({
+                let id = id.clone();
+                let focus = focus.clone();
+                move |v, over: &bool, w, cx| {
+                    if *over {
+                        v.reader_list = Some(id.clone());
+                    } else if v.reader_list.as_ref() == Some(&id)
+                        && !focus.is_focused(w)
+                        && !bounds.get().contains(&w.mouse_position())
+                    {
+                        v.reader_list = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.reader_list = Some(id.clone());
+                cx.notify();
+            }))
+            .on_key_down(move |event, w, cx| {
+                if !open {
+                    return;
+                }
+                let handle = &scroll.0.borrow().base_handle;
+                let dy = match event.keystroke.key.as_str() {
+                    "down" => -32.,
+                    "up" => 32.,
+                    "pagedown" => -224.,
+                    "pageup" => 224.,
+                    _ => return,
+                };
+                handle.set_offset(handle.offset() + point(px(0.), px(dy)));
+                w.refresh();
+                cx.stop_propagation();
+            });
+        Some(div().relative().children(popup).child(trigger))
     }
     fn inline_text(text: impl IntoElement, status: Div) -> Div {
         div()
@@ -1057,7 +1205,7 @@ impl Messenger {
             let status = self
                 .message_status(mine, true)
                 .child(stamp)
-                .when(mine, |d| d.child(self.delivery(1, true, true, &[], 0)));
+                .when(mine, |d| d.child(self.delivery(1, true, true)));
             let body =
                 base::SelectableText::new(if mine { "preview-out" } else { "preview-in" }, text);
             div()
@@ -1098,7 +1246,7 @@ impl Messenger {
             ))
     }
 
-    fn timeline_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    fn timeline_row(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.older && index == 0 {
             return div()
                 .w_full()
@@ -1301,15 +1449,10 @@ impl Messenger {
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
+                            .when(post.mine, |d| d.children(self.reader_badge(i, w, cx)))
                             .child(time(post.timestamp, false))
                             .when(post.mine, |d| {
-                                d.child(self.delivery(
-                                    i,
-                                    post.seen,
-                                    outgoing,
-                                    &post.readers,
-                                    post.reader_count,
-                                ))
+                                d.child(self.delivery(i, post.seen, outgoing))
                             });
                         if inline {
                             Self::inline_text(
@@ -1778,6 +1921,62 @@ pub(crate) mod tests {
             latest: 0,
         }
     }
+    #[test]
+    fn reader_badge_shows_all_readers_on_hover_and_focus() {
+        use gpui_kit::{ScrollDelta, point, px};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(room());
+            let mut history = crate::scroll::page(0..3, false);
+            history.people.readers = (0..20).map(|i| format!("@reader{i}:test")).collect();
+            for (post, count) in history.posts.iter_mut().zip([20, 1, 0]) {
+                post.mine = true;
+                post.seen = count > 0;
+                post.reader_count = count;
+            }
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(("readers", 2usize)).is_none());
+            w.hover(("readers", 0usize), cx);
+            w.render_frame(cx);
+            w.hover("reader-list", cx);
+            w.render_frame(cx);
+            w.scroll(
+                "reader-list",
+                ScrollDelta::Pixels(point(px(0.), px(-600.))),
+                cx,
+            );
+            w.render_frame(cx);
+            assert!(w.try_find(("reader", 19usize)).is_some());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("reader-list").is_none());
+        });
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        for _ in 0..40 {
+            if cx.update(|w, cx| {
+                w.focus_next(cx);
+                w.render_frame(cx);
+                view.read(cx).reader_list.as_deref() == Some("$1")
+            }) {
+                break;
+            }
+        }
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(view.read(cx).reader_list.as_deref(), Some("$1"));
+            assert!(w.try_find(("reader", 0usize)).is_some());
+            assert!(w.try_find(("reader", 1usize)).is_none());
+        });
+    }
+
     #[test]
     fn sidebar_menu_tracks_clicked_room_without_switching_chats() {
         let mut app = TestAppContext::single();
