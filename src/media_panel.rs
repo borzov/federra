@@ -270,7 +270,7 @@ impl Messenger {
             cx,
             move || {
                 use std::io::Write;
-                let data = request.download(s, room.id, event, false)?;
+                let data = request.download(s.clone(), room.id, event, false)?;
                 if image {
                     let data = element_native::display_photo(&data)?;
                     return Ok((
@@ -289,10 +289,7 @@ impl Messenger {
                     }
                 }
                 let suffix = player_suffix(kind, &data)?;
-                let mut file = tempfile::Builder::new()
-                    .suffix(suffix)
-                    .tempfile()
-                    .map_err(|_| ChatError::Attachment)?;
+                let mut file = s.playback_file(suffix)?;
                 file.write_all(&data).map_err(|_| ChatError::Attachment)?;
                 Ok((None, Some(file), None))
             },

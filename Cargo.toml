@@ -27,6 +27,7 @@ desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+matrix-sdk-store-encryption = "0.21"
 unicode-normalization = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }

@@ -20,6 +20,16 @@ fn entry(name: &str) -> Result<Entry, ChatError> {
     Entry::new(service, name).map_err(|_| ChatError::Storage)
 }
 
+pub(super) fn owns_folder(folder: Uuid) -> Result<bool, ChatError> {
+    let slots = Slots::read(&index()?)?;
+    for id in std::iter::once(slots.current).chain(slots.parked) {
+        if read(&device(id)?)?.is_some_and(|saved| saved.folder == folder) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn current() -> Result<(Uuid, Entry), ChatError> {
     let id = Slots::read(&index()?)?.current;
     Ok((id, device(id)?))
@@ -151,6 +161,8 @@ impl Session {
                 root: self.store.root.clone(),
                 slot,
                 entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
+                record_lock: Default::default(),
+                cipher: Default::default(),
                 retired: Default::default(),
                 _lock: self
                     .store
@@ -228,7 +240,7 @@ impl Session {
             return Err(ChatError::Existing);
         }
         self.runtime
-            .block_on(notifications::suspend(&self.client))?;
+            .block_on(notifications::suspend(&self.records()))?;
         slots.park(&index)?;
         self.stop_sending();
         Ok(())

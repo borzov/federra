@@ -126,6 +126,12 @@ fn wallpaper(size: Size<Pixels>) -> Div {
 
 impl Messenger {
     pub(super) fn error_banner(&self) -> Option<Div> {
+        if self.error.is_none() && element_native::cleanup_pending() {
+            return Some(div().p_2().bg(tone(0xffede9)).text_color(tone(0xa93324)).child(tr(
+                "Не все локальные файлы удалены. Закройте проигрыватель и перезапустите Federra.",
+                "Some local files remain. Close your player and restart Federra."
+            )));
+        }
         self.error.as_ref().map(|e| {
             div()
                 .bg(tone(0xffede9))

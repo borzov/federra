@@ -67,7 +67,7 @@ impl Session {
                 .run_backwards_once(timeline::PAGE as u16)
                 .await
                 .map_err(|_| ChatError::Network)?;
-            archive::remember_thread(&self.client, room.room_id(), &target).await?;
+            archive::remember_thread(&self.records(), room.room_id(), &target).await?;
             // The SDK appends the root on the final network page. SQLite may
             // still report a preceding empty chunk and leave reached_start false.
             let has_root = result

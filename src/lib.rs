@@ -42,6 +42,8 @@ pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;
 mod store;
+pub use store::{cleanup_pending, private_dir};
+mod private;
 pub use notifications::{
     Delivery, Notice, NoticeAction, NoticeSettings, linked_event, linked_room, linked_target,
     notice_matches, protected_delivery,

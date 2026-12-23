@@ -1,0 +1,123 @@
+//! SDK custom values bypass the typed state store's encryption.
+use super::*;
+use matrix_sdk_store_encryption::StoreCipher;
+
+const WRAPPED: &[u8] = b"federra.private-key.v1";
+const PREFIX: &[u8] = b"FDR1:";
+
+pub(crate) struct Records<'a> {
+    pub client: &'a Client,
+    pub store: &'a store::Store,
+}
+
+impl Session {
+    pub(crate) fn records(&self) -> Records<'_> {
+        Records {
+            client: &self.client,
+            store: &self.store,
+        }
+    }
+}
+
+fn seal(cipher: &StoreCipher, key: &[u8], data: &[u8]) -> Result<Vec<u8>, ChatError> {
+    let mut bytes = PREFIX.to_vec();
+    bytes.extend(
+        cipher
+            .encrypt_value(&(key, data))
+            .map_err(|_| ChatError::Storage)?,
+    );
+    Ok(bytes)
+}
+
+fn open(cipher: &StoreCipher, key: &[u8], bytes: &[u8]) -> Result<Vec<u8>, ChatError> {
+    let (name, data): (Vec<u8>, Vec<u8>) = cipher
+        .decrypt_value(bytes.strip_prefix(PREFIX).ok_or(ChatError::Storage)?)
+        .map_err(|_| ChatError::Storage)?;
+    if name != key {
+        return Err(ChatError::Storage);
+    }
+    Ok(data)
+}
+
+impl Records<'_> {
+    async fn cipher(&self) -> Result<&StoreCipher, ChatError> {
+        self.store
+            .cipher
+            .get_or_try_init(|| async {
+                let pass = self.store.record_password()?;
+                let db = self.client.state_store();
+                if let Some(bytes) = db
+                    .get_custom_value(WRAPPED)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                {
+                    return StoreCipher::import(&pass, &bytes).map_err(|_| ChatError::Storage);
+                }
+                let cipher = StoreCipher::new().map_err(|_| ChatError::Storage)?;
+                let bytes = cipher.export(&pass).map_err(|_| ChatError::Storage)?;
+                db.set_custom_value_no_read(WRAPPED, bytes)
+                    .await
+                    .map_err(|_| ChatError::Storage)?;
+                let saved = db
+                    .get_custom_value(WRAPPED)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                    .ok_or(ChatError::Storage)?;
+                StoreCipher::import(&pass, &saved).map_err(|_| ChatError::Storage)
+            })
+            .await
+    }
+
+    pub async fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, ChatError> {
+        let _guard = self.store.record_lock.lock().await;
+        let Some(raw) = self
+            .client
+            .state_store()
+            .get_custom_value(key)
+            .await
+            .map_err(|_| ChatError::Storage)?
+        else {
+            return Ok(None);
+        };
+        if raw.starts_with(PREFIX) {
+            return open(self.cipher().await?, key, &raw).map(Some);
+        }
+        // Keep the original JSON bytes, including fields from other client versions.
+        serde_json::from_slice::<serde::de::IgnoredAny>(&raw).map_err(|_| ChatError::Storage)?;
+        self.replace(key, &raw).await?;
+        Ok(Some(raw))
+    }
+
+    pub async fn write(&self, key: &[u8], data: &[u8]) -> Result<(), ChatError> {
+        let _guard = self.store.record_lock.lock().await;
+        self.replace(key, data).await
+    }
+
+    async fn replace(&self, key: &[u8], data: &[u8]) -> Result<(), ChatError> {
+        let cipher = self.cipher().await?;
+        let sealed = seal(cipher, key, data)?;
+        if open(cipher, key, &sealed)? != data {
+            return Err(ChatError::Storage);
+        }
+        self.client
+            .state_store()
+            .set_custom_value_no_read(key, sealed)
+            .await
+            .map_err(|_| ChatError::Storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protected_record_round_trip() {
+        let cipher = StoreCipher::new().unwrap();
+        let data = br#"{"id":"private-marker-183","unknown":true}"#;
+        let sealed = seal(&cipher, b"prefs", data).unwrap();
+        assert!(!sealed.windows(7).any(|s| s == b"private"));
+        assert_eq!(open(&cipher, b"prefs", &sealed).unwrap(), data);
+        assert!(open(&cipher, b"other", &sealed).is_err());
+        assert!(open(&StoreCipher::new().unwrap(), b"prefs", &sealed).is_err());
+    }
+}

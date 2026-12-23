@@ -10,7 +10,7 @@ use std::{
 const MAX_URL: usize = 4096;
 
 pub(crate) fn forward(dir: &Path, tx: Sender<Request>, arg: Option<&str>) -> io::Result<bool> {
-    fs::create_dir_all(dir)?;
+    element_native::private_dir(dir)?;
     let guard = fs::File::options()
         .create(true)
         .truncate(false)

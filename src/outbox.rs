@@ -243,6 +243,26 @@ mod tests {
                 event_id!("$root").to_owned(), event_id!("$latest").to_owned()
             )));
             let txn = queue_content(&room, threaded).await.unwrap();
+            use matrix_sdk::media::{MediaFormat, MediaRequestParameters, store::IgnoreMediaRetentionPolicy};
+            let file = MediaRequestParameters {
+                source: ruma::events::room::MediaSource::Plain("mxc://example.com/fixture-018.pdf".into()),
+                format: MediaFormat::File,
+            };
+            let attachment = b"attachment-018-synthetic";
+            client.media_store().lock().await.unwrap()
+                .add_media_content(&file, attachment.to_vec(), IgnoreMediaRetentionPolicy::No)
+                .await.unwrap();
+            for entry in std::fs::read_dir(dir.path()).unwrap() {
+                let path = entry.unwrap().path();
+                if !path.is_file() { continue; }
+                let bytes = std::fs::read(path).unwrap();
+                for (category, sample) in [
+                    ("queue", "первое".as_bytes()), ("reply", b"$source"),
+                    ("filename", b"fixture-018.pdf"), ("attachment", attachment),
+                ] {
+                    assert!(!bytes.windows(sample.len()).any(|s| s == sample), "plaintext {category}");
+                }
+            }
             drop(room);
             drop(client);
             let restored = open().await.unwrap();
