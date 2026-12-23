@@ -326,3 +326,52 @@ mod tests {
         assert!(Slots::read(&index).is_err());
     }
 }
+
+#[cfg(feature = "desktop")]
+pub(crate) fn erase_local_profiles() -> Result<(), ChatError> {
+    let store = Store::open()?;
+    let index = index()?;
+    let slots = Slots::read(&index)?;
+    let entries = std::iter::once(slots.current)
+        .chain(slots.parked)
+        .map(device)
+        .collect::<Result<Vec<_>, _>>()?;
+    // Remove data first so each remaining credential is a retry manifest.
+    for entry in entries {
+        if let Some(saved) = read(&entry)? {
+            remove_local_folder(&store.root, saved.folder)?;
+            entry.delete_credential().map_err(|_| ChatError::Storage)?;
+        }
+    }
+    if cleanup_pending() {
+        return Err(ChatError::Storage);
+    }
+    match index.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        _ => Err(ChatError::Storage),
+    }
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn remove_local_folder(root: &std::path::Path, folder: Uuid) -> Result<(), ChatError> {
+    let path = root.join(folder.to_string());
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path).map_err(|_| ChatError::Storage),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(ChatError::Storage),
+    }
+}
+
+#[test]
+fn erase_is_scoped_and_retryable() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = Uuid::new_v4();
+    let path = root.path().join(folder.to_string());
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("history"), "fixture").unwrap();
+    let other = root.path().join(Uuid::new_v4().to_string());
+    fs::create_dir(&other).unwrap();
+    remove_local_folder(root.path(), folder).unwrap();
+    remove_local_folder(root.path(), folder).unwrap();
+    assert!(!path.exists() && other.exists());
+}

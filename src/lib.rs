@@ -41,6 +41,7 @@ pub use organize::{Choice, GroupPermissions, Manage, Management, Moderation};
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;
+pub mod screen_lock;
 mod store;
 pub use store::{cleanup_pending, private_dir};
 mod private;

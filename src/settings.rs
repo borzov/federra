@@ -5,6 +5,8 @@ pub(super) enum Change {
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
+    Lock,
+    ConfigureLock(Option<element_native::screen_lock::Options>, String),
     SignOut(bool),
 }
 impl EventEmitter<Change> for Messenger {}
@@ -21,7 +23,10 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
 
 impl Messenger {
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.opening_settings || self.in_settings || self.connection == Some(Connection::Expired)
+        if self.privacy.locked
+            || self.opening_settings
+            || self.in_settings
+            || self.connection == Some(Connection::Expired)
         {
             return;
         }
@@ -46,6 +51,10 @@ impl Messenger {
                 v.restored = true;
                 let main = owner.read(cx);
                 v.session = main.session.clone();
+                v.privacy.options = main.privacy.options;
+                v.privacy.enabled = main.privacy.enabled;
+                v.privacy.activity = main.privacy.activity.clone();
+                v.privacy.locked = main.privacy.locked;
                 #[cfg(feature = "desktop-tests")]
                 {
                     v.preview = main.preview;
@@ -69,16 +78,25 @@ impl Messenger {
                     .detach();
                 cx.observe_in(&owner, w, |child, owner, w, cx| {
                     let parent = owner.read(cx);
-                    if !same_account(parent, child) {
+                    if parent.privacy.locked || !same_account(parent, child) {
                         w.remove_window();
                         return;
                     }
+                    child.privacy.failed = parent.privacy.failed;
+                    child.privacy.checking = parent.privacy.checking;
                     if !child.desktop.ready && parent.desktop.ready {
                         child.desktop.ready = true;
                         child.desktop.settings.delivery = parent.desktop.settings.delivery;
                         child.desktop.settings.tag = parent.desktop.settings.tag.clone();
-                        cx.notify();
                     }
+                    if child.privacy.options != parent.privacy.options
+                        || child.privacy.enabled != parent.privacy.enabled
+                    {
+                        child.privacy.options = parent.privacy.options;
+                        child.privacy.enabled = parent.privacy.enabled;
+                        child.reset_lock_form(w, cx);
+                    }
+                    cx.notify();
                 })
                 .detach();
                 v
@@ -93,7 +111,7 @@ impl Messenger {
                     cx.notify();
                     return;
                 };
-                if !same_account(main, child.read(cx)) {
+                if main.privacy.locked || !same_account(main, child.read(cx)) {
                     let _ = window.update(cx, |_, w, _| w.remove_window());
                     return;
                 }
@@ -109,6 +127,10 @@ impl Messenger {
                             w.refresh();
                         }
                         Change::Delivery(mode, tag) => v.desktop.apply_delivery(*mode, tag.clone()),
+                        Change::Lock => v.lock_screen(w, cx),
+                        Change::ConfigureLock(options, pin) => {
+                            v.configure_lock(*options, pin.clone(), w, cx)
+                        }
                         Change::Recovered => {
                             v.recovery_pending = false;
                             v.refresh(w, cx);

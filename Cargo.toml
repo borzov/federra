@@ -21,14 +21,22 @@ name = "bindgen"
 path = "src/bindgen.rs"
 required-features = ["bindings"]
 
+[[bin]]
+name = "FederraAuth"
+path = "packaging/windows-auth.rs"
+required-features = ["desktop"]
+test = false
+
 [features]
-desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "matrix-sdk/local-server"]
+desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
-matrix-sdk-store-encryption = "0.21"
+pbkdf2 = { version = "0.13", features = ["sha2"] }
+subtle = "2.6"
 unicode-normalization = "0.1"
+matrix-sdk-store-encryption = "0.21"
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 open = { version = "5", optional = true }
@@ -60,7 +68,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["UI_Notifications", "Foundation_Collections", "Data_Xml_Dom"], optional = true }
+windows-future = { version = "0.3", optional = true }
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "UI_Notifications", "Foundation_Collections", "Data_Xml_Dom"], optional = true }
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]

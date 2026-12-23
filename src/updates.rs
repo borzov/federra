@@ -92,7 +92,13 @@ impl Messenger {
                             .map(|chat| chat.id.clone());
                         view.deliver(
                             &view.desktop.settings.tag,
-                            feed.take_notices(view.desktop.settings.delivery, active),
+                            feed.take_notices(
+                                element_native::protected_delivery(
+                                    view.desktop.settings.delivery,
+                                    view.privacy.locked,
+                                ),
+                                active,
+                            ),
                             window,
                             cx,
                         );
@@ -112,6 +118,7 @@ impl Messenger {
     fn reading_latest(&self, active: bool) -> Option<&Chat> {
         self.current.as_ref().filter(|_| {
             active
+                && !self.privacy.locked
                 && self.panel == Panel::Chats
                 && !self.rooms_only
                 && self.media.is_none()

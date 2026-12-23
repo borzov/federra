@@ -1,4 +1,6 @@
 //! One active device at a time. Only the OS credential store receives the serialized session.
+#[cfg(feature = "desktop")]
+pub(crate) use accounts::erase_local_profiles;
 mod accounts;
 pub use accounts::{LocalAccount, saved_accounts, select_account};
 mod refresh;

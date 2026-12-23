@@ -294,7 +294,8 @@ impl Messenger {
                 Ok((None, Some(file), None))
             },
             move |v, (image, file, clip), w, cx| {
-                if v.connection == Some(Connection::Expired)
+                if v.privacy.locked
+                    || v.connection == Some(Connection::Expired)
                     || v.current.as_ref().is_none_or(|c| c.id != room_id)
                 {
                     return;

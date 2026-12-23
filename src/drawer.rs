@@ -312,6 +312,10 @@ impl Messenger {
                 tr("Уведомления", "Notifications"),
                 self.notice_controls(cx).into_any_element(),
             ),
+            Panel::Security => (
+                tr("Безопасность", "Security"),
+                self.security_panel(cx).into_any_element(),
+            ),
             Panel::Shortcuts => (
                 tr("Горячие клавиши", "Keyboard shortcuts"),
                 self.shortcut_list(cx).into_any_element(),
@@ -382,7 +386,8 @@ impl Messenger {
                                     || !self.in_settings
                                         && matches!(
                                             self.panel,
-                                            Panel::Shortcuts
+                                            Panel::Security
+                                                | Panel::Shortcuts
                                                 | Panel::Notifications
                                                 | Panel::Appearance
                                                 | Panel::Backup
@@ -446,6 +451,7 @@ impl Messenger {
                                                 Panel::Account
                                                     | Panel::Appearance
                                                     | Panel::Notifications
+                                                    | Panel::Security
                                                     | Panel::Shortcuts
                                             ),
                                         settings_card,
@@ -480,7 +486,7 @@ impl Messenger {
         cx.notify();
     }
 
-    fn select_section(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_section(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.panel == panel {
             return;
         }
@@ -488,6 +494,9 @@ impl Messenger {
             self.close_drawer(w, cx);
         }
         self.error = None;
+        if panel == Panel::Security || self.panel == Panel::Security {
+            self.reset_lock_form(w, cx);
+        }
         if panel == Panel::Devices {
             self.panel = Panel::Account;
             return self.list_devices(w, cx);
@@ -565,6 +574,16 @@ impl Messenger {
                 tr("команды", "commands"),
             ),
             (
+                Panel::Security,
+                "security",
+                include_bytes!("icons/lock-keyhole.svg"),
+                tr("Безопасность", "Security"),
+                tr(
+                    "пин pin код блокировка таймер удаление автоудаление уничтожение лимит попытки",
+                    "lock pin timeout erase",
+                ),
+            ),
+            (
                 Panel::Devices,
                 "devices",
                 include_bytes!("icons/monitor-smartphone.svg"),
@@ -579,21 +598,26 @@ impl Messenger {
                 tr("безопасность ключей восстановление", "security recovery"),
             ),
         ] {
-            if !self.in_settings && panel == Panel::Account
+            if self.in_settings
+                && query.is_empty()
+                && matches!(panel, Panel::Devices | Panel::Backup)
+                || !self.in_settings && panel == Panel::Account
                 || !label.to_lowercase().contains(&query) && !keywords.contains(&query)
             {
                 continue;
             }
             if self.in_settings
                 && query.is_empty()
-                && matches!(panel, Panel::Appearance | Panel::Devices)
+                && matches!(panel, Panel::Appearance | Panel::Security)
             {
                 sections = sections.child(div().py(px(6.)).child(separator()));
             }
             found = true;
             let item = if self.in_settings {
-                let active =
-                    self.panel == panel || self.panel == Panel::Manage && panel == Panel::Account;
+                let active = self.panel == panel
+                    || panel == Panel::Security
+                        && matches!(self.panel, Panel::Devices | Panel::Backup)
+                    || self.panel == Panel::Manage && panel == Panel::Account;
                 div()
                     .id(id)
                     .role(Role::Button)

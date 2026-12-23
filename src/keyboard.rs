@@ -102,6 +102,20 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.privacy.activity.set(Some(std::time::Instant::now()));
+        if self.privacy.enabled
+            && event.keystroke.key == "l"
+            && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+        {
+            if self.in_settings {
+                cx.emit(settings::Change::Lock);
+            } else {
+                self.lock_screen(w, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.group_editing() {
             if event.keystroke.key == "escape" && !event.is_held {
                 self.cancel_group_edit(w, cx);
@@ -254,7 +268,7 @@ impl Messenger {
             match self.panel {
                 Panel::Account if self.in_settings => return w.remove_window(),
                 Panel::Manage => self.management_back(cx),
-                Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
+                Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }
                 Panel::Devices => return self.device_back(w, cx),

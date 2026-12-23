@@ -1535,6 +1535,9 @@ impl Messenger {
 
 impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.privacy.locked {
+            return self.lock_view(cx);
+        }
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }
@@ -1557,6 +1560,7 @@ impl Render for Messenger {
             Panel::Start
                 | Panel::Manage
                 | Panel::Account
+                | Panel::Security
                 | Panel::Shortcuts
                 | Panel::Notifications
                 | Panel::Appearance
@@ -1581,6 +1585,12 @@ impl Render for Messenger {
                 }
             }))
             .track_focus(&self.focus)
+            .on_mouse_move(
+                cx.listener(|v, _, _, _| v.privacy.activity.set(Some(std::time::Instant::now()))),
+            )
+            .on_scroll(
+                cx.listener(|v, _, _, _| v.privacy.activity.set(Some(std::time::Instant::now()))),
+            )
             .capture_key_down(cx.listener(Self::shortcuts))
             .size_full()
             .flex()
@@ -2060,5 +2070,31 @@ pub(crate) mod tests {
         previous.reactions.clear();
         next.sender = "@other:test".into();
         assert!(!grouped(&previous, &next));
+    }
+    #[cfg(all(test, feature = "desktop-tests"))]
+    #[test]
+    fn privacy_screen_replaces_the_chat_tree() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.preview = true;
+                v.privacy.enabled = true;
+                v.privacy.checking = true;
+                v.privacy.activity.set(Some(
+                    std::time::Instant::now() - std::time::Duration::from_secs(301),
+                ));
+                v.check_timeout(w, cx);
+                assert!(!v.privacy.checking);
+                assert!(v.privacy.locked);
+            })
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("unlock-app").is_some());
+            assert!(w.try_find("empty-chats").is_none());
+        });
     }
 }

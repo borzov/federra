@@ -97,6 +97,12 @@ impl Desktop {
         }
     }
 
+    pub(super) fn protect(&mut self) {
+        self.actions.clear();
+        self.generation = Arc::new(());
+        clear();
+    }
+
     pub fn reset(&mut self) {
         #[cfg(target_os = "macos")]
         self.update_dock(&[]);
@@ -389,7 +395,11 @@ impl Messenger {
                                     w.activate_window();
                                 }
                             }
-                            Request::Action(action) => v.desktop.actions.push_back(action),
+                            Request::Action(action) => {
+                                if !v.privacy.locked {
+                                    v.desktop.actions.push_back(action)
+                                }
+                            }
                         }
                         v.follow_notice(w, cx);
                     })
@@ -465,7 +475,10 @@ impl Messenger {
         }
         let device = &mut self.desktop.background[i];
         device.state = state;
-        let items = feed.take_notices(device.settings.delivery, None);
+        let items = feed.take_notices(
+            element_native::protected_delivery(device.settings.delivery, self.privacy.locked),
+            None,
+        );
         self.deliver(&self.desktop.background[i].settings.tag, items, w, cx);
         true
     }
@@ -535,7 +548,11 @@ impl Messenger {
     }
 
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.desktop.ready || self.connection == Some(Connection::Expired) {
+        if self.privacy.locked
+            || self.busy
+            || !self.desktop.ready
+            || self.connection == Some(Connection::Expired)
+        {
             return;
         }
         while let Some(action) = self.desktop.actions.pop_front() {
@@ -570,13 +587,21 @@ impl Messenger {
                     .desktop
                     .background
                     .iter()
-                    .find(|b| b.settings.tag == *tag)
+                    .find(|b| {
+                        element_native::notice_matches(
+                            Some(tag.clone()),
+                            &b.settings.tag,
+                            b.settings.delivery,
+                        )
+                    })
                     .map(|b| b.session.clone());
             }
-            if tag.is_empty()
-                || (switch.is_none()
-                    && (self.desktop.settings.delivery == Delivery::Off
-                        || tag != &self.desktop.settings.tag))
+            if switch.is_none()
+                && !element_native::notice_matches(
+                    Some(tag.clone()),
+                    &self.desktop.settings.tag,
+                    self.desktop.settings.delivery,
+                )
             {
                 self.desktop.pending = None;
                 return;

@@ -29,6 +29,7 @@ struct Draft {
 enum Panel {
     Chats,
     Account,
+    Security,
     Shortcuts,
     Notifications,
     Appearance,
@@ -47,6 +48,9 @@ struct Unread {
 }
 
 struct Messenger {
+    pin: Entity<InputState>,
+    pin_confirm: Entity<InputState>,
+    privacy: privacy::Privacy,
     focus: FocusHandle,
     drawer_focus: FocusHandle,
     settings_window: Option<AnyWindowHandle>,
@@ -224,10 +228,28 @@ impl Messenger {
             }
         })
         .detach();
+        let pin = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("PIN · 6 цифр", "6-digit PIN"))
+        });
+        cx.subscribe_in(&pin, window, |v, _, event: &InputEvent, w, cx| {
+            if v.privacy.locked && matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                v.unlock(w, cx);
+            }
+        })
+        .detach();
         let view = Self {
+            pin,
+            pin_confirm: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(tr("Повторите PIN", "Repeat PIN"))
+            }),
             #[cfg(feature = "desktop-tests")]
             preview: false,
             focus: cx.focus_handle(),
+            privacy: Default::default(),
             settings_window: None,
             opening_settings: false,
             in_settings: false,
@@ -856,6 +878,7 @@ mod mention_panel;
 mod pin_panel;
 mod playback;
 mod poll_panel;
+mod privacy;
 mod reaction_picker;
 mod rich_text;
 mod scroll;
@@ -920,8 +943,11 @@ fn main() {
                 main.observe(window, cx);
                 let mut view = Messenger::new(window, cx);
                 view.init_appearance(window, cx);
+                view.init_privacy(window, cx);
                 view.init_notices(tx, rx, window, cx);
-                view.resume(window, cx);
+                if !view.privacy.deferred {
+                    view.resume(window, cx);
+                }
                 view
             })
         })
