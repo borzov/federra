@@ -370,13 +370,17 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
             .await
             .ok()
             .and_then(|devices| {
-                has_unsigned_device(
-                    devices
-                        .devices()
-                        .map(|d| d.is_verified_with_cross_signing() || d.is_verified()),
-                )
+                // IdentityBasedStrategy checks the owner's signature independently of
+                // whether we personally verified the owner or locally trusted a device.
+                has_unsigned_device(devices.devices().map(|d| d.is_cross_signed_by_owner()))
             });
-        incomplete |= unsigned.is_none();
+        if unsigned.is_none() {
+            incomplete = true;
+            // Keep known identity violations even when the device list is unavailable.
+            if !has_identity {
+                continue;
+            }
+        }
         states.push(MemberTrust {
             verified,
             violation,

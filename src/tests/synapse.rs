@@ -265,6 +265,29 @@ fn synapse_encrypted_round_trip() {
         .apply_notice(&saved_tag, id.clone(), msg.id.clone(), reply())
         .unwrap();
     assert_eq!(receive(&bob, &id, "Ответ").reply_to, Some(msg.id.clone()));
+    // Bob signed his device, but Alice has not verified Bob's identity.
+    let devices = alice
+        .runtime
+        .block_on(
+            alice
+                .client
+                .encryption()
+                .get_user_devices(bob.client.user_id().unwrap()),
+        )
+        .unwrap();
+    assert!(
+        devices
+            .devices()
+            .any(|d| d.is_cross_signed_by_owner() && !d.is_verified())
+    );
+    // Synapse can omit the joined count for a named room. Keep the shield
+    // inconclusive in that case, without reporting unsigned devices.
+    let expected = if alice.room(&id).unwrap().joined_members_count() == 2 {
+        crate::security::TrustShield::CrossSigned
+    } else {
+        crate::security::TrustShield::Incomplete
+    };
+    assert_eq!(alice.room_trust(id.clone()).unwrap().shield, expected);
     let previous = alice.client.session_tokens().unwrap();
     assert!(previous.refresh_token.is_some());
     alice
