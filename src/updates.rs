@@ -524,4 +524,57 @@ mod tests {
             });
         });
     }
+
+    #[test]
+    fn run_discards_callbacks_after_mid_flight_expiry_but_allows_account_change() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        let applied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let applied_copy = applied.clone();
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run(
+                    w,
+                    cx,
+                    || Ok(()),
+                    move |_, (), _, _| {
+                        applied_copy.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                );
+                assert!(v.busy);
+                v.connection = Some(Connection::Expired);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(!v.busy);
+            assert!(!applied.load(std::sync::atomic::Ordering::SeqCst));
+        });
+
+        let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleared_copy = cleared.clone();
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run_account_change(
+                    w,
+                    cx,
+                    || Ok(()),
+                    move |_, (), _, _| {
+                        cleared_copy.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                );
+                v.connection = Some(Connection::Expired);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(!v.busy);
+            assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
+        });
+    }
 }

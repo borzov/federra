@@ -537,7 +537,7 @@ impl Messenger {
             return;
         }
         let session = self.session.clone();
-        self.run(
+        self.run_account_change(
             w,
             cx,
             move || match session {
@@ -647,11 +647,35 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.run_guarded(false, window, cx, job, done);
+    }
+
+    fn run_account_change<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.run_guarded(true, window, cx, job, done);
+    }
+
+    fn run_guarded<T: Send + 'static>(
+        &mut self,
+        allow_expired: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
+        let session = self.session.as_ref().map(Arc::downgrade);
+        let had_session = session.is_some();
+        let was_expired = self.connection == Some(Connection::Expired);
         cx.notify();
         let task = cx.background_spawn(async move { job() });
         cx.spawn_in(window, async move |this, cx| {
@@ -659,13 +683,26 @@ impl Messenger {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.busy = false;
                 view.transfer = None;
-                match result {
-                    Ok(value) => done(view, value, window, cx),
-                    Err(err) => view.error = Some(err),
-                }
-                view.follow_notice(window, cx);
-                if view.recovery_deferred {
-                    view.offer_recovery(window, cx);
+                let session_changed = if had_session {
+                    !view
+                        .session
+                        .as_ref()
+                        .zip(session.as_ref())
+                        .is_some_and(|(cur, orig)| Arc::downgrade(cur).ptr_eq(orig))
+                } else {
+                    view.session.is_some()
+                };
+                let expired_mid_flight =
+                    !allow_expired && !was_expired && view.connection == Some(Connection::Expired);
+                if !session_changed && !expired_mid_flight {
+                    match result {
+                        Ok(value) => done(view, value, window, cx),
+                        Err(err) => view.error = Some(err),
+                    }
+                    view.follow_notice(window, cx);
+                    if view.recovery_deferred {
+                        view.offer_recovery(window, cx);
+                    }
                 }
                 cx.notify();
             });
