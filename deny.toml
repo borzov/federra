@@ -19,10 +19,10 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "Unicode-3.0",
-    "Unicode-DFS-2016",
     "CC0-1.0",
     "BSL-1.0",
-    "OpenSSL",
+    # Permissive data license used by `webpki-root-certs` (Mozilla CA root bundle).
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
