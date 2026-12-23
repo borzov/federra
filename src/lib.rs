@@ -648,6 +648,11 @@ pub enum ChatError {
     Verification,
 }
 
+#[uniffi::export]
+pub fn error_message(error: ChatError) -> String {
+    error.to_string()
+}
+
 /// One persistent Matrix device.
 #[derive(uniffi::Object)]
 pub struct Session {

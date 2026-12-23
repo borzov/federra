@@ -329,12 +329,10 @@ struct Inbox: View {
             rooms = cached
             session = client
             checked = true
-        } catch ChatError.Revoked {
-            failure = String(localized: "Сессия завершена. Забудьте локальную сессию, чтобы войти заново.")
-        } catch ChatError.InUse {
-            failure = String(localized: "Сессия открыта в другом окне")
+        } catch let error as ChatError {
+            failure = errorMessage(error: error)
         } catch {
-            failure = String(localized: "Не удалось восстановить сессию. Проверьте доступ к связке ключей и повторите попытку.")
+            failure = errorMessage(error: .Storage)
         }
     }
 
@@ -346,11 +344,9 @@ struct Inbox: View {
             defer { busy = false }
             do {
                 target = try await Task.detached { try discoverLogin(account: user, server: address) }.value
-            } catch ChatError.Credentials {
-                failure = String(localized: "Введите Matrix ID вида @user:example.org")
-            } catch ChatError.ServerAddress {
-                failure = String(localized: "Укажите домен или HTTPS-адрес без логина, параметров и фрагмента.")
-            } catch { failure = String(localized: "Не удалось проверить сервер Matrix. Проверьте адрес и соединение.") }
+            } catch let error as ChatError {
+                failure = errorMessage(error: error)
+            } catch { failure = errorMessage(error: .Discovery) }
         }
     }
 
@@ -379,29 +375,15 @@ struct Inbox: View {
                 self.target = nil
                 account = ""
                 server = ""
-            } catch ChatError.NameTaken {
-                failure = String(localized: "Этот Matrix ID уже занят.")
-            } catch ChatError.RegistrationInput {
-                failure = String(localized: "Проверьте имя и требования сервера к паролю.")
-            } catch ChatError.RegistrationUnsupported {
-                failure = String(localized: "Регистрация закрыта или требует неподдерживаемого подтверждения.")
-            } catch ChatError.RegistrationToken {
-                failure = String(localized: "Проверьте код приглашения на сервер.")
-            } catch ChatError.Registration {
-                failure = String(localized: "Регистрация не подтверждена. Попробуйте войти, прежде чем создавать аккаунт повторно.")
-            } catch ChatError.AccountMismatch {
-                failure = String(localized: "Сервер вернул другой Matrix ID. Сессия закрыта.")
-            } catch ChatError.Storage {
-                failure = String(localized: "Системное хранилище недоступно")
-            } catch ChatError.Orphaned {
-                failure = String(localized: "Не удалось сохранить или отозвать сессию. Завершите её с другого устройства.")
             } catch ChatError.Existing {
                 checked = false
-                failure = String(localized: "Уже есть сохранённая сессия")
+                failure = errorMessage(error: .Existing)
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 failure = nil
+            } catch let error as ChatError {
+                failure = errorMessage(error: error)
             } catch {
-                failure = sso ? String(localized: "Вход через браузер не завершён. Повторите попытку.") : String(localized: "Проверьте Matrix ID и пароль.")
+                failure = errorMessage(error: sso ? .Sso : .Login)
             }
         }
     }
