@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 pub(super) struct Privacy {
     pub enabled: bool,
     pub locked: bool,
+    system_prompt_pending: bool,
     pub checking: bool,
     pub failed: bool,
     pub activity: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
@@ -64,6 +65,10 @@ impl Messenger {
         }
         self.privacy.deferred = self.privacy.enabled;
         self.privacy.locked = self.privacy.enabled;
+        self.privacy.system_prompt_pending = self.privacy.locked;
+        cx.observe_window_activation(w, |v, w, cx| v.prompt_if_active(w, cx))
+            .detach();
+        self.prompt_after_frame(w, cx);
         let owner = cx.weak_entity();
         let handle = w.window_handle();
         cx.on_system_sleep(move |cx| {
@@ -88,6 +93,19 @@ impl Messenger {
             }
         })
         .detach();
+    }
+
+    fn prompt_after_frame(&self, w: &mut Window, cx: &Context<Self>) {
+        let view = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = view.update(cx, |v, cx| v.prompt_if_active(w, cx));
+        });
+    }
+
+    fn prompt_if_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.privacy.take_system_prompt(w.is_window_active()) {
+            self.unlock(w, cx);
+        }
     }
 
     pub(super) fn check_timeout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -120,6 +138,7 @@ impl Messenger {
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.privacy.locked = true;
+        self.privacy.system_prompt_pending = true;
         self.privacy.failed = false;
         self.player = None;
         self.media = None;
@@ -132,6 +151,7 @@ impl Messenger {
         }
         base::TextSelection::clear(w, cx);
         self.focus.focus(w, cx);
+        self.prompt_after_frame(w, cx);
         cx.notify();
     }
 
@@ -260,6 +280,7 @@ impl Messenger {
             cx.notify();
             return;
         }
+        self.privacy.system_prompt_pending = false;
         self.privacy.invalid = false;
         self.privacy.checking = true;
         self.privacy.failed = false;
@@ -671,6 +692,15 @@ impl Messenger {
 }
 
 impl Privacy {
+    fn take_system_prompt(&mut self, active: bool) -> bool {
+        active
+            && self.locked
+            && !self.options.pin
+            && !self.unavailable
+            && !self.checking
+            && std::mem::take(&mut self.system_prompt_pending)
+    }
+
     fn timed_out(&self) -> bool {
         self.options.should_lock(
             self.away_since.map(|t| t.elapsed()),
@@ -682,6 +712,24 @@ impl Privacy {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, Privacy};
+
+    #[test]
+    fn system_prompt_waits_for_focus_and_never_loops_after_cancel() {
+        let mut p = Privacy {
+            locked: true,
+            system_prompt_pending: true,
+            ..Privacy::default()
+        };
+        assert!(!p.take_system_prompt(false));
+        assert!(p.take_system_prompt(true));
+        assert!(!p.take_system_prompt(true));
+        p.system_prompt_pending = true;
+        p.options.pin = true;
+        assert!(!p.take_system_prompt(true));
+        p.options.pin = false;
+        p.unavailable = true;
+        assert!(!p.take_system_prompt(true));
+    }
     #[test]
     fn erasure_setup_only_changes_the_draft() {
         use super::super::{Messenger, Panel};
