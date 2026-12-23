@@ -88,6 +88,71 @@ impl Messenger {
         }
     }
 
+    pub(super) fn attachment_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        use component::menu::{DropdownMenu, PopupMenuItem};
+
+        let owner = cx.weak_entity();
+        view::tool(
+            "pick-file",
+            include_bytes!("icons/paperclip.svg"),
+            tr("Вложения", "Attachments"),
+        )
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            let item =
+                |label: &'static str,
+                 icon: &'static [u8],
+                 action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    let owner = owner.clone();
+                    PopupMenuItem::new(label)
+                        .icon(component::Icon::default().data(icon))
+                        .on_click(move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                if !v.busy && v.connection != Some(Connection::Expired) {
+                                    action(v, w, cx);
+                                }
+                            });
+                        })
+                };
+            menu.min_w(px(248.))
+                .item(item(
+                    tr("Фото, видео или файл…", "Photo, video or file…"),
+                    include_bytes!("icons/paperclip.svg"),
+                    |v, w, cx| v.pick_file(false, w, cx),
+                ))
+                .item(item(
+                    tr("Стикер из файла…", "Sticker from file…"),
+                    include_bytes!("icons/smile.svg"),
+                    |v, w, cx| v.pick_file(true, w, cx),
+                ))
+                .item(item(
+                    tr("Опрос", "Poll"),
+                    include_bytes!("icons/chart-column.svg"),
+                    Self::new_poll,
+                ))
+                .item(item(
+                    tr("Геопозиция", "Location"),
+                    include_bytes!("icons/map-pin.svg"),
+                    |v, w, cx| {
+                        v.show_media(w, cx);
+                        if let Some(panel) = &v.media {
+                            panel.point.update(cx, |input, cx| input.focus(w, cx));
+                        }
+                    },
+                ))
+                .item(item(
+                    tr("Записать голосовое", "Record voice message"),
+                    include_bytes!("icons/mic.svg"),
+                    Self::record,
+                ))
+                .separator()
+                .item(item(
+                    tr("Медиа и файлы", "Media and files"),
+                    include_bytes!("icons/layers.svg"),
+                    Self::show_media,
+                ))
+        })
+    }
+
     pub(super) fn show_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -126,16 +191,21 @@ impl Messenger {
         );
     }
 
-    fn record(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+    pub(super) fn record(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy
+            || self.connection == Some(Connection::Expired)
+            || self.session.is_none()
+            || self.current.is_none()
+        {
             return;
         }
-        let Some(panel) = &mut self.media else { return };
         self.player = None;
         match Recording::start() {
             Err(err) => self.error = Some(err),
             Ok(mic) => {
                 self.error = None;
+                self.focus.focus(w, cx);
+                let panel = self.media.get_or_insert_with(|| Self::media_panel(w, cx));
                 panel.recording = Some(mic);
                 panel.timer = Some(cx.spawn_in(w, async move |this, cx| {
                     loop {
@@ -446,15 +516,9 @@ impl Messenger {
                 .child(
                     Button::new("cancel-voice")
                         .label(crate::tr("Отменить запись", "Cancel recording"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            if v.busy {
-                                return;
-                            }
-                            v.player = None;
-                            if let Some(p) = &mut v.media {
-                                p.timer = None;
-                                p.recording = None;
-                                cx.notify()
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if !v.busy {
+                                v.leave_viewer(w, cx);
                             }
                         })),
                 );
@@ -652,6 +716,42 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     use super::{MediaKind, player_suffix};
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn composer_attachments_and_voice_button_follow_the_draft() {
+        use super::Messenger;
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v
+        });
+        cx.update(|w, cx| {
+            let draft = view.read(cx).draft.clone();
+            for (text, empty) in [("", true), ("draft", false), ("  ", true), ("draft", false)] {
+                draft.update(cx, |f, cx| f.set_value(text, w, cx));
+                w.render_frame(cx);
+                assert_eq!(w.try_find("record").is_some(), empty);
+                assert_eq!(w.try_find("send").is_some(), !empty);
+            }
+            assert!(w.try_find("new-poll").is_none());
+            w.click("pick-file", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).media.is_none());
+            assert!(w.find("popup-menu").bounds().origin.y < w.find("pick-file").bounds().origin.y);
+            for _ in 0..3 {
+                w.press("down", cx);
+            }
+            w.press("enter", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).poll_draft.is_some());
+            assert_eq!(draft.read(cx).value().as_ref(), "draft");
+        });
+    }
+
     #[cfg(feature = "desktop-tests")]
     #[test]
     fn closing_media_drops_the_location_and_temporary_playback_copy() {

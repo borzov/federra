@@ -186,6 +186,7 @@ impl Messenger {
                 d.child(
                     div()
                         .id(("thread-quote", i))
+                        .my(px(3.))
                         .cursor_pointer()
                         .truncate()
                         .text_size(self.appearance.message_caption())

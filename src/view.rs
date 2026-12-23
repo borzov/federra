@@ -1229,7 +1229,12 @@ impl Messenger {
                         )
                     })
                     .when_some(post.reply_to.as_ref(), |d, id| {
-                        d.child(self.quote_card(blue, id, ("quote", index), cx))
+                        d.child(div().py(px(3.)).child(self.quote_card(
+                            blue,
+                            id,
+                            ("quote", index),
+                            cx,
+                        )))
                     })
                     .children(self.inline_media_on(post, blue, cx))
                     .when(

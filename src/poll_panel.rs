@@ -11,28 +11,18 @@ fn input(label: &'static str, w: &mut Window, cx: &mut Context<Messenger>) -> En
 }
 
 impl Messenger {
-    pub(super) fn new_poll_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        view::tool(
-            "new-poll",
-            include_bytes!("icons/chart-column.svg"),
-            tr("Опрос", "Poll"),
-        )
-        .on_click(cx.listener(|v, _, w, cx| {
-            if v.busy {
-                return;
-            }
-            let question = input(crate::tr("Вопрос", "Question"), w, cx);
-            question.update(cx, |f, cx| f.focus(w, cx));
-            v.poll_draft = Some(PollDraft {
-                question,
-                hide_results: false,
-                answers: vec![
-                    input(crate::tr("Вариант", "Option"), w, cx),
-                    input(crate::tr("Вариант", "Option"), w, cx),
-                ],
-            });
-            cx.notify();
-        }))
+    pub(super) fn new_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let question = input(crate::tr("Вопрос", "Question"), w, cx);
+        question.update(cx, |f, cx| f.focus(w, cx));
+        self.poll_draft = Some(PollDraft {
+            question,
+            hide_results: false,
+            answers: vec![
+                input(crate::tr("Вариант", "Option"), w, cx),
+                input(crate::tr("Вариант", "Option"), w, cx),
+            ],
+        });
+        cx.notify();
     }
 
     pub(super) fn poll_editor(&self, cx: &Context<Self>) -> impl IntoElement {

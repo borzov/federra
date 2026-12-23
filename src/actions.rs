@@ -232,15 +232,7 @@ impl Messenger {
                         cx.stop_propagation();
                     }
                 }))
-                .child(
-                    view::tool(
-                        "pick-file",
-                        include_bytes!("icons/paperclip.svg"),
-                        tr("Вложения", "Attachments"),
-                    )
-                    .on_click(cx.listener(|v, _, w, cx| v.show_media(w, cx))),
-                )
-                .child(self.new_poll_button(cx))
+                .child(self.attachment_menu(cx))
                 .child(
                     Textarea::new(&self.draft)
                         .text_size(rems(1.))
@@ -249,14 +241,23 @@ impl Messenger {
                         .flex_1(),
                 )
                 .child(
-                    view::tool(
-                        "send",
-                        include_bytes!("icons/send-horizontal.svg"),
-                        tr("Отправить", "Send"),
-                    )
+                    if self.draft.read(cx).value().trim().is_empty() {
+                        view::tool(
+                            "record",
+                            include_bytes!("icons/mic.svg"),
+                            tr("Записать голосовое", "Record voice message"),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.record(w, cx)))
+                    } else {
+                        view::tool(
+                            "send",
+                            include_bytes!("icons/send-horizontal.svg"),
+                            tr("Отправить", "Send"),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| v.send(w, cx)))
+                    }
                     .primary()
-                    .rounded(px(20.))
-                    .on_click(cx.listener(|v, _, w, cx| v.send(w, cx))),
+                    .rounded(px(20.)),
                 );
         };
         row.child(
