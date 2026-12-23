@@ -1,4 +1,6 @@
 //! One active device at a time. Only the OS credential store receives the serialized session.
+#[cfg(feature = "desktop")]
+pub(crate) use accounts::erase_local_profiles;
 mod accounts;
 pub use accounts::{LocalAccount, saved_accounts, select_account};
 mod refresh;
@@ -60,6 +62,7 @@ impl Saved {
                 return Err(ChatError::Storage);
             }
         }
+        private_dir(&path).map_err(|_| ChatError::Storage)?;
         let client = server::session_builder(&self.homeserver)?
             .sqlite_store(path, Some(&self.passphrase))
             .build()
@@ -97,21 +100,144 @@ impl Saved {
 pub(crate) struct Store {
     root: PathBuf,
     entry: Arc<std::sync::Mutex<Entry>>,
+    pub(crate) record_lock: Box<tokio::sync::Mutex<()>>,
+    pub(crate) cipher: tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>,
     retired: std::sync::OnceLock<Uuid>,
     slot: Uuid,
     _lock: File,
+}
+
+pub fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        let system =
+            PathBuf::from(std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?)
+                .join("System32");
+        let account = Command::new(system.join("whoami.exe"))
+            .creation_flags(0x08000000)
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()?;
+        let output = String::from_utf8_lossy(&account.stdout);
+        let sid = output
+            .trim()
+            .rsplit(',')
+            .next()
+            .unwrap_or("")
+            .trim_matches('"');
+        if !account.status.success()
+            || !sid.starts_with("S-1-")
+            || !Command::new(system.join("icacls.exe"))
+                .creation_flags(0x08000000)
+                .arg(path)
+                .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(OI)(CI)F")])
+                .output()?
+                .status
+                .success()
+        {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    Ok(())
+}
+
+static CLEANUP_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn cleanup_pending() -> bool {
+    CLEANUP_PENDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn note_cleanup_error(result: std::io::Result<()>) {
+    if result.is_err() {
+        CLEANUP_PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn clean_profile(root: &std::path::Path, owned: impl Fn(Uuid) -> bool) -> std::io::Result<()> {
+    let media = root.join("playback");
+    if media.try_exists()? {
+        private_dir(&media)?;
+        for item in fs::read_dir(media)? {
+            let item = item?;
+            if item.file_name().to_string_lossy().starts_with("clip-")
+                && item.file_type()?.is_file()
+            {
+                note_cleanup_error(fs::remove_file(item.path()));
+            }
+        }
+    }
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if !item.file_type()?.is_dir() {
+            continue;
+        }
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        let retired = name
+            .strip_prefix("retired-")
+            .is_some_and(|id| Uuid::parse_str(id).is_ok());
+        let interrupted = item.path().join(".federra-retired").is_file()
+            && Uuid::parse_str(&name).is_ok_and(|id| !owned(id));
+        if retired || interrupted {
+            note_cleanup_error(fs::remove_dir_all(item.path()));
+        }
+    }
+    Ok(())
+}
+
+impl Session {
+    #[cfg(feature = "desktop")]
+    pub fn playback_file(&self, suffix: &str) -> Result<tempfile::NamedTempFile, ChatError> {
+        let dir = self.store.root.join("playback");
+        private_dir(&dir).map_err(|_| ChatError::Storage)?;
+        tempfile::Builder::new()
+            .prefix("clip-")
+            .suffix(suffix)
+            .tempfile_in(dir)
+            .map_err(|_| ChatError::Attachment)
+    }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(folder) = self.retired.get() {
             // The token and passphrase are already gone. Only this device directory is ours.
-            let _ = fs::remove_dir_all(self.root.join(folder.to_string()));
+            let original = self.root.join(folder.to_string());
+            let retired = self.root.join(format!("retired-{folder}"));
+            if !original.exists() {
+                return;
+            }
+            if fs::rename(&original, &retired).is_ok() {
+                note_cleanup_error(fs::remove_dir_all(retired));
+            } else {
+                // Windows may keep database handles open briefly after logout.
+                note_cleanup_error(File::create_new(original.join(".federra-retired")).map(drop));
+                note_cleanup_error(fs::remove_dir_all(original));
+            }
         }
     }
 }
 
 impl Store {
+    pub(crate) fn record_password(&self) -> Result<String, ChatError> {
+        let saved = self.saved()?;
+        #[cfg(test)]
+        if saved.is_none() {
+            return Ok("synthetic-session-only".into());
+        }
+        Ok(saved.ok_or(ChatError::Storage)?.passphrase)
+    }
+
     fn open() -> Result<Self, ChatError> {
         if !cfg!(any(
             target_os = "ios",
@@ -135,7 +261,7 @@ impl Store {
         root: PathBuf,
         current: impl FnOnce() -> Result<(Uuid, Entry), ChatError>,
     ) -> Result<Self, ChatError> {
-        fs::create_dir_all(&root).map_err(|_| ChatError::Storage)?;
+        private_dir(&root).map_err(|_| ChatError::Storage)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -144,10 +270,14 @@ impl Store {
             .open(root.join("device.lock"))
             .map_err(|_| ChatError::Storage)?;
         lock.try_lock().map_err(|_| ChatError::InUse)?;
+        clean_profile(&root, |id| accounts::owns_folder(id).unwrap_or(true))
+            .map_err(|_| ChatError::Storage)?;
         let (slot, entry) = current()?;
         Ok(Self {
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
+            record_lock: Default::default(),
+            cipher: Default::default(),
             retired: Default::default(),
             slot,
             _lock: lock,
@@ -186,6 +316,7 @@ impl Store {
         let path = self.root.join(folder.to_string());
         fs::create_dir(&path).map_err(|_| ChatError::Storage)?;
         let cleanup = UnclaimedFolder(Some(path.clone()));
+        private_dir(&path).map_err(|_| ChatError::Storage)?;
         let passphrase = Uuid::new_v4().to_string();
         let client = server::session_builder(&target.server())?
             .sqlite_store(path, Some(&passphrase))
@@ -303,7 +434,7 @@ fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
     let Some(saved) = store.saved()? else {
         return Ok(None);
     };
-    let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
+    let runtime = shared_runtime()?;
     #[cfg(any(feature = "desktop", test))]
     let label = format!(
         "{} · {}",
@@ -348,7 +479,7 @@ mod tests {
 
     #[test]
     fn failed_logout_keeps_the_device_until_server_confirms() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (server, client) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             let client = server.client_builder().build().await;
@@ -404,7 +535,7 @@ mod tests {
 
     #[test]
     fn restart_reuses_device_and_rooms() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (dir, folder, store) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             server.mock_versions().ok().mount().await;
@@ -503,6 +634,29 @@ mod tests {
                 .set_custom_value(sync::REVOKED, vec![1])
                 .await
                 .unwrap();
+            let records = private::Records {
+                client: &reopened,
+                store: &store,
+            };
+            let marker = b"synthetic-private-record-018";
+            records.write(b"synthetic", marker).await.unwrap();
+            assert_eq!(records.read(b"synthetic").await.unwrap().unwrap(), marker);
+            for item in fs::read_dir(dir.path().join(folder.to_string())).unwrap() {
+                let item = item.unwrap();
+                if item.file_type().unwrap().is_file() {
+                    let bytes = fs::read(item.path()).unwrap();
+                    for sample in [
+                        marker.as_slice(),
+                        "Офлайн".as_bytes(),
+                        "Черновик".as_bytes(),
+                    ] {
+                        assert!(
+                            !bytes.windows(sample.len()).any(|s| s == sample),
+                            "plaintext fixture in profile"
+                        );
+                    }
+                }
+            }
             drop(reopened);
             assert!(matches!(
                 saved.restore(&store).await,
@@ -544,5 +698,36 @@ mod tests {
         assert!(device.store.saved().unwrap().is_none());
         drop(device);
         assert!(!dir.path().join(folder.to_string()).exists());
+    }
+}
+
+#[test]
+fn cleanup_only_owned_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let own = root.join(format!("retired-{}", Uuid::new_v4()));
+    fs::create_dir(&own).unwrap();
+    fs::create_dir(root.join("retired-other")).unwrap();
+    let other = root.join(Uuid::new_v4().to_string());
+    fs::create_dir(&other).unwrap();
+    let stalled = root.join(Uuid::new_v4().to_string());
+    fs::create_dir(&stalled).unwrap();
+    fs::write(stalled.join(".federra-retired"), b"").unwrap();
+    let media = root.join("playback");
+    fs::create_dir(&media).unwrap();
+    fs::write(media.join("clip-opaque.mp4"), b"private-marker-183").unwrap();
+    fs::write(media.join("unrelated"), b"keep").unwrap();
+    fs::write(other.join(".federra-retired"), b"").unwrap();
+    clean_profile(root, |id| root.join(id.to_string()) == other).unwrap();
+    assert!(!stalled.exists());
+    assert!(!own.exists() && other.exists() && root.join("retired-other").exists());
+    assert!(media.join("unrelated").exists() && !media.join("clip-opaque.mp4").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&media).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }

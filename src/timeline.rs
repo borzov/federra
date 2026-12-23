@@ -10,6 +10,9 @@ pub(super) const PAGE: usize = 50;
 
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
+    /// Each outgoing post's reader_count selects its prefix, newest receipts first.
+    #[cfg(feature = "desktop")]
+    pub readers: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
     pub online: Option<u64>,
@@ -62,10 +65,12 @@ impl Timeline {
             &mut delivered,
         ))?;
         let room = self.session.room(&self.room)?;
-        let (people, pending) = self.session.runtime.block_on(async {
-            tokio::join!(self.people(&room, &page.posts), outbox::pending(&room))
+        let ((), pending) = self.session.runtime.block_on(async {
+            tokio::join!(
+                self.people(&room, &page.posts, &mut page.people),
+                outbox::pending(&room)
+            )
         });
-        page.people = people;
         page.pending = pending?;
         page.pending.retain(|item| !delivered.contains(&item.id));
         if older {
@@ -193,7 +198,7 @@ async fn snapshot(
         })
         .await
         .map_err(|_| ChatError::Storage)?;
-    receipts.apply(room, me, &mut posts).await;
+    let _readers = receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
             .iter()
@@ -213,7 +218,11 @@ async fn snapshot(
     });
     Ok((
         History {
-            people: RoomPeople::default(),
+            people: RoomPeople {
+                #[cfg(feature = "desktop")]
+                readers: _readers,
+                ..Default::default()
+            },
             first_unread,
             posts,
             has_older,
@@ -226,15 +235,14 @@ async fn snapshot(
 }
 
 impl Timeline {
-    async fn people(&self, room: &Room, posts: &[Post]) -> RoomPeople {
-        let mut people = RoomPeople {
-            joined: room.joined_members_count(),
-            ..Default::default()
-        };
-        for id in posts
-            .iter()
-            .flat_map(|post| std::iter::once(&post.sender).chain(&post.readers))
-        {
+    async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
+        people.joined = room.joined_members_count();
+        let senders = posts.iter().map(|post| &post.sender);
+        #[cfg(feature = "desktop")]
+        let readers = people.readers.iter();
+        #[cfg(not(feature = "desktop"))]
+        let readers = posts.iter().flat_map(|post| &post.readers);
+        for id in senders.chain(readers) {
             if people.names.contains_key(id) {
                 continue;
             }
@@ -249,7 +257,7 @@ impl Timeline {
             people.names.insert(id.clone(), name);
         }
         let Some(feed) = self.session.feed.get() else {
-            return people;
+            return;
         };
         let has_presence = !feed
             .presence
@@ -271,6 +279,5 @@ impl Timeline {
                 people.online = Some(known.filter(|&&online| online).count() as u64);
             }
         }
-        people
     }
 }

@@ -15,14 +15,16 @@ function Protect-ReleaseFile([string]$Path) {
     & signtool.exe verify /pa $Path
     if ($LASTEXITCODE) { throw 'Signature verification failed' }
 }
-cargo build --locked --release --features desktop --bin federra --target-dir target
+cargo build --locked --release --features desktop --bin federra --bin FederraAuth --target-dir target
 if ($LASTEXITCODE) { throw 'Build failed' }
 $dist = (New-Item -Type Directory -Force target\dist).FullName
 $binary = "$dist\federra.exe"
 Copy-Item target\release\federra.exe $binary -Force
 $installer = "$dist\Federra-$version-x64.exe"
-if ($Sign) { Protect-ReleaseFile $binary }
-& $compiler "/DVERSION=$version" "/DBINARY=$binary" "/DOUTPUT=$installer" packaging\ElementNative.nsi
+$auth = "$dist\FederraAuth.exe"
+Copy-Item target\release\FederraAuth.exe $auth -Force
+if ($Sign) { Protect-ReleaseFile $binary; Protect-ReleaseFile $auth }
+& $compiler "/DVERSION=$version" "/DBINARY=$binary" "/DAUTH=$auth" "/DOUTPUT=$installer" packaging\ElementNative.nsi
 if ($LASTEXITCODE) { throw 'Installer build failed' }
 if ($Sign) { Protect-ReleaseFile $installer }
 Get-FileHash $installer -Algorithm SHA256

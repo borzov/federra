@@ -20,6 +20,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 struct Draft {
+    html: Option<String>,
     text: SharedString,
     selections: Vec<(std::ops::Range<usize>, bool)>,
     reply: Option<String>,
@@ -28,7 +29,9 @@ struct Draft {
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Chats,
+    General,
     Account,
+    Security,
     Shortcuts,
     Notifications,
     Appearance,
@@ -47,9 +50,16 @@ struct Unread {
 }
 
 struct Messenger {
+    room_settings: Option<room_settings::RoomSettings>,
+    pin: Entity<InputState>,
+    pin_confirm: Entity<InputState>,
+    privacy: privacy::Privacy,
     focus: FocusHandle,
     drawer_focus: FocusHandle,
     settings_window: Option<AnyWindowHandle>,
+    settings_view: Option<WeakEntity<Self>>,
+    settings_name: Option<String>,
+    start_language: Option<String>,
     opening_settings: bool,
     in_settings: bool,
     images: images::Images,
@@ -68,6 +78,8 @@ struct Messenger {
     show_recovery: bool,
     trusted_device: bool,
     password: Entity<InputState>,
+    formatting: composing::Editors,
+    revealed_spoilers: std::collections::HashSet<String>,
     draft: Entity<TextareaState>,
     composer_limit: Option<(EntityId, usize)>,
     address: Entity<InputState>,
@@ -94,6 +106,7 @@ struct Messenger {
     revision: u64,
     rooms_loading: Option<u64>,
     panel: Panel,
+    motion: motion::Motion,
     appearance: appearance::Appearance,
     manager: management::Manager,
     accounts: Option<Vec<element_native::LocalAccount>>,
@@ -116,6 +129,7 @@ struct Messenger {
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
     room_menu: Option<(String, Point<Pixels>)>,
+    reader_list: Option<(String, bool)>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
@@ -211,24 +225,49 @@ impl Messenger {
         let draft = cx.new(|cx| {
             Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
         });
+        Self::watch_format(&draft, cx);
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+            if view.appearance.sends(event)
                 && view.panel == Panel::Chats
-                && view.media.is_none()
-                && view.forward.is_none()
+                && !view.has_modal_overlay()
             {
                 view.send(window, cx);
             } else if matches!(event, InputEvent::Change) {
+                view.sync_format(&view.draft.clone(), window, cx);
                 view.save_draft(cx);
                 view.suggest(window, cx);
             }
         })
         .detach();
+        let pin = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("PIN · 6 цифр", "6-digit PIN"))
+        });
+        cx.subscribe_in(&pin, window, |v, _, event: &InputEvent, w, cx| {
+            if v.privacy.locked && matches!(event, InputEvent::PressEnter { shift: false, .. }) {
+                v.unlock(w, cx);
+            }
+        })
+        .detach();
         let view = Self {
+            pin,
+            pin_confirm: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(tr("Повторите PIN", "Repeat PIN"))
+            }),
+            formatting: Default::default(),
+            revealed_spoilers: Default::default(),
             #[cfg(feature = "desktop-tests")]
             preview: false,
             focus: cx.focus_handle(),
+            room_settings: None,
+            privacy: Default::default(),
             settings_window: None,
+            settings_view: None,
+            settings_name: None,
+            start_language: None,
             opening_settings: false,
             in_settings: false,
             drawer_focus: cx.focus_handle(),
@@ -268,6 +307,7 @@ impl Messenger {
             drafts: HashMap::new(),
             reply: None,
             selected_posts: Default::default(),
+            reader_list: None,
             action_menu: None,
             room_menu: None,
             pending_delete: None,
@@ -293,6 +333,7 @@ impl Messenger {
             auto_older: false,
             loading_history: false,
             panel: Panel::Chats,
+            motion: Default::default(),
             appearance: Default::default(),
             devices: Default::default(),
             backup_draft: None,
@@ -447,6 +488,7 @@ impl Messenger {
                     d.room,
                     Draft {
                         text: d.text.into(),
+                        html: d.html,
                         reply: d.reply,
                         ..Default::default()
                     },
@@ -496,7 +538,7 @@ impl Messenger {
             return;
         }
         let session = self.session.clone();
-        self.run(
+        self.run_account_change(
             w,
             cx,
             move || match session {
@@ -512,13 +554,71 @@ impl Messenger {
         );
     }
 
-    fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn has_modal_overlay(&self) -> bool {
+        self.media.is_some() || self.forward.is_some()
+    }
+
+    fn timeline_obscured(&self) -> bool {
+        self.has_modal_overlay() || self.thread.is_some() || self.archive.is_some()
+    }
+
+    fn clear_popups(&mut self) {
+        self.reader_list = None;
+        self.action_menu = None;
+        self.room_menu = None;
+        self.pending_delete = None;
+        self.reaction_target = None;
+    }
+
+    fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         base::TextSelection::clear(w, cx);
+        self.panel = Panel::Chats;
+        self.room_settings = None;
+        self.manager = Default::default();
+        self.devices = Default::default();
+        self.global = None;
+        self.revision += 1;
+        self.rooms_loading = None;
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;
         self.older = false;
-        self.manager = Default::default();
+        self.selected_posts.clear();
+        self.images.clear(cx);
+        self.player = None;
+        self.media = None;
+        if let Some(request) = &self.transfer {
+            request.cancel();
+        }
+        self.backup_draft = None;
+        self.backup_status = None;
+        self.backup_note = None;
+        self.recovery_pending = false;
+        self.recovery_deferred = false;
+        self.show_recovery = false;
+        self.revealed_spoilers.clear();
+        self.formatting.link = None;
+        self.clear_popups();
+        self.invitation = None;
+        self.search_choice = None;
+        self.show_alerts = false;
+        self.first_unread = None;
+        self.read_target = None;
+        self.auto_read = None;
+        self.pins = Default::default();
+        self.forward = None;
+        self.editing = None;
+        self.thread = None;
+        self.suggestions = Default::default();
+        self.space_key = None;
+        self.poll_draft = None;
+        self.close_search();
+        self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
+    }
+
+    fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_transient_state(w, cx);
         self.accounts = None;
         self.show_accounts = false;
         self.locked = None;
@@ -526,57 +626,25 @@ impl Messenger {
         self.manual_server = false;
         self.parked_slot = None;
         self.trusted_device = false;
-        self.show_recovery = false;
         self.creating_group = false;
         self.group_members.clear();
         self.room_review = None;
         self.search_visible = true;
-        self.search_choice = None;
-        self.invitation = None;
-        self.show_alerts = false;
         self.connection = None;
-        self.revision += 1;
-        self.rooms_loading = None;
-        self.devices = Default::default();
-        self.recovery_pending = false;
-        self.recovery_deferred = false;
-        self.backup_draft = None;
-        self.backup_status = None;
-        self.backup_note = None;
-        self.images.clear(cx);
-        self.global = None;
         self.session = None;
         self.target = None;
-        self.action_menu = None;
-        self.room_menu = None;
-        self.pending_delete = None;
-        self.reaction_target = None;
         self.people = Default::default();
-        self.first_unread = None;
-        self.read_target = None;
-        self.auto_read = None;
-        self.pins = Default::default();
-        self.forward = None;
-        self.editing = None;
         self.timeline = None;
         self.current = None;
-        self.thread = None;
-        self.suggestions = Default::default();
-        self.space_key = None;
-        self.player = None;
-        self.media = None;
-        self.poll_draft = None;
-        self.close_search();
         self.replace_rooms(vec![]);
-        self.selected_posts.clear();
         self.posts.clear();
         self.pending.clear();
-        self.panel = Panel::Chats;
         self.rooms_only = false;
         self.positions.clear();
         self.rooms_scroll = Default::default();
         self.search_scroll = Default::default();
         self.drafts.clear();
+        self.formatting = Default::default();
         self.filter = 0;
         self.reply = None;
         self.restored = true;
@@ -584,7 +652,6 @@ impl Messenger {
             .update(cx, |field, cx| field.set_value("", w, cx));
         for input in [
             &self.search,
-            &self.recovery,
             &self.password,
             &self.account,
             &self.server,
@@ -602,11 +669,35 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.run_guarded(false, window, cx, job, done);
+    }
+
+    fn run_account_change<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.run_guarded(true, window, cx, job, done);
+    }
+
+    fn run_guarded<T: Send + 'static>(
+        &mut self,
+        allow_expired: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.error = None;
+        let session = self.session.as_ref().map(Arc::downgrade);
+        let had_session = session.is_some();
+        let was_expired = self.connection == Some(Connection::Expired);
         cx.notify();
         let task = cx.background_spawn(async move { job() });
         cx.spawn_in(window, async move |this, cx| {
@@ -614,13 +705,26 @@ impl Messenger {
             let _ = this.update_in(cx, |view, window, cx| {
                 view.busy = false;
                 view.transfer = None;
-                match result {
-                    Ok(value) => done(view, value, window, cx),
-                    Err(err) => view.error = Some(err),
-                }
-                view.follow_notice(window, cx);
-                if view.recovery_deferred {
-                    view.offer_recovery(window, cx);
+                let session_changed = if had_session {
+                    !view
+                        .session
+                        .as_ref()
+                        .zip(session.as_ref())
+                        .is_some_and(|(cur, orig)| Arc::downgrade(cur).ptr_eq(orig))
+                } else {
+                    view.session.is_some()
+                };
+                let expired_mid_flight =
+                    !allow_expired && !was_expired && view.connection == Some(Connection::Expired);
+                if !session_changed && !expired_mid_flight {
+                    match result {
+                        Ok(value) => done(view, value, window, cx),
+                        Err(err) => view.error = Some(err),
+                    }
+                    view.follow_notice(window, cx);
+                    if view.recovery_deferred {
+                        view.offer_recovery(window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -656,6 +760,14 @@ impl Messenger {
                 .map(|p| p.id.clone())
                 .collect();
         }
+        if let Some((id, _)) = &self.reader_list
+            && !page
+                .posts
+                .iter()
+                .any(|post| &post.id == id && post.reader_count > 0)
+        {
+            self.reader_list = None;
+        }
         if let Some((id, _)) = &self.action_menu
             && !page.posts.iter().any(|post| &post.id == id)
         {
@@ -678,6 +790,7 @@ impl Messenger {
                     previous.id.clone(),
                     Draft {
                         text,
+                        html: self.document(&self.draft, cx).draft_html(),
                         selections: self.draft.read(cx).selections(),
                         reply: self.reply.take(),
                     },
@@ -695,6 +808,7 @@ impl Messenger {
             }
             field.focus(window, cx);
         });
+        self.restore_format(&self.draft.clone(), draft.html.as_deref(), cx);
         self.reply = draft.reply;
     }
 
@@ -747,10 +861,9 @@ impl Messenger {
         let saved = self.positions.get(&chat.id).cloned();
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
-        self.action_menu = None;
-        self.room_menu = None;
-        self.pending_delete = None;
-        self.reaction_target = None;
+        self.revealed_spoilers.clear();
+        self.formatting.link = None;
+        self.clear_popups();
         self.people = Default::default();
         self.first_unread = None;
         self.read_target = None;
@@ -842,10 +955,14 @@ mod app_menu;
 mod appearance;
 use appearance::tone;
 mod chat_header;
+mod composing;
 mod desktop_notifications;
 mod device_panel;
 mod drawer;
 mod file_picker;
+mod format_clipboard;
+mod format_link;
+mod format_ui;
 mod forward_panel;
 mod global_search;
 mod images;
@@ -853,11 +970,15 @@ mod keyboard;
 mod management;
 mod media_panel;
 mod mention_panel;
+mod motion;
 mod pin_panel;
 mod playback;
 mod poll_panel;
+mod privacy;
 mod reaction_picker;
 mod rich_text;
+mod room_settings;
+mod room_sound;
 mod scroll;
 mod settings;
 mod start;
@@ -877,6 +998,10 @@ fn main() {
         Some("--screenshots" | "--performance")
     ) {
         return screenshots::run();
+    }
+    let preferences = appearance::Appearance::restore();
+    if let Some(lang @ ("ru" | "en")) = preferences.language.as_deref() {
+        element_native::initialize_language(lang.to_string());
     }
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     #[cfg(target_os = "windows")]
@@ -919,9 +1044,13 @@ fn main() {
             cx.new(move |cx| {
                 main.observe(window, cx);
                 let mut view = Messenger::new(window, cx);
-                view.init_appearance(window, cx);
+                view.start_language = preferences.language.clone();
+                view.init_appearance(preferences, window, cx);
+                view.init_privacy(window, cx);
                 view.init_notices(tx, rx, window, cx);
-                view.resume(window, cx);
+                if !view.privacy.deferred {
+                    view.resume(window, cx);
+                }
                 view
             })
         })

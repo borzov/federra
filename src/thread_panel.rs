@@ -45,22 +45,27 @@ impl Messenger {
                 }
                 let input = cx.new(|cx| {
                     Self::message_input(w, cx)
+                        .submit_on_enter(!v.appearance.modified_enter)
                         .placeholder(crate::tr("Сообщение в ветке", "Message in thread"))
                 });
                 let reply = reply.or_else(|| draft.as_ref().and_then(|d| d.reply.clone()));
+                let html = draft.as_ref().and_then(|d| d.html.clone());
                 input.update(cx, |field, cx| {
                     if let Some(draft) = draft {
                         field.set_value(draft.text, w, cx);
                     }
                     field.focus(w, cx);
                 });
+                v.restore_format(&input, html.as_deref(), cx);
+                Self::watch_format(&input, cx);
                 cx.subscribe_in(&input, w, |view, source, event: &InputEvent, w, cx| {
                     if !view.thread.as_ref().is_some_and(|t| t.input == *source) {
                         return;
                     }
                     match event {
-                        InputEvent::PressEnter { shift: false, .. } => view.send_discussion(w, cx),
+                        _ if view.appearance.sends(event) => view.send_discussion(w, cx),
                         InputEvent::Change => {
+                            view.sync_format(source, w, cx);
                             view.save_discussion(cx);
                             view.suggest(w, cx);
                         }
@@ -120,11 +125,12 @@ impl Messenger {
 
     pub(super) fn save_discussion(&mut self, cx: &mut Context<Self>) {
         if let (Some(t), Some(s)) = (&self.thread, &self.session)
-            && let Err(e) = s.save_thread_draft(
+            && let Err(e) = s.save_thread_draft_rich(
                 t.room.clone(),
                 t.root.clone(),
                 t.input.read(cx).value().to_string(),
                 t.reply.clone(),
+                self.document(&t.input, cx).draft_html(),
             )
         {
             self.error = Some(e);
@@ -140,22 +146,27 @@ impl Messenger {
         let sent = t.input.read(cx).value();
         let text = sent.to_string();
         let input = t.input.clone();
+        let html = self.format_html(&input, cx);
+        let original = html.clone();
+        let echo = self.format_echo(&input, cx);
         self.run(
             w,
             cx,
-            move || s.enqueue_thread(id, root, reply, text),
+            move || s.enqueue_thread_rich(id, root, reply, text, html),
             move |v, txn, w, cx| {
+                let unchanged = original == v.format_html(&input, cx);
                 if let Some(t) = &mut v.thread
                     && t.input == input
                 {
                     let room = t.room.clone();
                     let root = t.root.clone();
-                    if input.read(cx).value() == sent {
+                    if unchanged && input.read(cx).value() == sent {
+                        v.formatting.forget(&input);
                         t.reply = None;
                         input.update(cx, |f, cx| f.set_value("", w, cx));
                         v.save_discussion(cx);
                     }
-                    v.local_echo(&room, txn, sent.to_string(), Some(root));
+                    v.local_echo(&room, txn, echo, Some(root));
                     v.refresh(w, cx);
                 }
             },
@@ -186,6 +197,7 @@ impl Messenger {
                 d.child(
                     div()
                         .id(("thread-quote", i))
+                        .my(px(3.))
                         .cursor_pointer()
                         .truncate()
                         .text_size(self.appearance.message_caption())
@@ -205,7 +217,11 @@ impl Messenger {
             })
             .children(self.inline_media(post, cx))
             .when(post.filename.as_ref() != Some(&post.body), |d| {
-                d.child(rich_text::body(post, Some(cx.weak_entity())))
+                d.child(rich_text::body(
+                    post,
+                    Some(cx.weak_entity()),
+                    self.revealed_spoilers.contains(&post.id),
+                ))
             })
             .when(post.mentions_me, |d| {
                 d.child(
@@ -348,7 +364,7 @@ impl Messenger {
                     .gap_2()
                     .bg(tone(0xffffff))
                     .child(
-                        Textarea::new(&t.input)
+                        format_ui::field(&t.input, cx)
                             .text_size(rems(1.))
                             .aria_label(crate::tr("Сообщение в ветке", "Message in thread"))
                             .flex_1(),

@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Pins {
     pub(super) allowed: bool,
     pub(super) total: u64,
-    expanded: bool,
+    pub(super) expanded: bool,
     confirm: Option<(String, bool)>,
 }
 
@@ -103,6 +103,7 @@ impl Messenger {
             d.child(
                 div()
                     .id("pinned-posts")
+                    .opacity(self.motion.pins)
                     .max_h(px(150.))
                     .overflow_y_scroll()
                     .when(self.pins.total > count as u64, |d| {

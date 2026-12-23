@@ -2,7 +2,7 @@ use super::*;
 use std::env::var;
 
 fn device(user: &str, port: &str, dir: &std::path::Path) -> Session {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let client = runtime.block_on(async {
         let client = backup::client_builder()
             .homeserver_url(format!(

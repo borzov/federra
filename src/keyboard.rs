@@ -102,6 +102,20 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.privacy.activity.set(Some(std::time::Instant::now()));
+        if self.privacy.enabled
+            && event.keystroke.key == "l"
+            && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+        {
+            if self.in_settings {
+                cx.emit(settings::Change::Lock);
+            } else {
+                self.lock_screen(w, cx);
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.group_editing() {
             if event.keystroke.key == "escape" && !event.is_held {
                 self.cancel_group_edit(w, cx);
@@ -120,7 +134,14 @@ impl Messenger {
             w.prevent_default();
             return;
         }
-        if self.composer_key(event, w, cx) {
+        if self.formatting.link.is_some() {
+            if self.link_key(&event.keystroke.key, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
+        if self.format_key(event, w, cx) || self.composer_key(event, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
             return;
@@ -160,8 +181,7 @@ impl Messenger {
         } else if m == Modifiers::default()
             && matches!(key.key.as_str(), "up" | "down")
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.query.as_ref().is_some_and(|fields| {
                 fields
                     .iter()
@@ -173,8 +193,7 @@ impl Messenger {
             && !m.alt
             && self.session.is_some()
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.connection != Some(Connection::Expired)
         {
             match (key.key.as_str(), m.shift) {
@@ -224,6 +243,10 @@ impl Messenger {
     }
 
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.reader_list.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.cancel_group_edit(w, cx) {
             return;
         }
@@ -252,9 +275,9 @@ impl Messenger {
             return self.leave_viewer(w, cx);
         } else {
             match self.panel {
-                Panel::Account if self.in_settings => return w.remove_window(),
+                Panel::General | Panel::Account if self.in_settings => return w.remove_window(),
                 Panel::Manage => self.management_back(cx),
-                Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
+                Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }
                 Panel::Devices => return self.device_back(w, cx),
@@ -325,7 +348,7 @@ impl Messenger {
                 _ => self.account_back(w, cx),
             }
         }
-        if matches!(self.panel, Panel::Manage | Panel::Account) {
+        if matches!(self.panel, Panel::Manage | Panel::General | Panel::Account) {
             self.drawer_focus.focus(w, cx);
         } else if self.rooms_only && self.panel == Panel::Chats {
             self.focus.focus(w, cx);
@@ -431,6 +454,43 @@ mod tests {
             assert_eq!(
                 scene.read(cx).0.read(cx).draft.read(cx).value().as_ref(),
                 "first\nsecond"
+            );
+        });
+    }
+
+    #[test]
+    fn modified_send_shortcut_keeps_plain_enter_in_draft() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            Composer(cx.new(|cx| {
+                let mut v = Messenger::new(w, cx);
+                v.appearance.modified_enter = true;
+                v.apply_enter_mode(cx);
+                v.draft.update(cx, |f, cx| f.focus(w, cx));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("first", cx);
+            w.press("enter", cx);
+            w.input("second", cx);
+            let v = scene.read(cx).0.read(cx);
+            assert_eq!(v.draft.read(cx).value().as_ref(), "first\nsecond");
+            assert!(
+                !v.appearance
+                    .sends(&gpui_kit::component::input::InputEvent::PressEnter {
+                        shift: false,
+                        secondary: false
+                    })
+            );
+            assert!(
+                v.appearance
+                    .sends(&gpui_kit::component::input::InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true
+                    })
             );
         });
     }

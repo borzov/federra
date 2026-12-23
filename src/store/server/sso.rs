@@ -71,8 +71,7 @@ impl LoginTarget {
     pub fn begin_sso(self: Arc<Self>) -> Result<Arc<SsoLogin>, ChatError> {
         let redirect =
             Url::parse("org.element-native.sso://login/complete").map_err(|_| ChatError::Sso)?;
-        Runtime::new()
-            .map_err(|_| ChatError::Network)?
+        shared_runtime()?
             .block_on(SsoLogin::new(self, redirect))
             .map(Arc::new)
     }
@@ -111,7 +110,7 @@ enum BrowserLogin {
 pub struct DesktopSso {
     login: BrowserLogin,
     handle: LocalServerRedirectHandle,
-    runtime: Runtime,
+    runtime: Handle,
     deadline: std::time::SystemTime,
 }
 
@@ -136,7 +135,7 @@ impl DesktopSso {
     }
 
     fn listen(target: Arc<LoginTarget>, store: Option<Store>) -> Result<Self, ChatError> {
-        let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
+        let runtime = shared_runtime()?;
         let (redirect, handle) = runtime
             .block_on(
                 LocalServerBuilder::new()

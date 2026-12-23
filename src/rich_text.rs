@@ -1,16 +1,19 @@
 use super::*;
+use element_native::formatting;
 
 pub(super) fn displayed(post: &Post) -> String {
     if post.spans.is_empty() {
         post.body.clone()
     } else {
-        post.spans.iter().map(|s| s.text.as_str()).collect()
+        formatting::masked(&post.spans)
     }
 }
 
 #[derive(Debug, PartialEq)]
 enum Link {
     External(String),
+    Confirm(String),
+    Reveal,
     Member(String),
     Nick(String),
 }
@@ -78,27 +81,58 @@ fn links(text: &str) -> Vec<(std::ops::Range<usize>, Link)> {
         .collect()
 }
 
-pub(super) fn body(post: &Post, messenger: Option<WeakEntity<Messenger>>) -> impl IntoElement {
-    body_on(post, messenger, false)
+pub(super) fn body(
+    post: &Post,
+    messenger: Option<WeakEntity<Messenger>>,
+    revealed: bool,
+) -> impl IntoElement {
+    body_on(post, messenger, false, revealed)
 }
 
 pub(super) fn body_on(
     post: &Post,
     messenger: Option<WeakEntity<Messenger>>,
     blue: bool,
+    revealed: bool,
 ) -> impl IntoElement {
     let id = format!("text-{}", post.id);
-    let text = displayed(post);
+    let mut text = if post.spans.is_empty() {
+        post.body.clone()
+    } else {
+        String::new()
+    };
     let mut highlights = Vec::new();
-    let mut start = 0;
+    let mut explicit = Vec::new();
     for span in &post.spans {
-        let range = start..start + span.text.len();
-        start = range.end;
+        let start = text.len();
+        let hidden = span.spoiler && !revealed;
+        if hidden {
+            text.push_str(&formatting::masked(std::slice::from_ref(span)));
+        } else {
+            text.push_str(&span.text);
+        }
+        let range = start..text.len();
+        if hidden {
+            explicit.push((range.clone(), Link::Reveal));
+        } else if !span.code
+            && let Some(url) = &span.link
+            && formatting::safe_link(url)
+            && let Ok(parsed) = url::Url::parse(url)
+        {
+            let target = if span.text == *url {
+                Link::External(parsed.into())
+            } else {
+                Link::Confirm(parsed.into())
+            };
+            explicit.push((range.clone(), target));
+        }
         let style = HighlightStyle {
             font_weight: span.bold.then_some(FontWeight::BOLD),
             font_style: span.italic.then_some(FontStyle::Italic),
-            background_color: span
-                .code
+            color: span
+                .quote
+                .then(|| if blue { rgb(0xd0e6ff) } else { tone(0x62758c) }.into()),
+            background_color: (span.code || hidden)
                 .then(|| if blue { rgb(0x104887) } else { tone(0xe4e9ef) }.into()),
             strikethrough: span.strike.then(|| StrikethroughStyle {
                 thickness: px(1.),
@@ -116,9 +150,25 @@ pub(super) fn body_on(
     targets.retain(|(range, _)| {
         !highlights.iter().any(|(r, style)| {
             style.background_color.is_some() && r.start < range.end && range.start < r.end
-        })
+        }) && !explicit
+            .iter()
+            .any(|(r, _)| r.start < range.end && range.start < r.end)
     });
-    let container = div().cursor_text();
+    targets.extend(explicit);
+    let container = div().cursor_text().when(
+        !post.spans.is_empty()
+            && post
+                .spans
+                .iter()
+                .all(|s| s.code || s.text.trim().is_empty()),
+        |d| {
+            d.font_family(if cfg!(target_os = "macos") {
+                "Menlo"
+            } else {
+                "Consolas"
+            })
+        },
+    );
     if targets.is_empty() {
         return container.child(base::SelectableText::new(id, text).highlights(highlights));
     }
@@ -130,10 +180,16 @@ pub(super) fn body_on(
         }),
         ..Default::default()
     };
-    let highlights =
-        combine_highlights(highlights, targets.iter().map(|(r, _)| (r.clone(), style)))
-            .collect::<Vec<_>>();
+    let highlights = combine_highlights(
+        highlights,
+        targets
+            .iter()
+            .filter(|(_, target)| *target != Link::Reveal)
+            .map(|(r, _)| (r.clone(), style)),
+    )
+    .collect::<Vec<_>>();
     // SelectableText keeps its layout private. Mirror it for byte-accurate hit testing.
+    let event_id = post.id.clone();
     let mirror = StyledText::new(text.clone()).with_highlights(highlights.clone());
     let layout = mirror.layout().clone();
     div().child(
@@ -154,8 +210,28 @@ pub(super) fn body_on(
                 cx.stop_propagation();
                 if let Link::External(url) = target {
                     cx.open_url(url);
+                } else if let Link::Confirm(url) = target {
+                    let answer = w.prompt(
+                        PromptLevel::Warning,
+                        tr("Открыть ссылку?", "Open link?"),
+                        Some(url),
+                        &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
+                        cx,
+                    );
+                    let url = url.clone();
+                    cx.spawn(async move |cx| {
+                        if matches!(answer.await, Ok(1)) {
+                            cx.update(|cx| cx.open_url(&url));
+                        }
+                    })
+                    .detach();
                 } else if let Some(view) = &messenger {
                     let _ = view.update(cx, |v, cx| {
+                        if *target == Link::Reveal {
+                            v.revealed_spoilers.insert(event_id.clone());
+                            cx.notify();
+                            return;
+                        }
                         let Some(id) = v.current.as_ref().map(|c| c.id.clone()) else {
                             return;
                         };
@@ -215,13 +291,40 @@ mod tests {
     }
 
     #[test]
+    fn named_link_waits_for_confirmation() {
+        struct Scene;
+        impl Render for Scene {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut post = scroll::page(0..1, false).posts.remove(0);
+                post.spans = element_native::formatting::from_html(
+                    "<a href='https://actual.org'>https://label.org</a>",
+                );
+                body(&post, None, false).into_any_element()
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let scene = cx.new(|_| Scene);
+            base::Root::new(scene, w, cx)
+        });
+        cx.update(|w, cx| w.render_frame(cx));
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(super::tr("Открыть", "Open"));
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://actual.org/"));
+    }
+
+    #[test]
     fn click_opens_visible_url_but_selection_and_right_click_do_not() {
         struct Scene;
         impl Render for Scene {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let mut post = scroll::page(0..1, false).posts.remove(0);
                 post.body = "https://example.org Привет".into();
-                body(&post, None).into_any_element()
+                body(&post, None, false).into_any_element()
             }
         }
         let mut app = TestAppContext::single();

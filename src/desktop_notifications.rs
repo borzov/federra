@@ -43,6 +43,8 @@ struct Background {
 #[derive(Default)]
 pub(super) struct Desktop {
     pub settings: NoticeSettings,
+    #[cfg(target_os = "macos")]
+    pub sound: crate::room_sound::Sound,
     pub ready: bool,
     pending: Option<Target>,
     actions: std::collections::VecDeque<QuickRequest>,
@@ -97,6 +99,12 @@ impl Desktop {
         }
     }
 
+    pub(super) fn protect(&mut self) {
+        self.actions.clear();
+        self.generation = Arc::new(());
+        clear();
+    }
+
     pub fn reset(&mut self) {
         #[cfg(target_os = "macos")]
         self.update_dock(&[]);
@@ -119,11 +127,15 @@ fn dock_count(rooms: &[Chat]) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn mac_request(n: Notice, tag: &str) -> usernotifications::NotificationRequest {
+fn mac_request(
+    n: Notice,
+    tag: &str,
+    sound: Option<String>,
+) -> usernotifications::NotificationRequest {
     use usernotifications::*;
     let content = NotificationContent::new(n.title, n.body)
         .with_category_identifier("message")
-        .with_sound(NotificationSound::Default)
+        .with_sound(sound.map_or(NotificationSound::Default, NotificationSound::Named))
         .with_thread_identifier(format!("{tag}/{}", n.room))
         .with_user_info(NotificationUserInfo::from([
             ("room_id".into(), n.room.into()),
@@ -389,7 +401,11 @@ impl Messenger {
                                     w.activate_window();
                                 }
                             }
-                            Request::Action(action) => v.desktop.actions.push_back(action),
+                            Request::Action(action) => {
+                                if !v.privacy.locked {
+                                    v.desktop.actions.push_back(action)
+                                }
+                            }
                         }
                         v.follow_notice(w, cx);
                     })
@@ -465,7 +481,10 @@ impl Messenger {
         }
         let device = &mut self.desktop.background[i];
         device.state = state;
-        let items = feed.take_notices(device.settings.delivery, None);
+        let items = feed.take_notices(
+            element_native::protected_delivery(device.settings.delivery, self.privacy.locked),
+            None,
+        );
         self.deliver(&self.desktop.background[i].settings.tag, items, w, cx);
         true
     }
@@ -535,7 +554,11 @@ impl Messenger {
     }
 
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.desktop.ready || self.connection == Some(Connection::Expired) {
+        if self.privacy.locked
+            || self.busy
+            || !self.desktop.ready
+            || self.connection == Some(Connection::Expired)
+        {
             return;
         }
         while let Some(action) = self.desktop.actions.pop_front() {
@@ -570,13 +593,21 @@ impl Messenger {
                     .desktop
                     .background
                     .iter()
-                    .find(|b| b.settings.tag == *tag)
+                    .find(|b| {
+                        element_native::notice_matches(
+                            Some(tag.clone()),
+                            &b.settings.tag,
+                            b.settings.delivery,
+                        )
+                    })
                     .map(|b| b.session.clone());
             }
-            if tag.is_empty()
-                || (switch.is_none()
-                    && (self.desktop.settings.delivery == Delivery::Off
-                        || tag != &self.desktop.settings.tag))
+            if switch.is_none()
+                && !element_native::notice_matches(
+                    Some(tag.clone()),
+                    &self.desktop.settings.tag,
+                    self.desktop.settings.delivery,
+                )
             {
                 self.desktop.pending = None;
                 return;
@@ -658,6 +689,16 @@ impl Messenger {
         if items.is_empty() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        let session = if tag == self.desktop.settings.tag {
+            self.session.clone()
+        } else {
+            self.desktop
+                .background
+                .iter()
+                .find(|b| b.settings.tag == tag)
+                .map(|b| b.session.clone())
+        };
         let tag = tag.to_owned();
         #[cfg(target_os = "windows")]
         let Some(clicks) = self.desktop.clicks.clone() else {
@@ -673,11 +714,14 @@ impl Messenger {
                     return false;
                 };
                 for n in items {
+                    let sound = session
+                        .as_ref()
+                        .and_then(|s| crate::room_sound::named(s, &n.room));
                     if generation.strong_count() == 0 {
                         return true;
                     }
                     if center
-                        .add_notification_request(&mac_request(n, &tag))
+                        .add_notification_request(&mac_request(n, &tag, sound))
                         .is_err()
                     {
                         return false;
@@ -709,8 +753,9 @@ impl Messenger {
         .detach();
     }
 
-    pub(super) fn notice_banner(&self, cx: &Context<Self>) -> impl IntoElement {
-        div().when(self.desktop.pending.is_some() && self.desktop.ready, |d| {
+    pub(super) fn notice_banner(&self, cx: &Context<Self>) -> Option<Div> {
+        (self.desktop.pending.is_some() && self.desktop.ready).then(|| {
+            let d = div();
             d.flex()
                 .gap_2()
                 .items_center()
@@ -743,11 +788,7 @@ impl Messenger {
         let enabled = selected != Delivery::Off;
         let toggle =
             |id: &'static str, label: &'static str, checked: bool, available: bool, on, off| {
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .py_2()
+                drawer::form_row()
                     .child(
                         div()
                             .flex_1()
@@ -757,7 +798,7 @@ impl Messenger {
                     .child(
                         Switch::new(id)
                             .accessibility_label(label)
-                            .color(rgb(0x1678dc))
+                            .color(rgb(0x087aff))
                             .checked(checked)
                             .disabled(!available || !self.desktop.ready || self.busy)
                             .on_change(cx.listener(move |v, checked: &bool, w, cx| {
@@ -800,7 +841,7 @@ impl Messenger {
                     )
             };
         let controls = div().flex().flex_col().gap_2().child(
-            drawer::settings_card(div())
+            drawer::form_group()
                 .child(toggle(
                     "delivery-enabled",
                     tr("Разрешить уведомления", "Allow notifications"),
@@ -821,16 +862,16 @@ impl Messenger {
         );
         #[cfg(target_os = "macos")]
         let controls = controls.child(
-            div().flex().flex_wrap().items_center().justify_between().gap_2().px_3()
-                .when_some(self.desktop.access_warning, |d, warning| d.child(div().text_sm().child(warning)))
+            drawer::form_group().child(drawer::form_row()
+                .child(drawer::form_label(tr("Уведомления macOS","macOS notifications"),self.desktop.access_warning.unwrap_or_default()))
                 .child(Button::new("mac-notification-settings").compact()
-                    .label(tr("Настройки уведомлений macOS…", "macOS Notification Settings…"))
+                    .label(tr("Настроить…", "Configure…"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
                             v.error = Some(ChatError::Notifications);
                             cx.notify();
                         }
-                    })))
+                    }))))
         );
         controls.child(drawer::heading(tr("На экране блокировки", "On the lock screen")))
             .child(match notice_example(selected) {
@@ -925,7 +966,16 @@ mod tests {
             title: "Federra".into(),
             body: "Новое сообщение".into(),
         };
-        let result = super::mac_request(n, "device").bridge_roundtrip().unwrap();
+        let request = super::mac_request(n, "device", Some("tone.wav".into()));
+        assert_eq!(
+            request.content.sound,
+            Some(usernotifications::NotificationSound::Named(
+                "tone.wav".into()
+            ))
+        );
+        // The Swift bridge reports custom sounds as Unknown on readback.
+        let result = request.bridge_roundtrip().unwrap();
+        assert!(result.content.sound.is_some());
         assert_eq!(result.content.body, "Новое сообщение");
         assert_eq!(result.content.thread_identifier, "device/!room:server");
         let now = std::time::SystemTime::now();

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="372" height="252">
+<defs><pattern id="tile" width="31" height="28" patternUnits="userSpaceOnUse">
+<circle cx="6" cy="6" r="1.7"/><circle cx="21.5" cy="20" r="1.7"/>
+</pattern></defs>
+<rect width="372" height="252" fill="url(#tile)"/>
+</svg>

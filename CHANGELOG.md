@@ -4,6 +4,26 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-23
+
+### Added
+
+- Format desktop messages with keyboard shortcuts or an optional selection toolbar. Drafts and edits preserve rich text, including lists, links and spoilers.
+- Choose from four group read receipt layouts and hover to see who read a message. Direct chats use checkmarks.
+- Choose subtle, expressive or disabled desktop animations. On macOS, Reduce Motion takes precedence.
+- Desktop Security settings with a six-digit PIN, separate background and idle timers, and optional all-account local erasure after three or five failed attempts. Erasure is off by default.
+- Room settings for aliases, directory visibility, encryption, access rules, history and notifications. macOS can play a custom WAV per room.
+- Five desktop chat wallpaper patterns, independent background and pattern colors and a solid option. Outgoing bubbles use a light mint surface in the light theme.
+- Optional desktop screen lock with system authentication, manual locking, sleep and inactivity protection. Locked sessions hide notification text and reject quick actions.
+
+### Changed
+
+- Desktop settings and room settings share a sidebar layout. On macOS, the chat header incorporates the window controls.
+- Create polls from the attachment menu. The voice recording button switches to Send when you type.
+- Desktop and iOS use the same Rust rules for chat filters, title matching, draft completion and notification routing. Title matching trims the query and recognizes canonically equivalent Unicode.
+- Federra protects notification preferences, push registration records and thread references with a per-profile key on first access. Earlier clients may be unable to read migrated records.
+- Desktop playback uses a private directory. Startup retries cleanup of interrupted playback and retired profiles.
+
 ## [0.1.7] - 2026-12-22
 
 ### Added
@@ -133,7 +153,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/borzov/federra/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/borzov/federra/compare/v0.1.4...v0.1.5

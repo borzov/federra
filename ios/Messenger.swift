@@ -37,16 +37,14 @@ struct Inbox: View {
     @State private var confirmLogout = false
 
     private var filtered: [Chat] {
+        Self.visibleRooms(rooms, filter: filter, search: search)
+    }
+
+    static func visibleRooms(_ rooms: [Chat], filter: Int, search: String) -> [Chat] {
         rooms.filter { room in
-            guard room.invited || (!room.space && !room.archived) else { return false }
-            guard search.isEmpty || room.title.localizedCaseInsensitiveContains(search) else { return false }
-            switch filter {
-            case 1: return room.direct
-            case 2: return !room.direct
-            case 3: return room.unread > 0
-            case 4: return room.favourite
-            default: return true
-            }
+            roomMatchesFilter(filter: UInt32(clamping: filter), invited: room.invited, space: room.space,
+                              archived: room.archived, direct: room.direct, unread: room.unread, favourite: room.favourite)
+                && (search.isEmpty || roomTitleMatches(title: room.title, query: search))
         }
     }
 
@@ -331,12 +329,10 @@ struct Inbox: View {
             rooms = cached
             session = client
             checked = true
-        } catch ChatError.Revoked {
-            failure = String(localized: "Сессия завершена. Забудьте локальную сессию, чтобы войти заново.")
-        } catch ChatError.InUse {
-            failure = String(localized: "Сессия открыта в другом окне")
+        } catch let error as ChatError {
+            failure = errorMessage(error: error)
         } catch {
-            failure = String(localized: "Не удалось восстановить сессию. Проверьте доступ к связке ключей и повторите попытку.")
+            failure = errorMessage(error: .Storage)
         }
     }
 
@@ -348,11 +344,9 @@ struct Inbox: View {
             defer { busy = false }
             do {
                 target = try await Task.detached { try discoverLogin(account: user, server: address) }.value
-            } catch ChatError.Credentials {
-                failure = String(localized: "Введите Matrix ID вида @user:example.org")
-            } catch ChatError.ServerAddress {
-                failure = String(localized: "Укажите домен или HTTPS-адрес без логина, параметров и фрагмента.")
-            } catch { failure = String(localized: "Не удалось проверить сервер Matrix. Проверьте адрес и соединение.") }
+            } catch let error as ChatError {
+                failure = errorMessage(error: error)
+            } catch { failure = errorMessage(error: .Discovery) }
         }
     }
 
@@ -381,29 +375,15 @@ struct Inbox: View {
                 self.target = nil
                 account = ""
                 server = ""
-            } catch ChatError.NameTaken {
-                failure = String(localized: "Этот Matrix ID уже занят.")
-            } catch ChatError.RegistrationInput {
-                failure = String(localized: "Проверьте имя и требования сервера к паролю.")
-            } catch ChatError.RegistrationUnsupported {
-                failure = String(localized: "Регистрация закрыта или требует неподдерживаемого подтверждения.")
-            } catch ChatError.RegistrationToken {
-                failure = String(localized: "Проверьте код приглашения на сервер.")
-            } catch ChatError.Registration {
-                failure = String(localized: "Регистрация не подтверждена. Попробуйте войти, прежде чем создавать аккаунт повторно.")
-            } catch ChatError.AccountMismatch {
-                failure = String(localized: "Сервер вернул другой Matrix ID. Сессия закрыта.")
-            } catch ChatError.Storage {
-                failure = String(localized: "Системное хранилище недоступно")
-            } catch ChatError.Orphaned {
-                failure = String(localized: "Не удалось сохранить или отозвать сессию. Завершите её с другого устройства.")
             } catch ChatError.Existing {
                 checked = false
-                failure = String(localized: "Уже есть сохранённая сессия")
+                failure = errorMessage(error: .Existing)
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 failure = nil
+            } catch let error as ChatError {
+                failure = errorMessage(error: error)
             } catch {
-                failure = sso ? String(localized: "Вход через браузер не завершён. Повторите попытку.") : String(localized: "Проверьте Matrix ID и пароль.")
+                failure = errorMessage(error: sso ? .Sso : .Login)
             }
         }
     }
@@ -520,6 +500,9 @@ struct Inbox: View {
             return
         }
         notifications.route = nil
+        var target = route
+        target.firstAttempt = revision
+        notifications.target = route.event == nil ? nil : target
         showAccount = false
         showStart = false
         search = ""
@@ -592,8 +575,13 @@ private struct AttachmentDocument: FileDocument {
     }
 }
 
+private struct NoticeLookup: Equatable {
+    let target: NoticeRoute?
+    let revision: Int
+}
+
 struct Conversation: View {
-    let notifications: Notifications
+    @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var archive: ArchiveHit?
     @State private var searching = false
@@ -789,6 +777,29 @@ struct Conversation: View {
                 .padding()
             }
             .scrollPosition(id: $visibleBottom, anchor: .bottom)
+            .task(id: NoticeLookup(target: notifications.target, revision: revision)) {
+                guard let target = notifications.target, target.room == room.id,
+                      let event = target.event, let settings = notifications.settings,
+                      target.matches(settings) else { return }
+                if posts.contains(where: { $0.id == event }) {
+                    found = event
+                    reader.scrollTo(event, anchor: .center)
+                    notifications.target = nil
+                    return
+                }
+                let context = Timeline(session: session, room: room.id)
+                let hit = try? await Task.detached { try context.archiveEvent(event: event) }.value
+                guard !Task.isCancelled, notifications.target == target,
+                      let current = notifications.settings, target.matches(current) else { return }
+                if let hit {
+                    if timeline == nil { timeline = context }
+                    found = hit.target
+                    archive = hit
+                } else if NoticeRoute.shouldWaitForSync(firstAttempt: target.firstAttempt, revision: revision) {
+                    return
+                }
+                notifications.target = nil
+            }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {
                     if searching, let timeline {
@@ -937,7 +948,7 @@ struct Conversation: View {
                             .textFieldStyle(.roundedBorder).focused($composing)
                         Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
                             .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
-                            .disabled(sending || (editing == nil ? draft.text : editText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!canSubmit(body: editing == nil ? draft.text : editText, busy: sending))
                     }
                 }
             }.padding().background(.bar)
@@ -1124,8 +1135,9 @@ struct Conversation: View {
     }
 
     private func send() {
-        sending = true
         let text = editing == nil ? draft.text : editText, target = draft.reply, event = editing
+        guard canSubmit(body: text, busy: sending) else { return }
+        sending = true
         Task {
             defer { sending = false }
             do {
@@ -1134,10 +1146,12 @@ struct Conversation: View {
                     else { _ = try session.enqueueMessage(id: room.id, body: text, replyTo: target) }
                 }.value
                 if event != nil {
-                    editing = nil
-                    editText = ""
-                } else {
-                    draft = Draft(text: draft.text == text ? "" : draft.text, reply: nil)
+                    if submissionMatches(sent: text, target: event, current: editText, selected: editing) {
+                        editing = nil
+                        editText = ""
+                    }
+                } else if submissionMatches(sent: text, target: target, current: draft.text, selected: draft.reply) {
+                    draft = Draft()
                 }
                 failure = nil
                 await load(older: false)

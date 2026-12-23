@@ -14,6 +14,8 @@ use ruma::{
 };
 use std::collections::BTreeSet;
 mod members;
+mod options;
+pub use options::{RoomChange, RoomOptions};
 mod spaces;
 #[cfg(test)]
 mod tests;
@@ -221,7 +223,13 @@ impl Session {
         ) {
             return self.organize(action);
         }
-        self.runtime.block_on(self.apply_management(action, text))
+        let result = self.runtime.block_on(self.apply_management(action, text));
+        if result.is_ok()
+            && let Some(feed) = self.feed.get()
+        {
+            feed.invalidate_all_rooms();
+        }
+        result
     }
 }
 #[derive(Clone, Copy, Default)]

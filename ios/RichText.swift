@@ -2,16 +2,36 @@ import SwiftUI
 
 struct RichText: View {
     let post: Post
+    @Environment(\.openURL) private var openURL
+    @State private var destination: URL?
 
     var body: some View {
         Text(content).textSelection(.enabled)
+            .environment(\.openURL, OpenURLAction { url in
+                destination = url
+                return .handled
+            })
+            .alert("Открыть ссылку?", isPresented: Binding(
+                get: { destination != nil },
+                set: { if !$0 { destination = nil } }
+            ), presenting: destination) { url in
+                Button("Отмена", role: .cancel) {}
+                Button("Открыть") { openURL(url) }
+            } message: { url in
+                Text(verbatim: url.absoluteString)
+            }
     }
 
     private var content: AttributedString {
         guard !post.spans.isEmpty else { return AttributedString(post.body) }
         var result = AttributedString()
         for span in post.spans {
-            var part = AttributedString(span.text)
+            let text = span.spoiler ? String(span.text.map { $0 == "\n" ? $0 : "░" }) : span.text
+            var part = AttributedString(text)
+            if span.quote { part.foregroundColor = Color.secondary }
+            if !span.spoiler, !span.code, let url = span.link {
+                part.link = URL(string: url)
+            }
             var font = span.code ? Font.body.monospaced() : Font.body
             if span.bold { font = font.bold() }
             if span.italic { font = font.italic() }

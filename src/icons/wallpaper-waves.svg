@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="372" height="252">
+<defs><pattern id="tile" width="62" height="18" patternUnits="userSpaceOnUse">
+<path d="M0 9q15.5-10 31 0t31 0" stroke="black" fill="none" stroke-width="1.4"/>
+</pattern></defs>
+<rect width="372" height="252" fill="url(#tile)"/>
+</svg>

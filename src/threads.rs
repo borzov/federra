@@ -67,7 +67,7 @@ impl Session {
                 .run_backwards_once(timeline::PAGE as u16)
                 .await
                 .map_err(|_| ChatError::Network)?;
-            archive::remember_thread(&self.client, room.room_id(), &target).await?;
+            archive::remember_thread(&self.records(), room.room_id(), &target).await?;
             // The SDK appends the root on the final network page. SQLite may
             // still report a preceding empty chunk and leave reached_start false.
             let has_root = result
@@ -91,7 +91,20 @@ impl Session {
         reply_to: Option<String>,
         body: String,
     ) -> Result<String, ChatError> {
-        let mut message = outbox::content(body, None)?;
+        self.enqueue_thread_rich(id, root, reply_to, body, None)
+    }
+}
+
+impl Session {
+    pub fn enqueue_thread_rich(
+        &self,
+        id: String,
+        root: String,
+        reply_to: Option<String>,
+        body: String,
+        html: Option<String>,
+    ) -> Result<String, ChatError> {
+        let mut message = outbox::rich_content(body, None, html)?;
         let posts = self.thread_history(id.clone(), root.clone())?;
         let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
         let thread = if let Some(reply) = reply_to {

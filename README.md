@@ -53,6 +53,8 @@ cd federra
 cargo run --locked --features desktop --bin federra
 ```
 
+For desktop screen lock, use a packaged build. Both packaging scripts install the FederraAuth helper next to the executable. Running the main binary alone cannot unlock an already protected profile. See the [shared rules and storage notes](docs/shared-core.ru.md) in Russian.
+
 For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. To sign the app locally with Developer ID, set `MACOS_SIGN_IDENTITY` and run `bash scripts/package-macos.sh --signed-local`. This skips notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
 
 On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell to build a per-user installer.

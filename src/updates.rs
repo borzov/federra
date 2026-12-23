@@ -65,26 +65,8 @@ impl Messenger {
                     }
                     view.connection = Some(state);
                     if state == Connection::Expired {
-                        view.panel = Panel::Chats;
-                        view.manager = Default::default();
-                        view.room_menu = None;
-                        view.forward = None;
-                        view.devices = Default::default();
-                        view.global = None;
-                        view.revision += 1;
-                        view.rooms_loading = None;
-                        view.selected_posts.clear();
-                        base::TextSelection::clear(window, cx);
-                        view.images.clear(cx);
                         view.desktop.reset();
-                        view.player = None;
-                        view.media = None;
-                        if let Some(request) = &view.transfer {
-                            request.cancel();
-                        }
-                        view.backup_draft = None;
-                        view.recovery
-                            .update(cx, |field, cx| field.set_value("", window, cx));
+                        view.clear_transient_state(window, cx);
                     }
                     if state != Connection::Expired {
                         let active = view
@@ -92,7 +74,13 @@ impl Messenger {
                             .map(|chat| chat.id.clone());
                         view.deliver(
                             &view.desktop.settings.tag,
-                            feed.take_notices(view.desktop.settings.delivery, active),
+                            feed.take_notices(
+                                element_native::protected_delivery(
+                                    view.desktop.settings.delivery,
+                                    view.privacy.locked,
+                                ),
+                                active,
+                            ),
                             window,
                             cx,
                         );
@@ -112,12 +100,10 @@ impl Messenger {
     fn reading_latest(&self, active: bool) -> Option<&Chat> {
         self.current.as_ref().filter(|_| {
             active
+                && !self.privacy.locked
                 && self.panel == Panel::Chats
                 && !self.rooms_only
-                && self.media.is_none()
-                && self.forward.is_none()
-                && self.thread.is_none()
-                && self.archive.is_none()
+                && !self.timeline_obscured()
                 && self.scroll.is_following_tail()
         })
     }
@@ -155,9 +141,7 @@ impl Messenger {
             || self.loading_history
             || self.panel != Panel::Chats
             || self.rooms_only
-            || self.archive.is_some()
-            || self.media.is_some()
-            || self.thread.is_some()
+            || self.timeline_obscured()
             || self.connection == Some(Connection::Expired)
         {
             return false;
@@ -242,8 +226,7 @@ impl Messenger {
         self.recovery_deferred = self.busy;
         if !self.busy
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.connection != Some(Connection::Expired)
         {
             self.panel = Panel::Recover;
@@ -514,6 +497,133 @@ mod tests {
                 assert_eq!(v.auto_read_target(true), None);
                 v.first_unread = Some(Unread { index: 1, count: 1 });
                 assert_eq!(v.auto_read_target(true), Some("$2"));
+            });
+        });
+    }
+
+    #[test]
+    fn run_discards_callbacks_after_mid_flight_expiry_but_allows_account_change() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        let applied = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let applied_copy = applied.clone();
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run(
+                    w,
+                    cx,
+                    || Ok(()),
+                    move |_, (), _, _| {
+                        applied_copy.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                );
+                assert!(v.busy);
+                v.connection = Some(Connection::Expired);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(!v.busy);
+            assert!(!applied.load(std::sync::atomic::Ordering::SeqCst));
+        });
+
+        let cleared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleared_copy = cleared.clone();
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run_account_change(
+                    w,
+                    cx,
+                    || Ok(()),
+                    move |_, (), _, _| {
+                        cleared_copy.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                );
+                v.connection = Some(Connection::Expired);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(!v.busy);
+            assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
+        });
+    }
+
+    #[test]
+    fn clear_transient_state_resets_menus_spoilers_edits_and_room_settings() {
+        use gpui_kit::{AppContext, Point};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let edit = cx.new(|cx| Messenger::message_input(w, cx));
+                v.editing = Some(("$e1".into(), edit));
+                v.action_menu = Some(("$e1".into(), Point::default()));
+                v.room_menu = Some(("!r:ex".into(), Point::default()));
+                v.pending_delete = Some("$e1".into());
+                v.reaction_target = Some("$e1".into());
+                v.reader_list = Some(("$e1".into(), true));
+                v.revealed_spoilers.insert("$e1:0".into());
+                v.pins.total = 3;
+                v.pins.allowed = true;
+                v.first_unread = Some(Unread { index: 0, count: 2 });
+                v.recovery
+                    .update(cx, |f, cx| f.set_value("secret-key", w, cx));
+
+                v.clear_transient_state(w, cx);
+
+                assert!(v.room_settings.is_none());
+                assert!(v.editing.is_none());
+                assert!(v.action_menu.is_none());
+                assert!(v.room_menu.is_none());
+                assert!(v.pending_delete.is_none());
+                assert!(v.reaction_target.is_none());
+                assert!(v.reader_list.is_none());
+                assert!(v.revealed_spoilers.is_empty());
+                assert_eq!(v.pins.total, 0);
+                assert!(!v.pins.allowed);
+                assert!(v.first_unread.is_none());
+                assert_eq!(v.recovery.read(cx).value().as_ref(), "");
+            });
+        });
+    }
+
+    #[test]
+    fn opening_action_menu_clears_other_popups_and_forward_obscures_timeline() {
+        use gpui_kit::Point;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.room_menu = Some(("!r:ex".into(), Point::default()));
+                v.reaction_target = Some("$e1".into());
+                v.reader_list = Some(("$e1".into(), true));
+                v.pending_delete = Some("$e1".into());
+                v.show_actions("$e2", Point::default(), cx);
+                assert!(v.room_menu.is_none());
+                assert!(v.reaction_target.is_none());
+                assert!(v.reader_list.is_none());
+                assert!(v.pending_delete.is_none());
+                assert_eq!(
+                    v.action_menu.as_ref().map(|(id, _)| id.as_str()),
+                    Some("$e2")
+                );
+
+                assert!(!v.has_modal_overlay());
+                assert!(!v.timeline_obscured());
+                v.archive = Some(element_native::ArchiveHit {
+                    posts: vec![],
+                    target: "$e1".into(),
+                });
+                assert!(!v.has_modal_overlay());
+                assert!(v.timeline_obscured());
             });
         });
     }

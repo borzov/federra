@@ -1,12 +1,16 @@
-//! One ordered writer per device keeps SQLite work off the UI thread.
+//! One ordered async writer per device keeps SQLite work off the UI thread.
 use super::*;
 use matrix_sdk::{ComposerDraft, ComposerDraftType, ruma::OwnedEventId};
-use std::{sync::mpsc, thread};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 
 #[derive(uniffi::Record)]
 pub struct SavedDraft {
     pub room: String,
     pub text: String,
+    pub html: Option<String>,
     pub reply: Option<String>,
 }
 
@@ -15,7 +19,7 @@ enum Job {
     Load(
         Room,
         OwnedEventId,
-        mpsc::Sender<Result<Option<ComposerDraft>, ChatError>>,
+        oneshot::Sender<Result<Option<ComposerDraft>, ChatError>>,
     ),
 }
 
@@ -29,34 +33,35 @@ impl SavedDraft {
         Some(Self {
             room,
             text: draft.plain_text,
+            html: draft.html_text,
             reply,
         })
     }
 }
 
 pub(super) struct Writer {
-    sender: Option<mpsc::Sender<Job>>,
-    worker: Option<thread::JoinHandle<()>>,
+    runtime: tokio::runtime::Handle,
+    sender: Option<mpsc::UnboundedSender<Job>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Writer {
     pub(super) fn new(runtime: tokio::runtime::Handle) -> Self {
-        let (sender, jobs) = mpsc::channel::<Job>();
-        let worker = thread::spawn(move || {
-            for job in jobs {
+        let (sender, mut jobs) = mpsc::unbounded_channel::<Job>();
+        let worker = runtime.spawn(async move {
+            while let Some(job) = jobs.recv().await {
                 match job {
                     Job::Load(room, root, tx) => {
-                        let draft = runtime
-                            .block_on(room.load_composer_draft(Some(&root)))
+                        let draft = room
+                            .load_composer_draft(Some(&root))
+                            .await
                             .map_err(|_| ChatError::Storage);
                         let _ = tx.send(draft);
                     }
                     Job::Save(room, draft, root) => {
                         let result = match draft {
-                            Some(draft) => {
-                                runtime.block_on(room.save_composer_draft(draft, root.as_deref()))
-                            }
-                            None => runtime.block_on(room.clear_composer_draft(root.as_deref())),
+                            Some(draft) => room.save_composer_draft(draft, root.as_deref()).await,
+                            None => room.clear_composer_draft(root.as_deref()).await,
                         };
                         if result.is_err() {
                             eprintln!(
@@ -72,6 +77,7 @@ impl Writer {
             }
         });
         Self {
+            runtime,
             sender: Some(sender),
             worker: Some(worker),
         }
@@ -83,6 +89,7 @@ impl Writer {
         text: String,
         reply: Option<String>,
         root: Option<OwnedEventId>,
+        html: Option<String>,
     ) -> Result<(), ChatError> {
         let draft_type = match reply {
             Some(id) => ComposerDraftType::Reply {
@@ -93,7 +100,7 @@ impl Writer {
         let draft = (!text.is_empty() || !matches!(draft_type, ComposerDraftType::NewMessage))
             .then_some(ComposerDraft {
                 plain_text: text,
-                html_text: None,
+                html_text: html,
                 draft_type,
                 attachments: vec![],
             });
@@ -108,8 +115,21 @@ impl Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.sender.take();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Err(_) => {
+                let _ = self.runtime.block_on(worker);
+            }
+            Ok(current)
+                if current.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+            {
+                tokio::task::block_in_place(|| {
+                    let _ = self.runtime.block_on(worker);
+                });
+            }
+            Ok(_) => {}
         }
     }
 }
@@ -139,10 +159,7 @@ impl Session {
         text: String,
         reply: Option<String>,
     ) -> Result<(), ChatError> {
-        let room = self.room(&id)?;
-        self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
-            .save(room, text, reply, None)
+        self.save_draft_rich(id, text, reply, None)
     }
 
     pub fn save_thread_draft(
@@ -152,26 +169,138 @@ impl Session {
         text: String,
         reply: Option<String>,
     ) -> Result<(), ChatError> {
-        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
-        self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
-            .save(self.joined(&id)?, text, reply, Some(target))
+        self.save_thread_draft_rich(id, root, text, reply, None)
     }
 
     /// Keep a quick close and reopen ordered with the last input change.
     pub fn thread_draft(&self, id: String, root: String) -> Result<Option<SavedDraft>, ChatError> {
         let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = oneshot::channel();
         self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .get_or_init(|| Writer::new(self.runtime.clone()))
             .sender
             .as_ref()
             .ok_or(ChatError::Storage)?
             .send(Job::Load(self.joined(&id)?, target, tx))
             .map_err(|_| ChatError::Storage)?;
-        Ok(rx
-            .recv()
+        Ok(self
+            .runtime
+            .block_on(rx)
             .map_err(|_| ChatError::Storage)??
             .and_then(|draft| SavedDraft::from_sdk(id, draft)))
     }
+}
+
+impl Session {
+    pub fn save_draft_rich(
+        &self,
+        id: String,
+        text: String,
+        reply: Option<String>,
+        html: Option<String>,
+    ) -> Result<(), ChatError> {
+        let room = self.room(&id)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.clone()))
+            .save(room, text, reply, None, html)
+    }
+
+    pub fn save_thread_draft_rich(
+        &self,
+        id: String,
+        root: String,
+        text: String,
+        reply: Option<String>,
+        html: Option<String>,
+    ) -> Result<(), ChatError> {
+        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.clone()))
+            .save(self.joined(&id)?, text, reply, Some(target), html)
+    }
+}
+
+#[uniffi::export]
+pub fn can_submit(body: &str, busy: bool) -> bool {
+    !busy && !body.trim().is_empty()
+}
+
+#[uniffi::export]
+pub fn submission_matches(
+    sent: &str,
+    target: Option<String>,
+    current: &str,
+    selected: Option<String>,
+) -> bool {
+    sent == current && target == selected
+}
+
+#[test]
+fn submission_snapshot() {
+    assert!(!can_submit(" \n", false));
+    assert!(!can_submit("a", true));
+    assert!(can_submit("a", false));
+    assert!(submission_matches(
+        "a",
+        Some("1".into()),
+        "a",
+        Some("1".into())
+    ));
+    assert!(!submission_matches(
+        "a",
+        Some("1".into()),
+        "a",
+        Some("2".into())
+    ));
+    assert!(!submission_matches("a", None, "b", None));
+}
+
+#[test]
+fn async_writer_preserves_order_and_flushes_on_drop() {
+    let runtime = shared_runtime().unwrap();
+    let (_server, client, id) = runtime.block_on(async {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, ruma::room_id!("!drafts:localhost"))
+            .await;
+        (server, client, room.room_id().to_string())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Session {
+        drafts: Default::default(),
+        feed: Default::default(),
+        client: client.clone(),
+        runtime: runtime.clone(),
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+    };
+    session
+        .save_thread_draft(id.clone(), "$root".into(), "first".into(), None)
+        .unwrap();
+    session
+        .save_thread_draft(id.clone(), "$root".into(), "second".into(), None)
+        .unwrap();
+    let loaded = session
+        .thread_draft(id.clone(), "$root".into())
+        .unwrap()
+        .expect("missing thread draft");
+    assert_eq!(loaded.text, "second");
+
+    session
+        .save_draft(id.clone(), "persisted".into(), None)
+        .unwrap();
+    drop(session);
+
+    let persisted = runtime
+        .block_on(
+            client
+                .get_room(ruma::room_id!("!drafts:localhost"))
+                .unwrap()
+                .load_composer_draft(None),
+        )
+        .unwrap()
+        .expect("draft was not flushed on drop");
+    assert_eq!(persisted.plain_text, "persisted");
 }

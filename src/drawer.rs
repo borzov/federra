@@ -66,27 +66,168 @@ pub(super) fn row(
 
 pub(super) fn heading(label: &'static str) -> Div {
     div()
-        .px_3()
-        .pt_4()
-        .pb_1()
+        .px(px(3.))
+        .pt(px(15.))
+        .pb(px(7.))
         .text_size(rems(1.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(tone(0x172438))
         .child(label)
 }
 
 pub(super) fn separator() -> Div {
-    div().h(px(1.)).bg(tone(0xe4e9ef))
+    div().h(px(1.)).bg(rgba(if appearance::dark() {
+        0xffffff1c
+    } else {
+        0x00000012
+    }))
 }
 
 pub(super) fn settings_card(d: Div) -> Div {
     d.bg(tone(0xffffff))
         .border_1()
-        .border_color(tone(0xe4e9ef))
-        .rounded(px(10.))
-        .px_3()
+        .border_color(rgba(if appearance::dark() {
+            0xffffff12
+        } else {
+            0x0000000c
+        }))
+        .rounded(px(12.))
+        .px(px(13.))
         .py_2()
-        .text_size(rems(14. / 13.))
+        .text_size(rems(1.))
+}
+
+pub(super) fn form_group() -> Div {
+    settings_card(div()).py_0()
+}
+
+pub(super) fn form_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .min_h(px(43.))
+        .gap(px(10.))
+        .py(px(8.))
+}
+
+pub(super) fn form_label(label: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    let detail = detail.into();
+    div()
+        .min_w_0()
+        .flex_1()
+        .child(label.into())
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt(px(2.))
+                    .text_size(rems(12. / 13.))
+                    .text_color(tone(0x697383))
+                    .child(detail),
+            )
+        })
+}
+
+fn title_area() -> Div {
+    title_row(px(55.))
+}
+
+pub(super) fn title_row(height: Pixels) -> Div {
+    let area = div().flex().items_center().flex_none().h(height).relative();
+    #[cfg(target_os = "macos")]
+    let area = area.child(
+        div()
+            .absolute()
+            .inset_0()
+            .child(component::TitleBar::new().h(height).bg(rgba(0)).border_0()),
+    );
+    area
+}
+
+pub(super) fn settings_title(title: impl Into<SharedString>) -> Div {
+    title_area().px(px(18.)).child(
+        div()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(rems(15. / 13.))
+            .child(title.into()),
+    )
+}
+
+pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .w(px(210.))
+        .flex_none()
+        .h_full()
+        .bg(linear_gradient(
+            150.,
+            linear_color_stop(tone(0xf3f1f3), 0.),
+            linear_color_stop(tone(0xe7ebf3), 1.),
+        ))
+        .border_r_1()
+        .border_color(rgba(0x00000012))
+        .px(px(10.))
+        .gap(px(2.))
+        .text_size(rems(1.))
+        .when(cfg!(target_os = "macos"), |d| {
+            d.child(
+                div()
+                    .id("settings-lights")
+                    .flex_none()
+                    .child(title_area())
+                    .mb(px(-2.)),
+            )
+        })
+        .when(!cfg!(target_os = "macos"), |d| d.pt(px(14.)))
+        .child(
+            Messenger::settings_search(search, tr("Поиск настроек", "Search settings"), cx)
+                .mb(px(11.))
+                .bg(rgba(0x00000008)),
+        )
+}
+
+pub(super) fn settings_item(
+    id: impl Into<ElementId>,
+    icon: &'static [u8],
+    label: &'static str,
+    color: u32,
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(active)
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py(px(5.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgba(0))
+        .focus_visible(|d| d.border_color(tone(if active { 0xffffff } else { 0x2484e8 })))
+        .when(active, |d| {
+            d.bg(rgb(0x147ef6))
+                .text_color(rgb(0xffffff))
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(!active, |d| d.hover(|d| d.bg(tone(0xeff4f9))))
+        .child(
+            div()
+                .size(px(22.))
+                .flex_none()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(color))
+                .child(svg().data(icon).size(px(16.)).text_color(rgb(0xffffff))),
+        )
+        .child(div().flex_1().min_w_0().child(label))
 }
 
 fn matches_shortcut(label: &str, key: &str, query: &str) -> bool {
@@ -135,13 +276,13 @@ impl Messenger {
             .items_center()
             .gap_0()
             .px_2()
-            .h(px(30.))
+            .h(px(31.))
             .flex_none()
             .rounded(px(8.))
             .text_size(rems(1.))
-            .bg(tone(0xececf0))
+            .bg(tone(0xffffff))
             .border_1()
-            .border_color(rgba(0))
+            .border_color(rgba(0x00000022))
             .in_focus(|d| d.border_color(tone(0x2484e8)).bg(tone(0xffffff)))
             .child(
                 svg()
@@ -172,6 +313,7 @@ impl Messenger {
             ),
             cx,
         ));
+        let formatting = format_ui::commands().map(|command| (command.label, command.shortcut));
         let mut found = false;
         for (group, commands) in [
             (
@@ -218,13 +360,21 @@ impl Messenger {
                 tr("Переписка", "Messages"),
                 &[
                     (tr("Правка при пустом вводе", "Edit with empty input"), "↑"),
-                    (tr("Отправить сообщение", "Send message"), "Enter"),
+                    (
+                        tr("Отправить сообщение", "Send message"),
+                        if self.appearance.modified_enter {
+                            if mac { "⌘Enter" } else { "Ctrl+Enter" }
+                        } else {
+                            "Enter"
+                        },
+                    ),
                     (
                         tr("Новая строка", "New line"),
                         if mac { "⇧Enter" } else { "Shift+Enter" },
                     ),
                 ][..],
             ),
+            (tr("Форматирование", "Formatting"), &formatting[..]),
             (
                 tr("Фото", "Photos"),
                 &[
@@ -250,9 +400,15 @@ impl Messenger {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .min_h(px(36.))
+                            .min_h(px(43.))
                             .py_1()
-                            .when(i > 0, |d| d.border_t_1().border_color(tone(0xe4e9ef)))
+                            .when(i > 0, |d| {
+                                d.border_t_1().border_color(rgba(if appearance::dark() {
+                                    0xffffff1c
+                                } else {
+                                    0x00000012
+                                }))
+                            })
                             .child(div().flex_1().min_w_0().child(label))
                             .child(
                                 div()
@@ -261,10 +417,7 @@ impl Messenger {
                                     .py(px(2.))
                                     .min_w(px(28.))
                                     .text_center()
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(tone(0xe6ecf2))
-                                    .bg(tone(0xf5f5f7))
+                                    .text_color(tone(0x18191c))
                                     .text_size(rems(12. / 13.))
                                     .child(key),
                             )
@@ -281,7 +434,13 @@ impl Messenger {
     }
 
     pub(super) fn drawer(&self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, content) = match self.panel {
+        let sheet = self.in_settings && self.panel == Panel::Manage;
+        let section = if sheet {
+            self.manager.from_settings.unwrap_or(Panel::General)
+        } else {
+            self.panel
+        };
+        let (title, content) = match section {
             Panel::Start => (
                 if self.invitation.is_some() {
                     tr("Приглашение", "Invitation")
@@ -312,9 +471,17 @@ impl Messenger {
                 tr("Уведомления", "Notifications"),
                 self.notice_controls(cx).into_any_element(),
             ),
+            Panel::Security => (
+                tr("Безопасность", "Security"),
+                self.security_panel(cx).into_any_element(),
+            ),
             Panel::Shortcuts => (
                 tr("Горячие клавиши", "Keyboard shortcuts"),
                 self.shortcut_list(cx).into_any_element(),
+            ),
+            Panel::General => (
+                tr("Основные", "General"),
+                self.general_panel(cx).into_any_element(),
             ),
             Panel::Account => (
                 if self.in_settings {
@@ -350,19 +517,24 @@ impl Messenger {
                     .flex_col()
                     .h_full()
                     .id("info-panel")
+                    .when(!self.in_settings, |d| d.opacity(self.motion.panel))
                     .test_support()
                     .map(|d| {
                         if self.in_settings {
                             d.flex_1().min_w_0()
                         } else {
-                            d.w(px(WIDTH))
+                            d.w(px(WIDTH)).relative().left(px(
+                                (if docked { 9. } else { -9. }) * (1. - self.motion.panel)
+                            ))
                         }
                     })
                     .max_w_full()
                     .bg(tone(0xffffff))
                     .when(!self.in_settings, |d| d.shadow_lg())
                     .when(self.in_settings, |d| {
-                        d.bg(tone(0xf5f5f7)).text_size(rems(1.))
+                        d.bg(tone(0xf7f7f8))
+                            .text_color(tone(0x18191c))
+                            .text_size(rems(1.))
                     })
                     .child(
                         div()
@@ -371,18 +543,24 @@ impl Messenger {
                             .px_4()
                             .gap_2()
                             .h(px(60.))
-                            .when(self.in_settings, |d| d.h(px(54.)).px_5())
+                            .when(self.in_settings, |d| {
+                                d.h(px(55.))
+                                    .px(px(18.))
+                                    .relative()
+                                    .child(div().absolute().inset_0().child(title_area()))
+                            })
                             .flex_none()
                             .when(!self.in_settings, |d| d.border_b_1())
                             .border_color(tone(0xe6ecf2))
                             .when(
-                                self.panel == Panel::Manage
+                                section == Panel::Manage
                                     || self.panel == Panel::Devices
                                         && (!self.in_settings || self.devices.has_selection())
                                     || !self.in_settings
                                         && matches!(
                                             self.panel,
-                                            Panel::Shortcuts
+                                            Panel::Security
+                                                | Panel::Shortcuts
                                                 | Panel::Notifications
                                                 | Panel::Appearance
                                                 | Panel::Backup
@@ -427,7 +605,7 @@ impl Messenger {
                                 )
                             }),
                     )
-                    .children(self.error_banner())
+                    .when(!sheet, |d| d.children(self.error_banner()))
                     .child(
                         div()
                             .id(SharedString::from(format!("drawer-content-{title}")))
@@ -436,24 +614,30 @@ impl Messenger {
                             .overflow_y_scroll()
                             .px_3()
                             .py_4()
-                            .when(self.in_settings, |d| d.px_5().pt_0())
+                            .when(self.in_settings, |d| d.px(px(22.)).pt(px(6.)))
                             .child(
                                 div()
                                     .when(
                                         self.in_settings
                                             && !matches!(
-                                                self.panel,
-                                                Panel::Account
+                                                section,
+                                                Panel::General
+                                                    | Panel::Account
                                                     | Panel::Appearance
                                                     | Panel::Notifications
+                                                    | Panel::Security
                                                     | Panel::Shortcuts
                                             ),
                                         settings_card,
                                     )
+                                    .when(self.in_settings, |d| {
+                                        d.opacity(0.45 + 0.55 * self.motion.section)
+                                    })
                                     .child(content),
                             ),
                     ),
             )
+            .when(sheet, |d| d.child(self.profile_sheet(cx)))
     }
 
     pub(super) fn close_drawer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -480,7 +664,7 @@ impl Messenger {
         cx.notify();
     }
 
-    fn select_section(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_section(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.panel == panel {
             return;
         }
@@ -488,6 +672,9 @@ impl Messenger {
             self.close_drawer(w, cx);
         }
         self.error = None;
+        if panel == Panel::Security || self.panel == Panel::Security {
+            self.reset_lock_form(w, cx);
+        }
         if panel == Panel::Devices {
             self.panel = Panel::Account;
             return self.list_devices(w, cx);
@@ -511,34 +698,22 @@ impl Messenger {
         } else {
             String::new()
         };
-        let mut sections = div().flex().flex_col().when(self.in_settings, |d| {
-            d.w(px(210.))
-                .flex_none()
-                .h_full()
-                .bg(tone(0xffffff))
-                .border_r_1()
-                .border_color(tone(0xe4e9ef))
-                .px_3()
-                .py_3()
-                .gap(px(3.))
-                .text_size(rems(14. / 13.))
-                .child(
-                    Self::settings_search(
-                        &self.search,
-                        tr("Поиск настроек", "Search settings"),
-                        cx,
-                    )
-                    .mb_2(),
-                )
-        });
+        let mut sections = if self.in_settings {
+            settings_sidebar(&self.search, cx)
+        } else {
+            div().flex().flex_col()
+        };
         let mut found = false;
         for (panel, id, icon, label, keywords) in [
             (
-                Panel::Account,
-                "settings-account",
-                &include_bytes!("icons/user.svg")[..],
-                tr("Аккаунт", "Account"),
-                tr("профиль выйти", "profile sign out"),
+                Panel::General,
+                "general",
+                &include_bytes!("icons/settings.svg")[..],
+                tr("Основные", "General"),
+                tr(
+                    "профиль язык приложение сообщения текст предпросмотр",
+                    "profile language app messages text preview",
+                ),
             ),
             (
                 Panel::Appearance,
@@ -546,8 +721,8 @@ impl Messenger {
                 include_bytes!("icons/palette.svg"),
                 tr("Оформление", "Appearance"),
                 tr(
-                    "тема шрифт размер текста сообщений интерфейса ширина списка чатов",
-                    "theme font text size messages interface chat list width",
+                    "тема фон обои узор цвет шрифт размер текста сообщений интерфейса ширина списка чатов",
+                    "readers receipts прочитали галочки аватары theme wallpaper background pattern color font text size messages interface chat list width",
                 ),
             ),
             (
@@ -555,7 +730,17 @@ impl Messenger {
                 "notifications",
                 include_bytes!("icons/bell.svg"),
                 tr("Уведомления", "Notifications"),
-                "",
+                tr("звук баннер уведомления", "sound alerts banners"),
+            ),
+            (
+                Panel::Security,
+                "security",
+                include_bytes!("icons/lock-keyhole.svg"),
+                tr("Безопасность", "Security"),
+                tr(
+                    "пин pin код блокировка таймер удаление автоудаление уничтожение лимит попытки",
+                    "lock pin timeout erase",
+                ),
             ),
             (
                 Panel::Shortcuts,
@@ -563,6 +748,13 @@ impl Messenger {
                 include_bytes!("icons/keyboard.svg"),
                 tr("Горячие клавиши", "Keyboard shortcuts"),
                 tr("команды", "commands"),
+            ),
+            (
+                Panel::Account,
+                "settings-account",
+                &include_bytes!("icons/user.svg")[..],
+                tr("Аккаунт", "Account"),
+                tr("профиль выйти", "profile sign out"),
             ),
             (
                 Panel::Devices,
@@ -579,62 +771,31 @@ impl Messenger {
                 tr("безопасность ключей восстановление", "security recovery"),
             ),
         ] {
-            if !self.in_settings && panel == Panel::Account
+            if self.in_settings
+                && query.is_empty()
+                && matches!(panel, Panel::Devices | Panel::Backup)
+                || !self.in_settings && matches!(panel, Panel::Account | Panel::General)
                 || !label.to_lowercase().contains(&query) && !keywords.contains(&query)
             {
                 continue;
             }
-            if self.in_settings
-                && query.is_empty()
-                && matches!(panel, Panel::Appearance | Panel::Devices)
-            {
-                sections = sections.child(div().py(px(6.)).child(separator()));
-            }
             found = true;
             let item = if self.in_settings {
-                let active =
-                    self.panel == panel || self.panel == Panel::Manage && panel == Panel::Account;
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_selected(active)
-                    .tab_index(0)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py(px(5.))
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(rgba(0))
-                    .focus_visible(|d| d.border_color(tone(0x2484e8)))
-                    .when(active, |d| {
-                        d.bg(tone(0xe6f2ff))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone(0x146fc8))
-                    })
-                    .when(!active, |d| d.hover(|d| d.bg(tone(0xeff4f9))))
-                    .child(
-                        div()
-                            .size(px(21.))
-                            .flex_none()
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(match panel {
-                                Panel::Account => 0x2785de,
-                                Panel::Appearance => 0x9256ce,
-                                Panel::Notifications => 0xe4514c,
-                                Panel::Shortcuts => 0x687785,
-                                Panel::Devices => 0x307fbc,
-                                _ => 0x309276,
-                            }))
-                            .child(svg().data(icon).size(px(15.)).text_color(rgb(0xffffff))),
-                    )
-                    .child(div().flex_1().min_w_0().child(label))
+                let active = self.panel == panel
+                    || query.is_empty()
+                        && panel == Panel::Security
+                        && matches!(self.panel, Panel::Devices | Panel::Backup)
+                    || self.panel == Panel::Manage && self.manager.from_settings == Some(panel);
+                let color = match panel {
+                    Panel::General => 0x858c97,
+                    Panel::Account => 0x26b586,
+                    Panel::Appearance => 0xaa57df,
+                    Panel::Notifications => 0xff5148,
+                    Panel::Shortcuts => 0x596579,
+                    Panel::Backup => 0xe59a25,
+                    _ => 0x308be9,
+                };
+                settings_item(id, icon, label, color, active)
             } else {
                 if panel == Panel::Appearance {
                     sections = sections.child(heading(tr("Приложение", "Application")));
@@ -659,6 +820,218 @@ impl Messenger {
         })
     }
 
+    fn profile_card(&self, cx: &Context<Self>) -> Div {
+        let account = self
+            .session
+            .as_ref()
+            .map(|s| s.device_label())
+            .unwrap_or_default();
+        let user = account.split(" · ").next().unwrap_or_default();
+        let name = self.settings_name.as_deref().unwrap_or_else(|| {
+            user.trim_start_matches('@')
+                .split(':')
+                .next()
+                .unwrap_or(user)
+        });
+        let initial = name.chars().take(1).collect::<String>().to_uppercase();
+        form_group().child(
+            form_row()
+                .py(px(9.))
+                .child(self.profile_photo(initial, cx).size(px(42.)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.to_string()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(rems(12. / 13.))
+                                .text_color(tone(0x697383))
+                                .child(user.to_owned()),
+                        ),
+                )
+                .child(
+                    Button::new("edit-profile")
+                        .label(tr("Изменить…", "Edit…"))
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.manage(element_native::Manage::Profile, String::new(), w, cx)
+                        })),
+                ),
+        )
+    }
+
+    fn general_panel(&self, cx: &Context<Self>) -> Div {
+        use component::switch::Switch;
+        let label = tr(
+            "Показывать текст в списке чатов",
+            "Show message previews in chat list",
+        );
+        let lang = match self.appearance.language.as_deref() {
+            Some("ru") => 1,
+            Some("en") => 2,
+            _ => 0,
+        };
+        let secondary = if cfg!(target_os = "macos") {
+            "⌘ Return"
+        } else {
+            "Ctrl + Enter"
+        };
+        let language = self.preference_menu(
+            "language",
+            &[tr("Системный", "System"), "Русский", "English"],
+            lang,
+            |s, i| {
+                s.language = match i {
+                    1 => Some("ru".into()),
+                    2 => Some("en".into()),
+                    _ => None,
+                }
+            },
+            cx,
+        );
+        let send = self.preference_menu(
+            "send-with",
+            &[
+                if cfg!(target_os = "macos") {
+                    "Return"
+                } else {
+                    "Enter"
+                },
+                secondary,
+            ],
+            self.appearance.modified_enter as usize,
+            |s, i| s.modified_enter = i == 1,
+            cx,
+        );
+        let preview = Switch::new("chat-preview")
+            .color(rgb(0x087aff))
+            .accessibility_label(label)
+            .checked(!self.appearance.hide_preview)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.hide_preview = !*on;
+                v.change_appearance(value, w, cx)
+            }));
+        let toolbar_label = tr(
+            "Панель форматирования при выделении",
+            "Show formatting toolbar on selection",
+        );
+        let toolbar = Switch::new("format-toolbar")
+            .color(rgb(0x087aff))
+            .accessibility_label(toolbar_label)
+            .checked(self.appearance.format_toolbar)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.format_toolbar = *on;
+                v.change_appearance(value, w, cx)
+            }));
+        let app = form_group()
+            .child(form_row().child(tr("Язык", "Language")).child(language))
+            .child(separator());
+        #[cfg(target_os = "macos")]
+        let app = app.child(
+            form_row()
+                .child(tr("Запуск при входе", "Open at login"))
+                .child(
+                    Button::new("login-items")
+                        .label(tr("Настроить в macOS…", "Set up in macOS…"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if open::that_detached(
+                                "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+                            )
+                            .is_err()
+                            {
+                                v.error = Some(ChatError::Storage);
+                                cx.notify();
+                            }
+                        })),
+                ),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let app = app.child(
+            form_row()
+                .child(tr("Версия", "Version"))
+                .child(env!("CARGO_PKG_VERSION")),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .child(self.profile_card(cx))
+            .child(heading(tr("Приложение", "Application")))
+            .child(app)
+            .when(self.appearance.language != self.start_language, |d| {
+                d.child(
+                    div()
+                        .pt(px(4.))
+                        .px(px(3.))
+                        .text_size(rems(12. / 13.))
+                        .text_color(tone(0x697383))
+                        .child(tr(
+                            "Язык изменится после перезапуска Federra.",
+                            "Language changes after restarting Federra.",
+                        )),
+                )
+            })
+            .child(heading(tr("Сообщения", "Messages")))
+            .child(
+                form_group()
+                    .child(
+                        form_row()
+                            .child(tr("Отправлять по", "Send with"))
+                            .child(send),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(label))
+                            .child(preview),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(toolbar_label))
+                            .child(toolbar),
+                    ),
+            )
+    }
+
+    pub(super) fn preference_menu(
+        &self,
+        id: &'static str,
+        choices: &[&'static str],
+        selected: usize,
+        set: fn(&mut appearance::Appearance, usize),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use component::menu::{DropdownMenu, PopupMenuItem};
+        let owner = cx.weak_entity();
+        let choices = choices.to_vec();
+        Button::new(id)
+            .compact()
+            .label(format!("{}  ▾", choices[selected]))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, &label) in choices.iter().enumerate() {
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(i == selected).on_click(
+                        move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                let mut value = v.appearance.clone();
+                                set(&mut value, i);
+                                v.change_appearance(value, w, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
     fn settings_panel(&self, cx: &Context<Self>) -> Div {
         let label = self
             .session
@@ -672,12 +1045,34 @@ impl Messenger {
             .take(1)
             .collect::<String>()
             .to_uppercase();
-        div()
-            .flex()
-            .flex_col()
-            .child(
+        let page = if self.in_settings {
+            div()
+                .child(self.profile_card(cx))
+                .child(heading(tr("На этом компьютере", "On this computer")))
+                .child(
+                    form_group()
+                        .child(
+                            form_row().child(tr("Устройство", "Device")).child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(tone(0x697383))
+                                    .child(device.to_string()),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr("Аккаунт", "Account")).child(
+                                Button::new("switch")
+                                    .label(tr("Сменить или добавить…", "Switch or add…"))
+                                    .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
+                            ),
+                        ),
+                )
+                .pb(px(14.))
+        } else {
+            div().flex().flex_col().child(
                 div()
-                    .when(self.in_settings, |d| settings_card(d).px_1().py_1())
                     .child(
                         div()
                             .flex()
@@ -712,7 +1107,6 @@ impl Messenger {
                             tr("Изменить профиль", "Edit profile"),
                             false,
                         )
-                        .when(self.in_settings, |d| d.min_h(px(38.)).py_1())
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.manage(element_native::Manage::Profile, String::new(), w, cx)
                         })),
@@ -724,44 +1118,43 @@ impl Messenger {
                             tr("Сменить или добавить аккаунт", "Switch or add account"),
                             false,
                         )
-                        .when(self.in_settings, |d| d.min_h(px(38.)).py_1())
                         .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
                     )
-                    .when(!self.in_settings, |d| d.child(self.settings_sections(cx)))
-                    .when(self.in_settings, |d| d.mb_3()),
+                    .child(self.settings_sections(cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        Button::new("logout")
+        };
+        page.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(
+                    Button::new("logout")
+                        .compact()
+                        .label(tr("Выйти…", "Sign out…"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.panel = Panel::Logout;
+                            cx.notify();
+                        })),
+                )
+                .when(self.desktop.keep_running(), |d| {
+                    d.child(
+                        Button::new("quit")
                             .compact()
-                            .label(tr("Выйти…", "Sign out…"))
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.panel = Panel::Logout;
-                                cx.notify();
-                            })),
+                            .label(tr("Завершить Federra", "Quit Federra"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.quit())),
                     )
-                    .when(self.desktop.keep_running(), |d| {
-                        d.child(
-                            Button::new("quit")
-                                .compact()
-                                .label(tr("Завершить Federra", "Quit Federra"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.quit())),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .text_center()
-                    .pt_3()
-                    .text_xs()
-                    .text_color(tone(0x718196))
-                    .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
-            )
+                }),
+        )
+        .child(
+            div()
+                .text_center()
+                .pt_3()
+                .text_xs()
+                .text_color(tone(0x718196))
+                .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
+        )
     }
 }
 
@@ -873,7 +1266,10 @@ mod window_tests {
             ] {
                 let segment = w.find(id).bounds();
                 assert!(segment.left() >= area.left() && segment.right() <= area.right());
-                assert!(segment.bottom() <= area.bottom());
+                assert!(
+                    segment.bottom() <= area.bottom(),
+                    "{id}: {segment:?} {area:?}"
+                );
             }
         });
     }
@@ -897,6 +1293,15 @@ mod window_tests {
         assert_eq!(cx.windows().len(), 2);
         cx.update(|w, cx| {
             view.update(cx, |v, cx| v.open_settings(w, cx));
+            view.update(cx, |v, cx| v.open_notification_settings(w, cx));
+            let settings = view
+                .read(cx)
+                .settings_view
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            assert!(settings.read(cx).panel == Panel::Notifications);
             assert!(view.read(cx).panel == Panel::Chats);
             assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
         });
@@ -912,6 +1317,11 @@ mod window_tests {
                         w.find("appearance").bounds().right()
                             <= w.find("info-panel").bounds().left()
                     );
+                    assert!(w.try_find("general").is_some());
+                    w.click("settings-account", cx);
+                    w.render_frame(cx);
+                    w.click("general", cx);
+                    w.render_frame(cx);
                     w.click("appearance", cx);
                     w.render_frame(cx);
                     assert!(w.try_find("theme-choice").is_some());

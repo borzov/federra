@@ -56,7 +56,7 @@ impl Session {
         action: NoticeAction,
     ) -> Result<(), ChatError> {
         let prefs = self.notice_settings()?;
-        if tag.is_empty() || prefs.tag != tag || prefs.delivery == Delivery::Off {
+        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
             return Err(ChatError::Notifications);
         }
         match action {
@@ -162,22 +162,22 @@ const SETTINGS: &[u8] = b"org.element-native.notices.v1";
 const PUSH: &[u8] = b"org.element-native.apns.v1";
 static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn settings(client: &Client) -> Result<NoticeSettings, ChatError> {
+async fn settings(client: &private::Records<'_>) -> Result<NoticeSettings, ChatError> {
     Ok(saved_settings(client).await?.unwrap_or_default())
 }
 
-async fn saved_settings(client: &Client) -> Result<Option<NoticeSettings>, ChatError> {
+async fn saved_settings(
+    client: &private::Records<'_>,
+) -> Result<Option<NoticeSettings>, ChatError> {
     client
-        .state_store()
-        .get_custom_value(SETTINGS)
-        .await
-        .map_err(|_| ChatError::Storage)?
+        .read(SETTINGS)
+        .await?
         .map(|data| serde_json::from_slice(&data).map_err(|_| ChatError::Storage))
         .transpose()
 }
 
 #[cfg(target_os = "macos")]
-async fn mac_settings(client: &Client) -> Result<NoticeSettings, ChatError> {
+async fn mac_settings(client: &private::Records<'_>) -> Result<NoticeSettings, ChatError> {
     let _guard = WRITE.lock().await;
     if let Some(saved) = saved_settings(client).await? {
         return Ok(saved);
@@ -195,17 +195,15 @@ async fn mac_settings(client: &Client) -> Result<NoticeSettings, ChatError> {
 #[cfg(target_os = "macos")]
 impl Session {
     pub fn mac_notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(mac_settings(&self.client))
+        self.runtime.block_on(mac_settings(&self.records()))
     }
 }
 
-async fn unregister(client: &Client, keep: Option<&PusherIds>) -> Result<(), ChatError> {
-    let Some(bytes) = client
-        .state_store()
-        .get_custom_value(PUSH)
-        .await
-        .map_err(|_| ChatError::Storage)?
-    else {
+async fn unregister(
+    client: &private::Records<'_>,
+    keep: Option<&PusherIds>,
+) -> Result<(), ChatError> {
+    let Some(bytes) = client.read(PUSH).await? else {
         return Ok(());
     };
     let old: PusherIds = serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)?;
@@ -213,11 +211,13 @@ async fn unregister(client: &Client, keep: Option<&PusherIds>) -> Result<(), Cha
         return Ok(());
     }
     client
+        .client
         .pusher()
         .delete(old)
         .await
         .map_err(|_| ChatError::Network)?;
     client
+        .client
         .state_store()
         .remove_custom_value(PUSH)
         .await
@@ -225,7 +225,10 @@ async fn unregister(client: &Client, keep: Option<&PusherIds>) -> Result<(), Cha
     Ok(())
 }
 
-async fn configure(client: &Client, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
+async fn configure(
+    client: &private::Records<'_>,
+    delivery: Delivery,
+) -> Result<NoticeSettings, ChatError> {
     let _guard = WRITE.lock().await;
     let mut prefs = settings(client).await?;
     if delivery == Delivery::Off {
@@ -238,7 +241,7 @@ async fn configure(client: &Client, delivery: Delivery) -> Result<NoticeSettings
     write_settings(client, prefs).await
 }
 
-pub(super) async fn suspend(client: &Client) -> Result<(), ChatError> {
+pub(super) async fn suspend(client: &private::Records<'_>) -> Result<(), ChatError> {
     let _guard = WRITE.lock().await;
     unregister(client, None).await?;
     let mut prefs = settings(client).await?;
@@ -250,15 +253,11 @@ pub(super) async fn suspend(client: &Client) -> Result<(), ChatError> {
 }
 
 async fn write_settings(
-    client: &Client,
+    client: &private::Records<'_>,
     prefs: NoticeSettings,
 ) -> Result<NoticeSettings, ChatError> {
     let bytes = serde_json::to_vec(&prefs).map_err(|_| ChatError::Storage)?;
-    client
-        .state_store()
-        .set_custom_value(SETTINGS, bytes)
-        .await
-        .map_err(|_| ChatError::Storage)?;
+    client.write(SETTINGS, &bytes).await?;
     Ok(prefs)
 }
 
@@ -275,7 +274,7 @@ fn valid_gateway(value: &str) -> bool {
 }
 
 async fn register(
-    client: &Client,
+    client: &private::Records<'_>,
     gateway: String,
     app_id: String,
     token: String,
@@ -310,11 +309,7 @@ async fn register(
     );
     // Persist the delete key before sending, even if the server response is lost.
     let bytes = serde_json::to_vec(&ids).map_err(|_| ChatError::Storage)?;
-    client
-        .state_store()
-        .set_custom_value(PUSH, bytes)
-        .await
-        .map_err(|_| ChatError::Storage)?;
+    client.write(PUSH, &bytes).await?;
     let pusher = PusherInit {
         ids,
         kind: PusherKind::Http(data),
@@ -324,6 +319,7 @@ async fn register(
         lang: "ru".into(),
     };
     client
+        .client
         .pusher()
         .set(pusher.into(), false)
         .await
@@ -333,10 +329,10 @@ async fn register(
 #[uniffi::export]
 impl Session {
     pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(settings(&self.client))
+        self.runtime.block_on(settings(&self.records()))
     }
     pub fn set_delivery(&self, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(configure(&self.client, delivery))
+        self.runtime.block_on(configure(&self.records(), delivery))
     }
     pub fn register_apns(
         &self,
@@ -346,13 +342,18 @@ impl Session {
         tag: String,
     ) -> Result<(), ChatError> {
         self.runtime
-            .block_on(register(&self.client, gateway, app_id, token, &tag))
+            .block_on(register(&self.records(), gateway, app_id, token, &tag))
     }
 }
 /// Only resolve immutable room IDs. The UI also requires current membership.
 #[uniffi::export]
 pub fn linked_room(link: String) -> Option<String> {
     linked_target(&link).map(|(room, _)| room)
+}
+
+#[uniffi::export]
+pub fn linked_event(link: String) -> Option<String> {
+    linked_target(&link)?.1
 }
 
 pub fn linked_target(link: &str) -> Option<(String, Option<String>)> {
@@ -442,7 +443,41 @@ mod tests {
     fn mac_defaults_are_private_and_never_override_a_choice() {
         Runtime::new().unwrap().block_on(async {
             let server = MatrixMockServer::new().await;
-            let client = server.client_builder().build().await;
+            let sdk = server.client_builder().build().await;
+            let dir = tempfile::tempdir().unwrap();
+            let entry = keyring::Entry::new_with_credential(Box::new(
+                keyring::mock::MockCredential::default(),
+            ));
+            let store = store::Store::lock(dir.path().into(), entry).unwrap();
+            let client = private::Records {
+                client: &sdk,
+                store: &store,
+            };
+            let legacy = br#"{"delivery":"Hidden","tag":"marker-018","unknown":"keep"}"#;
+            sdk.state_store()
+                .set_custom_value(SETTINGS, legacy.to_vec())
+                .await
+                .unwrap();
+            assert_eq!(client.read(SETTINGS).await.unwrap().unwrap(), legacy);
+            let migrated = sdk
+                .state_store()
+                .get_custom_value(SETTINGS)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!migrated.windows(10).any(|s| s == b"marker-018"));
+            assert_eq!(client.read(SETTINGS).await.unwrap().unwrap(), legacy);
+            sdk.state_store()
+                .remove_custom_value(SETTINGS)
+                .await
+                .unwrap();
+            let guard = store.record_lock.lock().await;
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(10), client.read(SETTINGS))
+                    .await
+                    .is_err()
+            );
+            drop(guard);
             let first = mac_settings(&client).await.unwrap();
             assert_eq!(first.delivery, Delivery::Hidden);
             assert!(!first.tag.is_empty());
@@ -470,7 +505,16 @@ mod tests {
     fn apns_registers_only_ids_rotates_and_rejects_stale_callbacks() {
         Runtime::new().unwrap().block_on(async {
             let server = MatrixMockServer::new().await;
-            let client = server.client_builder().build().await;
+            let sdk = server.client_builder().build().await;
+            let dir = tempfile::tempdir().unwrap();
+            let entry = keyring::Entry::new_with_credential(Box::new(
+                keyring::mock::MockCredential::default(),
+            ));
+            let store = store::Store::lock(dir.path().into(), entry).unwrap();
+            let client = private::Records {
+                client: &sdk,
+                store: &store,
+            };
             let gateway = "https://push.example.org/_matrix/push/v1/notify";
             let app = "org.example.dev";
             assert_eq!(settings(&client).await.unwrap().delivery, Delivery::Off);
@@ -524,7 +568,16 @@ mod tests {
     fn a_failed_removal_keeps_the_key_for_a_retry() {
         Runtime::new().unwrap().block_on(async {
             let server = MatrixMockServer::new().await;
-            let client = server.client_builder().build().await;
+            let sdk = server.client_builder().build().await;
+            let dir = tempfile::tempdir().unwrap();
+            let entry = keyring::Entry::new_with_credential(Box::new(
+                keyring::mock::MockCredential::default(),
+            ));
+            let store = store::Store::lock(dir.path().into(), entry).unwrap();
+            let client = private::Records {
+                client: &sdk,
+                store: &store,
+            };
             let config = configure(&client, Delivery::Hidden).await.unwrap();
             server.mock_set_pusher().ok().expect(1).mount().await;
             register(
@@ -588,4 +641,39 @@ fn room_links_never_turn_into_a_join_or_external_redirect() {
     ] {
         assert!(linked_room(uri.into()).is_none());
     }
+}
+
+#[uniffi::export]
+pub fn notice_matches(tag: Option<String>, active: &str, delivery: Delivery) -> bool {
+    tag.is_none_or(|tag| !tag.is_empty() && tag == active && delivery != Delivery::Off)
+}
+
+#[test]
+fn route_is_account_scoped() {
+    assert!(notice_matches(None, "", Delivery::Off));
+    assert!(notice_matches(Some("a".into()), "a", Delivery::Hidden));
+    assert!(!notice_matches(Some("".into()), "", Delivery::Preview));
+    assert!(!notice_matches(Some("a".into()), "a", Delivery::Off));
+    assert!(!notice_matches(Some("b".into()), "a", Delivery::Preview));
+}
+
+pub fn protected_delivery(mode: Delivery, locked: bool) -> Delivery {
+    if locked && mode != Delivery::Off {
+        Delivery::Hidden
+    } else {
+        mode
+    }
+}
+
+#[test]
+fn lock_preserves_off_and_hides_previews() {
+    assert_eq!(protected_delivery(Delivery::Off, true), Delivery::Off);
+    assert_eq!(
+        protected_delivery(Delivery::Preview, true),
+        Delivery::Hidden
+    );
+    assert_eq!(
+        protected_delivery(Delivery::Preview, false),
+        Delivery::Preview
+    );
 }

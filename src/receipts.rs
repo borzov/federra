@@ -189,11 +189,11 @@ impl Boundaries {
         }
     }
 
-    pub(super) async fn apply(self, room: &Room, me: &UserId, posts: &mut [Post]) {
+    pub(super) async fn apply(self, room: &Room, me: &UserId, posts: &mut [Post]) -> Vec<String> {
         let Some(oldest) = posts.iter().rposition(|p| p.mine) else {
-            return;
+            return Vec::new();
         };
-        let mut found = match self {
+        let found = match self {
             Self::Users { found, .. } => found,
             Self::Recent(events) => {
                 let mut found = Vec::new();
@@ -219,17 +219,22 @@ impl Boundaries {
             }
         };
         // Both scans run newest first. A public receipt also covers earlier posts.
-        found.reverse();
-        let mut readers = std::collections::BTreeSet::new();
+        let mut found = found.into_iter().peekable();
+        let mut seen = std::collections::HashSet::new();
+        let mut readers = Vec::new();
         for (index, post) in posts.iter_mut().enumerate().filter(|(_, p)| p.mine) {
-            while found.last().is_some_and(|(at, _)| *at <= index) {
-                readers.insert(found.pop().unwrap().1);
+            while found.peek().is_some_and(|(at, _)| *at <= index) {
+                let (_, id) = found.next().unwrap();
+                if seen.insert(id.clone()) {
+                    readers.push(id);
+                }
             }
             post.seen = !readers.is_empty();
             post.reader_count = readers.len() as u64;
-            // Keep the tooltip bounded even when thousands of members read a post.
+            // Keep the per-message preview bounded. Full lists share one prefix per page.
             post.readers = readers.iter().take(16).cloned().collect();
         }
+        readers
     }
 }
 
@@ -239,9 +244,69 @@ mod tests {
     use matrix_sdk::{ruma::event_id, test_utils::mocks::MatrixMockServer};
     use serde_json::json;
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn public_readers_share_page_prefixes_and_exclude_private_and_own_receipts() {
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room = server.sync_default_joined_room(&client).await;
+            let me = client.user_id().unwrap();
+            let events = ["$old", "$recent", "$latest"].map(|event| {
+                json!({"type":"m.room.message","event_id":event,"sender":me,
+                    "origin_server_ts":123,"content":{"body":"test","msgtype":"m.text"}})
+            });
+            let mut readers = json!({});
+            for i in 0..20 {
+                readers[format!("@reader{i}:test")] = json!({"ts":124});
+            }
+            server
+                .mock_sync()
+                .ok_json(json!({"next_batch":"receipt","rooms":{"join":{
+                    (room.room_id().as_str()):{
+                        "summary":{"m.joined_member_count":22},
+                        "timeline":{"events":events},
+                        "ephemeral":{"events":[{"type":"m.receipt","content":{
+                            "$old":{"m.read":readers},
+                            "$recent":{"m.read":{"@reader0:test":{"ts":125,"thread_id":"main"}}},
+                            "$latest":{"m.read":{(me.as_str()):{"ts":126}},
+                                "m.read.private":{"@private:test":{"ts":126}}}
+                        }}]}
+                    }
+                }}}))
+                .mount()
+                .await;
+            client
+                .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+                .await
+                .unwrap();
+            let page = timeline::read(
+                &client,
+                room.room_id().as_str(),
+                100,
+                false,
+                None,
+                &mut Default::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.people.readers.len(), 20);
+            assert_eq!(page.people.readers[0], "@reader0:test");
+            assert!(
+                page.people
+                    .readers
+                    .iter()
+                    .all(|id| id.starts_with("@reader"))
+            );
+            assert_eq!(page.posts[0].reader_count, 20);
+            assert_eq!(page.posts[1].reader_count, 1);
+            assert_eq!(page.posts[2].reader_count, 0);
+        });
+    }
+
     #[test]
     fn private_failure_never_falls_back_to_public_or_advances_to_new_arrivals() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (server, client, id) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             let client = server.client_builder().build().await;

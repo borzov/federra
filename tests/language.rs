@@ -13,4 +13,10 @@ fn english_ui_keeps_user_text_intact() {
         translated_format!("Ответ {sender}", "Reply {sender}"),
         "Reply Иван"
     );
+    initialize_language("ru-RU".into());
+    assert_eq!(tr("Вход", "Login"), "Вход");
+    assert_eq!(
+        ChatError::Archive.to_string(),
+        "Сообщение недоступно в локальном архиве."
+    );
 }

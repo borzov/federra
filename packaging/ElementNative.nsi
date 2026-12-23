@@ -36,6 +36,7 @@ Section "Install"
   SetRegView 64
   SetShellVarContext current
   SetOutPath "$INSTDIR"
+  File /oname=FederraAuth.exe "${AUTH}"
   File /oname=federra.new "${BINARY}"
   File /oname=ElementNative.ico "ElementNative.ico"
   File /oname=LUCIDE-LICENSE.txt "..\prototype\LUCIDE-LICENSE"
@@ -77,6 +78,7 @@ Section "Uninstall"
   SetRegView 64
   SetShellVarContext current
   ClearErrors
+  Delete "$INSTDIR\FederraAuth.exe"
   Delete "$INSTDIR\federra.exe"
   IfErrors 0 +3
     MessageBox MB_ICONSTOP "Close Federra and try again." /SD IDOK

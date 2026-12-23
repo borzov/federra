@@ -26,7 +26,7 @@ fn mention_insertion_preserves_the_draft() {
 
 #[test]
 fn sync_read_and_send() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (server, client, id) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -245,7 +245,7 @@ fn repeated_disconnects_do_not_republish_the_same_offline_state() {
 
 #[test]
 fn sync_recovers_then_stops_on_revocation() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -310,7 +310,7 @@ fn cached_history_window() {
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(123);
     assert!(count > 100);
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (server, client, id) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -603,7 +603,7 @@ fn large_local_account() {
         .unwrap_or(1000);
     assert!(count > 0);
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (url, saved) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         server.mock_versions().ok().mount().await;
@@ -685,7 +685,7 @@ fn large_local_account() {
 
 #[test]
 fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (client, id, remaining) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -762,7 +762,7 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
         Mock, ResponseTemplate,
         matchers::{body_partial_json, method, path_regex},
     };
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (server,client,id)=runtime.block_on(async{
         let server=MatrixMockServer::new().await;
         let client=server.client_builder().build().await;

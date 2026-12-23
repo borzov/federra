@@ -51,7 +51,8 @@ impl Session {
 
     pub fn set_alerts(&self, id: String, alerts: Alerts) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
-        self.runtime
+        let result = self
+            .runtime
             .block_on(async {
                 let settings = self.client.notification_settings().await;
                 let id = room.room_id();
@@ -63,7 +64,11 @@ impl Session {
                 };
                 settings.set_room_notification_mode(id, mode).await
             })
-            .map_err(|_| ChatError::Network)
+            .map_err(|_| ChatError::Network);
+        if result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
     }
 
     /// Open a DM, join by room ID or alias, or create a private encrypted group.
@@ -125,7 +130,7 @@ impl Session {
 
     /// Rejecting an invitation must never make the user leave an already joined room.
     pub fn respond_to_invite(&self, id: String, accept: bool) -> Result<(), ChatError> {
-        self.runtime.block_on(async {
+        let result = self.runtime.block_on(async {
             let room = self.room(&id)?;
             if room.state() != RoomState::Invited {
                 return Err(ChatError::MissingRoom);
@@ -136,6 +141,104 @@ impl Session {
                 room.leave().await
             }
             .map_err(|_| ChatError::Membership)
-        })
+        });
+        if result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
+    }
+}
+
+#[uniffi::export]
+pub fn room_matches_filter(
+    filter: u32,
+    invited: bool,
+    space: bool,
+    archived: bool,
+    direct: bool,
+    unread: u64,
+    favourite: bool,
+) -> bool {
+    (invited || (!space && !archived))
+        && match filter {
+            1 => direct,
+            2 => !direct,
+            3 => unread > 0,
+            4 => favourite,
+            _ => true,
+        }
+}
+
+#[test]
+fn room_filter_visibility() {
+    for (invited, space, archived, direct, unread, favourite, tabs) in [
+        (false, false, false, true, 0, false, "01"),
+        (false, false, false, false, 1, true, "0234"),
+        (false, false, true, false, 1, true, ""),
+        (false, true, false, false, 0, false, ""),
+        (true, true, false, false, 0, false, "02"),
+        (true, false, true, true, 0, true, "014"),
+    ] {
+        for filter in [0, 1, 2, 3, 4, 99] {
+            let expected = tabs.contains(if filter > 4 {
+                '0'
+            } else {
+                char::from_digit(filter, 10).unwrap()
+            });
+            assert_eq!(
+                room_matches_filter(filter, invited, space, archived, direct, unread, favourite),
+                expected
+            );
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn room_title_matches(title: &str, query: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let query = query.trim();
+    query.is_empty()
+        || title
+            .nfc()
+            .collect::<String>()
+            .to_lowercase()
+            .contains(&query.nfc().collect::<String>().to_lowercase())
+}
+
+#[test]
+fn room_search_examples() {
+    for (name, query, yes) in [
+        ("Чат", "  ЧАТ ", true),
+        ("Чат", "  ", true),
+        ("Ёж", "еж", false),
+        ("Ёж", "е\u{308}ж", true),
+        ("Café", "CAFE\u{301}", true),
+        ("Room", "oo", true),
+    ] {
+        assert_eq!(room_title_matches(name, query), yes);
+    }
+}
+
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+impl Session {
+    pub fn room_sound(&self, id: &str) -> Result<Option<(uuid::Uuid, String)>, ChatError> {
+        let room = self.joined(id)?;
+        let key = format!("notification.sound.{}", room.room_id());
+        let Some(bytes) = self.runtime.block_on(self.records().read(key.as_bytes()))? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)
+    }
+
+    pub fn set_room_sound(
+        &self,
+        id: &str,
+        value: Option<(uuid::Uuid, String)>,
+    ) -> Result<(), ChatError> {
+        let room = self.joined(id)?;
+        let key = format!("notification.sound.{}", room.room_id());
+        let bytes = serde_json::to_vec(&value).map_err(|_| ChatError::Storage)?;
+        self.runtime
+            .block_on(self.records().write(key.as_bytes(), &bytes))
     }
 }

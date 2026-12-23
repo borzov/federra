@@ -18,14 +18,53 @@ pub enum Connection {
 
 type Presence = Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, bool>>>;
 
+#[derive(Clone)]
+pub(crate) struct CachedRoomMeta {
+    pub(crate) invited: bool,
+    pub(crate) title: String,
+    pub(crate) archived: bool,
+    pub(crate) folders: Vec<String>,
+    pub(crate) alerts: Alerts,
+    pub(crate) preview: Option<String>,
+    pub(crate) latest: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct RoomMetaCache {
+    entries: std::collections::HashMap<String, CachedRoomMeta>,
+}
+
+impl RoomMetaCache {
+    pub(crate) fn get(&self, id: &str, invited: bool) -> Option<&CachedRoomMeta> {
+        self.entries.get(id).filter(|meta| meta.invited == invited)
+    }
+
+    pub(crate) fn insert(&mut self, id: String, meta: CachedRoomMeta) {
+        self.entries.insert(id, meta);
+    }
+
+    pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
+        self.entries.retain(|id, _| live.contains(id));
+    }
+
+    pub(crate) fn invalidate(&mut self, id: &str) {
+        self.entries.remove(id);
+    }
+
+    pub(crate) fn invalidate_all(&mut self) {
+        self.entries.clear();
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct SyncFeed {
     pub(super) presence: Presence,
+    pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
     pending: watch::Receiver<Option<VerificationRequest>>,
     updates: Mutex<watch::Receiver<Connection>>,
     wake: Arc<Notify>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SyncFeed {
@@ -35,8 +74,10 @@ impl SyncFeed {
         let (requests, pending) = watch::channel(None);
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
+        let room_cache = Arc::new(std::sync::Mutex::new(RoomMetaCache::default()));
         let worker = tokio::spawn(listen(
             presence.clone(),
+            room_cache.clone(),
             client,
             sender,
             wake.clone(),
@@ -45,23 +86,51 @@ impl SyncFeed {
         ));
         Self {
             presence,
+            room_cache,
             notices,
             pending,
             updates: Mutex::new(receiver),
             wake,
-            worker: Mutex::new(Some(worker)),
+            worker: std::sync::Mutex::new(Some(worker)),
         }
+    }
+
+    pub(crate) fn invalidate_room(&self, id: &str) {
+        self.room_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate(id);
+    }
+
+    pub(crate) fn invalidate_all_rooms(&self) {
+        self.room_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_all();
     }
 
     pub(super) fn pending(&self) -> Option<VerificationRequest> {
         self.pending.borrow().clone()
     }
 
-    async fn stop(&self) {
-        if let Some(worker) = self.worker.lock().await.take() {
+    pub(super) fn abort(&self) {
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            worker.abort();
+        }
+    }
+
+    pub(super) async fn stop(&self) {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
             worker.abort();
             let _ = worker.await;
         }
+    }
+}
+
+impl Drop for SyncFeed {
+    fn drop(&mut self) {
+        self.abort();
     }
 }
 
@@ -125,6 +194,7 @@ pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
 
 async fn listen(
     presence: Presence,
+    room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     client: Client,
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
@@ -153,12 +223,29 @@ async fn listen(
                 Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
                 result = &mut request => break result,
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
-                    if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
-                        history = None;
-                    } else if !history_dirty {
-                        // Coalesce bursts when restoring many rooms.
-                        history_dirty = true;
-                        publish_at = tokio::time::Instant::now() + Duration::from_millis(150);
+                    match change {
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => history = None,
+                        Ok(update) => {
+                            room_cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .invalidate(update.room_id.as_str());
+                            if !history_dirty {
+                                // Coalesce bursts when restoring many rooms.
+                                history_dirty = true;
+                                publish_at = tokio::time::Instant::now() + Duration::from_millis(150);
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            room_cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .invalidate_all();
+                            if !history_dirty {
+                                history_dirty = true;
+                                publish_at = tokio::time::Instant::now() + Duration::from_millis(150);
+                            }
+                        }
                     }
                 }
                 _ = tokio::time::sleep_until(publish_at), if history_dirty => {
@@ -222,6 +309,24 @@ async fn listen(
                         {
                             inbox.collect(me, id.as_str(), items, initial);
                         }
+                    }
+                }
+                if initial || wait.is_zero() || !response.account_data.is_empty() {
+                    room_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .invalidate_all();
+                } else if !response.rooms.is_empty() {
+                    let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    for id in response
+                        .rooms
+                        .joined
+                        .keys()
+                        .chain(response.rooms.invited.keys())
+                        .chain(response.rooms.left.keys())
+                        .chain(response.rooms.knocked.keys())
+                    {
+                        cache.invalidate(id.as_str());
                     }
                 }
                 initial = false;
@@ -293,7 +398,7 @@ async fn wait_offline(wake: &Notify, pause: Duration, started: std::time::System
 
 #[test]
 fn sleep_counts_towards_reconnect_delay_and_retry_bypasses_clock_changes() {
-    Runtime::new().unwrap().block_on(async {
+    shared_runtime().unwrap().block_on(async {
         let wake = Notify::new();
         let now = std::time::SystemTime::now();
         let backoff = Duration::from_secs(30);
@@ -305,4 +410,70 @@ fn sleep_counts_towards_reconnect_delay_and_retry_bypasses_clock_changes() {
         .await
         .expect("retry waited through another backoff");
     });
+}
+
+#[test]
+fn shared_runtime_reuses_one_pool_and_session_drop_stops_sync_worker() {
+    let first = shared_runtime().unwrap();
+    let second = shared_runtime().unwrap();
+    assert_eq!(first.id(), second.id());
+
+    let (server, client) = first.block_on(async {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        (server, client)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Session {
+        drafts: Default::default(),
+        feed: Default::default(),
+        client,
+        runtime: first.clone(),
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+    };
+    let feed = session.sync_feed();
+    drop(session);
+    assert_eq!(
+        first.block_on(async {
+            timeout(Duration::from_secs(2), feed.next())
+                .await
+                .expect("dropped session did not stop sync feed")
+        }),
+        None
+    );
+    drop(server);
+}
+
+#[test]
+fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
+    let mut cache = RoomMetaCache::default();
+    let sample = |title: &str, invited: bool| CachedRoomMeta {
+        invited,
+        title: title.into(),
+        archived: false,
+        folders: vec![],
+        alerts: Alerts::Default,
+        preview: Some("hi".into()),
+        latest: 10,
+    };
+    cache.insert("!a:ex".into(), sample("A", false));
+    cache.insert("!b:ex".into(), sample("B", false));
+    cache.insert("!c:ex".into(), sample("C", true));
+
+    assert_eq!(cache.get("!a:ex", false).unwrap().title, "A");
+    assert!(cache.get("!c:ex", false).is_none());
+    assert_eq!(cache.get("!c:ex", true).unwrap().title, "C");
+
+    cache.invalidate("!a:ex");
+    assert!(cache.get("!a:ex", false).is_none());
+    assert_eq!(cache.get("!b:ex", false).unwrap().title, "B");
+
+    cache.retain_rooms(&std::collections::HashSet::from(["!b:ex".to_owned()]));
+    assert!(cache.get("!c:ex", true).is_none());
+    assert_eq!(cache.get("!b:ex", false).unwrap().title, "B");
+
+    cache.invalidate_all();
+    assert!(cache.get("!b:ex", false).is_none());
 }

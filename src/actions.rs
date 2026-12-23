@@ -1,4 +1,5 @@
 use super::*;
+use component::Sizable;
 use element_native::QueueAction;
 
 pub(super) fn menu_item(
@@ -55,17 +56,40 @@ impl Messenger {
             return;
         };
         let body = self.draft.read(cx).value();
+        if !element_native::can_submit(&body, self.busy) {
+            return;
+        }
         let sent = body.clone();
+        let html = self.format_html(&self.draft, cx);
+        let snapshot = html.clone();
+        let echo = self.format_echo(&self.draft, cx);
+        let target = self.reply.clone();
+        let owner = session.clone();
         let room = chat.id.clone();
         let reply = self.reply.clone();
         self.run(
             window,
             cx,
-            move || session.enqueue_message(chat.id, body.to_string(), reply),
+            move || session.enqueue_message_rich(chat.id, body.to_string(), reply, html),
             move |view, txn, window, cx| {
-                view.local_echo(&room, txn, sent.to_string(), None);
-                view.reply = None;
-                if view.draft.read(cx).value() == sent {
+                if !view
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &owner))
+                    || view.current.as_ref().is_none_or(|c| c.id != room)
+                {
+                    return;
+                }
+                view.local_echo(&room, txn, echo, None);
+                if element_native::submission_matches(
+                    &sent,
+                    target,
+                    &view.draft.read(cx).value(),
+                    view.reply.clone(),
+                ) && snapshot == view.format_html(&view.draft, cx)
+                {
+                    view.formatting.forget(&view.draft);
+                    view.reply = None;
                     view.draft
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
@@ -183,22 +207,14 @@ impl Messenger {
             .flex_none()
             .gap_2()
             .items_end()
-            .p_3()
+            .px(px(12.))
+            .py(px(8.))
             .bg(tone(0xffffff));
         let Some((_, input)) = &self.editing else {
             return row
-                .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
-                    if v.draft.read(cx).focus_handle(cx).is_focused(w)
-                        && let Some(source) = file_picker::pasted_media(cx)
-                    {
-                        cx.stop_propagation();
-                        v.prepare_upload(source, w, cx);
-                    }
-                }))
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
-                        && v.media.is_none()
-                        && v.forward.is_none()
+                        && !v.has_modal_overlay()
                         && v.action_menu.is_none()
                         && v.reply.is_none()
                         && !v.busy
@@ -214,35 +230,54 @@ impl Messenger {
                         cx.stop_propagation();
                     }
                 }))
+                .child(self.attachment_menu(cx))
                 .child(
-                    view::tool(
-                        "pick-file",
-                        include_bytes!("icons/paperclip.svg"),
-                        tr("Вложения", "Attachments"),
-                    )
-                    .on_click(cx.listener(|v, _, w, cx| v.show_media(w, cx))),
-                )
-                .child(self.new_poll_button(cx))
-                .child(
-                    Textarea::new(&self.draft)
+                    format_ui::field(&self.draft, cx)
                         .text_size(rems(1.))
                         .appearance(false)
                         .aria_label(crate::tr("Сообщение", "Message"))
                         .flex_1(),
                 )
                 .child(
-                    view::tool(
-                        "send",
-                        include_bytes!("icons/send-horizontal.svg"),
-                        tr("Отправить", "Send"),
-                    )
-                    .primary()
-                    .rounded(px(20.))
-                    .on_click(cx.listener(|v, _, w, cx| v.send(w, cx))),
+                    {
+                        let mic = self.draft.read(cx).value().trim().is_empty();
+                        let (id, icon, label): (_, &[u8], _) = if mic {
+                            (
+                                "record",
+                                include_bytes!("icons/mic.svg"),
+                                tr("Записать голосовое", "Record voice message"),
+                            )
+                        } else {
+                            (
+                                "send",
+                                include_bytes!("icons/send-horizontal.svg"),
+                                tr("Отправить", "Send"),
+                            )
+                        };
+                        Button::new(id)
+                            .compact()
+                            .with_size(px(23.))
+                            .size(px(32.))
+                            .p_0()
+                            .rounded_full()
+                            .accessibility_label(label)
+                            .tooltip(label)
+                            .child(
+                                svg()
+                                    .data(icon)
+                                    .size(px(17.25 * (0.9 + 0.1 * self.motion.send)))
+                                    .opacity(self.motion.send)
+                                    .text_color(rgb(0xffffff)),
+                            )
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if mic { v.record(w, cx) } else { v.send(w, cx) }
+                            }))
+                    }
+                    .primary(),
                 );
         };
         row.child(
-            Textarea::new(input)
+            format_ui::field(input, cx)
                 .text_size(rems(1.))
                 .aria_label(crate::tr("Изменить сообщение", "Edit message"))
                 .flex_1(),
@@ -278,23 +313,32 @@ impl Messenger {
         if self.busy {
             return;
         }
-        let input = cx.new(|cx| Self::message_input(w, cx));
+        let input = cx
+            .new(|cx| Self::message_input(w, cx).submit_on_enter(!self.appearance.modified_enter));
+        let runs = self
+            .posts
+            .iter()
+            .find(|p| p.id == edit)
+            .map(|p| p.spans.clone())
+            .unwrap_or_default();
+        let text = if runs.is_empty() {
+            text
+        } else {
+            runs.iter().map(|r| r.text.as_str()).collect()
+        };
         input.update(cx, |field, cx| {
             let end = text.len();
             field.set_value(text, w, cx);
             field.set_selected_range(end..end, cx);
             field.focus(w, cx);
         });
+        self.set_runs(&input, runs, cx);
         self.action_menu = None;
         self.pending_delete = None;
+        Self::watch_format(&input, cx);
         cx.subscribe_in(&input, w, |view, source, event: &InputEvent, w, cx| {
-            if matches!(
-                event,
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary: false
-                }
-            ) && view.panel == Panel::Chats
+            if view.appearance.sends(event)
+                && view.panel == Panel::Chats
                 && view
                     .editing
                     .as_ref()
@@ -303,6 +347,7 @@ impl Messenger {
                 view.save_edit(w, cx);
             }
             if matches!(event, InputEvent::Change) {
+                view.sync_format(source, w, cx);
                 view.suggest(w, cx);
             }
         })
@@ -322,11 +367,32 @@ impl Messenger {
             id.clone(),
             input.read(cx).value().to_string(),
         );
+        if !element_native::can_submit(&body, self.busy) {
+            return;
+        }
+        let snapshot = (room.clone(), event.clone(), body.clone(), session.clone());
+        let html = self.format_html(input, cx);
+        let original = html.clone();
         self.run(
             w,
             cx,
-            move || session.edit_message(room, event, body),
-            |v, _, w, cx| {
+            move || session.edit_message_rich(room, event, body, html),
+            move |v, _, w, cx| {
+                let (room, event, body, owner) = snapshot;
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &owner))
+                    || v.current.as_ref().is_none_or(|c| c.id != room)
+                    || !v.editing.as_ref().is_some_and(|(id, input)| {
+                        original == v.format_html(input, cx)
+                            && element_native::submission_matches(
+                                &body,
+                                Some(event),
+                                &input.read(cx).value(),
+                                Some(id.clone()),
+                            )
+                    })
+                {
+                    return;
+                }
                 v.editing = None;
                 v.focus_composer(w, cx);
                 v.refresh(w, cx);
@@ -336,10 +402,11 @@ impl Messenger {
 
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
         if let (Some(session), Some(chat)) = (&self.session, &self.current)
-            && let Err(error) = session.save_draft(
+            && let Err(error) = session.save_draft_rich(
                 chat.id.clone(),
                 self.draft.read(cx).value().to_string(),
                 self.reply.clone(),
+                self.document(&self.draft, cx).draft_html(),
             )
         {
             self.error = Some(error);
@@ -539,7 +606,7 @@ impl Messenger {
             )
         });
         let row = row.when(post.reactions.is_empty(), |d| {
-            d.child(self.reaction_button(post, index, false, cx))
+            d.child(self.reaction_button(post, index, false, None, cx))
         });
         let row = row.when_some(post.coordinates.clone(), |d, point| {
             d.child(

@@ -79,7 +79,12 @@ final class PrivacyTests: XCTestCase {
     }
 
     func testNotificationMustBelongToActiveAccount() {
-        let route = NoticeRoute(room: "!room:example.org", tag: "current")
+        let event = linkedEvent(link: "https://matrix.to/#/!room:example.org/$event")
+        XCTAssertEqual(event, "$event")
+        XCTAssertTrue(NoticeRoute.shouldWaitForSync(firstAttempt: nil, revision: 1))
+        XCTAssertTrue(NoticeRoute.shouldWaitForSync(firstAttempt: 1, revision: 1))
+        XCTAssertFalse(NoticeRoute.shouldWaitForSync(firstAttempt: 1, revision: 2))
+        let route = NoticeRoute(room: "!room:example.org", tag: "current", event: event)
         let current = NoticeSettings(delivery: .hidden, tag: "current")
         XCTAssertTrue(route.matches(current))
         XCTAssertFalse(route.matches(NoticeSettings(delivery: .preview, tag: "other")))

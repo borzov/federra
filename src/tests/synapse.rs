@@ -69,7 +69,7 @@ fn synapse_encrypted_round_trip() {
         passphrase: &str,
         saved: Option<matrix_sdk::authentication::matrix::MatrixSession>,
     ) -> Session {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let client = runtime.block_on(async {
             let client = backup::client_builder()
                 .handle_refresh_tokens()

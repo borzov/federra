@@ -55,7 +55,11 @@ impl Edits {
                     .remove(&(original.event_id.to_string(), original.sender.to_string()))
             {
                 let mut item = post(event, me)?;
-                item.body = update.body;
+                item.body = if update.spans.iter().any(|span| span.spoiler) {
+                    formatting::masked(&update.spans)
+                } else {
+                    update.body
+                };
                 item.mentions_me = update.mentions_me;
                 item.spans = update.spans;
                 item.edited = true;
@@ -74,14 +78,25 @@ impl Session {
         event_id: String,
         body: String,
     ) -> Result<(), ChatError> {
+        self.edit_message_rich(id, event_id, body, None)
+    }
+}
+
+impl Session {
+    pub fn edit_message_rich(
+        &self,
+        id: String,
+        event_id: String,
+        body: String,
+        html: Option<String>,
+    ) -> Result<(), ChatError> {
         let target = EventId::parse(event_id).map_err(|_| ChatError::Edit)?;
         let text = text::message(body).ok_or(ChatError::Empty)?;
         let room = self.room(&id)?;
         self.runtime.block_on(async {
-            let mentions = outbox::mentions(&text);
             let mut content =
-                RoomMessageEventContentWithoutRelation::new(formatting::markdown(text));
-            content.mentions = Some(mentions);
+                RoomMessageEventContentWithoutRelation::new(formatting::outgoing(text, html)?);
+            content.mentions = Some(outbox::mentions(content.msgtype.body()));
             let new = EditedContent::RoomMessage(content);
             let edit = room
                 .make_edit_event(&target, new)
@@ -129,5 +144,31 @@ mod tests {
         assert!(item.edited && item.editable);
         assert_eq!(item.reply_to.as_deref(), Some("$reply"));
         assert_eq!(item.timestamp, 1);
+    }
+
+    #[test]
+    fn edited_spoilers_are_hidden_even_when_the_sender_left_plain_text() {
+        let me = UserId::parse("@me:localhost").unwrap();
+        let mut edits = Edits::default();
+        let edit = serde_json::from_value(json!({
+            "type":"m.room.message","event_id":"$edit","sender":me,"origin_server_ts":2,
+            "content":{"body":"* secret","msgtype":"m.text",
+                "m.new_content":{"msgtype":"m.text","body":"secret","format":"org.matrix.custom.html",
+                    "formatted_body":"<span data-mx-spoiler>secret</span>"},
+                "m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}
+        })).unwrap();
+        assert!(edits.project(edit, &me).is_none());
+        let original = serde_json::from_value(json!({
+            "type":"m.room.message","event_id":"$original","sender":me,"origin_server_ts":1,
+            "content":{"body":"before","msgtype":"m.text"}
+        }))
+        .unwrap();
+        let post = edits.project(original, &me).unwrap();
+        assert!(!post.body.contains("secret"));
+        assert!(
+            post.spans
+                .iter()
+                .any(|span| span.spoiler && span.text == "secret")
+        );
     }
 }

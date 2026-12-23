@@ -11,21 +11,19 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 
 // The SDK can enumerate chunks inside a thread, but not thread IDs in a room.
 // Persist only the IDs for pages fetched independently of the room timeline.
-async fn roots(client: &Client, room: &RoomId) -> Result<BTreeSet<OwnedEventId>, ChatError> {
+async fn roots(
+    client: &private::Records<'_>,
+    room: &RoomId,
+) -> Result<BTreeSet<OwnedEventId>, ChatError> {
     let key = format!("archive.threads.{room}");
-    let Some(bytes) = client
-        .state_store()
-        .get_custom_value(key.as_bytes())
-        .await
-        .map_err(|_| ChatError::Storage)?
-    else {
+    let Some(bytes) = client.read(key.as_bytes()).await? else {
         return Ok(BTreeSet::new());
     };
     serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)
 }
 
 pub(super) async fn remember_thread(
-    client: &Client,
+    client: &private::Records<'_>,
     room: &RoomId,
     root: &EventId,
 ) -> Result<(), ChatError> {
@@ -35,10 +33,8 @@ pub(super) async fn remember_thread(
     if ids.insert(root.to_owned()) {
         let bytes = serde_json::to_vec(&ids).map_err(|_| ChatError::Storage)?;
         client
-            .state_store()
-            .set_custom_value(format!("archive.threads.{room}").as_bytes(), bytes)
-            .await
-            .map_err(|_| ChatError::Storage)?;
+            .write(format!("archive.threads.{room}").as_bytes(), &bytes)
+            .await?;
     }
     Ok(())
 }
@@ -172,7 +168,7 @@ impl Timeline {
         let client = &self.session.client;
         let me = client.user_id().ok_or(ChatError::Login)?;
         let room = self.session.joined(&self.room)?;
-        let roots = roots(client, room.room_id()).await?;
+        let roots = roots(&self.session.records(), room.room_id()).await?;
         let mut edits = edits::Edits::default();
         for thread in std::iter::once(None).chain(roots.iter().map(Some)) {
             let id = match thread {

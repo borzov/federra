@@ -36,6 +36,7 @@ pub(super) fn install(cx: &mut App) {
         KeyBinding::new("cmd-f", FindMessage, None),
         KeyBinding::new("cmd-shift-f", FindGlobal, None),
     ]);
+    let formatting = format_ui::menu(cx);
     use MenuItem as Item;
     cx.set_menus([
         Menu::new("Federra").items([
@@ -68,6 +69,7 @@ pub(super) fn install(cx: &mut App) {
                 OsAction::SelectAll,
             ),
         ]),
+        formatting,
         Menu::new(tr("Вид", "View")).items([Item::action(
             tr("Переключить полноэкранный режим", "Toggle Full Screen"),
             FullScreen,
@@ -87,8 +89,7 @@ impl Messenger {
             .when(
                 self.session.is_some()
                     && self.panel == Panel::Chats
-                    && self.media.is_none()
-                    && self.forward.is_none()
+                    && !self.has_modal_overlay()
                     && self.connection != Some(Connection::Expired),
                 |d| {
                     d.on_action(cx.listener(|v, _: &Settings, w, cx| {
@@ -118,10 +119,11 @@ mod tests {
             gpui_kit::init(cx);
             super::install(cx);
             let menus = cx.get_menus().unwrap();
+            assert_eq!(menus[3].items.len(), 13);
             assert!(menus.iter().all(|m| !m.items.is_empty()));
             assert_eq!(
                 menus.iter().map(|m| m.name.as_ref()).collect::<Vec<&str>>(),
-                ["Federra", "Чаты", "Правка", "Вид", "Окно"]
+                ["Federra", "Чаты", "Правка", "Формат", "Вид", "Окно"]
             );
         });
     }

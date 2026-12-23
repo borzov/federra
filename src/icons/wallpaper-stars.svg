@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="372" height="252">
+<defs><pattern id="tile" width="62" height="63" patternUnits="userSpaceOnUse">
+<path id="star" d="M14 4q1 9 10 10-9 1-10 10-1-9-10-10 9-1 10-10"/><use xlink:href="#star" transform="translate(36 37) scale(.6)"/>
+</pattern></defs>
+<rect width="372" height="252" fill="url(#tile)"/>
+</svg>

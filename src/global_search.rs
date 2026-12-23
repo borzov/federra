@@ -955,7 +955,8 @@ impl Messenger {
             .flex_col()
             .text_size(rems(1.))
             .child(
-                view::sidebar_tabs()
+                view::sidebar_tabs(self.appearance.motion, "search-indicator", g.tab as usize)
+                    .opacity(self.motion.search)
                     .children(
                         [Tab::All, Tab::Rooms, Tab::Authors, Tab::Messages]
                             .into_iter()

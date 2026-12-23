@@ -19,7 +19,7 @@ build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-17}
+number=${BUILD_NUMBER:-27}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 if [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra
@@ -45,6 +45,13 @@ app="$work/image/Federra.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" "$work/icon.iconset"
 install -m 755 "$build/$profile/federra" "$app/Contents/MacOS/federra"
+auth="$app/Contents/MacOS/FederraAuth"
+xcrun swiftc -O packaging/Auth.swift -o "$auth"
+if [[ $identity = - ]]; then
+    codesign --force --sign - "$auth"
+else
+    codesign --force --timestamp --options runtime --sign "$identity" "$auth"
+fi
 video="$app/Contents/MacOS/FederraVideo"
 xcrun swiftc -O packaging/Video.swift -o "$video"
 if [[ $identity = - ]]; then

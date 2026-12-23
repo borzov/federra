@@ -723,15 +723,6 @@ impl Messenger {
                 });
         }
         if !self.restored {
-            static ICON: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    include_bytes!(
-                        "../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
-                    )
-                    .to_vec(),
-                ))
-            });
             return card
                 .max_w_full()
                 .when(self.busy, |d| d.bg(rgba(0)))
@@ -745,7 +736,7 @@ impl Messenger {
                             div()
                                 .rounded(px(24.))
                                 .shadow_lg()
-                                .child(img(ICON.clone()).size(px(104.)).rounded(px(24.))),
+                                .child(img(app_icon()).size(px(104.)).rounded(px(24.))),
                         )
                         .child(
                             div()
@@ -1141,4 +1132,15 @@ mod tests {
             assert!(view.read(cx).recovery.read(cx).value().is_empty());
         });
     }
+}
+
+pub(super) fn app_icon() -> Arc<Image> {
+    static ICON: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
+                .to_vec(),
+        ))
+    });
+    ICON.clone()
 }
