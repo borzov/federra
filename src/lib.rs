@@ -252,6 +252,41 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     })
 }
 
+// Matrix plain-text replies prepend a quoted fallback for older clients.
+fn preview_body(body: &str, reply: bool) -> &str {
+    if reply && body.starts_with("> <@") {
+        let mut rest = body;
+        while rest.starts_with('>') {
+            let Some((_, next)) = rest.split_once('\n') else {
+                return body;
+            };
+            rest = next;
+        }
+        if let Some(answer) = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            && !answer.trim().is_empty()
+        {
+            return answer;
+        }
+    }
+    body
+}
+
+#[test]
+fn preview_skips_only_matrix_reply_quotes_before_truncation() {
+    let quoted = format!(
+        "> <@alice:example.org> {}\n> second\n\nОтвет",
+        "a".repeat(200)
+    );
+    assert_eq!(preview_body(&quoted, true), "Ответ");
+    assert_eq!(preview_body(&quoted, false), quoted);
+    assert_eq!(preview_body("> <@a:test> x\r\n\r\nYes", true), "Yes");
+    for plain in ["> quote\n\ntext", "> <@a:test> line", "2 > 1"] {
+        assert_eq!(preview_body(plain, true), plain);
+    }
+}
+
 /// Insert a standalone Matrix ID without trimming whitespace from the draft.
 #[uniffi::export]
 pub fn append_mention(mut text: String, sender: String) -> String {
@@ -787,8 +822,12 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
-                    let preview_text: Option<String> =
-                        preview.map(|p| p.body.chars().take(140).collect());
+                    let preview_text: Option<String> = preview.map(|p| {
+                        preview_body(&p.body, p.reply_to.is_some())
+                            .chars()
+                            .take(140)
+                            .collect()
+                    });
                     let meta = sync::CachedRoomMeta {
                         invited,
                         title: title.clone(),
