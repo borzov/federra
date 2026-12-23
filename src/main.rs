@@ -553,41 +553,32 @@ impl Messenger {
         );
     }
 
-    fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         base::TextSelection::clear(w, cx);
+        self.panel = Panel::Chats;
+        self.room_settings = None;
+        self.manager = Default::default();
+        self.devices = Default::default();
+        self.global = None;
+        self.revision += 1;
+        self.rooms_loading = None;
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;
         self.older = false;
-        self.manager = Default::default();
-        self.accounts = None;
-        self.show_accounts = false;
-        self.locked = None;
-        self.local_data = false;
-        self.manual_server = false;
-        self.parked_slot = None;
-        self.trusted_device = false;
-        self.show_recovery = false;
-        self.creating_group = false;
-        self.group_members.clear();
-        self.room_review = None;
-        self.search_visible = true;
-        self.search_choice = None;
-        self.invitation = None;
-        self.show_alerts = false;
-        self.connection = None;
-        self.revision += 1;
-        self.rooms_loading = None;
-        self.devices = Default::default();
-        self.recovery_pending = false;
-        self.recovery_deferred = false;
+        self.selected_posts.clear();
+        self.images.clear(cx);
+        self.player = None;
+        self.media = None;
+        if let Some(request) = &self.transfer {
+            request.cancel();
+        }
         self.backup_draft = None;
         self.backup_status = None;
         self.backup_note = None;
-        self.images.clear(cx);
-        self.global = None;
-        self.session = None;
-        self.target = None;
+        self.recovery_pending = false;
+        self.recovery_deferred = false;
+        self.show_recovery = false;
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.reader_list = None;
@@ -595,27 +586,46 @@ impl Messenger {
         self.room_menu = None;
         self.pending_delete = None;
         self.reaction_target = None;
-        self.people = Default::default();
+        self.invitation = None;
+        self.search_choice = None;
+        self.show_alerts = false;
         self.first_unread = None;
         self.read_target = None;
         self.auto_read = None;
         self.pins = Default::default();
         self.forward = None;
         self.editing = None;
-        self.timeline = None;
-        self.current = None;
         self.thread = None;
         self.suggestions = Default::default();
         self.space_key = None;
-        self.player = None;
-        self.media = None;
         self.poll_draft = None;
         self.close_search();
+        self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
+    }
+
+    fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_transient_state(w, cx);
+        self.accounts = None;
+        self.show_accounts = false;
+        self.locked = None;
+        self.local_data = false;
+        self.manual_server = false;
+        self.parked_slot = None;
+        self.trusted_device = false;
+        self.creating_group = false;
+        self.group_members.clear();
+        self.room_review = None;
+        self.search_visible = true;
+        self.connection = None;
+        self.session = None;
+        self.target = None;
+        self.people = Default::default();
+        self.timeline = None;
+        self.current = None;
         self.replace_rooms(vec![]);
-        self.selected_posts.clear();
         self.posts.clear();
         self.pending.clear();
-        self.panel = Panel::Chats;
         self.rooms_only = false;
         self.positions.clear();
         self.rooms_scroll = Default::default();
@@ -629,7 +639,6 @@ impl Messenger {
             .update(cx, |field, cx| field.set_value("", w, cx));
         for input in [
             &self.search,
-            &self.recovery,
             &self.password,
             &self.account,
             &self.server,

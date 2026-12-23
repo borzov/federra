@@ -65,26 +65,8 @@ impl Messenger {
                     }
                     view.connection = Some(state);
                     if state == Connection::Expired {
-                        view.panel = Panel::Chats;
-                        view.manager = Default::default();
-                        view.room_menu = None;
-                        view.forward = None;
-                        view.devices = Default::default();
-                        view.global = None;
-                        view.revision += 1;
-                        view.rooms_loading = None;
-                        view.selected_posts.clear();
-                        base::TextSelection::clear(window, cx);
-                        view.images.clear(cx);
                         view.desktop.reset();
-                        view.player = None;
-                        view.media = None;
-                        if let Some(request) = &view.transfer {
-                            request.cancel();
-                        }
-                        view.backup_draft = None;
-                        view.recovery
-                            .update(cx, |field, cx| field.set_value("", window, cx));
+                        view.clear_transient_state(window, cx);
                     }
                     if state != Connection::Expired {
                         let active = view
@@ -575,6 +557,46 @@ mod tests {
             let v = view.read(cx);
             assert!(!v.busy);
             assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
+        });
+    }
+
+    #[test]
+    fn clear_transient_state_resets_menus_spoilers_edits_and_room_settings() {
+        use gpui_kit::{AppContext, Point};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let edit = cx.new(|cx| Messenger::message_input(w, cx));
+                v.editing = Some(("$e1".into(), edit));
+                v.action_menu = Some(("$e1".into(), Point::default()));
+                v.room_menu = Some(("!r:ex".into(), Point::default()));
+                v.pending_delete = Some("$e1".into());
+                v.reaction_target = Some("$e1".into());
+                v.reader_list = Some(("$e1".into(), true));
+                v.revealed_spoilers.insert("$e1:0".into());
+                v.pins.total = 3;
+                v.pins.allowed = true;
+                v.first_unread = Some(Unread { index: 0, count: 2 });
+                v.recovery
+                    .update(cx, |f, cx| f.set_value("secret-key", w, cx));
+
+                v.clear_transient_state(w, cx);
+
+                assert!(v.room_settings.is_none());
+                assert!(v.editing.is_none());
+                assert!(v.action_menu.is_none());
+                assert!(v.room_menu.is_none());
+                assert!(v.pending_delete.is_none());
+                assert!(v.reaction_target.is_none());
+                assert!(v.reader_list.is_none());
+                assert!(v.revealed_spoilers.is_empty());
+                assert_eq!(v.pins.total, 0);
+                assert!(!v.pins.allowed);
+                assert!(v.first_unread.is_none());
+                assert_eq!(v.recovery.read(cx).value().as_ref(), "");
+            });
         });
     }
 }
