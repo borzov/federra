@@ -237,6 +237,15 @@ impl Messenger {
     }
 
     pub(super) fn unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.unlock_with(w, cx, screen_lock::verify);
+    }
+
+    fn unlock_with(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        verify: fn(&str) -> Result<Attempt, ChatError>,
+    ) {
         if !self.privacy.locked || self.privacy.checking || self.privacy.until.is_some() {
             return;
         }
@@ -258,7 +267,7 @@ impl Messenger {
         self.pin.update(cx, |field, cx| field.set_value("", w, cx));
         let task = cx.background_spawn(async move {
             if pin_mode {
-                screen_lock::verify(&pin)
+                verify(&pin)
             } else if authenticate(tr("Разблокировать Federra", "Unlock Federra")) {
                 Ok(Attempt::Accepted)
             } else {
@@ -774,7 +783,9 @@ mod tests {
             // Short invalid secret is rejected before spawning background verification.
             let pin_input = view.read(cx).pin.clone();
             pin_input.update(cx, |f, cx| f.set_value("abc", w, cx));
-            view.update(cx, |v, cx| v.unlock(w, cx));
+            view.update(cx, |v, cx| {
+                v.unlock_with(w, cx, |_| panic!("invalid input reached verification"))
+            });
             assert!(view.read(cx).privacy.invalid);
             assert!(!view.read(cx).privacy.checking);
 
@@ -782,12 +793,22 @@ mod tests {
             pin_input.update(cx, |f, cx| {
                 f.set_value("correct-horse-battery-staple", w, cx)
             });
-            view.update(cx, |v, cx| v.unlock(w, cx));
+            view.update(cx, |v, cx| {
+                v.unlock_with(w, cx, |secret| {
+                    assert_eq!(secret, "correct-horse-battery-staple");
+                    Ok(super::Attempt::Accepted)
+                })
+            });
             assert!(
                 !view.read(cx).privacy.invalid,
                 "valid passphrase must not be rejected as invalid"
             );
             assert!(view.read(cx).privacy.checking);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).privacy.locked);
+            assert!(!view.read(cx).privacy.checking);
         });
     }
 }

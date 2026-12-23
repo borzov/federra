@@ -177,13 +177,16 @@ pub fn load() -> Result<Option<Options>, ChatError> {
 
 pub fn load_with_failures() -> Result<Option<(Options, u8)>, ChatError> {
     // Removing a preferences file must not disable a PIN or reset its counter.
-    let item = entry()?;
+    load_at(&entry()?, &marker()?)
+}
+
+fn load_at(item: &Entry, file: &std::path::Path) -> Result<Option<(Options, u8)>, ChatError> {
     match item.get_password() {
         Ok(raw) => {
             let policy = Policy::decode(&raw)?;
             Ok(Some((policy.options, policy.failures)))
         }
-        Err(keyring::Error::NoEntry) => match std::fs::read(marker()?) {
+        Err(keyring::Error::NoEntry) => match std::fs::read(file) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Ok(b) if b == b"1" => Ok(Some((Options::default(), 0))),
             _ => Err(ChatError::Storage),
@@ -192,9 +195,7 @@ pub fn load_with_failures() -> Result<Option<(Options, u8)>, ChatError> {
     }
 }
 
-fn disable() -> Result<(), ChatError> {
-    let file = marker()?;
-    let item = entry()?;
+fn disable(item: &Entry, file: &std::path::Path) -> Result<(), ChatError> {
     match std::fs::remove_file(file) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -226,14 +227,14 @@ pub fn prepare(
     }
     Ok(move || {
         let file = marker()?;
-        let _guard = change_guard()?;
+        let _guard = change_guard(&file)?;
         match entry.get_password() {
             Ok(s) if Policy::decode(&s)?.exhausted() => return Err(ChatError::Storage),
             Ok(_) | Err(keyring::Error::NoEntry) => {}
             Err(_) => return Err(ChatError::Storage),
         }
         if next.is_none() {
-            return disable();
+            return disable(&entry, &file);
         }
         Policy {
             options,
@@ -253,13 +254,13 @@ pub enum Attempt {
     Erase,
 }
 
-fn change_guard() -> Result<std::fs::File, ChatError> {
+fn change_guard(file: &std::path::Path) -> Result<std::fs::File, ChatError> {
     let guard = std::fs::File::options()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(marker()?.with_file_name("screen-policy.lock"))
+        .open(file.with_file_name("screen-policy.lock"))
         .map_err(|_| ChatError::Storage)?;
     guard.try_lock().map_err(|_| ChatError::InUse)?;
     Ok(guard)
@@ -269,7 +270,7 @@ pub fn verify(pin: &str) -> Result<Attempt, ChatError> {
     if !valid_secret(pin) {
         return Err(ChatError::Storage);
     }
-    let _guard = change_guard()?;
+    let _guard = change_guard(&marker()?)?;
     check(&entry()?, pin)
 }
 
@@ -301,16 +302,33 @@ fn check(entry: &Entry, pin: &str) -> Result<Attempt, ChatError> {
 pub fn finish_pending_erase(
     clear_sounds: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<bool, ChatError> {
-    if !load()?.is_some_and(|o| o.pin && o.limit != 0) || !Policy::read(&entry()?)?.exhausted() {
+    finish_pending_erase_at(
+        &entry()?,
+        &marker()?,
+        crate::store::erase_local_profiles,
+        clear_sounds,
+    )
+}
+
+#[cfg(feature = "desktop")]
+fn finish_pending_erase_at(
+    item: &Entry,
+    file: &std::path::Path,
+    erase_profiles: impl FnOnce() -> Result<(), ChatError>,
+    clear_sounds: impl FnOnce() -> std::io::Result<()>,
+) -> Result<bool, ChatError> {
+    if !load_at(item, file)?
+        .is_some_and(|(o, failures)| o.pin && o.limit != 0 && failures >= o.limit)
+    {
         return Ok(false);
     }
-    let _guard = change_guard()?;
-    if !Policy::read(&entry()?)?.exhausted() {
+    let _guard = change_guard(file)?;
+    if !Policy::read(item)?.exhausted() {
         return Err(ChatError::Storage);
     }
-    crate::store::erase_local_profiles()?;
+    erase_profiles()?;
     clear_sounds().map_err(|_| ChatError::Storage)?;
-    disable()?;
+    disable(item, file)?;
     Ok(true)
 }
 #[cfg(test)]
@@ -440,6 +458,97 @@ mod tests {
         // Once exhausted, even the correct passphrase remains terminal (Erase).
         assert!(matches!(check(&entry, secret), Ok(Attempt::Erase)));
         assert!(Policy::read(&entry).unwrap().exhausted());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pending_erase_retries_across_starts_and_preserves_unrelated_files() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let marker = root.join("screen-lock");
+        let mock =
+            || Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let lock = mock();
+        Policy {
+            options: Options {
+                pin: true,
+                limit: 3,
+                ..Default::default()
+            },
+            verifier: Some(new_verifier("synthetic-passphrase").unwrap()),
+            failures: 2,
+        }
+        .save(&lock)
+        .unwrap();
+        fs::write(&marker, b"2").unwrap();
+        let index = mock();
+        let ids = [Uuid::nil(), Uuid::new_v4()];
+        index
+            .set_password(&serde_json::json!({"current":ids[0],"parked":[ids[1]]}).to_string())
+            .unwrap();
+        let devices = [mock(), mock()];
+        let folders = [Uuid::new_v4(), Uuid::new_v4()];
+        for (entry, folder) in devices.iter().zip(folders) {
+            entry.set_password(&serde_json::json!({
+                "homeserver":"https://example.org", "folder":folder, "passphrase":Uuid::new_v4(),
+                "session":{"user_id":"@alice:example.org","device_id":"TEST","access_token":"fixture"}
+            }).to_string()).unwrap();
+            let dir = root.join(folder.to_string());
+            fs::create_dir(&dir).unwrap();
+            for name in [
+                "matrix-sdk-state.sqlite3",
+                "matrix-sdk-crypto.sqlite3",
+                "media",
+            ] {
+                fs::write(dir.join(name), b"fixture").unwrap();
+            }
+        }
+        let audio = root.join("sound");
+        fs::write(&audio, b"sound").unwrap();
+        let unrelated = root.join("export");
+        fs::write(&unrelated, b"keep").unwrap();
+        let restart = || {
+            finish_pending_erase_at(
+                &lock,
+                &marker,
+                || {
+                    crate::store::erase_profiles(root, &index, |id| {
+                        ids.iter()
+                            .position(|slot| *slot == id)
+                            .map(|i| &devices[i])
+                            .ok_or(ChatError::Storage)
+                    })
+                },
+                || fs::remove_file(&audio),
+            )
+        };
+
+        assert!(!restart().unwrap());
+        assert!(devices.iter().all(|e| e.get_password().is_ok()));
+        assert!(matches!(check(&lock, "incorrect"), Ok(Attempt::Erase)));
+        // Simulate a blocked second profile. The first is gone, the retry manifest survives.
+        let parked = root.join(folders[1].to_string());
+        let moved = root.join("moved");
+        fs::rename(&parked, &moved).unwrap();
+        fs::write(&parked, b"obstruction").unwrap();
+        assert!(restart().is_err());
+        assert!(!root.join(folders[0].to_string()).exists());
+        assert!(matches!(
+            devices[0].get_password(),
+            Err(keyring::Error::NoEntry)
+        ));
+        assert!(devices[1].get_password().is_ok() && index.get_password().is_ok());
+        assert!(marker.exists() && Policy::read(&lock).unwrap().exhausted());
+        fs::remove_file(&parked).unwrap();
+        fs::rename(&moved, &parked).unwrap();
+        assert!(restart().unwrap());
+        assert!(!parked.exists() && !marker.exists() && !audio.exists());
+        for item in [&lock, &index, &devices[0], &devices[1]] {
+            assert!(matches!(item.get_password(), Err(keyring::Error::NoEntry)));
+        }
+        assert!(!restart().unwrap());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
     }
 
     #[test]

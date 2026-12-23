@@ -403,16 +403,25 @@ mod tests {
 #[cfg(feature = "desktop")]
 pub(crate) fn erase_local_profiles() -> Result<(), ChatError> {
     let store = Store::open()?;
-    let index = index()?;
-    let slots = Slots::read(&index)?;
+    erase_profiles(&store.root, &index()?, device)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn erase_profiles<E: std::borrow::Borrow<Entry>>(
+    root: &std::path::Path,
+    index: &Entry,
+    device: impl Fn(Uuid) -> Result<E, ChatError>,
+) -> Result<(), ChatError> {
+    let slots = Slots::read(index)?;
     let entries = std::iter::once(slots.current)
         .chain(slots.parked)
         .map(device)
         .collect::<Result<Vec<_>, _>>()?;
     // Remove data first so each remaining credential is a retry manifest.
     for entry in entries {
-        if let Some(saved) = read(&entry)? {
-            remove_local_folder(&store.root, saved.folder)?;
+        let entry = entry.borrow();
+        if let Some(saved) = read(entry)? {
+            remove_local_folder(root, saved.folder)?;
             entry.delete_credential().map_err(|_| ChatError::Storage)?;
         }
     }
