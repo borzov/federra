@@ -405,4 +405,31 @@ mod tests {
             Ok(Attempt::Denied(1))
         ));
     }
+
+    #[test]
+    fn passphrase_supports_full_lock_and_synthetic_auto_erasure_lifecycle() {
+        // Uses isolated MockCredential only — never touches user keychain or profile files.
+        let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let secret = "My-Strong!Passphrase-2026";
+        assert!(valid_secret(secret));
+        let policy = Policy {
+            options: Options {
+                pin: true,
+                limit: 3,
+                ..Default::default()
+            },
+            verifier: Some(new_verifier(secret).unwrap()),
+            failures: 0,
+        };
+        policy.save(&entry).unwrap();
+
+        assert!(matches!(check(&entry, secret), Ok(Attempt::Accepted)));
+        assert_eq!(Policy::read(&entry).unwrap().failures, 0);
+        assert!(matches!(check(&entry, "wrong-phrase-1"), Ok(Attempt::Denied(1))));
+        assert!(matches!(check(&entry, "wrong-phrase-2"), Ok(Attempt::Denied(2))));
+        assert!(matches!(check(&entry, "wrong-phrase-3"), Ok(Attempt::Erase)));
+        // Once exhausted, even the correct passphrase remains terminal (Erase).
+        assert!(matches!(check(&entry, secret), Ok(Attempt::Erase)));
+        assert!(Policy::read(&entry).unwrap().exhausted());
+    }
 }

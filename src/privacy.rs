@@ -239,7 +239,7 @@ impl Messenger {
         }
         let pin_mode = self.privacy.options.pin;
         let pin = self.pin.read(cx).value().to_string();
-        if pin_mode && !screen_lock::valid_pin(&pin) {
+        if pin_mode && !screen_lock::valid_secret(&pin) {
             self.privacy.invalid = true;
             cx.notify();
             return;
@@ -385,13 +385,17 @@ impl Messenger {
                     .when(pin && p.options.limit > 0, |d| {
                         let left=p.options.limit.saturating_sub(p.failures);
                         d.child(div().text_center().text_color(tone(0xa93324)).child(if left == 1 {
-                            tr("Последняя попытка. Неверный PIN удалит все локальные данные Federra.", "Last attempt. An incorrect PIN will erase all local Federra data.").to_owned()
+                            tr("Последняя попытка. Неверный PIN или кодовая фраза удалит все локальные данные Federra.", "Last attempt. An incorrect PIN or passphrase will erase all local Federra data.").to_owned()
                         } else {
                             format!("{} {left}", tr("Попыток до удаления локальных данных:", "Attempts before local data erasure:"))
                         }))
                     })
                     .when(pin, |d| {
-                        d.child(Input::new(&self.pin).aria_label("PIN").disabled(p.checking))
+                        d.child(
+                            Input::new(&self.pin)
+                                .aria_label(tr("PIN или кодовая фраза", "PIN or passphrase"))
+                                .disabled(p.checking),
+                        )
                     })
                     .child(
                         Button::new("unlock-app")
@@ -497,13 +501,13 @@ impl Messenger {
             "Подтверждаю удаление данных",
             "I confirm local data erasure",
         );
-        let failures = tr("Ошибок PIN подряд", "Consecutive PIN failures");
+        let failures = tr("Ошибок входа подряд", "Consecutive unlock failures");
         div().flex().flex_col()
         .child(drawer::heading(tr("Блокировка Federra","Federra lock")))
         .child(drawer::form_group()
             .child(drawer::form_row().child(tr("Разблокировка","Unlock with")).child(
                 TabBar::new("unlock-mode").segmented()
-                .child(Tab::new().label(tr("Система","System"))).child(Tab::new().label("PIN"))
+                .child(Tab::new().label(tr("Система","System"))).child(Tab::new().label(tr("PIN / фраза","PIN / passphrase")))
                 .selected_index(o.pin as usize)
                 .on_click(cx.listener(|v, i: &usize, _, cx| {
                     v.privacy.editing.pin = *i == 1;
@@ -512,9 +516,14 @@ impl Messenger {
                     v.privacy.confirmed = false;
                     cx.notify();
                 }))))
-            .when(o.pin,|d|d.child(div().flex().flex_col().gap_2().pb_2().child(Input::new(&self.pin).aria_label("PIN"))
-                .child(Input::new(&self.pin_confirm).aria_label(tr("Повторите PIN","Repeat PIN")))
-                .when(p.options.pin,|d|d.child(help(tr("Оставьте оба поля пустыми, чтобы сохранить PIN.","Leave both fields empty to keep your PIN."))))))
+            .when(o.pin,|d|d.child(div().flex().flex_col().gap_2().pb_2()
+                .child(Input::new(&self.pin).aria_label(tr("PIN или кодовая фраза","PIN or passphrase")))
+                .child(Input::new(&self.pin_confirm).aria_label(tr("Повторите PIN или фразу","Repeat PIN or passphrase")))
+                .child(help(if p.options.pin {
+                    tr("Введите 6 цифр или кодовую фразу (от 8 символов). Оставьте оба поля пустыми, чтобы сохранить текущий секрет.","Enter 6 digits or a passphrase (8+ characters). Leave both fields empty to keep your current secret.")
+                } else {
+                    tr("Введите 6 цифр или кодовую фразу длиной от 8 до 128 символов.","Enter 6 digits or a passphrase between 8 and 128 characters.")
+                }))))
             .child(drawer::separator())
             .child(choice("away-delay",tr("В фоне","In background"),minutes(tr("Сразу","Immediately")),o.away,|o,n|o.away=n))
             .child(drawer::separator())
@@ -522,8 +531,8 @@ impl Messenger {
         .child(help(tr("При запуске и переходе в сон блокировка срабатывает сразу.","Lock immediately at startup and on system sleep.")).px_3().mt_2())
         .child(drawer::heading(tr("Автоудаление данных","Automatic data erasure")))
         .child(drawer::form_group()
-            .when(!o.pin,|d|d.child(drawer::form_row().child(drawer::form_label(failures,tr("Доступно только при разблокировке по PIN.","Only available when unlocking with a PIN.")))
-                .child(Button::new("setup-erase-pin").compact().label(tr("Настроить PIN…","Set up PIN…"))
+            .when(!o.pin,|d|d.child(drawer::form_row().child(drawer::form_label(failures,tr("Доступно только при разблокировке по PIN или кодовой фразе.","Only available when unlocking with a PIN or passphrase.")))
+                .child(Button::new("setup-erase-pin").compact().label(tr("Настроить PIN / фразу…","Set up PIN / passphrase…"))
                     .on_click(cx.listener(|v,_,w,cx|{
                         v.privacy.editing.pin=true;
                         v.privacy.editing.limit=0;
@@ -533,11 +542,11 @@ impl Messenger {
                         cx.notify();
                     })))))
             .when(o.pin,|d|d.child(choice("pin-limit",failures,vec![(0,tr("Выкл.","Off")),(3,"3"),(5,"5")],o.limit.into(),|o,n|o.limit=n as u8))
-            .when(o.limit!=0,|d|d.child(div().text_color(tone(0xa93324)).child(tr("Любой человек может запустить удаление неверным PIN. Все аккаунты, чаты, файлы и ключи Federra на этом компьютере будут удалены. Без резервной копии история может быть утрачена. Сервер и экспортированные файлы не затрагиваются.","Anyone entering wrong PINs can trigger erasure. All local accounts, chats, files and keys will be removed. Without a backup you may lose history. Server data and exports are unaffected.")))
+            .when(o.limit!=0,|d|d.child(div().text_color(tone(0xa93324)).child(tr("Любой человек может запустить удаление неверным PIN или фразой. Все аккаунты, чаты, файлы и ключи Federra на этом компьютере будут удалены. Без резервной копии история может быть утрачена. Сервер и экспортированные файлы не затрагиваются.","Anyone entering wrong PINs or passphrases can trigger erasure. All local accounts, chats, files and keys will be removed. Without a backup you may lose history. Server data and exports are unaffected.")))
             .child(drawer::form_row().child(div().min_w_0().flex_1().child(label))
                 .child(Switch::new("confirm-erase").color(rgb(0x087aff)).accessibility_label(label).checked(p.confirmed)
                 .on_change(cx.listener(|v,b:&bool,_,cx|{v.privacy.confirmed = *b;cx.notify()})))))))
-        .when(p.invalid || p.failed,|d|d.child(div().text_color(tone(0xa93324)).child(if p.invalid{tr("Проверьте PIN, повтор кода и подтверждение удаления.","Check PIN, repeated PIN and erase confirmation.")}else{tr("Не удалось подтвердить изменение.","Could not confirm changes.")})))
+        .when(p.invalid || p.failed,|d|d.child(div().text_color(tone(0xa93324)).child(if p.invalid{tr("Проверьте PIN или кодовую фразу (6 цифр или 8–128 символов), повтор и подтверждение удаления.","Check PIN or passphrase (6 digits or 8–128 characters), confirmation and erase consent.")}else{tr("Не удалось подтвердить изменение.","Could not confirm changes.")})))
         .child(div().flex().flex_wrap().items_center().justify_end().gap_2().py_2()
             .child(Button::new("screen-lock").primary().disabled(p.checking)
             .label(if p.enabled{tr("Сохранить","Save")}else{tr("Включить блокировку","Enable lock")}).on_click(cx.listener(|v,_,w,cx|v.save_security(true,w,cx))))
@@ -734,6 +743,40 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find("danger-warning").is_none());
             assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+        });
+    }
+
+    #[test]
+    fn passphrase_accepted_by_unlock_validation_and_short_secret_rejected() {
+        use super::super::Messenger;
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.privacy.enabled = true;
+            v.privacy.locked = true;
+            v.privacy.options.pin = true;
+            v
+        });
+        cx.update(|w, cx| {
+            // Short invalid secret is rejected before spawning background verification.
+            let pin_input = view.read(cx).pin.clone();
+            pin_input.update(cx, |f, cx| f.set_value("abc", w, cx));
+            view.update(cx, |v, cx| v.unlock(w, cx));
+            assert!(view.read(cx).privacy.invalid);
+            assert!(!view.read(cx).privacy.checking);
+
+            // Valid 8..=128 char passphrase must pass UI validation and enter checking state.
+            pin_input.update(cx, |f, cx| {
+                f.set_value("correct-horse-battery-staple", w, cx)
+            });
+            view.update(cx, |v, cx| v.unlock(w, cx));
+            assert!(
+                !view.read(cx).privacy.invalid,
+                "valid passphrase must not be rejected as invalid"
+            );
+            assert!(view.read(cx).privacy.checking);
         });
     }
 }

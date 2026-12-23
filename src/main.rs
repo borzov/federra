@@ -242,7 +242,10 @@ impl Messenger {
         let pin = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(tr("PIN · 6 цифр", "6-digit PIN"))
+                .placeholder(tr(
+                    "PIN (6 цифр) или фраза (8+)",
+                    "6-digit PIN or passphrase (8+)",
+                ))
         });
         cx.subscribe_in(&pin, window, |v, _, event: &InputEvent, w, cx| {
             if v.privacy.locked && matches!(event, InputEvent::PressEnter { shift: false, .. }) {
@@ -253,9 +256,10 @@ impl Messenger {
         let view = Self {
             pin,
             pin_confirm: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder(tr("Повторите PIN", "Repeat PIN"))
+                InputState::new(window, cx).masked(true).placeholder(tr(
+                    "Повторите PIN или фразу",
+                    "Repeat PIN or passphrase",
+                ))
             }),
             formatting: Default::default(),
             revealed_spoilers: Default::default(),
