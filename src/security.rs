@@ -324,7 +324,9 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
     }
     let danger = load_danger_zone();
     let me = client.user_id();
-    let expected_others = room.joined_members_count().saturating_sub(u64::from(me.is_some()));
+    let expected_others = room
+        .joined_members_count()
+        .saturating_sub(u64::from(me.is_some()));
     let Ok(members) = room.members_no_sync(RoomMemberships::JOIN).await else {
         let shield = classify_room_trust(true, &[], true);
         return RoomTrust {
@@ -336,8 +338,8 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
         .into_iter()
         .filter(|member| me != Some(member.user_id()))
         .collect();
-    let mut incomplete = (others.len() as u64) < expected_others
-        || others.len() > MAX_INSPECTED_MEMBERS;
+    let mut incomplete =
+        (others.len() as u64) < expected_others || others.len() > MAX_INSPECTED_MEMBERS;
     let encryption = client.encryption();
     let mut states = Vec::with_capacity(others.len().min(MAX_INSPECTED_MEMBERS));
     // Cap per-room inspection so large rooms never block the UI, marking status Incomplete instead of Verified.
@@ -649,7 +651,9 @@ mod tests {
             },
         );
         assert_ne!(strict_msg, relaxed_msg);
-        assert!(!trust_detail_with(TrustShield::Incomplete, DangerZoneSettings::default()).is_empty());
+        assert!(
+            !trust_detail_with(TrustShield::Incomplete, DangerZoneSettings::default()).is_empty()
+        );
     }
 
     #[test]

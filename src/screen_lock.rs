@@ -425,11 +425,42 @@ mod tests {
 
         assert!(matches!(check(&entry, secret), Ok(Attempt::Accepted)));
         assert_eq!(Policy::read(&entry).unwrap().failures, 0);
-        assert!(matches!(check(&entry, "wrong-phrase-1"), Ok(Attempt::Denied(1))));
-        assert!(matches!(check(&entry, "wrong-phrase-2"), Ok(Attempt::Denied(2))));
-        assert!(matches!(check(&entry, "wrong-phrase-3"), Ok(Attempt::Erase)));
+        assert!(matches!(
+            check(&entry, "wrong-phrase-1"),
+            Ok(Attempt::Denied(1))
+        ));
+        assert!(matches!(
+            check(&entry, "wrong-phrase-2"),
+            Ok(Attempt::Denied(2))
+        ));
+        assert!(matches!(
+            check(&entry, "wrong-phrase-3"),
+            Ok(Attempt::Erase)
+        ));
         // Once exhausted, even the correct passphrase remains terminal (Erase).
         assert!(matches!(check(&entry, secret), Ok(Attempt::Erase)));
         assert!(Policy::read(&entry).unwrap().exhausted());
+    }
+
+    #[test]
+    fn exact_018_pbkdf2_json_payload_migrates_cleanly_to_argon2id() {
+        let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let salt = Uuid::new_v4();
+        let digest = derive_pbkdf2("246810", salt);
+        // Exact JSON shape written by Federra 0.1.8.
+        let v018_json = serde_json::json!({
+            "options": { "pin": true, "away": 0, "idle": 5, "limit": 3 },
+            "verifier": [salt, digest],
+            "failures": 1
+        })
+        .to_string();
+        entry.set_password(&v018_json).unwrap();
+        let decoded = Policy::read(&entry).unwrap();
+        assert_eq!(decoded.failures, 1);
+        assert!(decoded.verifier.as_ref().unwrap().is_legacy());
+        assert!(matches!(check(&entry, "246810"), Ok(Attempt::Accepted)));
+        let upgraded = Policy::read(&entry).unwrap();
+        assert_eq!(upgraded.failures, 0);
+        assert!(!upgraded.verifier.as_ref().unwrap().is_legacy());
     }
 }
