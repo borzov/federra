@@ -204,6 +204,7 @@ pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn listen(
     presence: Presence,
     room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,

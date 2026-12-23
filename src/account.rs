@@ -635,7 +635,7 @@ impl Messenger {
                                     cx.background_executor()
                                         .timer(std::time::Duration::from_secs(60))
                                         .await;
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         if cx
                                             .read_from_clipboard()
                                             .and_then(|item| item.text())

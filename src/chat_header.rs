@@ -709,8 +709,8 @@ impl Messenger {
                             | element_native::TrustShield::UnverifiedDevices
                     ),
                 |d| {
-                    let critical = self.people.trust.shield
-                        == element_native::TrustShield::IdentityChanged;
+                    let critical =
+                        self.people.trust.shield == element_native::TrustShield::IdentityChanged;
                     d.child(
                         div()
                             .id("room-trust-banner")

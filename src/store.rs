@@ -581,7 +581,10 @@ mod tests {
                 Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
             let client = backup::client_builder()
                 .homeserver_url(server.uri())
-                .sqlite_store(dir.path().join(folder.to_string()), Some(passphrase.as_str()))
+                .sqlite_store(
+                    dir.path().join(folder.to_string()),
+                    Some(passphrase.as_str()),
+                )
                 .build()
                 .await
                 .unwrap();

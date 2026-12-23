@@ -155,8 +155,7 @@ impl Policy {
         Ok(policy)
     }
     fn save(&self, entry: &Entry) -> Result<(), ChatError> {
-        let encoded =
-            Zeroizing::new(serde_json::to_string(self).map_err(|_| ChatError::Storage)?);
+        let encoded = Zeroizing::new(serde_json::to_string(self).map_err(|_| ChatError::Storage)?);
         entry.set_password(&encoded).map_err(|_| ChatError::Storage)
     }
 }
