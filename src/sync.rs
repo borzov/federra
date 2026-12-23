@@ -32,9 +32,28 @@ pub(crate) struct CachedRoomMeta {
 #[derive(Default)]
 pub(crate) struct RoomMetaCache {
     entries: std::collections::HashMap<String, CachedRoomMeta>,
+    typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
 impl RoomMetaCache {
+    fn record_typing(&mut self, room: &str, users: Vec<ruma::OwnedUserId>, me: &UserId) {
+        let others: Vec<_> = users
+            .into_iter()
+            .filter(|u| u != me)
+            .map(|u| u.to_string())
+            .collect();
+        if others.is_empty() {
+            self.typing.remove(room);
+        } else {
+            let until = tokio::time::Instant::now() + Duration::from_secs(30);
+            self.typing.insert(room.to_owned(), (until, others));
+        }
+    }
+
+    fn expire_typing(&mut self, now: tokio::time::Instant) {
+        self.typing.retain(|_, (until, _)| *until > now);
+    }
+
     pub(crate) fn get(&self, id: &str, invited: bool) -> Option<&CachedRoomMeta> {
         self.entries.get(id).filter(|meta| meta.invited == invited)
     }
@@ -44,6 +63,7 @@ impl RoomMetaCache {
     }
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
+        self.typing.retain(|id, _| live.contains(id));
         self.entries.retain(|id, _| live.contains(id));
     }
 
@@ -54,6 +74,36 @@ impl RoomMetaCache {
     pub(crate) fn invalidate_all(&mut self) {
         self.entries.clear();
     }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn typing_users(&self, room_id: &str) -> Vec<String> {
+        let Some(feed) = self.feed.get() else {
+            return Vec::new();
+        };
+        let cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .typing
+            .get(room_id)
+            .filter(|(until, _)| *until > tokio::time::Instant::now())
+            .map(|(_, users)| users.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn typing_is_room_scoped_and_expires_without_a_stop_event() {
+    let mut cache = RoomMetaCache::default();
+    let me = ruma::user_id!("@me:test");
+    let other = ruma::user_id!("@other:test");
+    cache.record_typing("one", vec![me.into(), other.into()], me);
+    cache.record_typing("two", vec![other.into()], me);
+    assert_eq!(cache.typing["one"].1, ["@other:test"]);
+    cache.record_typing("two", vec![me.into()], me);
+    assert!(!cache.typing.contains_key("two"));
+    cache.expire_typing(cache.typing["one"].0);
+    assert!(cache.typing.is_empty());
 }
 
 #[derive(uniffi::Object)]
@@ -233,7 +283,18 @@ async fn listen(
         let request = client.sync_once(SyncSettings::new().timeout(wait));
         tokio::pin!(request);
         let result = loop {
+            let expiry = room_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .typing
+                .values()
+                .map(|(until, _)| *until)
+                .min();
             tokio::select! {
+                _ = tokio::time::sleep_until(expiry.unwrap_or(publish_at)), if expiry.is_some() => {
+                    room_cache.lock().unwrap_or_else(|e| e.into_inner()).expire_typing(tokio::time::Instant::now());
+                    updates.send_modify(|_| {});
+                }
                 Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
                 result = &mut request => break result,
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
@@ -315,6 +376,21 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
+                    {
+                        let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        for (id, room) in &response.rooms.joined {
+                            for raw in &room.ephemeral {
+                                if let Ok(ruma::events::AnySyncEphemeralRoomEvent::Typing(event)) =
+                                    raw.deserialize()
+                                {
+                                    cache.record_typing(id.as_str(), event.content.user_ids, me);
+                                }
+                            }
+                        }
+                        for id in response.rooms.left.keys() {
+                            cache.typing.remove(id.as_str());
+                        }
+                    }
                     let mut inbox = notices.lock().unwrap_or_else(|e| e.into_inner());
                     for (id, items) in &response.notifications {
                         if client
@@ -358,6 +434,11 @@ async fn listen(
             Err(matrix_sdk::Error::Http(e)) if rejected(&e) => break,
             Err(_) => {
                 presence.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                room_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .typing
+                    .clear();
                 resume = true;
                 wait = Duration::ZERO;
                 let pause = delay;

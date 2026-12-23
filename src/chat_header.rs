@@ -517,6 +517,11 @@ impl Messenger {
     ) -> impl IntoElement {
         use element_native::Alerts;
         let chat = self.rooms.iter().find(|r| r.id == chat.id).unwrap_or(chat);
+        let typing = self
+            .session
+            .as_ref()
+            .filter(|_| self.connection == Some(Connection::Online))
+            .and_then(|s| typing_label(&s.typing_users(&chat.id), chat.direct, &self.people.names));
 
         let open_info = || {
             let room_id = chat.id.clone();
@@ -619,8 +624,14 @@ impl Messenger {
                                 div()
                                     .text_size(rems(12. / 13.))
                                     .truncate()
-                                    .text_color(tone(0x718196))
-                                    .child(if chat.direct || self.people.joined == 0 {
+                                    .text_color(tone(if typing.is_some() {
+                                        0x1976d2
+                                    } else {
+                                        0x718196
+                                    }))
+                                    .child(if let Some(label) = typing {
+                                        label
+                                    } else if chat.direct || self.people.joined == 0 {
                                         chat.topic.clone().unwrap_or_else(|| {
                                             if chat.direct {
                                                 tr("Личный чат", "Direct chat")
@@ -865,6 +876,40 @@ impl Messenger {
                 )
             })
     }
+}
+
+fn typing_label(users: &[String], direct: bool, names: &HashMap<String, String>) -> Option<String> {
+    let id = users.first()?;
+    if direct {
+        return Some(tr("печатает…", "typing…").into());
+    }
+    if users.len() > 1 {
+        return Some(
+            tr(
+                "Несколько участников печатают…",
+                "Several people are typing…",
+            )
+            .into(),
+        );
+    }
+    let name = names
+        .get(id)
+        .map(String::as_str)
+        .unwrap_or_else(|| id.split(':').next().unwrap_or(id).trim_start_matches('@'));
+    Some(format!("{} {}", name, tr("печатает…", "is typing…")))
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn typing_label_distinguishes_direct_and_group() {
+    let names = HashMap::from([("@a:test".into(), "Анна".into())]);
+    let users = vec!["@a:test".into()];
+    assert_eq!(typing_label(&[], false, &names), None);
+    assert_eq!(
+        typing_label(&users, false, &names).unwrap(),
+        "Анна печатает…"
+    );
+    assert_eq!(typing_label(&users, true, &names).unwrap(), "печатает…");
 }
 
 fn group_summary(n: u64, online: Option<u64>) -> String {

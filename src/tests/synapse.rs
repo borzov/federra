@@ -202,6 +202,26 @@ fn synapse_encrypted_round_trip() {
     bob.enqueue_message(id.clone(), "Привет".into(), None)
         .unwrap();
     let msg = receive(&alice, &id, "Привет");
+    let bob_room = bob.room(&id).unwrap();
+    for typing in [true, false] {
+        bob.runtime
+            .block_on(bob_room.typing_notice(typing))
+            .unwrap();
+        alice.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while alice.typing_users(&id).is_empty() == typing {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("typing change visible to the other account");
+        });
+        if typing {
+            assert_eq!(alice.typing_users(&id), ["@bob:localhost"]);
+        }
+        assert!(bob.typing_users(&id).is_empty());
+    }
+    drop(bob_room);
     let room_link = format!("https://matrix.to/#/{id}");
     assert_eq!(alice.start_chat(room_link, None).unwrap(), id);
     assert!(matches!(
