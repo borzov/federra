@@ -86,15 +86,9 @@ pub(super) struct Inbox {
 }
 
 fn line(s: &str) -> String {
-    s.chars()
+    crate::security::sanitize_display_text(s)
+        .chars()
         .take(140)
-        .map(|c| {
-            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
-                ' '
-            } else {
-                c
-            }
-        })
         .collect()
 }
 

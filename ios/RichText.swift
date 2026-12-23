@@ -18,7 +18,12 @@ struct RichText: View {
                 Button("Отмена", role: .cancel) {}
                 Button("Открыть") { openURL(url) }
             } message: { url in
-                Text(verbatim: url.absoluteString)
+                let check = inspectLink(url: url.absoluteString)
+                if let warning = check.warning {
+                    Text(verbatim: "\(warning)\n\n\(url.absoluteString)")
+                } else {
+                    Text(verbatim: url.absoluteString)
+                }
             }
     }
 

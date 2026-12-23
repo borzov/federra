@@ -411,16 +411,46 @@ impl Messenger {
                         return;
                     }
                 }
-                p.playing = file;
-                if let Some(file) = &p.playing {
-                    if open::that_detached(file.path()).is_err() {
-                        v.error = Some(ChatError::Attachment)
-                    } else {
-                        p.status = crate::tr(
-                            "Временный файл удалится при закрытии панели",
-                            "The temporary file will be deleted when you close this panel",
-                        )
-                    }
+                if let Some(file) = file {
+                    let ext = file
+                        .path()
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("file");
+                    let detail = crate::translated_format!(
+                        "Файл (.{ext}) будет передан внешнему системному приложению вне встроенного просмотрщика Federra. Открывайте только файлы от доверенных собеседников.",
+                        "This file (.{ext}) will be opened in an external system application outside Federra's built-in viewer. Only open files from trusted contacts."
+                    );
+                    let answer = w.prompt(
+                        PromptLevel::Warning,
+                        tr(
+                            "Открыть во внешнем приложении?",
+                            "Open in external application?",
+                        ),
+                        Some(&detail),
+                        &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
+                        cx,
+                    );
+                    cx.spawn_in(w, async move |this, cx| {
+                        if matches!(answer.await, Ok(1)) {
+                            let _ = this.update_in(cx, |v, _, cx| {
+                                let Some(p) = &mut v.media else { return };
+                                p.playing = Some(file);
+                                if let Some(playing) = &p.playing {
+                                    if open::that_detached(playing.path()).is_err() {
+                                        v.error = Some(ChatError::Attachment);
+                                    } else {
+                                        p.status = crate::tr(
+                                            "Временный файл удалится при закрытии панели",
+                                            "The temporary file will be deleted when you close this panel",
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
                 }
             },
         );

@@ -33,6 +33,14 @@ pub struct BackupDraft {
     key: SecretStorageKey,
 }
 
+impl std::fmt::Debug for BackupDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupDraft")
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 const PENDING: &[u8] = b"org.element-native.backup-setup.v1";
 static SETUP: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

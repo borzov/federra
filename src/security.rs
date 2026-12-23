@@ -320,6 +320,97 @@ impl Session {
     }
 }
 
+/// Strips Unicode bidirectional override/isolate controls and control characters
+/// to prevent filename, sender-name, and room-title spoofing (Trojan Source / RLO).
+#[uniffi::export]
+pub fn sanitize_display_text(input: &str) -> String {
+    input
+        .chars()
+        .filter_map(|c| {
+            if matches!(
+                c,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            ) {
+                None
+            } else if matches!(c, '\r' | '\n' | '\t') {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LinkInspection {
+    pub safe: bool,
+    pub punycode_host: Option<String>,
+    pub suspicious_homograph: bool,
+    pub warning: Option<String>,
+}
+
+/// Inspects a URL for unsafe schemes and IDN / punycode homograph spoofing.
+#[uniffi::export]
+pub fn inspect_link(url: &str) -> LinkInspection {
+    if !crate::formatting::safe_link(url) {
+        return LinkInspection {
+            safe: false,
+            punycode_host: None,
+            suspicious_homograph: false,
+            warning: Some(
+                tr(
+                    "Ссылка отклонена: небезопасная схема или символы.",
+                    "Link blocked: unsafe scheme or characters.",
+                )
+                .into(),
+            ),
+        };
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return LinkInspection {
+            safe: false,
+            punycode_host: None,
+            suspicious_homograph: false,
+            warning: None,
+        };
+    };
+    let Some(host) = parsed.host_str() else {
+        return LinkInspection {
+            safe: true,
+            punycode_host: None,
+            suspicious_homograph: false,
+            warning: None,
+        };
+    };
+    let is_idn = host
+        .split('.')
+        .any(|label| label.to_ascii_lowercase().starts_with("xn--"));
+    if is_idn {
+        let puny = host.to_owned();
+        let warning = format!(
+            "{}\n{puny}",
+            tr(
+                "Внимание: домен использует интернациональные символы (IDN/Punycode) и может имитировать другой сайт. Реальный адрес:",
+                "Warning: this domain uses internationalized characters (IDN/Punycode) and may spoof another site. Actual host:",
+            )
+        );
+        return LinkInspection {
+            safe: true,
+            punycode_host: Some(puny),
+            suspicious_homograph: true,
+            warning: Some(warning),
+        };
+    }
+    LinkInspection {
+        safe: true,
+        punycode_host: None,
+        suspicious_homograph: false,
+        warning: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +526,36 @@ mod tests {
             classify_room_trust(true, &[verified, unsigned, violated]),
             TrustShield::IdentityChanged
         );
+    }
+
+    #[test]
+    fn sanitize_display_text_strips_bidi_overrides_and_control_characters() {
+        // Classic RLO filename spoofing: "invoice_gpj.exe" visually rendered as "invoice_exe.jpg".
+        let spoofed = "invoice_\u{202e}gpj.exe";
+        assert_eq!(sanitize_display_text(spoofed), "invoice_gpj.exe");
+
+        let isolates = "\u{2066}Admin\u{2069}\u{200f}\u{061c}\x00\nLine2";
+        assert_eq!(sanitize_display_text(isolates), "Admin Line2");
+    }
+
+    #[test]
+    fn inspect_link_flags_idn_homographs_and_blocks_unsafe_schemes() {
+        let clean = inspect_link("https://matrix.org/docs");
+        assert!(clean.safe);
+        assert!(!clean.suspicious_homograph);
+        assert!(clean.warning.is_none());
+
+        // Cyrillic 'а' (U+0430) in "аpple.com" -> punycode "xn--pple-43d.com".
+        let homograph = inspect_link("https://\u{0430}pple.com/login");
+        assert!(homograph.safe);
+        assert!(homograph.suspicious_homograph);
+        assert_eq!(homograph.punycode_host.as_deref(), Some("xn--pple-43d.com"));
+        assert!(homograph.warning.is_some());
+
+        let raw_puny = inspect_link("https://xn--pple-43d.com/login");
+        assert!(raw_puny.suspicious_homograph);
+
+        let js = inspect_link("javascript:alert(1)");
+        assert!(!js.safe);
     }
 }

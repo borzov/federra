@@ -253,7 +253,9 @@ impl Timeline {
             };
             let name = match room.get_member_no_sync(user).await {
                 Ok(Some(m)) if m.name_ambiguous() => id.clone(),
-                Ok(Some(m)) if !m.name().trim().is_empty() => m.name().to_owned(),
+                Ok(Some(m)) if !m.name().trim().is_empty() => {
+                    crate::security::sanitize_display_text(m.name())
+                }
                 _ => user.localpart().to_owned(),
             };
             people.names.insert(id.clone(), name);

@@ -47,8 +47,8 @@ mod notifications;
 pub mod screen_lock;
 pub mod security;
 pub use security::{
-    DangerOption, DangerWarning, DangerZoneSettings, RoomTrust, TrustShield, danger_warning,
-    load_danger_zone, save_danger_zone,
+    DangerOption, DangerWarning, DangerZoneSettings, LinkInspection, RoomTrust, TrustShield,
+    danger_warning, inspect_link, load_danger_zone, sanitize_display_text, save_danger_zone,
 };
 mod store;
 pub use store::{cleanup_pending, private_dir};
@@ -184,7 +184,8 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                 .as_ref()
                 .is_some_and(|m| m.user_ids.contains(me));
             spans = formatting::spans(&original.content.msgtype);
-            filename = files::filename(&original.content.msgtype);
+            filename = files::filename(&original.content.msgtype)
+                .map(|name| security::sanitize_display_text(&name));
             media = media::kind(&original.content.msgtype);
             use ruma::events::room::message::MessageType;
             duration_ms = match &original.content.msgtype {
@@ -746,11 +747,13 @@ impl Session {
                 let load = async |room: &Room| {
                     let id = room.room_id().to_string();
                     let invited = room.state() == matrix_sdk::RoomState::Invited;
-                    let title = room
-                        .display_name()
-                        .await
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|_| id.clone());
+                    let title = security::sanitize_display_text(
+                        &room
+                            .display_name()
+                            .await
+                            .map(|name| name.to_string())
+                            .unwrap_or_else(|_| id.clone()),
+                    );
                     let preview = if room.state() == matrix_sdk::RoomState::Joined
                         && let Some(cache) = self.client.event_cache()
                         && let Ok((events, _)) = cache.room(room.room_id()).await

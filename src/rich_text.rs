@@ -208,23 +208,35 @@ pub(super) fn body_on(
                     return;
                 };
                 cx.stop_propagation();
-                if let Link::External(url) = target {
-                    cx.open_url(url);
-                } else if let Link::Confirm(url) = target {
-                    let answer = w.prompt(
-                        PromptLevel::Warning,
-                        tr("Открыть ссылку?", "Open link?"),
-                        Some(url),
-                        &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
-                        cx,
-                    );
-                    let url = url.clone();
-                    cx.spawn(async move |cx| {
-                        if matches!(answer.await, Ok(1)) {
-                            cx.update(|cx| cx.open_url(&url));
-                        }
-                    })
-                    .detach();
+                if let Link::External(url) | Link::Confirm(url) = target {
+                    let check = element_native::inspect_link(url);
+                    if !check.safe {
+                        return;
+                    }
+                    let must_confirm =
+                        matches!(target, Link::Confirm(_)) || check.suspicious_homograph;
+                    if !must_confirm {
+                        cx.open_url(url);
+                    } else {
+                        let detail = match check.warning {
+                            Some(warning) => format!("{warning}\n\n{url}"),
+                            None => url.clone(),
+                        };
+                        let answer = w.prompt(
+                            PromptLevel::Warning,
+                            tr("Открыть ссылку?", "Open link?"),
+                            Some(&detail),
+                            &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
+                            cx,
+                        );
+                        let url = url.clone();
+                        cx.spawn(async move |cx| {
+                            if matches!(answer.await, Ok(1)) {
+                                cx.update(|cx| cx.open_url(&url));
+                            }
+                        })
+                        .detach();
+                    }
                 } else if let Some(view) = &messenger {
                     let _ = view.update(cx, |v, cx| {
                         if *target == Link::Reveal {
