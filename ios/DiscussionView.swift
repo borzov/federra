@@ -39,9 +39,6 @@ struct DiscussionView: View {
                     ForEach(posts, id: \.id) { post in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
-                            if post.mentionsMe {
-                                Label("Вас упомянули", systemImage: "at").font(.caption.bold()).foregroundStyle(.blue)
-                            }
                             if let id = post.replyTo {
                                 Button { bottom = id } label: { quote(id) }
                                     .disabled(!posts.contains { $0.id == id })

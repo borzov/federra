@@ -223,14 +223,6 @@ impl Messenger {
                     self.revealed_spoilers.contains(&post.id),
                 ))
             })
-            .when(post.mentions_me, |d| {
-                d.child(
-                    div()
-                        .text_size(self.appearance.message_caption())
-                        .text_color(tone(0x14689e))
-                        .child(crate::tr("@ Вас упомянули", "@ You were mentioned")),
-                )
-            })
             .when(!post.mine, |d| d.child(self.mention_button(post, i, cx)))
             .when(post.edited, |d| {
                 d.child(

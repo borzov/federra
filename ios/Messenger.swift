@@ -428,11 +428,15 @@ struct Inbox: View {
                     }
                 }.lineLimit(large ? 3 : 1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if room.latest > 0 || room.unread > 0 {
+            if room.latest > 0 || room.unread > 0 || room.mentioned {
                 HStack {
                     if room.latest > 0 {
                         Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
                             .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if room.mentioned && !room.invited {
+                        Image(systemName: "at.circle.fill").foregroundStyle(.blue)
+                            .accessibilityLabel("Вас упомянули")
                     }
                     if room.unread > 0 {
                         Text(String(room.unread)).font(.caption.bold())
@@ -653,9 +657,6 @@ struct Conversation: View {
                                 Button(label, systemImage: "bubble.left.and.bubble.right") {
                                     discussion = DiscussionSelection(id: post.id, reply: nil)
                                 }.font(.caption).disabled(sending)
-                            }
-                            if post.mentionsMe {
-                                Label("Вас упомянули", systemImage: "at").font(.caption.bold()).foregroundStyle(.blue)
                             }
                             if let id = post.replyTo {
                                 Button {

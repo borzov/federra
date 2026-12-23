@@ -368,6 +368,25 @@ impl Messenger {
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
                                     .child(room_line(subtitle)),
                             )
+                            .when(chat.mentioned && !chat.invited, |d| {
+                                d.child(
+                                    div()
+                                        .id("unread-mention")
+                                        .test_support()
+                                        .self_end()
+                                        .aria_label(tr("Вас упомянули", "You were mentioned"))
+                                        .rounded_full()
+                                        .size(line + px(4.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .bg(rgb(if active { 0xffffff } else { 0x2484e8 }))
+                                        .text_color(rgb(if active { 0x146fc8 } else { 0xffffff }))
+                                        .child("@"),
+                                )
+                            })
                             .when(count > 0, |d| {
                                 d.child(
                                     div()
@@ -1577,7 +1596,6 @@ impl Messenger {
         let blue = outgoing && appearance::dark();
         let inline = !post.undecrypted
             && !post.pinned
-            && !post.mentions_me
             && post.reactions.is_empty()
             && post.media.is_none()
             && post.poll.is_none()
@@ -1710,14 +1728,6 @@ impl Messenger {
                     )
                     .when(post.poll.is_some(), |d| {
                         d.child(self.poll_card(post, index, cx))
-                    })
-                    .when(post.mentions_me, |d| {
-                        d.child(
-                            div()
-                                .text_size(self.appearance.message_caption())
-                                .when(!blue, |d| d.text_color(tone(0x14689e)))
-                                .child(crate::tr("@ Вас упомянули", "@ You were mentioned")),
-                        )
                     })
                     .when(post.pinned, |d| {
                         d.child(
@@ -2331,6 +2341,7 @@ pub(crate) mod tests {
             id: "!one:example.org".into(),
             title: "Room".into(),
             unread: 0,
+            mentioned: false,
             invited: false,
             encrypted: true,
             direct: false,
@@ -2723,6 +2734,7 @@ pub(crate) mod tests {
                 element_native::Chat {
                     id: "!two:test".into(),
                     unread: 123,
+                    mentioned: true,
                     title: "Тема\nчата".into(),
                     topic: Some("Один\r\nДва\nТри".into()),
                     ..room()
@@ -2737,6 +2749,16 @@ pub(crate) mod tests {
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert!(
+                w.within("room-!two:test")
+                    .try_find("unread-mention")
+                    .is_some()
+            );
+            assert!(
+                w.within("room-!three:test")
+                    .try_find("unread-mention")
+                    .is_none()
+            );
             let normal = w
                 .within("room-!three:test")
                 .find("room-text")

@@ -112,6 +112,7 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
+    pub mentioned: bool,
     pub invited: bool,
     pub encrypted: bool,
     pub direct: bool,
@@ -765,6 +766,8 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
+                        mentioned: room.num_unread_mentions() > 0
+                            || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
                         invited,
                         direct: room.direct_targets_length() > 0,
@@ -844,6 +847,8 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
+                        mentioned: room.num_unread_mentions() > 0
+                            || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
                         invited,
                         direct: room.direct_targets_length() > 0,

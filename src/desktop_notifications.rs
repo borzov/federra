@@ -1030,6 +1030,7 @@ mod tests {
                 id: "!chat:host".into(),
                 title: "Test".into(),
                 unread: 1,
+                mentioned: false,
                 invited: true,
                 encrypted: true,
                 direct: false,
