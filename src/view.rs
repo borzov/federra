@@ -2257,6 +2257,32 @@ impl Render for Messenger {
                     ),
                 }),
         )
+        .when(
+            self.manager.invite_sent.is_some() && self.panel == Panel::Chats,
+            |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(68.))
+                        .left_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("invite-sent")
+                                .test_support()
+                                .rounded_full()
+                                .shadow_md()
+                                .px_4()
+                                .py_2()
+                                .bg(tone(0xffffff))
+                                .text_color(tone(0x187751))
+                                .child(tr("✓  Приглашение отправлено", "✓  Invitation sent")),
+                        ),
+                )
+            },
+        )
         .children(self.room_actions(cx))
         .when(drawer, |d| d.child(self.drawer(docked, cx)))
         .when_some(forwarding, |d, f| {
