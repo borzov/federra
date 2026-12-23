@@ -113,9 +113,12 @@ async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatErr
     })
 }
 
-pub(super) fn session_builder(url: &str) -> Result<matrix_sdk::ClientBuilder, ChatError> {
-    #[allow(unused_mut)]
-    let mut danger = crate::security::load_danger_zone();
+pub(super) fn session_builder(
+    url: &str,
+    danger: crate::security::DangerZoneSettings,
+) -> Result<matrix_sdk::ClientBuilder, ChatError> {
+    #[cfg(test)]
+    let mut danger = danger;
     #[cfg(test)]
     if url.starts_with("http://127.0.0.1:") {
         danger.allow_insecure_http = true;

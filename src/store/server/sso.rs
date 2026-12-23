@@ -22,7 +22,7 @@ impl SsoLogin {
         let state = Uuid::new_v4().to_string();
         let mut callback = redirect.clone();
         callback.query_pairs_mut().append_pair("state", &state);
-        let client = session_builder(target.url.as_str())?
+        let client = session_builder(target.url.as_str(), crate::security::load_danger_zone())?
             .build()
             .await
             .map_err(|_| ChatError::Discovery)?;

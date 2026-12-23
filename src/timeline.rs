@@ -238,7 +238,7 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
-        people.trust = crate::security::inspect_room_trust(&self.session.client, room).await;
+        people.trust = crate::security::inspect_room_trust(&self.session, room).await;
         let senders = posts.iter().map(|post| &post.sender);
         #[cfg(feature = "desktop")]
         let readers = people.readers.iter();

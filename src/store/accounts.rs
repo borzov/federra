@@ -231,6 +231,7 @@ impl Session {
                 continue;
             }
             let store = Store {
+                danger: self.store.danger,
                 root: self.store.root.clone(),
                 slot,
                 entry: Arc::new(std::sync::Mutex::new(device(slot)?)),

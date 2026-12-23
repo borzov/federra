@@ -184,6 +184,20 @@ fn synapse_encrypted_round_trip() {
         Err(ChatError::MissingRoom)
     ));
     assert!(bob.set_favourite(id.clone(), true).is_err());
+    // No other joined member yet. The shield must not assert device trust.
+    assert_eq!(
+        alice.room_trust(id.clone()).unwrap().shield,
+        crate::security::TrustShield::Incomplete
+    );
+    let pending = alice_dir.join("security.json");
+    crate::security::update_danger_zone_at(
+        &pending,
+        crate::security::DangerOption::AllowUnverifiedDevices,
+        true,
+    )
+    .unwrap();
+    assert!(!alice.active_security_settings().allow_unverified_devices);
+    std::fs::remove_file(pending).unwrap();
     bob.respond_to_invite(id.clone(), true).unwrap();
     bob.enqueue_message(id.clone(), "Привет".into(), None)
         .unwrap();

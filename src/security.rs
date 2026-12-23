@@ -100,8 +100,8 @@ pub fn danger_warning(option: DangerOption) -> DangerWarning {
                 )
                 .into(),
                 tr(
-                    "Изменение вступит в силу при следующем подключении или перезапуске Federra.",
-                    "This change takes effect on the next reconnect or restart of Federra.",
+                    "Изменение вступит в силу при следующем входе или перезапуске Federra.",
+                    "This change takes effect on the next sign-in or restart of Federra.",
                 )
                 .into(),
             ],
@@ -148,11 +148,13 @@ pub fn danger_warning(option: DangerOption) -> DangerWarning {
     }
 }
 
+pub(crate) const CONFIG_FILE: &str = "security.json";
+
 fn config_path() -> Result<PathBuf, ChatError> {
     Ok(dirs::data_local_dir()
         .ok_or(ChatError::Storage)?
         .join("ElementNative")
-        .join("security.json"))
+        .join(CONFIG_FILE))
 }
 
 pub(crate) fn load_danger_zone_from(path: &Path) -> DangerZoneSettings {
@@ -267,10 +269,10 @@ pub(crate) fn classify_room_trust(
         return TrustShield::UnverifiedDevices;
     }
     // Never claim Verified or CrossSigned when data is missing, errored, or truncated.
-    if incomplete {
+    if incomplete || members.is_empty() {
         return TrustShield::Incomplete;
     }
-    if !members.is_empty() && members.iter().all(|m| m.verified) {
+    if members.iter().all(|m| m.verified) {
         return TrustShield::Verified;
     }
     TrustShield::CrossSigned
@@ -317,12 +319,18 @@ pub(crate) fn trust_detail_with(shield: TrustShield, danger: DangerZoneSettings)
     }
 }
 
-pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room) -> RoomTrust {
+// An empty SDK device list is insufficient evidence, even for a verified identity.
+fn has_unsigned_device(mut trusted: impl Iterator<Item = bool>) -> Option<bool> {
+    Some(!trusted.next()? || trusted.any(|device| !device))
+}
+
+pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTrust {
     let encrypted = room.encryption_state().is_encrypted();
     if !encrypted {
         return RoomTrust::default();
     }
-    let danger = load_danger_zone();
+    let client = &session.client;
+    let danger = session.active_security_settings();
     let me = client.user_id();
     let expected_others = room
         .joined_members_count()
@@ -338,8 +346,9 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
         .into_iter()
         .filter(|member| me != Some(member.user_id()))
         .collect();
-    let mut incomplete =
-        (others.len() as u64) < expected_others || others.len() > MAX_INSPECTED_MEMBERS;
+    let mut incomplete = me.is_none()
+        || (others.len() as u64) != expected_others
+        || others.len() > MAX_INSPECTED_MEMBERS;
     let encryption = client.encryption();
     let mut states = Vec::with_capacity(others.len().min(MAX_INSPECTED_MEMBERS));
     // Cap per-room inspection so large rooms never block the UI, marking status Incomplete instead of Verified.
@@ -356,20 +365,23 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
             Some(id) => (true, id.is_verified(), id.has_verification_violation()),
             None => (false, false, false),
         };
-        let has_unsigned_device = match encryption.get_user_devices(uid).await {
-            Ok(devices) => devices
-                .devices()
-                .any(|d| !d.is_verified_with_cross_signing() && !d.is_verified()),
-            Err(_) => {
-                incomplete = true;
-                false
-            }
-        };
+        let unsigned = encryption
+            .get_user_devices(uid)
+            .await
+            .ok()
+            .and_then(|devices| {
+                has_unsigned_device(
+                    devices
+                        .devices()
+                        .map(|d| d.is_verified_with_cross_signing() || d.is_verified()),
+                )
+            });
+        incomplete |= unsigned.is_none();
         states.push(MemberTrust {
             verified,
             violation,
             has_identity,
-            has_unsigned_device,
+            has_unsigned_device: unsigned.unwrap_or(false),
         });
     }
     let shield = classify_room_trust(true, &states, incomplete);
@@ -381,11 +393,14 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
 
 #[uniffi::export]
 impl Session {
+    /// Policy used to build this client, independent of pending preference changes.
+    pub fn active_security_settings(&self) -> DangerZoneSettings {
+        self.store.danger
+    }
+
     pub fn room_trust(&self, room_id: String) -> Result<RoomTrust, ChatError> {
         let room = self.room(&room_id)?;
-        Ok(self
-            .runtime
-            .block_on(inspect_room_trust(&self.client, &room)))
+        Ok(self.runtime.block_on(inspect_room_trust(self, &room)))
     }
 }
 
@@ -562,6 +577,14 @@ mod tests {
     }
 
     #[test]
+    fn missing_devices_are_distinct_from_a_trusted_set() {
+        assert_eq!(has_unsigned_device([].into_iter()), None);
+        assert_eq!(has_unsigned_device([true, true].into_iter()), Some(false));
+        assert_eq!(has_unsigned_device([true, false].into_iter()), Some(true));
+        assert_eq!(has_unsigned_device([false, true].into_iter()), Some(true));
+    }
+
+    #[test]
     fn trust_shield_classification_never_claims_positive_trust_on_incomplete_data() {
         assert_eq!(
             classify_room_trust(false, &[], false),
@@ -573,7 +596,7 @@ mod tests {
         );
         assert_eq!(
             classify_room_trust(true, &[], false),
-            TrustShield::CrossSigned
+            TrustShield::Incomplete
         );
         // SDK error or unsynced members must never produce CrossSigned or Verified.
         assert_eq!(

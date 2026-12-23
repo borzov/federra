@@ -90,7 +90,7 @@ impl Saved {
             }
         }
         private_dir(&path).map_err(|_| ChatError::Storage)?;
-        let client = server::session_builder(&self.homeserver)?
+        let client = server::session_builder(&self.homeserver, store.danger)?
             .sqlite_store(path, Some(&self.passphrase))
             .build()
             .await
@@ -125,6 +125,7 @@ impl Saved {
 
 /// Keep the exclusive lock until both client and runtime have shut down.
 pub(crate) struct Store {
+    pub(crate) danger: crate::security::DangerZoneSettings,
     root: PathBuf,
     pub(crate) entry: Arc<std::sync::Mutex<Entry>>,
     pub(crate) record_lock: Arc<tokio::sync::Mutex<()>>,
@@ -310,6 +311,10 @@ impl Store {
             .map_err(|_| ChatError::Storage)?;
         let (slot, entry) = current()?;
         Ok(Self {
+            // Keep the policy snapshot with the client, including background accounts.
+            danger: crate::security::load_danger_zone_from(
+                &root.join(crate::security::CONFIG_FILE),
+            ),
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
             record_lock: Default::default(),
@@ -354,7 +359,7 @@ impl Store {
         let cleanup = UnclaimedFolder(Some(path.clone()));
         private_dir(&path).map_err(|_| ChatError::Storage)?;
         let passphrase = generate_db_passphrase()?;
-        let client = server::session_builder(&target.server())?
+        let client = server::session_builder(&target.server(), self.danger)?
             .sqlite_store(path, Some(passphrase.as_str()))
             .build()
             .await
@@ -567,6 +572,29 @@ mod tests {
             .expect("logout must terminate the sync feed");
         });
         assert!(session.store.saved().unwrap().is_none());
+    }
+
+    #[test]
+    fn security_changes_apply_only_to_new_clients() {
+        use crate::security::{DangerOption, update_danger_zone_at};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("security.json");
+        let open = || {
+            let entry =
+                Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+            Store::lock(dir.path().into(), entry).unwrap()
+        };
+        let strict = open();
+        let relaxed =
+            update_danger_zone_at(&path, DangerOption::AllowUnverifiedDevices, true).unwrap();
+        assert!(!strict.danger.allow_unverified_devices);
+        drop(strict);
+        let active = open();
+        assert_eq!(active.danger, relaxed);
+        update_danger_zone_at(&path, DangerOption::AllowUnverifiedDevices, false).unwrap();
+        assert!(active.danger.allow_unverified_devices);
+        drop(active);
+        assert!(!open().danger.allow_unverified_devices);
     }
 
     #[test]

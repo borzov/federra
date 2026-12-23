@@ -579,9 +579,13 @@ impl Messenger {
                     .on_click(cx.listener(move |v,_,w,cx|v.select_section(panel,w,cx))))))))
         .child(drawer::heading(tr("Опасная зона","Danger Zone")))
         .child(help(tr(
-            "Исключения действуют на уровне устройства для всех локальных профилей. Изменения E2EE вступают в силу при следующем подключении или перезапуске; HTTP — при следующем входе или переподключении.",
-            "Exceptions apply device-wide across local profiles. E2EE changes take effect on next reconnect or restart; HTTP applies on the next login or reconnect.",
+            "Исключения действуют для всех профилей на этом устройстве при следующем входе или перезапуске Federra.",
+            "Exceptions apply to all profiles on this device at the next sign-in or app restart.",
         )).px_3().mb_2())
+        .when(self.session.as_ref().is_some_and(|s| s.active_security_settings() != p.danger), |d| d.child(
+            help(tr("Сейчас действуют прежние настройки. Перезапустите Federra, чтобы применить изменения.",
+                    "Previous settings are still active. Restart Federra to apply changes.")).px_3().mb_2()
+        ))
         .child(drawer::form_group()
             .child(drawer::form_row()
                 .child(drawer::form_label(

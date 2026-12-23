@@ -9,7 +9,7 @@ use matrix_sdk_crypto::secret_storage::SecretStorageKey;
 
 #[cfg(test)]
 pub(super) fn client_builder() -> matrix_sdk::ClientBuilder {
-    client_builder_with(crate::security::load_danger_zone())
+    client_builder_with(crate::security::DangerZoneSettings::default())
 }
 
 pub(super) fn client_builder_with(
