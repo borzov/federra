@@ -43,6 +43,8 @@ struct Background {
 #[derive(Default)]
 pub(super) struct Desktop {
     pub settings: NoticeSettings,
+    #[cfg(target_os = "macos")]
+    pub sound: crate::room_sound::Sound,
     pub ready: bool,
     pending: Option<Target>,
     actions: std::collections::VecDeque<QuickRequest>,
@@ -125,11 +127,15 @@ fn dock_count(rooms: &[Chat]) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn mac_request(n: Notice, tag: &str) -> usernotifications::NotificationRequest {
+fn mac_request(
+    n: Notice,
+    tag: &str,
+    sound: Option<String>,
+) -> usernotifications::NotificationRequest {
     use usernotifications::*;
     let content = NotificationContent::new(n.title, n.body)
         .with_category_identifier("message")
-        .with_sound(NotificationSound::Default)
+        .with_sound(sound.map_or(NotificationSound::Default, NotificationSound::Named))
         .with_thread_identifier(format!("{tag}/{}", n.room))
         .with_user_info(NotificationUserInfo::from([
             ("room_id".into(), n.room.into()),
@@ -683,6 +689,16 @@ impl Messenger {
         if items.is_empty() {
             return;
         }
+        #[cfg(target_os = "macos")]
+        let session = if tag == self.desktop.settings.tag {
+            self.session.clone()
+        } else {
+            self.desktop
+                .background
+                .iter()
+                .find(|b| b.settings.tag == tag)
+                .map(|b| b.session.clone())
+        };
         let tag = tag.to_owned();
         #[cfg(target_os = "windows")]
         let Some(clicks) = self.desktop.clicks.clone() else {
@@ -698,11 +714,14 @@ impl Messenger {
                     return false;
                 };
                 for n in items {
+                    let sound = session
+                        .as_ref()
+                        .and_then(|s| crate::room_sound::named(s, &n.room));
                     if generation.strong_count() == 0 {
                         return true;
                     }
                     if center
-                        .add_notification_request(&mac_request(n, &tag))
+                        .add_notification_request(&mac_request(n, &tag, sound))
                         .is_err()
                     {
                         return false;
@@ -950,7 +969,16 @@ mod tests {
             title: "Federra".into(),
             body: "Новое сообщение".into(),
         };
-        let result = super::mac_request(n, "device").bridge_roundtrip().unwrap();
+        let request = super::mac_request(n, "device", Some("tone.wav".into()));
+        assert_eq!(
+            request.content.sound,
+            Some(usernotifications::NotificationSound::Named(
+                "tone.wav".into()
+            ))
+        );
+        // The Swift bridge reports custom sounds as Unknown on readback.
+        let result = request.bridge_roundtrip().unwrap();
+        assert!(result.content.sound.is_some());
         assert_eq!(result.content.body, "Новое сообщение");
         assert_eq!(result.content.thread_identifier, "device/!room:server");
         let now = std::time::SystemTime::now();

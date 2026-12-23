@@ -627,7 +627,10 @@ impl Messenger {
                             include_bytes!("icons/ellipsis-vertical.svg"),
                             tr("Настройки комнаты", "Room settings"),
                         )
-                        .on_click(open_info()),
+                        .on_click({
+                            let id = chat.id.clone();
+                            cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))
+                        }),
                     ),
             )
             .when(

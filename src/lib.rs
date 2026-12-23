@@ -37,7 +37,9 @@ pub use devices::{DeviceChallenge, DeviceInfo};
 mod organize;
 mod outbox;
 mod rooms;
-pub use organize::{Choice, GroupPermissions, Manage, Management, Moderation};
+pub use organize::{
+    Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions,
+};
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;

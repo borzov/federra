@@ -209,3 +209,27 @@ fn room_search_examples() {
         assert_eq!(room_title_matches(name, query), yes);
     }
 }
+
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+impl Session {
+    pub fn room_sound(&self, id: &str) -> Result<Option<(uuid::Uuid, String)>, ChatError> {
+        let room = self.joined(id)?;
+        let key = format!("notification.sound.{}", room.room_id());
+        let Some(bytes) = self.runtime.block_on(self.records().read(key.as_bytes()))? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)
+    }
+
+    pub fn set_room_sound(
+        &self,
+        id: &str,
+        value: Option<(uuid::Uuid, String)>,
+    ) -> Result<(), ChatError> {
+        let room = self.joined(id)?;
+        let key = format!("notification.sound.{}", room.room_id());
+        let bytes = serde_json::to_vec(&value).map_err(|_| ChatError::Storage)?;
+        self.runtime
+            .block_on(self.records().write(key.as_bytes(), &bytes))
+    }
+}

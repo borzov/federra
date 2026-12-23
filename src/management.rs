@@ -612,6 +612,18 @@ impl Messenger {
         if room.is_some() {
             rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. } | Invite { .. }));
         }
+        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
+            let id = chat.id.clone();
+            d.child(
+                drawer::row(
+                    "room-options",
+                    include_bytes!("icons/settings.svg"),
+                    tr("Настройки комнаты", "Room settings"),
+                    false,
+                )
+                .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
+            )
+        });
         let card = card.when_some(room.filter(|c| self.can_edit_group(c)), |d, chat| {
             let chat = chat.clone();
             d.child(

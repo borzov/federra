@@ -1538,6 +1538,9 @@ impl Render for Messenger {
         if self.privacy.locked {
             return self.lock_view(cx);
         }
+        if self.room_settings.is_some() {
+            return self.render_room_settings(window, cx);
+        }
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }

@@ -48,6 +48,7 @@ struct Unread {
 }
 
 struct Messenger {
+    room_settings: Option<room_settings::RoomSettings>,
     pin: Entity<InputState>,
     pin_confirm: Entity<InputState>,
     privacy: privacy::Privacy,
@@ -249,6 +250,7 @@ impl Messenger {
             #[cfg(feature = "desktop-tests")]
             preview: false,
             focus: cx.focus_handle(),
+            room_settings: None,
             privacy: Default::default(),
             settings_window: None,
             opening_settings: false,
@@ -881,6 +883,8 @@ mod poll_panel;
 mod privacy;
 mod reaction_picker;
 mod rich_text;
+mod room_settings;
+mod room_sound;
 mod scroll;
 mod settings;
 mod start;

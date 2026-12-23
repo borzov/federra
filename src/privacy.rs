@@ -25,6 +25,8 @@ use element_native::screen_lock::{self, Attempt, Options};
 
 fn start_lock() -> Result<Option<(Options, u8)>, ChatError> {
     screen_lock::finish_pending_erase(|| {
+        #[cfg(target_os = "macos")]
+        crate::room_sound::clear_sounds()?;
         Ok(())
     })?;
     screen_lock::load_with_failures()

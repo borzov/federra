@@ -8,6 +8,64 @@ pub(super) fn check_preferences(
     wait: fn(&Session),
     receive: fn(&Session, &str, &str) -> Post,
 ) {
+    let change = |action| alice.room_options(id.into(), Some(action)).unwrap();
+    let before = alice.room_options(id.into(), None).unwrap();
+    assert!(before.can_address && before.can_history);
+    let address = format!("#room-{}:{}", uuid::Uuid::new_v4(), before.server);
+    assert!(matches!(
+        bob.room_options(
+            id.into(),
+            Some(RoomChange::AddLocal {
+                address: address.clone()
+            })
+        ),
+        Err(ChatError::Membership)
+    ));
+    let local = change(RoomChange::AddLocal {
+        address: address.clone(),
+    });
+    assert!(local.local.unwrap().contains(&address));
+    let published = change(RoomChange::Publish {
+        address: address.clone(),
+    });
+    assert!(published.public.contains(&address));
+    change(RoomChange::Main {
+        address: Some(address.clone()),
+    });
+    assert_eq!(
+        alice.room_options(id.into(), None).unwrap().main.as_ref(),
+        Some(&address)
+    );
+    assert!(
+        alice
+            .room_options(
+                id.into(),
+                Some(RoomChange::RemoveLocal {
+                    address: address.clone()
+                })
+            )
+            .is_err()
+    );
+    change(RoomChange::Unpublish {
+        address: address.clone(),
+    });
+    let removed = change(RoomChange::RemoveLocal {
+        address: address.clone(),
+    });
+    assert!(!removed.local.unwrap().contains(&address));
+    let history = if before.history == "joined" {
+        "invited"
+    } else {
+        "joined"
+    };
+    change(RoomChange::History {
+        visibility: history.into(),
+    });
+    assert_eq!(bob.room_options(id.into(), None).unwrap().history, history);
+    change(RoomChange::History {
+        visibility: before.history,
+    });
+
     let settings = |session: &Session| {
         let room = session
             .cached_chats()

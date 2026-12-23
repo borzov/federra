@@ -14,6 +14,8 @@ use ruma::{
 };
 use std::collections::BTreeSet;
 mod members;
+mod options;
+pub use options::{RoomChange, RoomOptions};
 mod spaces;
 #[cfg(test)]
 mod tests;
