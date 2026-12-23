@@ -177,8 +177,23 @@ pub(crate) fn save_danger_zone_to(
     Ok(())
 }
 
+static DANGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn update_danger_zone_at(
+    path: &Path,
+    option: DangerOption,
+    enabled: bool,
+) -> Result<DangerZoneSettings, ChatError> {
+    let _guard = DANGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = load_danger_zone_from(path);
+    current.set(option, enabled);
+    save_danger_zone_to(path, current)?;
+    Ok(current)
+}
+
 #[uniffi::export]
 pub fn load_danger_zone() -> DangerZoneSettings {
+    let _guard = DANGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     config_path()
         .map(|path| load_danger_zone_from(&path))
         .unwrap_or_default()
@@ -186,8 +201,18 @@ pub fn load_danger_zone() -> DangerZoneSettings {
 
 #[uniffi::export]
 pub fn save_danger_zone(settings: DangerZoneSettings) -> Result<(), ChatError> {
+    let _guard = DANGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = config_path()?;
     save_danger_zone_to(&path, settings)
+}
+
+#[uniffi::export]
+pub fn update_danger_zone(
+    option: DangerOption,
+    enabled: bool,
+) -> Result<DangerZoneSettings, ChatError> {
+    let path = config_path()?;
+    update_danger_zone_at(&path, option, enabled)
 }
 
 /// Visual trust indicator ("shield") for an encrypted room.
@@ -505,6 +530,18 @@ mod tests {
         assert_eq!(loaded, settings);
         assert!(loaded.is_enabled(DangerOption::AllowUnverifiedDevices));
         assert!(!loaded.is_enabled(DangerOption::AllowInsecureHttp));
+
+        // Sequential per-option updates never overwrite sibling flags and restore strict mode.
+        let both = update_danger_zone_at(&path, DangerOption::AllowInsecureHttp, true).unwrap();
+        assert!(both.allow_unverified_devices);
+        assert!(both.allow_insecure_http);
+        let only_http =
+            update_danger_zone_at(&path, DangerOption::AllowUnverifiedDevices, false).unwrap();
+        assert!(!only_http.allow_unverified_devices);
+        assert!(only_http.allow_insecure_http);
+        let strict = update_danger_zone_at(&path, DangerOption::AllowInsecureHttp, false).unwrap();
+        assert_eq!(strict, DangerZoneSettings::default());
+        assert_eq!(load_danger_zone_from(&path), DangerZoneSettings::default());
     }
 
     #[test]

@@ -145,6 +145,27 @@ impl Messenger {
         self.privacy.invalid = false;
     }
 
+    fn apply_danger_update(
+        &mut self,
+        option: element_native::DangerOption,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match element_native::update_danger_zone(option, enabled) {
+            Ok(next) => {
+                self.privacy.danger = next;
+                self.privacy.failed = false;
+                if self.in_settings {
+                    cx.emit(settings::Change::DangerZone(next));
+                }
+            }
+            Err(_) => {
+                self.privacy.failed = true;
+            }
+        }
+        cx.notify();
+    }
+
     fn request_danger_toggle(
         &mut self,
         option: element_native::DangerOption,
@@ -159,28 +180,14 @@ impl Messenger {
             return;
         }
         self.privacy.pending_danger = None;
-        let mut next = self.privacy.danger;
-        next.set(option, false);
-        if element_native::save_danger_zone(next).is_ok() {
-            self.privacy.danger = next;
-        } else {
-            self.privacy.failed = true;
-        }
-        cx.notify();
+        self.apply_danger_update(option, false, cx);
     }
 
     fn confirm_danger_toggle(&mut self, cx: &mut Context<Self>) {
         let Some(option) = self.privacy.pending_danger.take() else {
             return;
         };
-        let mut next = self.privacy.danger;
-        next.set(option, true);
-        if element_native::save_danger_zone(next).is_ok() {
-            self.privacy.danger = next;
-        } else {
-            self.privacy.failed = true;
-        }
-        cx.notify();
+        self.apply_danger_update(option, true, cx);
     }
 
     pub(super) fn configure_lock(
@@ -562,6 +569,10 @@ impl Messenger {
                     .label(tr("Открыть","Open")).accessibility_label(name)
                     .on_click(cx.listener(move |v,_,w,cx|v.select_section(panel,w,cx))))))))
         .child(drawer::heading(tr("Опасная зона","Danger Zone")))
+        .child(help(tr(
+            "Исключения действуют на уровне устройства для всех локальных профилей. Изменения E2EE вступают в силу при следующем подключении или перезапуске; HTTP — при следующем входе или переподключении.",
+            "Exceptions apply device-wide across local profiles. E2EE changes take effect on next reconnect or restart; HTTP applies on the next login or reconnect.",
+        )).px_3().mb_2())
         .child(drawer::form_group()
             .child(drawer::form_row()
                 .child(drawer::form_label(

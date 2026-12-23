@@ -49,6 +49,7 @@ pub mod security;
 pub use security::{
     DangerOption, DangerWarning, DangerZoneSettings, LinkInspection, RoomTrust, TrustShield,
     danger_warning, inspect_link, load_danger_zone, sanitize_display_text, save_danger_zone,
+    update_danger_zone,
 };
 mod store;
 pub use store::{cleanup_pending, private_dir};

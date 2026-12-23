@@ -8,6 +8,7 @@ pub(super) enum Change {
     Recovered,
     Lock,
     ConfigureLock(Option<element_native::screen_lock::Options>, String),
+    DangerZone(element_native::DangerZoneSettings),
     SignOut(bool),
 }
 impl EventEmitter<Change> for Messenger {}
@@ -86,6 +87,7 @@ impl Messenger {
             return;
         }
         self.opening_settings = true;
+        self.privacy.danger = element_native::load_danger_zone();
         let owner = cx.entity();
         let settings = window_size::Kind::Settings;
         let task = gpui_kit::open_window(settings.options(cx), cx, move |w, cx| {
@@ -101,7 +103,7 @@ impl Messenger {
                 v.session = main.session.clone();
                 v.privacy.options = main.privacy.options;
                 v.privacy.enabled = main.privacy.enabled;
-                v.privacy.danger = main.privacy.danger;
+                v.privacy.danger = element_native::load_danger_zone();
                 v.privacy.activity = main.privacy.activity.clone();
                 v.privacy.locked = main.privacy.locked;
                 #[cfg(feature = "desktop-tests")]
@@ -139,6 +141,9 @@ impl Messenger {
                         child.desktop.ready = true;
                         child.desktop.settings.delivery = parent.desktop.settings.delivery;
                         child.desktop.settings.tag = parent.desktop.settings.tag.clone();
+                    }
+                    if child.privacy.danger != parent.privacy.danger {
+                        child.privacy.danger = parent.privacy.danger;
                     }
                     if child.privacy.options != parent.privacy.options
                         || child.privacy.enabled != parent.privacy.enabled
@@ -185,6 +190,9 @@ impl Messenger {
                         Change::Lock => v.lock_screen(w, cx),
                         Change::ConfigureLock(options, pin) => {
                             v.configure_lock(*options, pin.clone(), w, cx)
+                        }
+                        Change::DangerZone(settings) => {
+                            v.privacy.danger = *settings;
                         }
                         Change::Recovered => {
                             v.recovery_pending = false;
