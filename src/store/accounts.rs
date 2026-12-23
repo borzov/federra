@@ -14,7 +14,7 @@ mod macos;
 
 #[cfg(target_os = "ios")]
 mod ios_keychain {
-    use keyring::credential::{CredentialApi, CredentialBuilderApi};
+    use keyring::credential::CredentialApi;
     use security_framework::{
         access_control::{ProtectionMode, SecAccessControl},
         passwords::{
