@@ -195,10 +195,12 @@ pub fn save_danger_zone(settings: DangerZoneSettings) -> Result<(), ChatError> {
 pub enum TrustShield {
     #[default]
     Unencrypted,
-    /// All other room members are verified via cross-signing.
+    /// Complete check: all other room members and their devices are verified via cross-signing.
     Verified,
-    /// All other members' devices are cross-signed by their owners (no violations).
+    /// Complete check: all other members' devices are cross-signed by their owners (no violations).
     CrossSigned,
+    /// Inspection could not cover all members/devices (SDK error, unsynced members, or large room).
+    Incomplete,
     /// At least one member has an unsigned/unverified device or no published identity.
     UnverifiedDevices,
     /// At least one previously verified member changed their cryptographic identity.
@@ -219,10 +221,17 @@ pub(crate) struct MemberTrust {
     pub has_unsigned_device: bool,
 }
 
-pub(crate) fn classify_room_trust(encrypted: bool, members: &[MemberTrust]) -> TrustShield {
+pub(crate) const MAX_INSPECTED_MEMBERS: usize = 64;
+
+pub(crate) fn classify_room_trust(
+    encrypted: bool,
+    members: &[MemberTrust],
+    incomplete: bool,
+) -> TrustShield {
     if !encrypted {
         return TrustShield::Unencrypted;
     }
+    // Critical security warnings always take precedence, even during partial inspection.
     if members.iter().any(|m| m.violation) {
         return TrustShield::IdentityChanged;
     }
@@ -232,13 +241,17 @@ pub(crate) fn classify_room_trust(encrypted: bool, members: &[MemberTrust]) -> T
     {
         return TrustShield::UnverifiedDevices;
     }
+    // Never claim Verified or CrossSigned when data is missing, errored, or truncated.
+    if incomplete {
+        return TrustShield::Incomplete;
+    }
     if !members.is_empty() && members.iter().all(|m| m.verified) {
         return TrustShield::Verified;
     }
     TrustShield::CrossSigned
 }
 
-pub(crate) fn trust_detail(shield: TrustShield) -> String {
+pub(crate) fn trust_detail_with(shield: TrustShield, danger: DangerZoneSettings) -> String {
     match shield {
         TrustShield::Unencrypted => String::new(),
         TrustShield::Verified => tr(
@@ -251,11 +264,26 @@ pub(crate) fn trust_detail(shield: TrustShield) -> String {
             "End-to-end encrypted · devices are cross-signed by their owners",
         )
         .into(),
-        TrustShield::UnverifiedDevices => tr(
-            "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
-            "Unsigned devices detected — keys are withheld in strict mode",
+        TrustShield::Incomplete => tr(
+            "Сквозное шифрование · проверка устройств неполная (часть данных недоступна или слишком большая комната)",
+            "End-to-end encrypted · device verification incomplete (unavailable data or large room)",
         )
         .into(),
+        TrustShield::UnverifiedDevices => {
+            if danger.allow_unverified_devices {
+                tr(
+                    "Внимание: в чате есть неподписанные устройства, а в Опасной зоне разрешена отправка им ключей",
+                    "Warning: unsigned devices detected while Danger Zone allows sharing keys with them",
+                )
+                .into()
+            } else {
+                tr(
+                    "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
+                    "Unsigned devices detected — keys are withheld in strict mode",
+                )
+                .into()
+            }
+        }
         TrustShield::IdentityChanged => tr(
             "Внимание: ключи безопасности одного из собеседников изменились",
             "Warning: a participant's security identity has changed",
@@ -269,23 +297,34 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
     if !encrypted {
         return RoomTrust::default();
     }
+    let danger = load_danger_zone();
     let me = client.user_id();
+    let expected_others = room.joined_members_count().saturating_sub(u64::from(me.is_some()));
     let Ok(members) = room.members_no_sync(RoomMemberships::JOIN).await else {
-        let shield = TrustShield::CrossSigned;
+        let shield = classify_room_trust(true, &[], true);
         return RoomTrust {
             shield,
-            detail: trust_detail(shield),
+            detail: trust_detail_with(shield, danger),
         };
     };
+    let others: Vec<_> = members
+        .into_iter()
+        .filter(|member| me != Some(member.user_id()))
+        .collect();
+    let mut incomplete = (others.len() as u64) < expected_others
+        || others.len() > MAX_INSPECTED_MEMBERS;
     let encryption = client.encryption();
-    let mut states = Vec::new();
-    // Cap inspection to avoid slowdowns in huge public rooms while still covering DMs & groups.
-    for member in members.into_iter().take(64) {
+    let mut states = Vec::with_capacity(others.len().min(MAX_INSPECTED_MEMBERS));
+    // Cap per-room inspection so large rooms never block the UI, marking status Incomplete instead of Verified.
+    for member in others.into_iter().take(MAX_INSPECTED_MEMBERS) {
         let uid = member.user_id();
-        if me == Some(uid) {
-            continue;
-        }
-        let identity = encryption.get_user_identity(uid).await.ok().flatten();
+        let identity = match encryption.get_user_identity(uid).await {
+            Ok(id) => id,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
         let (has_identity, verified, violation) = match &identity {
             Some(id) => (true, id.is_verified(), id.has_verification_violation()),
             None => (false, false, false),
@@ -294,7 +333,10 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
             Ok(devices) => devices
                 .devices()
                 .any(|d| !d.is_verified_with_cross_signing() && !d.is_verified()),
-            Err(_) => false,
+            Err(_) => {
+                incomplete = true;
+                false
+            }
         };
         states.push(MemberTrust {
             verified,
@@ -303,10 +345,10 @@ pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room)
             has_unsigned_device,
         });
     }
-    let shield = classify_room_trust(true, &states);
+    let shield = classify_room_trust(true, &states, incomplete);
     RoomTrust {
         shield,
-        detail: trust_detail(shield),
+        detail: trust_detail_with(shield, danger),
     }
 }
 
@@ -481,9 +523,24 @@ mod tests {
     }
 
     #[test]
-    fn trust_shield_classification_prioritizes_identity_violation_over_all_other_states() {
-        assert_eq!(classify_room_trust(false, &[]), TrustShield::Unencrypted);
-        assert_eq!(classify_room_trust(true, &[]), TrustShield::CrossSigned);
+    fn trust_shield_classification_never_claims_positive_trust_on_incomplete_data() {
+        assert_eq!(
+            classify_room_trust(false, &[], false),
+            TrustShield::Unencrypted
+        );
+        assert_eq!(
+            classify_room_trust(false, &[], true),
+            TrustShield::Unencrypted
+        );
+        assert_eq!(
+            classify_room_trust(true, &[], false),
+            TrustShield::CrossSigned
+        );
+        // SDK error or unsynced members must never produce CrossSigned or Verified.
+        assert_eq!(
+            classify_room_trust(true, &[], true),
+            TrustShield::Incomplete
+        );
 
         let verified = MemberTrust {
             verified: true,
@@ -511,21 +568,51 @@ mod tests {
         };
 
         assert_eq!(
-            classify_room_trust(true, &[verified, verified]),
+            classify_room_trust(true, &[verified, verified], false),
             TrustShield::Verified
         );
+        // Large room or partial SDK error with verified subset must report Incomplete, never Verified.
+        let large_subset = vec![verified; MAX_INSPECTED_MEMBERS];
         assert_eq!(
-            classify_room_trust(true, &[verified, cross_signed]),
+            classify_room_trust(true, &large_subset, true),
+            TrustShield::Incomplete
+        );
+        assert_eq!(
+            classify_room_trust(true, &[verified, cross_signed], false),
             TrustShield::CrossSigned
         );
         assert_eq!(
-            classify_room_trust(true, &[verified, unsigned]),
+            classify_room_trust(true, &[verified, cross_signed], true),
+            TrustShield::Incomplete
+        );
+        // Real security problems always override Incomplete.
+        assert_eq!(
+            classify_room_trust(true, &[verified, unsigned], true),
             TrustShield::UnverifiedDevices
         );
         assert_eq!(
-            classify_room_trust(true, &[verified, unsigned, violated]),
+            classify_room_trust(true, &[verified, unsigned, violated], true),
             TrustShield::IdentityChanged
         );
+        assert_eq!(
+            classify_room_trust(true, &[verified, unsigned, violated], false),
+            TrustShield::IdentityChanged
+        );
+
+        // Danger Zone relaxation must be accurately reflected in the detail message.
+        let strict_msg = trust_detail_with(
+            TrustShield::UnverifiedDevices,
+            DangerZoneSettings::default(),
+        );
+        let relaxed_msg = trust_detail_with(
+            TrustShield::UnverifiedDevices,
+            DangerZoneSettings {
+                allow_unverified_devices: true,
+                allow_insecure_http: false,
+            },
+        );
+        assert_ne!(strict_msg, relaxed_msg);
+        assert!(!trust_detail_with(TrustShield::Incomplete, DangerZoneSettings::default()).is_empty());
     }
 
     #[test]

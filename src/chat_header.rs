@@ -587,9 +587,9 @@ impl Messenger {
                                             TrustShield::Verified => 0x1d8a4e,
                                             TrustShield::UnverifiedDevices => 0xc27803,
                                             TrustShield::IdentityChanged => 0xa93324,
-                                            TrustShield::CrossSigned | TrustShield::Unencrypted => {
-                                                0x718196
-                                            }
+                                            TrustShield::Incomplete
+                                            | TrustShield::CrossSigned
+                                            | TrustShield::Unencrypted => 0x718196,
                                         };
                                         let tip = self.people.trust.detail.clone();
                                         d.child(
