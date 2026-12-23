@@ -4,6 +4,19 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Desktop Security settings with a six-digit PIN, separate background and idle timers, and optional all-account local erasure after three or five failed attempts. Erasure is off by default.
+- Room settings for aliases, directory visibility, encryption, access rules, history and notifications. macOS can play a custom WAV per room.
+- Five desktop chat wallpaper patterns, independent background and pattern colors and a solid option. Outgoing bubbles use a light mint surface in the light theme.
+- Optional desktop screen lock with system authentication, manual locking, sleep and inactivity protection. Locked sessions hide notification text and reject quick actions.
+
+### Changed
+
+- Desktop and iOS use the same Rust rules for chat filters, title matching, draft completion and notification routing. Title matching trims the query and recognizes canonically equivalent Unicode.
+- Federra protects notification preferences, push registration records and thread references with a per-profile key on first access. Earlier clients may be unable to read migrated records.
+- Desktop playback uses a private directory. Startup retries cleanup of interrupted playback and retired profiles.
+
 ## [0.1.7] - 2026-12-22
 
 ### Added
