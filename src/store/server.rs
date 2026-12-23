@@ -19,6 +19,7 @@ pub struct LoginTarget {
     oidc: bool,
 }
 
+#[cfg(test)]
 fn parse_server(input: &str) -> Result<Url, ChatError> {
     parse_server_with(input, crate::security::load_danger_zone().https_only())
 }
@@ -113,6 +114,7 @@ async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatErr
 }
 
 pub(super) fn session_builder(url: &str) -> Result<matrix_sdk::ClientBuilder, ChatError> {
+    #[allow(unused_mut)]
     let mut danger = crate::security::load_danger_zone();
     #[cfg(test)]
     if url.starts_with("http://127.0.0.1:") {

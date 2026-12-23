@@ -310,7 +310,11 @@ impl Messenger {
             )
             .to_owned()
         } else if p.invalid {
-            tr("Введите ровно 6 цифр", "Enter exactly 6 digits").into()
+            tr(
+                "Введите 6 цифр или кодовую фразу (от 8 символов)",
+                "Enter 6 digits or a passphrase (8+ characters)",
+            )
+            .into()
         } else if p.failed {
             tr(
                 "Не удалось разблокировать. Повторите попытку.",
@@ -319,8 +323,8 @@ impl Messenger {
             .into()
         } else if pin {
             tr(
-                "Введите PIN для доступа к чатам",
-                "Enter your PIN to access chats",
+                "Введите PIN или кодовую фразу для доступа к чатам",
+                "Enter your PIN or passphrase to access chats",
             )
             .into()
         } else {
@@ -412,7 +416,8 @@ impl Messenger {
             && o.pin
         {
             code = self.pin.read(cx).value().to_string();
-            if ((!self.privacy.options.pin || !code.is_empty()) && !screen_lock::valid_pin(&code))
+            if ((!self.privacy.options.pin || !code.is_empty())
+                && !screen_lock::valid_secret(&code))
                 || code != self.pin_confirm.read(cx).value().as_ref()
                 || o.limit != 0 && !self.privacy.confirmed
             {

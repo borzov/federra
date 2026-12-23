@@ -1,9 +1,11 @@
 //! Local app lock. The verifier and failure count share one OS credential.
 use crate::ChatError;
+use argon2::{Algorithm, Argon2, Params, Version};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Options {
@@ -35,19 +37,94 @@ impl Options {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Verifier {
+    /// OWASP Argon2id (m=65536 KiB, t=3, p=1) with 16-byte CSPRNG salt.
+    Argon2id {
+        kdf: String,
+        salt: [u8; 16],
+        hash: [u8; 32],
+    },
+    /// Legacy PBKDF2-HMAC-SHA256 (600,000 iterations), upgraded on successful unlock.
+    Pbkdf2(Uuid, [u8; 32]),
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Policy {
     options: Options,
-    verifier: Option<(Uuid, [u8; 32])>,
+    verifier: Option<Verifier>,
     failures: u8,
+}
+
+impl std::fmt::Debug for Policy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Policy")
+            .field("pin_enabled", &self.options.pin)
+            .field("has_verifier", &self.verifier.is_some())
+            .field("failures", &self.failures)
+            .finish()
+    }
 }
 
 pub fn valid_pin(pin: &str) -> bool {
     pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn derive(pin: &str, salt: Uuid) -> [u8; 32] {
+pub fn valid_passphrase(phrase: &str) -> bool {
+    let len = phrase.chars().count();
+    (8..=128).contains(&len) && !phrase.chars().any(|c| c.is_control())
+}
+
+/// Accepts either a classic 6-digit PIN or an 8..=128 character passphrase.
+pub fn valid_secret(secret: &str) -> bool {
+    valid_pin(secret) || valid_passphrase(secret)
+}
+
+fn derive_pbkdf2(pin: &str, salt: Uuid) -> [u8; 32] {
     pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(pin.as_bytes(), salt.as_bytes(), 600_000)
+}
+
+fn derive_argon2id(secret: &str, salt: &[u8; 16]) -> Result<[u8; 32], ChatError> {
+    let params = Params::new(65_536, 3, 1, Some(32)).map_err(|_| ChatError::Storage)?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon2
+        .hash_password_into(secret.as_bytes(), salt, &mut out)
+        .map_err(|_| ChatError::Storage)?;
+    Ok(out)
+}
+
+fn new_verifier(secret: &str) -> Result<Verifier, ChatError> {
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|_| ChatError::Storage)?;
+    let hash = derive_argon2id(secret, &salt)?;
+    Ok(Verifier::Argon2id {
+        kdf: "argon2id".into(),
+        salt,
+        hash,
+    })
+}
+
+impl Verifier {
+    fn verify(&self, secret: &str) -> Result<bool, ChatError> {
+        match self {
+            Verifier::Argon2id { kdf, salt, hash } => {
+                if kdf != "argon2id" {
+                    return Err(ChatError::Storage);
+                }
+                let actual = derive_argon2id(secret, salt)?;
+                Ok(bool::from(actual.ct_eq(hash)))
+            }
+            Verifier::Pbkdf2(salt, expected) => {
+                Ok(bool::from(derive_pbkdf2(secret, *salt).ct_eq(expected)))
+            }
+        }
+    }
+
+    fn is_legacy(&self) -> bool {
+        matches!(self, Verifier::Pbkdf2(_, _))
+    }
 }
 
 impl Policy {
@@ -64,7 +141,7 @@ impl Policy {
         };
     }
     fn read(entry: &Entry) -> Result<Self, ChatError> {
-        let raw = entry.get_password().map_err(|_| ChatError::Storage)?;
+        let raw = Zeroizing::new(entry.get_password().map_err(|_| ChatError::Storage)?);
         Self::decode(&raw)
     }
     fn decode(raw: &str) -> Result<Self, ChatError> {
@@ -78,9 +155,9 @@ impl Policy {
         Ok(policy)
     }
     fn save(&self, entry: &Entry) -> Result<(), ChatError> {
-        entry
-            .set_password(&serde_json::to_string(self).map_err(|_| ChatError::Storage)?)
-            .map_err(|_| ChatError::Storage)
+        let encoded =
+            Zeroizing::new(serde_json::to_string(self).map_err(|_| ChatError::Storage)?);
+        entry.set_password(&encoded).map_err(|_| ChatError::Storage)
     }
 }
 
@@ -138,9 +215,8 @@ pub fn prepare(
     let entry = entry()?;
     let verifier = if !options.pin {
         None
-    } else if valid_pin(pin) {
-        let salt = Uuid::new_v4();
-        Some((salt, derive(pin, salt)))
+    } else if valid_secret(pin) {
+        Some(new_verifier(pin)?)
     } else if pin.is_empty() {
         Some(Policy::read(&entry)?.verifier.ok_or(ChatError::Storage)?)
     } else {
@@ -191,7 +267,7 @@ fn change_guard() -> Result<std::fs::File, ChatError> {
 }
 
 pub fn verify(pin: &str) -> Result<Attempt, ChatError> {
-    if !valid_pin(pin) {
+    if !valid_secret(pin) {
         return Err(ChatError::Storage);
     }
     let _guard = change_guard()?;
@@ -203,8 +279,12 @@ fn check(entry: &Entry, pin: &str) -> Result<Attempt, ChatError> {
     if policy.exhausted() {
         return Ok(Attempt::Erase);
     }
-    let (salt, expected) = policy.verifier.ok_or(ChatError::Storage)?;
-    let success = bool::from(derive(pin, salt).ct_eq(&expected));
+    let verifier = policy.verifier.as_ref().ok_or(ChatError::Storage)?;
+    let success = verifier.verify(pin)?;
+    if success && verifier.is_legacy() {
+        // Transparently upgrade legacy PBKDF2 verifiers to Argon2id on successful unlock.
+        policy.verifier = Some(new_verifier(pin)?);
+    }
     policy.record(success);
     policy.save(entry)?;
     Ok(if success {
@@ -247,7 +327,7 @@ mod tests {
                 limit: 3,
                 ..Default::default()
             },
-            verifier: Some((salt, derive("384217", salt))),
+            verifier: Some(Verifier::Pbkdf2(salt, derive_pbkdf2("384217", salt))),
             failures: 1,
         };
         policy.save(&entry).unwrap();
@@ -276,5 +356,54 @@ mod tests {
             policy.record(true);
             assert_eq!(policy.failures, 0);
         }
+    }
+
+    #[test]
+    fn argon2id_passphrase_and_legacy_pbkdf2_upgrade_work_seamlessly() {
+        assert!(valid_secret("123456"));
+        assert!(valid_secret("correct-horse-battery-staple"));
+        assert!(!valid_secret("short"));
+        assert!(!valid_secret("bad\npassphrase"));
+
+        let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        // 1. Legacy PBKDF2 JSON format decodes cleanly and upgrades to Argon2id on unlock.
+        let salt = Uuid::new_v4();
+        let legacy = Policy {
+            options: Options {
+                pin: true,
+                limit: 3,
+                ..Default::default()
+            },
+            verifier: Some(Verifier::Pbkdf2(salt, derive_pbkdf2("654321", salt))),
+            failures: 0,
+        };
+        legacy.save(&entry).unwrap();
+        assert!(Policy::read(&entry).unwrap().verifier.unwrap().is_legacy());
+        assert!(matches!(check(&entry, "654321"), Ok(Attempt::Accepted)));
+        assert!(!Policy::read(&entry).unwrap().verifier.unwrap().is_legacy());
+        assert!(matches!(check(&entry, "654321"), Ok(Attempt::Accepted)));
+        assert!(matches!(check(&entry, "000000"), Ok(Attempt::Denied(1))));
+
+        // 2. New alphanumeric passphrase verifier uses Argon2id and never leaks in Debug.
+        let phrase_policy = Policy {
+            options: Options {
+                pin: true,
+                limit: 0,
+                ..Default::default()
+            },
+            verifier: Some(new_verifier("S3cure!Passphrase#2026").unwrap()),
+            failures: 0,
+        };
+        let debug = format!("{phrase_policy:?}");
+        assert!(!debug.contains("S3cure"));
+        phrase_policy.save(&entry).unwrap();
+        assert!(matches!(
+            check(&entry, "S3cure!Passphrase#2026"),
+            Ok(Attempt::Accepted)
+        ));
+        assert!(matches!(
+            check(&entry, "WrongPassphrase123"),
+            Ok(Attempt::Denied(1))
+        ));
     }
 }

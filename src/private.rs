@@ -174,6 +174,7 @@ impl Records<'_> {
         Err(ChatError::Storage)
     }
 
+    #[cfg(test)]
     pub async fn write_flag(&self, key: &[u8]) -> Result<(), ChatError> {
         let _guard = self.store.record_lock.lock().await;
         self.replace(key, b"true").await

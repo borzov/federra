@@ -12,11 +12,86 @@ const LEGACY: &str = "org.element-native.matrix";
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "ios")]
+mod ios_keychain {
+    use keyring::credential::{CredentialApi, CredentialBuilderApi};
+    use security_framework::{
+        access_control::{ProtectionMode, SecAccessControl},
+        passwords::{
+            PasswordOptions, delete_generic_password, get_generic_password,
+            set_generic_password_options,
+        },
+    };
+
+    #[derive(Debug)]
+    struct ThisDeviceOnlyCredential {
+        service: String,
+        account: String,
+    }
+
+    impl CredentialApi for ThisDeviceOnlyCredential {
+        fn set_password(&self, password: &str) -> keyring::Result<()> {
+            self.set_secret(password.as_bytes())
+        }
+
+        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+            let mut opts = PasswordOptions::new_generic_password(&self.service, &self.account);
+            if let Ok(ac) = SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                0,
+            ) {
+                opts.set_access_control(ac);
+            }
+            set_generic_password_options(secret, opts)
+                .map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))
+        }
+
+        fn get_password(&self) -> keyring::Result<String> {
+            let bytes = self.get_secret()?;
+            String::from_utf8(bytes).map_err(|e| keyring::Error::BadEncoding(e.into_bytes()))
+        }
+
+        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+            match get_generic_password(&self.service, &self.account) {
+                Ok(bytes) => Ok(bytes),
+                Err(e) if e.code() == -25300 => Err(keyring::Error::NoEntry),
+                Err(e) => Err(keyring::Error::PlatformFailure(Box::new(e))),
+            }
+        }
+
+        fn delete_credential(&self) -> keyring::Result<()> {
+            match delete_generic_password(&self.service, &self.account) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == -25300 => Err(keyring::Error::NoEntry),
+                Err(e) => Err(keyring::Error::PlatformFailure(Box::new(e))),
+            }
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Debug::fmt(self, f)
+        }
+    }
+
+    pub(super) fn entry(service: &str, name: &str) -> keyring::Entry {
+        keyring::Entry::new_with_credential(Box::new(ThisDeviceOnlyCredential {
+            service: service.to_owned(),
+            account: name.to_owned(),
+        }))
+    }
+}
+
 fn entry(name: &str) -> Result<Entry, ChatError> {
     #[cfg(target_os = "macos")]
     let service = macos::service(name)?;
     #[cfg(not(target_os = "macos"))]
     let service = LEGACY;
+    #[cfg(target_os = "ios")]
+    return Ok(ios_keychain::entry(service, name));
+    #[cfg(not(target_os = "ios"))]
     Entry::new(service, name).map_err(|_| ChatError::Storage)
 }
 
@@ -264,7 +339,7 @@ mod tests {
             session: client.matrix_auth().session().unwrap(),
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
-            passphrase: Uuid::new_v4().to_string(),
+            passphrase: generate_db_passphrase().unwrap(),
         };
         saved.save(&current).unwrap();
         saved.save(&target).unwrap();

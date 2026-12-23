@@ -21,6 +21,18 @@ pub use server::{LoginTarget, discover_login};
 use std::fs::{self, File};
 use std::path::PathBuf;
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub(crate) fn generate_db_passphrase() -> Result<Zeroizing<String>, ChatError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ChatError::Storage)?;
+    let mut hex = Zeroizing::new(String::with_capacity(64));
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut *hex, "{b:02x}");
+    }
+    Ok(hex)
+}
 
 enum Credential<'a> {
     Password(&'a str),
@@ -35,14 +47,27 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth_client_id: Option<ClientId>,
     folder: Uuid,
-    passphrase: String,
+    passphrase: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Saved")
+            .field("homeserver", &self.homeserver)
+            .field("folder", &self.folder)
+            .field("passphrase", &"[REDACTED]")
+            .finish()
+    }
 }
 
 fn read(entry: &Entry) -> Result<Option<Saved>, ChatError> {
     match entry.get_password() {
-        Ok(value) => serde_json::from_str(&value)
-            .map(Some)
-            .map_err(|_| ChatError::Storage),
+        Ok(value) => {
+            let value = Zeroizing::new(value);
+            serde_json::from_str(&value)
+                .map(Some)
+                .map_err(|_| ChatError::Storage)
+        }
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(_) => Err(ChatError::Storage),
     }
@@ -50,7 +75,7 @@ fn read(entry: &Entry) -> Result<Option<Saved>, ChatError> {
 
 impl Saved {
     fn save(&self, entry: &Entry) -> Result<(), ChatError> {
-        let value = serde_json::to_string(self).map_err(|_| ChatError::Storage)?;
+        let value = Zeroizing::new(serde_json::to_string(self).map_err(|_| ChatError::Storage)?);
         entry.set_password(&value).map_err(|_| ChatError::Storage)
     }
 
@@ -228,20 +253,22 @@ impl Drop for Store {
     }
 }
 
-pub(crate) fn record_password_from(entry: &Arc<std::sync::Mutex<Entry>>) -> Result<String, ChatError> {
+pub(crate) fn record_password_from(
+    entry: &Arc<std::sync::Mutex<Entry>>,
+) -> Result<Zeroizing<String>, ChatError> {
     let saved = {
         let guard = entry.lock().map_err(|_| ChatError::Storage)?;
         read(&guard)?
     };
     #[cfg(test)]
     if saved.is_none() {
-        return Ok("synthetic-session-only".into());
+        return Ok(Zeroizing::new("synthetic-session-only".into()));
     }
     Ok(saved.ok_or(ChatError::Storage)?.passphrase)
 }
 
 impl Store {
-    pub(crate) fn record_password(&self) -> Result<String, ChatError> {
+    pub(crate) fn record_password(&self) -> Result<Zeroizing<String>, ChatError> {
         record_password_from(&self.entry)
     }
 
@@ -324,9 +351,9 @@ impl Store {
         fs::create_dir(&path).map_err(|_| ChatError::Storage)?;
         let cleanup = UnclaimedFolder(Some(path.clone()));
         private_dir(&path).map_err(|_| ChatError::Storage)?;
-        let passphrase = Uuid::new_v4().to_string();
+        let passphrase = generate_db_passphrase()?;
         let client = server::session_builder(&target.server())?
-            .sqlite_store(path, Some(&passphrase))
+            .sqlite_store(path, Some(passphrase.as_str()))
             .build()
             .await
             .map_err(|_| ChatError::Network)?;
@@ -353,7 +380,7 @@ impl Drop for UnclaimedFolder {
 struct PendingDevice {
     client: Client,
     folder: Uuid,
-    passphrase: String,
+    passphrase: Zeroizing<String>,
     cleanup: UnclaimedFolder,
 }
 
@@ -508,7 +535,7 @@ mod tests {
             oauth_client_id: None,
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
-            passphrase: Uuid::new_v4().to_string(),
+            passphrase: generate_db_passphrase().unwrap(),
         }
         .save(&entry)
         .unwrap();
@@ -549,12 +576,12 @@ mod tests {
             server.mock_login().ok().expect(1).mount().await;
             let dir = tempfile::tempdir().unwrap();
             let folder = Uuid::new_v4();
-            let passphrase = Uuid::new_v4().to_string();
+            let passphrase = generate_db_passphrase().unwrap();
             let entry =
                 Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
             let client = backup::client_builder()
                 .homeserver_url(server.uri())
-                .sqlite_store(dir.path().join(folder.to_string()), Some(&passphrase))
+                .sqlite_store(dir.path().join(folder.to_string()), Some(passphrase.as_str()))
                 .build()
                 .await
                 .unwrap();
@@ -748,4 +775,34 @@ fn cleanup_only_owned_files() {
             0o700
         );
     }
+}
+
+#[test]
+fn db_passphrase_uses_256_bit_csprng_and_saved_debug_redacts_secrets() {
+    let a = generate_db_passphrase().unwrap();
+    let b = generate_db_passphrase().unwrap();
+    assert_eq!(a.len(), 64);
+    assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(a.as_str(), b.as_str());
+    let saved = Saved {
+        homeserver: "https://matrix.example.org".into(),
+        session: MatrixSession {
+            meta: matrix_sdk::SessionMeta {
+                user_id: UserId::parse("@alice:example.org").unwrap(),
+                device_id: "DEVICEID".into(),
+            },
+            tokens: matrix_sdk::SessionTokens {
+                access_token: "syt_super_secret_token".into(),
+                refresh_token: Some("syr_super_secret_refresh".into()),
+            },
+        },
+        oauth_client_id: None,
+        folder: Uuid::new_v4(),
+        passphrase: a.clone(),
+    };
+    let debug = format!("{saved:?}");
+    assert!(!debug.contains(a.as_str()));
+    assert!(!debug.contains("syt_super_secret_token"));
+    assert!(!debug.contains("syr_super_secret_refresh"));
+    assert!(debug.contains("[REDACTED]"));
 }

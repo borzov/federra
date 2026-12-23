@@ -19,6 +19,15 @@ struct BackupView: View {
                     if phase == .active {
                         Text(verbatim: draft.key()).font(.body.monospaced())
                             .textSelection(.enabled).privacySensitive()
+                        Button("Скопировать ключ (очистится через 60 с)", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.setItems(
+                                [[UIPasteboard.typeAutomatic: draft.key()]],
+                                options: [
+                                    .localOnly: true,
+                                    .expirationDate: Date().addingTimeInterval(60),
+                                ]
+                            )
+                        }
                     }
                     Button(failure == nil ? String(localized: "Ключ сохранён. Создать копию") : String(localized: "Повторить настройку")) { run(.enable(draft)) }
                         .disabled(phase != .active)

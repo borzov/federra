@@ -33,8 +33,11 @@ desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+argon2 = "0.6"
+getrandom = "0.3"
 pbkdf2 = { version = "0.13", features = ["sha2"] }
 subtle = "2.6"
+zeroize = { version = "1", features = ["derive", "serde"] }
 unicode-normalization = "0.1"
 matrix-sdk-store-encryption = "0.21"
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
@@ -61,8 +64,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uniffi = "0.31"
 url = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3.7"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString", "NSUserDefaults"], optional = true }
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }

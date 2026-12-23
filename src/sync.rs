@@ -68,6 +68,7 @@ pub struct SyncFeed {
 }
 
 impl SyncFeed {
+    #[cfg(test)]
     pub(super) fn start(client: Client) -> Self {
         Self::start_with_records(client, None)
     }
