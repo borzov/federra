@@ -55,7 +55,12 @@ impl Messenger {
             return;
         };
         let body = self.draft.read(cx).value();
+        if !element_native::can_submit(&body, self.busy) {
+            return;
+        }
         let sent = body.clone();
+        let target = self.reply.clone();
+        let owner = session.clone();
         let room = chat.id.clone();
         let reply = self.reply.clone();
         self.run(
@@ -63,9 +68,22 @@ impl Messenger {
             cx,
             move || session.enqueue_message(chat.id, body.to_string(), reply),
             move |view, txn, window, cx| {
+                if !view
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| Arc::ptr_eq(s, &owner))
+                    || view.current.as_ref().is_none_or(|c| c.id != room)
+                {
+                    return;
+                }
                 view.local_echo(&room, txn, sent.to_string(), None);
-                view.reply = None;
-                if view.draft.read(cx).value() == sent {
+                if element_native::submission_matches(
+                    &sent,
+                    target,
+                    &view.draft.read(cx).value(),
+                    view.reply.clone(),
+                ) {
+                    view.reply = None;
                     view.draft
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
@@ -322,11 +340,29 @@ impl Messenger {
             id.clone(),
             input.read(cx).value().to_string(),
         );
+        if !element_native::can_submit(&body, self.busy) {
+            return;
+        }
+        let snapshot = (room.clone(), event.clone(), body.clone(), session.clone());
         self.run(
             w,
             cx,
             move || session.edit_message(room, event, body),
-            |v, _, w, cx| {
+            move |v, _, w, cx| {
+                let (room, event, body, owner) = snapshot;
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &owner))
+                    || v.current.as_ref().is_none_or(|c| c.id != room)
+                    || !v.editing.as_ref().is_some_and(|(id, input)| {
+                        element_native::submission_matches(
+                            &body,
+                            Some(event),
+                            &input.read(cx).value(),
+                            Some(id.clone()),
+                        )
+                    })
+                {
+                    return;
+                }
                 v.editing = None;
                 v.focus_composer(w, cx);
                 v.refresh(w, cx);

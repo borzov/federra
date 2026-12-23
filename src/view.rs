@@ -178,19 +178,22 @@ impl Messenger {
     }
 
     fn visible_rooms(&self, cx: &App) -> impl Iterator<Item = usize> {
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.search.read(cx).value();
         self.rooms
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.invited || (!c.space && !c.archived))
-            .filter(|(_, chat)| match self.filter {
-                1 => chat.direct,
-                2 => !chat.direct,
-                3 => chat.unread > 0,
-                4 => chat.favourite,
-                _ => true,
+            .filter(|(_, c)| {
+                element_native::room_matches_filter(
+                    self.filter as u32,
+                    c.invited,
+                    c.space,
+                    c.archived,
+                    c.direct,
+                    c.unread,
+                    c.favourite,
+                )
             })
-            .filter(move |(_, chat)| query.is_empty() || chat.title.to_lowercase().contains(&query))
+            .filter(move |(_, chat)| element_native::room_title_matches(&chat.title, &query))
             .map(|(i, _)| i)
     }
 

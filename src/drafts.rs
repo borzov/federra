@@ -175,3 +175,38 @@ impl Session {
             .and_then(|draft| SavedDraft::from_sdk(id, draft)))
     }
 }
+
+#[uniffi::export]
+pub fn can_submit(body: &str, busy: bool) -> bool {
+    !busy && !body.trim().is_empty()
+}
+
+#[uniffi::export]
+pub fn submission_matches(
+    sent: &str,
+    target: Option<String>,
+    current: &str,
+    selected: Option<String>,
+) -> bool {
+    sent == current && target == selected
+}
+
+#[test]
+fn submission_snapshot() {
+    assert!(!can_submit(" \n", false));
+    assert!(!can_submit("a", true));
+    assert!(can_submit("a", false));
+    assert!(submission_matches(
+        "a",
+        Some("1".into()),
+        "a",
+        Some("1".into())
+    ));
+    assert!(!submission_matches(
+        "a",
+        Some("1".into()),
+        "a",
+        Some("2".into())
+    ));
+    assert!(!submission_matches("a", None, "b", None));
+}

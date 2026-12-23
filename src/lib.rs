@@ -31,7 +31,7 @@ pub use audio::{decode_opus, encode_wav, opus_to_wav};
 mod media;
 pub use media::{MediaKind, Transfer, display_photo};
 mod forward;
-pub use drafts::SavedDraft;
+pub use drafts::{SavedDraft, can_submit, submission_matches};
 mod devices;
 pub use devices::{DeviceChallenge, DeviceInfo};
 mod organize;
@@ -39,7 +39,7 @@ mod outbox;
 mod rooms;
 pub use organize::{Choice, GroupPermissions, Manage, Management, Moderation};
 pub use outbox::{PendingMessage, QueueAction};
-pub use rooms::Alerts;
+pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;
 mod store;
 pub use notifications::{

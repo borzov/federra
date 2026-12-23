@@ -37,16 +37,14 @@ struct Inbox: View {
     @State private var confirmLogout = false
 
     private var filtered: [Chat] {
+        Self.visibleRooms(rooms, filter: filter, search: search)
+    }
+
+    static func visibleRooms(_ rooms: [Chat], filter: Int, search: String) -> [Chat] {
         rooms.filter { room in
-            guard room.invited || (!room.space && !room.archived) else { return false }
-            guard search.isEmpty || room.title.localizedCaseInsensitiveContains(search) else { return false }
-            switch filter {
-            case 1: return room.direct
-            case 2: return !room.direct
-            case 3: return room.unread > 0
-            case 4: return room.favourite
-            default: return true
-            }
+            roomMatchesFilter(filter: UInt32(clamping: filter), invited: room.invited, space: room.space,
+                              archived: room.archived, direct: room.direct, unread: room.unread, favourite: room.favourite)
+                && (search.isEmpty || roomTitleMatches(title: room.title, query: search))
         }
     }
 
@@ -937,7 +935,7 @@ struct Conversation: View {
                             .textFieldStyle(.roundedBorder).focused($composing)
                         Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
                             .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
-                            .disabled(sending || (editing == nil ? draft.text : editText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!canSubmit(body: editing == nil ? draft.text : editText, busy: sending))
                     }
                 }
             }.padding().background(.bar)
@@ -1124,8 +1122,9 @@ struct Conversation: View {
     }
 
     private func send() {
-        sending = true
         let text = editing == nil ? draft.text : editText, target = draft.reply, event = editing
+        guard canSubmit(body: text, busy: sending) else { return }
+        sending = true
         Task {
             defer { sending = false }
             do {
@@ -1134,10 +1133,12 @@ struct Conversation: View {
                     else { _ = try session.enqueueMessage(id: room.id, body: text, replyTo: target) }
                 }.value
                 if event != nil {
-                    editing = nil
-                    editText = ""
-                } else {
-                    draft = Draft(text: draft.text == text ? "" : draft.text, reply: nil)
+                    if submissionMatches(sent: text, target: event, current: editText, selected: editing) {
+                        editing = nil
+                        editText = ""
+                    }
+                } else if submissionMatches(sent: text, target: target, current: draft.text, selected: draft.reply) {
+                    draft = Draft()
                 }
                 failure = nil
                 await load(older: false)

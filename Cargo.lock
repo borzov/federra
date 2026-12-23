@@ -2560,6 +2560,7 @@ dependencies = [
 name = "federra"
 version = "0.1.8"
 dependencies = [
+ "unicode-normalization",
  "chrono",
  "cpal",
  "dirs 6.0.0",
