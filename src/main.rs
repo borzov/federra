@@ -228,8 +228,7 @@ impl Messenger {
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
             if view.appearance.sends(event)
                 && view.panel == Panel::Chats
-                && view.media.is_none()
-                && view.forward.is_none()
+                && !view.has_modal_overlay()
             {
                 view.send(window, cx);
             } else if matches!(event, InputEvent::Change) {
@@ -553,6 +552,22 @@ impl Messenger {
         );
     }
 
+    fn has_modal_overlay(&self) -> bool {
+        self.media.is_some() || self.forward.is_some()
+    }
+
+    fn timeline_obscured(&self) -> bool {
+        self.has_modal_overlay() || self.thread.is_some() || self.archive.is_some()
+    }
+
+    fn clear_popups(&mut self) {
+        self.reader_list = None;
+        self.action_menu = None;
+        self.room_menu = None;
+        self.pending_delete = None;
+        self.reaction_target = None;
+    }
+
     fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         base::TextSelection::clear(w, cx);
         self.panel = Panel::Chats;
@@ -581,11 +596,7 @@ impl Messenger {
         self.show_recovery = false;
         self.revealed_spoilers.clear();
         self.formatting.link = None;
-        self.reader_list = None;
-        self.action_menu = None;
-        self.room_menu = None;
-        self.pending_delete = None;
-        self.reaction_target = None;
+        self.clear_popups();
         self.invitation = None;
         self.search_choice = None;
         self.show_alerts = false;
@@ -850,11 +861,7 @@ impl Messenger {
         let timeline = Timeline::new(session, chat.id.clone());
         self.revealed_spoilers.clear();
         self.formatting.link = None;
-        self.reader_list = None;
-        self.action_menu = None;
-        self.room_menu = None;
-        self.pending_delete = None;
-        self.reaction_target = None;
+        self.clear_popups();
         self.people = Default::default();
         self.first_unread = None;
         self.read_target = None;

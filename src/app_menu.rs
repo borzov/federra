@@ -89,8 +89,7 @@ impl Messenger {
             .when(
                 self.session.is_some()
                     && self.panel == Panel::Chats
-                    && self.media.is_none()
-                    && self.forward.is_none()
+                    && !self.has_modal_overlay()
                     && self.connection != Some(Connection::Expired),
                 |d| {
                     d.on_action(cx.listener(|v, _: &Settings, w, cx| {

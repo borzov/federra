@@ -72,7 +72,7 @@ impl Messenger {
                 .child(div().when(blue, |d| d.text_color(rgb(0xffffff))).child("+"))
         };
         button.on_click(cx.listener(move |v, _, _, cx| {
-            v.action_menu = None;
+            v.clear_popups();
             v.reaction_target = Some(target.clone());
             cx.notify();
         }))

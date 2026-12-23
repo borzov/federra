@@ -103,10 +103,7 @@ impl Messenger {
                 && !self.privacy.locked
                 && self.panel == Panel::Chats
                 && !self.rooms_only
-                && self.media.is_none()
-                && self.forward.is_none()
-                && self.thread.is_none()
-                && self.archive.is_none()
+                && !self.timeline_obscured()
                 && self.scroll.is_following_tail()
         })
     }
@@ -144,9 +141,7 @@ impl Messenger {
             || self.loading_history
             || self.panel != Panel::Chats
             || self.rooms_only
-            || self.archive.is_some()
-            || self.media.is_some()
-            || self.thread.is_some()
+            || self.timeline_obscured()
             || self.connection == Some(Connection::Expired)
         {
             return false;
@@ -231,8 +226,7 @@ impl Messenger {
         self.recovery_deferred = self.busy;
         if !self.busy
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.connection != Some(Connection::Expired)
         {
             self.panel = Panel::Recover;
@@ -596,6 +590,40 @@ mod tests {
                 assert!(!v.pins.allowed);
                 assert!(v.first_unread.is_none());
                 assert_eq!(v.recovery.read(cx).value().as_ref(), "");
+            });
+        });
+    }
+
+    #[test]
+    fn opening_action_menu_clears_other_popups_and_forward_obscures_timeline() {
+        use gpui_kit::Point;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.room_menu = Some(("!r:ex".into(), Point::default()));
+                v.reaction_target = Some("$e1".into());
+                v.reader_list = Some(("$e1".into(), true));
+                v.pending_delete = Some("$e1".into());
+                v.show_actions("$e2", Point::default(), cx);
+                assert!(v.room_menu.is_none());
+                assert!(v.reaction_target.is_none());
+                assert!(v.reader_list.is_none());
+                assert!(v.pending_delete.is_none());
+                assert_eq!(
+                    v.action_menu.as_ref().map(|(id, _)| id.as_str()),
+                    Some("$e2")
+                );
+
+                assert!(!v.has_modal_overlay());
+                assert!(!v.timeline_obscured());
+                v.archive = Some(element_native::ArchiveHit {
+                    posts: vec![],
+                    target: "$e1".into(),
+                });
+                assert!(!v.has_modal_overlay());
+                assert!(v.timeline_obscured());
             });
         });
     }

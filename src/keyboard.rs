@@ -181,8 +181,7 @@ impl Messenger {
         } else if m == Modifiers::default()
             && matches!(key.key.as_str(), "up" | "down")
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.query.as_ref().is_some_and(|fields| {
                 fields
                     .iter()
@@ -194,8 +193,7 @@ impl Messenger {
             && !m.alt
             && self.session.is_some()
             && self.panel == Panel::Chats
-            && self.media.is_none()
-            && self.forward.is_none()
+            && !self.has_modal_overlay()
             && self.connection != Some(Connection::Expired)
         {
             match (key.key.as_str(), m.shift) {

@@ -336,8 +336,7 @@ impl Messenger {
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                         if v.panel == Panel::Chats && !v.busy {
-                            v.action_menu = None;
-                            v.pending_delete = None;
+                            v.clear_popups();
                             v.room_menu = Some((target.clone(), e.position));
                             v.load_menu_rights(target.clone(), w, cx);
                             cx.stop_propagation();
@@ -822,11 +821,16 @@ impl Messenger {
             )
     }
 
-    fn show_actions(&mut self, id: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn show_actions(
+        &mut self,
+        id: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing.is_some() {
             return;
         }
-        self.pending_delete = None;
+        self.clear_popups();
         self.action_menu = Some((id.to_owned(), position));
         cx.notify();
     }

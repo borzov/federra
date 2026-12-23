@@ -212,8 +212,7 @@ impl Messenger {
             return row
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
-                        && v.media.is_none()
-                        && v.forward.is_none()
+                        && !v.has_modal_overlay()
                         && v.action_menu.is_none()
                         && v.reply.is_none()
                         && !v.busy
