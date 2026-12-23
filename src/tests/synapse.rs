@@ -798,7 +798,9 @@ fn synapse_encrypted_round_trip() {
     bob.wait_for_backup().unwrap();
     assert_eq!(backup_version(&bob), version);
     // Model a crash after the server committed the default key, before local cleanup.
-    bob.runtime.block_on(pending.save(&bob.client)).unwrap();
+    bob.runtime
+        .block_on(pending.save(&bob.client, Some(&bob.records())))
+        .unwrap();
     bob.recover_keys(recovery.clone()).unwrap();
     bob.wait_for_backup().unwrap();
     assert_eq!(backup_version(&bob), version);

@@ -57,6 +57,29 @@ fn discovery_rejects_bad_input_before_network_access() {
     ));
 }
 
+#[test]
+fn session_builder_enforces_https_only_unless_danger_zone_allows_http() {
+    let strict = crate::security::DangerZoneSettings::default();
+    assert!(matches!(
+        session_builder_with("http://127.0.0.1:8008", strict),
+        Err(ChatError::ServerAddress)
+    ));
+    assert!(session_builder_with("https://matrix.example.org", strict).is_ok());
+
+    let relaxed = crate::security::DangerZoneSettings {
+        allow_insecure_http: true,
+        ..strict
+    };
+    assert!(session_builder_with("http://127.0.0.1:8008", relaxed).is_ok());
+    assert!(parse_server_with("http://127.0.0.1:8008", true).is_err());
+    assert_eq!(
+        parse_server_with("http://127.0.0.1:8008", false)
+            .unwrap()
+            .as_str(),
+        "http://127.0.0.1:8008/"
+    );
+}
+
 fn store(dir: &tempfile::TempDir) -> Store {
     let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
     Store::lock(dir.path().into(), entry).unwrap()

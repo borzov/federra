@@ -20,11 +20,18 @@ pub struct LoginTarget {
 }
 
 fn parse_server(input: &str) -> Result<Url, ChatError> {
+    parse_server_with(input, crate::security::load_danger_zone().https_only())
+}
+
+pub(super) fn parse_server_with(input: &str, https_only: bool) -> Result<Url, ChatError> {
     let input = input.trim();
-    let address = match input.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => rest,
+    let (scheme, address) = match input.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ("https", rest),
+        Some((scheme, rest)) if !https_only && scheme.eq_ignore_ascii_case("http") => {
+            ("http", rest)
+        }
         Some(_) => return Err(ChatError::ServerAddress),
-        None => input,
+        None => ("https", input),
     };
     let authority = address.split_once('/').map_or(address, |(host, _)| host);
     if authority.is_empty()
@@ -36,7 +43,7 @@ fn parse_server(input: &str) -> Result<Url, ChatError> {
     {
         return Err(ChatError::ServerAddress);
     }
-    let url = Url::parse(&format!("https://{address}")).map_err(|_| ChatError::ServerAddress)?;
+    let url = Url::parse(&format!("{scheme}://{address}")).map_err(|_| ChatError::ServerAddress)?;
     if url.port() == Some(0) || !url.has_host() {
         return Err(ChatError::ServerAddress);
     }
@@ -46,14 +53,15 @@ fn parse_server(input: &str) -> Result<Url, ChatError> {
 #[uniffi::export]
 pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget>, ChatError> {
     let user = UserId::parse(account.trim()).map_err(|_| ChatError::Credentials)?;
+    let https_only = crate::security::load_danger_zone().https_only();
     let explicit = if server.trim().is_empty() {
         None
     } else {
-        Some(parse_server(&server)?)
+        Some(parse_server_with(&server, https_only)?)
     };
     shared_runtime()?.block_on(async {
         let http = reqwest::Client::builder()
-            .https_only(true)
+            .https_only(https_only)
             .build()
             .map_err(|_| ChatError::Network)?;
         let builder = Client::builder().http_client(http);
@@ -65,7 +73,8 @@ pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget
         .await
         .map_err(|_| ChatError::Discovery)?;
         let url = client.homeserver();
-        if url.scheme() != "https" || parse_server(url.as_str())? != url {
+        let allowed_scheme = url.scheme() == "https" || (!https_only && url.scheme() == "http");
+        if !allowed_scheme || parse_server_with(url.as_str(), https_only)? != url {
             return Err(ChatError::ServerAddress);
         }
         probe(user, client).await.map(Arc::new)
@@ -104,15 +113,29 @@ async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatErr
 }
 
 pub(super) fn session_builder(url: &str) -> Result<matrix_sdk::ClientBuilder, ChatError> {
+    let mut danger = crate::security::load_danger_zone();
+    #[cfg(test)]
+    if url.starts_with("http://127.0.0.1:") {
+        danger.allow_insecure_http = true;
+    }
+    session_builder_with(url, danger)
+}
+
+pub(super) fn session_builder_with(
+    url: &str,
+    danger: crate::security::DangerZoneSettings,
+) -> Result<matrix_sdk::ClientBuilder, ChatError> {
+    let parsed = parse_server_with(url, danger.https_only())?;
     // A 307/308 can otherwise resend the login body to another origin.
     let http = reqwest::Client::builder()
+        .https_only(danger.https_only())
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ChatError::Network)?;
-    Ok(backup::client_builder()
+    Ok(backup::client_builder_with(danger)
         .handle_refresh_tokens()
         .http_client(http)
-        .homeserver_url(url)
+        .homeserver_url(parsed)
         .respect_login_well_known(false))
 }
 

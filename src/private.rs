@@ -10,11 +10,70 @@ pub(crate) struct Records<'a> {
     pub store: &'a store::Store,
 }
 
+pub(crate) struct OwnedRecords {
+    client: Client,
+    entry: Arc<std::sync::Mutex<keyring::Entry>>,
+    record_lock: Arc<tokio::sync::Mutex<()>>,
+    cipher: Arc<tokio::sync::OnceCell<StoreCipher>>,
+}
+
+impl OwnedRecords {
+    async fn cipher(&self) -> Result<&StoreCipher, ChatError> {
+        self.cipher
+            .get_or_try_init(|| async {
+                let pass = store::record_password_from(&self.entry)?;
+                let db = self.client.state_store();
+                if let Some(bytes) = db
+                    .get_custom_value(WRAPPED)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                {
+                    return StoreCipher::import(&pass, &bytes).map_err(|_| ChatError::Storage);
+                }
+                let cipher = StoreCipher::new().map_err(|_| ChatError::Storage)?;
+                let bytes = cipher.export(&pass).map_err(|_| ChatError::Storage)?;
+                db.set_custom_value_no_read(WRAPPED, bytes)
+                    .await
+                    .map_err(|_| ChatError::Storage)?;
+                let saved = db
+                    .get_custom_value(WRAPPED)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                    .ok_or(ChatError::Storage)?;
+                StoreCipher::import(&pass, &saved).map_err(|_| ChatError::Storage)
+            })
+            .await
+    }
+
+    pub async fn write_flag(&self, key: &[u8]) -> Result<(), ChatError> {
+        let _guard = self.record_lock.lock().await;
+        let cipher = self.cipher().await?;
+        let sealed = seal(cipher, key, b"true")?;
+        if open(cipher, key, &sealed)? != b"true" {
+            return Err(ChatError::Storage);
+        }
+        self.client
+            .state_store()
+            .set_custom_value_no_read(key, sealed)
+            .await
+            .map_err(|_| ChatError::Storage)
+    }
+}
+
 impl Session {
     pub(crate) fn records(&self) -> Records<'_> {
         Records {
             client: &self.client,
             store: &self.store,
+        }
+    }
+
+    pub(crate) fn owned_records(&self) -> OwnedRecords {
+        OwnedRecords {
+            client: self.client.clone(),
+            entry: self.store.entry.clone(),
+            record_lock: self.store.record_lock.clone(),
+            cipher: self.store.cipher.clone(),
         }
     }
 }
@@ -91,6 +150,43 @@ impl Records<'_> {
     pub async fn write(&self, key: &[u8], data: &[u8]) -> Result<(), ChatError> {
         let _guard = self.store.record_lock.lock().await;
         self.replace(key, data).await
+    }
+
+    pub async fn read_flag(&self, key: &[u8]) -> Result<bool, ChatError> {
+        let _guard = self.store.record_lock.lock().await;
+        let Some(raw) = self
+            .client
+            .state_store()
+            .get_custom_value(key)
+            .await
+            .map_err(|_| ChatError::Storage)?
+        else {
+            return Ok(false);
+        };
+        if raw.starts_with(PREFIX) {
+            let plain = open(self.cipher().await?, key, &raw)?;
+            return Ok(plain == b"true" || plain == [1]);
+        }
+        if raw == [1] || raw == b"true" {
+            self.replace(key, b"true").await?;
+            return Ok(true);
+        }
+        Err(ChatError::Storage)
+    }
+
+    pub async fn write_flag(&self, key: &[u8]) -> Result<(), ChatError> {
+        let _guard = self.store.record_lock.lock().await;
+        self.replace(key, b"true").await
+    }
+
+    pub async fn remove(&self, key: &[u8]) -> Result<(), ChatError> {
+        let _guard = self.store.record_lock.lock().await;
+        self.client
+            .state_store()
+            .remove_custom_value(key)
+            .await
+            .map_err(|_| ChatError::Storage)?;
+        Ok(())
     }
 
     async fn replace(&self, key: &[u8], data: &[u8]) -> Result<(), ChatError> {

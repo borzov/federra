@@ -136,12 +136,7 @@ impl LockedDevice {
 #[cfg(feature = "desktop")]
 impl Session {
     pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
-        if self
-            .runtime
-            .block_on(self.client.state_store().get_custom_value(sync::REVOKED))
-            .map_err(|_| ChatError::Storage)?
-            .is_none()
-        {
+        if !self.runtime.block_on(self.records().read_flag(sync::REVOKED))? {
             return Err(ChatError::Storage);
         }
         self.stop_sending();

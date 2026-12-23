@@ -68,12 +68,12 @@ impl Saved {
             .build()
             .await
             .map_err(|_| ChatError::Storage)?;
-        if client
-            .state_store()
-            .get_custom_value(sync::REVOKED)
-            .await
-            .map_err(|_| ChatError::Storage)?
-            .is_some()
+        if (private::Records {
+            client: &client,
+            store,
+        })
+        .read_flag(sync::REVOKED)
+        .await?
         {
             return Err(ChatError::Revoked);
         }
@@ -99,9 +99,9 @@ impl Saved {
 /// Keep the exclusive lock until both client and runtime have shut down.
 pub(crate) struct Store {
     root: PathBuf,
-    entry: Arc<std::sync::Mutex<Entry>>,
-    pub(crate) record_lock: Box<tokio::sync::Mutex<()>>,
-    pub(crate) cipher: tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>,
+    pub(crate) entry: Arc<std::sync::Mutex<Entry>>,
+    pub(crate) record_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) cipher: Arc<tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>>,
     retired: std::sync::OnceLock<Uuid>,
     slot: Uuid,
     _lock: File,
@@ -228,14 +228,21 @@ impl Drop for Store {
     }
 }
 
+pub(crate) fn record_password_from(entry: &Arc<std::sync::Mutex<Entry>>) -> Result<String, ChatError> {
+    let saved = {
+        let guard = entry.lock().map_err(|_| ChatError::Storage)?;
+        read(&guard)?
+    };
+    #[cfg(test)]
+    if saved.is_none() {
+        return Ok("synthetic-session-only".into());
+    }
+    Ok(saved.ok_or(ChatError::Storage)?.passphrase)
+}
+
 impl Store {
     pub(crate) fn record_password(&self) -> Result<String, ChatError> {
-        let saved = self.saved()?;
-        #[cfg(test)]
-        if saved.is_none() {
-            return Ok("synthetic-session-only".into());
-        }
-        Ok(saved.ok_or(ChatError::Storage)?.passphrase)
+        record_password_from(&self.entry)
     }
 
     fn open() -> Result<Self, ChatError> {
@@ -629,15 +636,26 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(history.posts.last().unwrap().body, "Офлайн");
+            let records = private::Records {
+                client: &reopened,
+                store: &store,
+            };
+            // Legacy plaintext REVOKED flag migrates seamlessly into encrypted Records.
             reopened
                 .state_store()
                 .set_custom_value(sync::REVOKED, vec![1])
                 .await
                 .unwrap();
-            let records = private::Records {
-                client: &reopened,
-                store: &store,
-            };
+            assert!(records.read_flag(sync::REVOKED).await.unwrap());
+            let raw_revoked = reopened
+                .state_store()
+                .get_custom_value(sync::REVOKED)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(raw_revoked.starts_with(b"FDR1:"));
+            records.write_flag(sync::REVOKED).await.unwrap();
+            assert!(records.read_flag(sync::REVOKED).await.unwrap());
             let marker = b"synthetic-private-record-018";
             records.write(b"synthetic", marker).await.unwrap();
             assert_eq!(records.read(b"synthetic").await.unwrap().unwrap(), marker);

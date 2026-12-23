@@ -69,6 +69,13 @@ pub struct SyncFeed {
 
 impl SyncFeed {
     pub(super) fn start(client: Client) -> Self {
+        Self::start_with_records(client, None)
+    }
+
+    pub(super) fn start_with_records(
+        client: Client,
+        records: Option<private::OwnedRecords>,
+    ) -> Self {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
         let (requests, pending) = watch::channel(None);
@@ -79,6 +86,7 @@ impl SyncFeed {
             presence.clone(),
             room_cache.clone(),
             client,
+            records,
             sender,
             wake.clone(),
             requests,
@@ -173,7 +181,10 @@ impl Session {
         self.feed
             .get_or_init(|| {
                 let _guard = self.runtime.enter();
-                Arc::new(SyncFeed::start(self.client.clone()))
+                Arc::new(SyncFeed::start_with_records(
+                    self.client.clone(),
+                    Some(self.owned_records()),
+                ))
             })
             .clone()
     }
@@ -196,6 +207,7 @@ async fn listen(
     presence: Presence,
     room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     client: Client,
+    records: Option<private::OwnedRecords>,
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
     requests: watch::Sender<Option<VerificationRequest>>,
@@ -363,12 +375,16 @@ async fn listen(
     }
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
-    if client
-        .state_store()
-        .set_custom_value(REVOKED, vec![1])
-        .await
-        .is_err()
-    {
+    let saved_revoked = if let Some(records) = &records {
+        records.write_flag(REVOKED).await.is_ok()
+    } else {
+        client
+            .state_store()
+            .set_custom_value(REVOKED, vec![1])
+            .await
+            .is_ok()
+    };
+    if !saved_revoked {
         eprintln!(
             "{}",
             crate::tr(
