@@ -100,10 +100,12 @@ if [[ $profile = release ]]; then
     size_kb=$(du -sk "$work/image" | cut -f1)
     hdiutil create -size "$((size_kb + 32768))k" -volname "Federra" -srcfolder "$work/image" -format UDZO "$dmg"
     if [[ $1 == --distribution ]]; then
+        codesign --verify --deep --strict "$app"
         codesign --timestamp --sign "$identity" "$dmg"
         xcrun notarytool submit "$dmg" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
         xcrun stapler staple "$dmg"
         xcrun stapler validate "$dmg"
+        spctl --assess --type execute --verbose "$app" || true
     fi
     hdiutil verify "$dmg"
     mv "$dmg" target/dist/
