@@ -517,12 +517,15 @@ impl Messenger {
                     .flex_col()
                     .h_full()
                     .id("info-panel")
+                    .when(!self.in_settings, |d| d.opacity(self.motion.panel))
                     .test_support()
                     .map(|d| {
                         if self.in_settings {
                             d.flex_1().min_w_0()
                         } else {
-                            d.w(px(WIDTH))
+                            d.w(px(WIDTH)).relative().left(px(
+                                (if docked { 9. } else { -9. }) * (1. - self.motion.panel)
+                            ))
                         }
                     })
                     .max_w_full()
@@ -627,6 +630,9 @@ impl Messenger {
                                             ),
                                         settings_card,
                                     )
+                                    .when(self.in_settings, |d| {
+                                        d.opacity(0.45 + 0.55 * self.motion.section)
+                                    })
                                     .child(content),
                             ),
                     ),

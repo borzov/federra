@@ -37,8 +37,35 @@ pub(super) fn window_header(lights: bool) -> Div {
         .bg(tone(0xffffff))
 }
 
-pub(super) fn sidebar_tabs() -> Div {
+pub(super) fn sidebar_tabs(mode: motion::Mode, key: &'static str, selected: usize) -> Div {
+    // Measure the actual labels so the underline also fits custom fonts and translations.
+    let bounds = Rc::new(std::cell::RefCell::new(Vec::<Bounds<Pixels>>::new()));
+    let positions = bounds.clone();
     div()
+        .relative()
+        .on_children_prepainted(move |children, _, _| *positions.borrow_mut() = children)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, w, cx| {
+                    let (previous, t) = mode.sample(w, key, selected, 145, cx);
+                    let items = bounds.borrow();
+                    // The absolute canvas is the first child.
+                    let Some(to) = items.get(selected + 1) else {
+                        return;
+                    };
+                    let from = items.get(previous + 1).unwrap_or(to);
+                    let x = from.origin.x + (to.origin.x - from.origin.x) * t;
+                    let width = from.size.width + (to.size.width - from.size.width) * t;
+                    w.paint_quad(fill(
+                        Bounds::new(point(x, to.bottom() - px(3.)), size(width, px(3.))),
+                        tone(0x2484e8),
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .flex()
         .justify_between()
         .items_center()
@@ -63,7 +90,7 @@ pub(super) fn sidebar_tab(
         .text_size(rems(1.))
         .text_color(tone(if selected { 0x2484e8 } else { 0x718196 }))
         .border_b(px(3.))
-        .border_color(tone(if selected { 0x2484e8 } else { 0xffffff }))
+        .border_color(transparent_black())
         .hover(|d| d.text_color(tone(0x146fc8)))
         .focus_visible(|d| d.bg(tone(0xe6f2ff)))
         .child(name)
@@ -210,7 +237,12 @@ impl Messenger {
             .map(|(i, _)| i)
     }
 
-    pub(super) fn room_row(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn room_row(
+        &self,
+        chat: &Chat,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let active = self
             .search_choice
             .as_ref()
@@ -235,9 +267,17 @@ impl Messenger {
         };
         let font = self.appearance.font();
         let line = font + px(3.);
-        div()
-            .id(format!("room-{}", chat.id))
-            .test_support()
+        let mode = self.appearance.motion;
+        let (row, hover) = motion::hover(
+            mode,
+            w,
+            cx,
+            format!("hover-room-{}", chat.id),
+            div().id(format!("room-{}", chat.id)),
+        );
+        let (old, t) = mode.sample(w, format!("badge-{}", chat.id), chat.unread, 110, cx);
+        let count = if chat.unread == 0 { old } else { chat.unread };
+        row.test_support()
             .tab_index(0)
             .role(Role::Button)
             .aria_label(chat.title.clone())
@@ -263,19 +303,12 @@ impl Messenger {
             .bg(if active {
                 tone(0x1976d2)
             } else {
-                tone(0xffffff)
+                tone(0xffffff).blend(tone(0xeef5fa).alpha(hover))
             })
             .text_color(if active {
                 rgb(0xffffff)
             } else {
                 tone(0x101010)
-            })
-            .hover(|s| {
-                s.bg(if active {
-                    tone(0x1976d2)
-                } else {
-                    tone(0xeef5fa)
-                })
             })
             .child(self.avatar(chat, 46., cx))
             .child(
@@ -335,9 +368,16 @@ impl Messenger {
                                     .text_color(tone(if active { 0xe7f4ff } else { 0x718196 }))
                                     .child(room_line(subtitle)),
                             )
-                            .when(chat.unread > 0, |d| {
+                            .when(count > 0, |d| {
                                 d.child(
                                     div()
+                                        .opacity(if chat.unread == 0 {
+                                            1. - t
+                                        } else if old == 0 {
+                                            t
+                                        } else {
+                                            1.
+                                        })
                                         .self_end()
                                         .rounded_full()
                                         .px(px(6.))
@@ -345,7 +385,7 @@ impl Messenger {
                                         .text_size(font - px(1.))
                                         .bg(rgb(if active { 0xffffff } else { 0x2484e8 }))
                                         .text_color(rgb(if active { 0x146fc8 } else { 0xffffff }))
-                                        .child(chat.unread.to_string()),
+                                        .child(count.to_string()),
                                 )
                             }),
                     ),
@@ -580,10 +620,10 @@ impl Messenger {
         let rows = uniform_list(
             "rooms",
             indices.len(),
-            cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |v, range: std::ops::Range<usize>, w, cx| {
                 range
                     .filter_map(|i| v.rooms.get(*indices.get(i)?))
-                    .map(|chat| div().px(px(5.)).py(px(1.)).child(v.room_row(chat, cx)))
+                    .map(|chat| div().px(px(5.)).py(px(1.)).child(v.room_row(chat, w, cx)))
                     .collect()
             }),
         )
@@ -694,6 +734,7 @@ impl Messenger {
                             d.child(
                                 div()
                                     .id("clear-sidebar-search")
+                                    .opacity(self.motion.clear)
                                     .test_support()
                                     .role(Role::Button)
                                     .tab_index(0)
@@ -734,28 +775,29 @@ impl Messenger {
                     d.child(self.global_view(g, cx))
                 } else {
                     d.child(
-                        sidebar_tabs().children(
-                            [
-                                tr("Все", "All"),
-                                tr("Личные", "Direct"),
-                                tr("Группы", "Groups"),
-                                tr("Новые", "New"),
-                                tr("Важные", "Favorites"),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, name)| {
-                                sidebar_tab(("filter", i), name, self.filter == i)
-                                    .test_support()
-                                    .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.search_choice = None;
-                                        v.filter = i;
-                                        v.search_scroll
-                                            .scroll_to_item_strict(0, ScrollStrategy::Top);
-                                        cx.notify()
-                                    }))
-                            }),
-                        ),
+                        sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
+                            .children(
+                                [
+                                    tr("Все", "All"),
+                                    tr("Личные", "Direct"),
+                                    tr("Группы", "Groups"),
+                                    tr("Новые", "New"),
+                                    tr("Важные", "Favorites"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, name)| {
+                                    sidebar_tab(("filter", i), name, self.filter == i)
+                                        .test_support()
+                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                            v.search_choice = None;
+                                            v.filter = i;
+                                            v.search_scroll
+                                                .scroll_to_item_strict(0, ScrollStrategy::Top);
+                                            cx.notify()
+                                        }))
+                                }),
+                            ),
                     )
                     .when_some(empty, |d, message| {
                         d.child(
@@ -872,7 +914,8 @@ impl Messenger {
                         div()
                             .absolute()
                             .right_3()
-                            .bottom(px(12.))
+                            .bottom(px(12. - 4. * (1. - self.motion.latest)))
+                            .opacity(self.motion.latest)
                             .rounded_full()
                             .bg(tone(0xffffff))
                             .shadow_lg()
@@ -1030,7 +1073,7 @@ impl Messenger {
                 tone(0x718196)
             })
     }
-    fn delivery(&self, i: usize, seen: bool, outgoing: bool) -> impl IntoElement {
+    fn delivery(&self, i: usize, seen: bool, outgoing: bool, progress: f32) -> impl IntoElement {
         let (icon, status) = if seen {
             (
                 include_bytes!("icons/check-check.svg").as_slice(),
@@ -1047,11 +1090,17 @@ impl Messenger {
             .test_support()
             .aria_label(status)
             .tooltip(move |w, cx| component::tooltip::Tooltip::new(status).build(w, cx))
-            .child(svg().data(icon).size(px(16.)).text_color(if outgoing {
-                tone(0x276049)
-            } else {
-                tone(0x146fc8)
-            }))
+            .child(
+                svg()
+                    .data(icon)
+                    .opacity(0.45 + 0.55 * progress)
+                    .size(px(16.))
+                    .text_color(if outgoing {
+                        tone(0x276049)
+                    } else {
+                        tone(0x146fc8)
+                    }),
+            )
     }
 
     fn reader_stack(&self, count: usize, photo: impl Fn(usize, f32) -> Div) -> Div {
@@ -1128,6 +1177,18 @@ impl Messenger {
         };
         let readers = self.people.readers.get(start..count)?;
         let count = readers.len();
+        let visible = if self.appearance.readers == Readers::Inline {
+            1
+        } else {
+            3
+        };
+        let (previous, progress) = self.appearance.motion.sample(
+            w,
+            format!("read-motion-{}-{boundary}-{}", post.id, checks.is_some()),
+            readers.iter().take(visible).cloned().collect::<Vec<_>>(),
+            120,
+            cx,
+        );
         if count == 0 {
             return None;
         }
@@ -1309,6 +1370,11 @@ impl Messenger {
             .when_some(checks, |d, outgoing| {
                 d.child(
                     svg()
+                        .opacity(if previous.is_empty() {
+                            0.45 + 0.55 * progress
+                        } else {
+                            1.
+                        })
                         .data(include_bytes!("icons/check-check.svg").as_slice())
                         .size(px(16.))
                         .text_color(tone(if outgoing { 0x276049 } else { 0x146fc8 })),
@@ -1318,6 +1384,7 @@ impl Messenger {
                 d.child(self.reader_stack(count, |j, size| {
                     let user = &readers[j];
                     self.member_photo(&chat.id, user, &self.sender_name(user), size, cx)
+                        .when(!previous.contains(user), |d| d.opacity(progress))
                 }))
             })
             .on_hover(cx.listener({
@@ -1386,7 +1453,7 @@ impl Messenger {
                     d.child(stack())
                 })
                 .child(stamp)
-                .when(mine, |d| d.child(self.delivery(1, true, true)));
+                .when(mine, |d| d.child(self.delivery(1, true, true, 1.)));
             let body =
                 base::SelectableText::new(if mine { "preview-out" } else { "preview-in" }, text);
             div()
@@ -1516,8 +1583,27 @@ impl Messenger {
             && post.poll.is_none()
             && !post.body.contains('\n');
         let readers = self.appearance.readers;
-        let bubble = div()
-            .group("message-row")
+        let mode = self.appearance.motion;
+        let (row, hover) = motion::hover(
+            mode,
+            w,
+            cx,
+            format!("hover-message-{}", post.id),
+            div().id(format!("message-{}", post.id)),
+        );
+        let (_, delivery) = if post.mine {
+            mode.sample(w, format!("seen-{}", post.id), post.seen, 110, cx)
+        } else {
+            (false, 1.)
+        };
+        let changes = mode.sample(
+            w,
+            format!("react-{}", post.id),
+            post.reactions.iter().take(4).cloned().collect::<Vec<_>>(),
+            130,
+            cx,
+        );
+        let bubble = row
             .flex()
             .items_end()
             .gap(px(8.))
@@ -1544,6 +1630,13 @@ impl Messenger {
             .child(
                 self.bubble(post.mine, selected, found)
                     .id(("bubble", i))
+                    .when_some(
+                        self.motion
+                            .outgoing
+                            .as_ref()
+                            .filter(|(id, _)| id == &post.id),
+                        |d, (_, t)| d.relative().top(px(4. * (1. - *t))).opacity(*t),
+                    )
                     .test_support()
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1570,7 +1663,7 @@ impl Messenger {
                             cx,
                         )))
                     })
-                    .children(self.inline_media_on(post, blue, cx))
+                    .children(self.inline_media_on(post, blue, Some(w), cx))
                     .when(
                         post.filename.is_some()
                             && !matches!(
@@ -1638,7 +1731,7 @@ impl Messenger {
                         let status = self
                             .message_status(outgoing, inline)
                             .when(!post.reactions.is_empty(), |d| {
-                                d.child(self.reaction_button(post, i, blue, cx))
+                                d.child(self.reaction_button(post, i, blue, Some(&changes), cx))
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
@@ -1653,7 +1746,7 @@ impl Messenger {
                                 {
                                     return d.child(trigger);
                                 }
-                                d.child(self.delivery(i, post.seen, outgoing))
+                                d.child(self.delivery(i, post.seen, outgoing, delivery))
                             });
                         if inline {
                             Self::inline_text(
@@ -1690,8 +1783,7 @@ impl Messenger {
                         .self_center()
                         .bg(tone(0xffffff))
                         .shadow_sm()
-                        .opacity(if toggle { 1. } else { 0. })
-                        .group_hover("message-row", |s| s.opacity(1.))
+                        .opacity(if toggle { 1. } else { hover })
                         .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
                         .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
                         .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
@@ -1836,6 +1928,9 @@ impl Messenger {
                 |d, id| {
                     d.child(
                         div()
+                            .relative()
+                            .top(px(3. * (1. - self.motion.reply)))
+                            .opacity(self.motion.reply)
                             .bg(tone(0xeff6ff))
                             .p_2()
                             .flex()
@@ -1885,7 +1980,11 @@ impl Messenger {
 
 impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.in_settings {
+            self.appearance.motion.apply(cx);
+        }
         if self.privacy.locked {
+            self.motion = Default::default();
             return self.lock_view(cx).when(cfg!(target_os = "macos"), |d| {
                 d.child(
                     div()
@@ -1938,6 +2037,7 @@ impl Render for Messenger {
                 | Panel::Devices
                 | Panel::Backup
         );
+        self.update_motion(drawer, window, cx);
         let root = self.format_actions(div(), window, cx);
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);

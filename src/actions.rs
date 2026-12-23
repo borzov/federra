@@ -1,4 +1,5 @@
 use super::*;
+use component::Sizable;
 use element_native::QueueAction;
 
 pub(super) fn menu_item(
@@ -238,20 +239,39 @@ impl Messenger {
                         .flex_1(),
                 )
                 .child(
-                    if self.draft.read(cx).value().trim().is_empty() {
-                        view::toolbar_button(
-                            "record",
-                            include_bytes!("icons/mic.svg"),
-                            tr("Записать голосовое", "Record voice message"),
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.record(w, cx)))
-                    } else {
-                        view::toolbar_button(
-                            "send",
-                            include_bytes!("icons/send-horizontal.svg"),
-                            tr("Отправить", "Send"),
-                        )
-                        .on_click(cx.listener(|v, _, w, cx| v.send(w, cx)))
+                    {
+                        let mic = self.draft.read(cx).value().trim().is_empty();
+                        let (id, icon, label): (_, &[u8], _) = if mic {
+                            (
+                                "record",
+                                include_bytes!("icons/mic.svg"),
+                                tr("Записать голосовое", "Record voice message"),
+                            )
+                        } else {
+                            (
+                                "send",
+                                include_bytes!("icons/send-horizontal.svg"),
+                                tr("Отправить", "Send"),
+                            )
+                        };
+                        Button::new(id)
+                            .compact()
+                            .with_size(px(23.))
+                            .size(px(32.))
+                            .p_0()
+                            .rounded_full()
+                            .accessibility_label(label)
+                            .tooltip(label)
+                            .child(
+                                svg()
+                                    .data(icon)
+                                    .size(px(17.25 * (0.9 + 0.1 * self.motion.send)))
+                                    .opacity(self.motion.send)
+                                    .text_color(rgb(0xffffff)),
+                            )
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if mic { v.record(w, cx) } else { v.send(w, cx) }
+                            }))
                     }
                     .primary(),
                 );
@@ -586,7 +606,7 @@ impl Messenger {
             )
         });
         let row = row.when(post.reactions.is_empty(), |d| {
-            d.child(self.reaction_button(post, index, false, cx))
+            d.child(self.reaction_button(post, index, false, None, cx))
         });
         let row = row.when_some(post.coordinates.clone(), |d, point| {
             d.child(

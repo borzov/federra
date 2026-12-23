@@ -22,6 +22,7 @@ enum Mode {
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Appearance {
+    pub(super) motion: motion::Mode,
     mode: Mode,
     pub(super) readers: Readers,
     pub(super) hide_preview: bool,
@@ -717,6 +718,29 @@ impl Messenger {
             )
             .child(drawer::heading(tr("Обои чата", "Chat wallpaper")).pt(px(8.)))
             .child(self.wallpaper_controls(cx))
+            .child(
+                drawer::form_group().mt(px(10.)).child(
+                    appearance_row()
+                        .child(tr("Анимации интерфейса", "Interface animations"))
+                        .child(self.preference_menu(
+                            "motion-mode",
+                            &[
+                                tr("Как в системе", "System"),
+                                tr("Выключены", "Off"),
+                                tr("Выразительные", "Expressive"),
+                            ],
+                            self.appearance.motion as usize,
+                            |v, i| {
+                                v.motion = [
+                                    motion::Mode::Soft,
+                                    motion::Mode::Off,
+                                    motion::Mode::Expressive,
+                                ][i]
+                            },
+                            cx,
+                        )),
+                ),
+            )
     }
 }
 
@@ -767,6 +791,7 @@ mod tests {
         assert_eq!(settings.sidebar_width(1200.), 348.);
         assert_eq!(settings.sidebar_width(1800.), 405.);
         assert!(settings.readers == super::Readers::Below);
+        assert!(settings.motion == crate::motion::Mode::Soft);
         let wide: Appearance =
             Appearance::load(br#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
         assert_eq!(wide.sidebar_width(1200.), 440.);
@@ -776,6 +801,7 @@ mod tests {
     #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
+            motion: crate::motion::Mode::Expressive,
             readers: super::Readers::Boundary,
             format_toolbar: true,
             hide_preview: true,

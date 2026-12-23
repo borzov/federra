@@ -106,6 +106,7 @@ struct Messenger {
     revision: u64,
     rooms_loading: Option<u64>,
     panel: Panel,
+    motion: motion::Motion,
     appearance: appearance::Appearance,
     manager: management::Manager,
     accounts: Option<Vec<element_native::LocalAccount>>,
@@ -332,6 +333,7 @@ impl Messenger {
             auto_older: false,
             loading_history: false,
             panel: Panel::Chats,
+            motion: Default::default(),
             appearance: Default::default(),
             devices: Default::default(),
             backup_draft: None,
@@ -968,6 +970,7 @@ mod keyboard;
 mod management;
 mod media_panel;
 mod mention_panel;
+mod motion;
 mod pin_panel;
 mod playback;
 mod poll_panel;

@@ -193,14 +193,15 @@ impl Messenger {
     }
 
     pub(super) fn inline_media(&self, post: &Post, cx: &Context<Self>) -> Option<impl IntoElement> {
-        self.inline_media_on(post, false, cx)
+        self.inline_media_on(post, false, None, cx)
     }
     pub(super) fn inline_media_on(
         &self,
         post: &Post,
         blue: bool,
+        window: Option<&mut Window>,
         cx: &Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<impl IntoElement + use<>> {
         let kind = post.media?;
         let target = post.id.clone();
         if matches!(
@@ -296,7 +297,15 @@ impl Messenger {
         } else {
             tr("Открыть изображение", "Open image")
         };
+        let loaded = matches!(self.images.cached(&key), Some(Some(_)));
+        let t = window.map_or(1., |w| {
+            self.appearance
+                .motion
+                .sample(w, format!("thumbnail-{}", post.id), loaded, 140, cx)
+                .1
+        });
         let slot = div()
+            .when(loaded, |d| d.opacity(t))
             .flex()
             .items_center()
             .justify_center()

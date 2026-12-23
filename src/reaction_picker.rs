@@ -21,8 +21,9 @@ impl Messenger {
         post: &Post,
         index: usize,
         blue: bool,
+        changes: Option<&(Vec<element_native::Reaction>, f32)>,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let target = post.id.clone();
         let label = tr("Реакция", "Reaction");
         let button = if post.reactions.is_empty() {
@@ -65,7 +66,19 @@ impl Messenger {
                                 } else {
                                     tone(0x205d92)
                                 })
-                                .child(div().max_w(px(54.)).truncate().child(r.key.clone()))
+                                .child(
+                                    div()
+                                        .max_w(px(54.))
+                                        .truncate()
+                                        .when_some(changes, |d, (previous, t)| {
+                                            d.when(*t < 1. && !previous.contains(r), |d| {
+                                                d.relative()
+                                                    .top(px(-1.5 * (1. - *t)))
+                                                    .opacity(0.65 + 0.35 * t)
+                                            })
+                                        })
+                                        .child(r.key.clone()),
+                                )
                                 .child(r.count.to_string())
                         })),
                 )

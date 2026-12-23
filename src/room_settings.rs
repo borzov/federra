@@ -143,7 +143,7 @@ impl Messenger {
         }
     }
 
-    pub(super) fn render_room_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_room_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let settings = self.room_settings.as_ref().unwrap();
         let Some(chat) = self.rooms.iter().find(|r| r.id == settings.id) else {
             return div();
@@ -196,7 +196,16 @@ impl Messenger {
         if !found {
             sidebar = sidebar.child(tr("Ничего не найдено", "No results"));
         }
-        let mut body = div().flex().flex_col().w_full().max_w(px(660.));
+        let (_, t) =
+            self.appearance
+                .motion
+                .sample(w, "room-section-motion", settings.section, 130, cx);
+        let mut body = div()
+            .opacity(0.45 + 0.55 * t)
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(660.));
         if settings.section == 0 {
             let room = chat.clone();
             let id = room.id.clone();

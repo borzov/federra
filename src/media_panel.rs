@@ -26,7 +26,7 @@ pub(super) fn label(post: &Post) -> String {
 pub(super) struct Panel {
     point: Entity<InputState>,
     items: Vec<Post>,
-    recording: Option<Recording>,
+    pub(super) recording: Option<Recording>,
     timer: Option<Task<()>>,
     pub(super) image: Option<(String, Arc<Image>)>,
     zoomed: bool,
@@ -484,6 +484,7 @@ impl Messenger {
             let limit = mic.seconds();
             let elapsed = mic.elapsed_seconds();
             return root
+                .opacity(self.motion.recording)
                 .child(format!(
                     "{} · {}:{:02} / {}:{:02}",
                     if !mic.active() {
@@ -731,11 +732,14 @@ mod tests {
         });
         cx.update(|w, cx| {
             let draft = view.read(cx).draft.clone();
+            let mut bounds = None;
             for (text, empty) in [("", true), ("draft", false), ("  ", true), ("draft", false)] {
                 draft.update(cx, |f, cx| f.set_value(text, w, cx));
                 w.render_frame(cx);
                 assert_eq!(w.try_find("record").is_some(), empty);
                 assert_eq!(w.try_find("send").is_some(), !empty);
+                let button = w.find(if empty { "record" } else { "send" }).bounds();
+                assert_eq!(*bounds.get_or_insert(button), button);
             }
             assert!(w.try_find("new-poll").is_none());
             w.click("pick-file", cx);
