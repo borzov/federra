@@ -46,7 +46,6 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: Камера нужна для сканирования QR-кода на вашем другом устройстве Matrix.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         SWIFT_VERSION: "5.0"
         OTHER_SWIFT_FLAGS: $(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/../target/ios/element_nativeFFI.modulemap
         OTHER_LDFLAGS: $(inherited) -lelement_native -lc++ -lz -framework Security -framework SystemConfiguration

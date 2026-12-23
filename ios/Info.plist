@@ -11,5 +11,10 @@
     </array>
     <key>MatrixPushGateway</key><string>$(MATRIX_PUSH_GATEWAY)</string>
     <key>MatrixPushAppID</key><string>$(MATRIX_PUSH_APP_ID)</string>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+    </dict>
 </dict>
 </plist>
