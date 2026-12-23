@@ -115,7 +115,12 @@ impl Session {
         id: String,
         change: Option<RoomChange>,
     ) -> Result<RoomOptions, ChatError> {
-        self.runtime.block_on(self.apply_room_options(&id, change))
+        let modified = change.is_some();
+        let result = self.runtime.block_on(self.apply_room_options(&id, change));
+        if modified && result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
     }
 }
 

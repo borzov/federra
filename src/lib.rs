@@ -680,6 +680,12 @@ impl Session {
         let id = RoomId::parse(id).map_err(|_| ChatError::MissingRoom)?;
         self.client.get_room(&id).ok_or(ChatError::MissingRoom)
     }
+
+    pub(crate) fn invalidate_room(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            feed.invalidate_room(id);
+        }
+    }
 }
 
 #[uniffi::export]
@@ -690,68 +696,144 @@ impl Session {
             let mut rooms = self.client.joined_rooms();
             rooms.extend(self.client.invited_rooms());
             let me = self.client.user_id().ok_or(ChatError::Login)?;
+            let feed = self.feed.get().cloned();
             let mut result = Vec::with_capacity(rooms.len());
-            let settings = self.client.notification_settings().await;
-            let load = async |room: &Room| {
+            let mut to_load = Vec::new();
+            let mut live_ids = feed
+                .as_ref()
+                .map(|_| std::collections::HashSet::with_capacity(rooms.len()));
+            for room in &rooms {
                 let id = room.room_id().to_string();
-                let title = room
-                    .display_name()
-                    .await
-                    .map(|name| name.to_string())
-                    .unwrap_or_else(|_| id.clone());
-                let preview = if room.state() == matrix_sdk::RoomState::Joined
-                    && let Some(cache) = self.client.event_cache()
-                    && let Ok((events, _)) = cache.room(room.room_id()).await
-                {
-                    let mut edits = edits::Edits::default();
-                    events
-                        .rfind_map_event_in_memory_by(|event| {
-                            edits.project(event.raw().deserialize().ok()?, me)
-                        })
-                        .await
-                        .ok()
-                        .flatten()
+                let invited = room.state() == matrix_sdk::RoomState::Invited;
+                if let Some(set) = &mut live_ids {
+                    set.insert(id.clone());
+                }
+                let cached = feed.as_ref().and_then(|f| {
+                    f.room_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&id, invited)
+                        .cloned()
+                });
+                if let Some(meta) = cached {
+                    result.push(Chat {
+                        space: room.is_space(),
+                        archived: meta.archived,
+                        folders: meta.folders,
+                        id,
+                        title: meta.title,
+                        unread: room.unread_notification_counts().notification_count,
+                        encrypted: room.encryption_state().is_encrypted(),
+                        invited,
+                        direct: room.direct_targets_length() > 0,
+                        favourite: room.is_favourite(),
+                        alerts: meta.alerts,
+                        topic: room.topic(),
+                        latest: meta.latest,
+                        preview: meta.preview,
+                    });
                 } else {
-                    None
-                };
-                let tags = room
-                    .tags()
-                    .await
-                    .map_err(|_| ChatError::Storage)?
-                    .unwrap_or_default();
-                Ok::<_, ChatError>(Chat {
-                    space: room.is_space(),
-                    archived: tags.keys().any(|t| t.as_ref() == organize::ARCHIVE),
-                    folders: tags
+                    to_load.push(room);
+                }
+            }
+            if !to_load.is_empty() {
+                let settings = self.client.notification_settings().await;
+                let load = async |room: &Room| {
+                    let id = room.room_id().to_string();
+                    let invited = room.state() == matrix_sdk::RoomState::Invited;
+                    let title = room
+                        .display_name()
+                        .await
+                        .map(|name| name.to_string())
+                        .unwrap_or_else(|_| id.clone());
+                    let preview = if room.state() == matrix_sdk::RoomState::Joined
+                        && let Some(cache) = self.client.event_cache()
+                        && let Ok((events, _)) = cache.room(room.room_id()).await
+                    {
+                        let mut edits = edits::Edits::default();
+                        events
+                            .rfind_map_event_in_memory_by(|event| {
+                                edits.project(event.raw().deserialize().ok()?, me)
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    let tags = room
+                        .tags()
+                        .await
+                        .map_err(|_| ChatError::Storage)?
+                        .unwrap_or_default();
+                    let archived = tags.keys().any(|t| t.as_ref() == organize::ARCHIVE);
+                    let folders: Vec<String> = tags
                         .keys()
                         .filter_map(|t| {
                             t.as_ref().strip_prefix(organize::PREFIX).map(str::to_owned)
                         })
-                        .collect(),
-                    id,
-                    title,
-                    unread: room.unread_notification_counts().notification_count,
-                    encrypted: room.encryption_state().is_encrypted(),
-                    invited: room.state() == matrix_sdk::RoomState::Invited,
-                    direct: room.direct_targets_length() > 0,
-                    favourite: room.is_favourite(),
-                    alerts: settings
+                        .collect();
+                    let alerts: Alerts = settings
                         .get_user_defined_room_notification_mode(room.room_id())
                         .await
-                        .into(),
-                    topic: room.topic(),
-                    latest: preview.as_ref().map(|p| p.timestamp).unwrap_or_default(),
-                    preview: preview.map(|p| p.body.chars().take(140).collect()),
-                })
-            };
-            // Bound concurrent SQLite reads and preserve order for equal timestamps.
-            let (groups, rest) = rooms.as_chunks::<4>();
-            for [a, b, c, d] in groups {
-                let (a, b, c, d) = tokio::try_join!(load(a), load(b), load(c), load(d))?;
-                result.extend([a, b, c, d]);
+                        .into();
+                    let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
+                    let preview_text: Option<String> =
+                        preview.map(|p| p.body.chars().take(140).collect());
+                    let meta = sync::CachedRoomMeta {
+                        invited,
+                        title: title.clone(),
+                        archived,
+                        folders: folders.clone(),
+                        alerts,
+                        preview: preview_text.clone(),
+                        latest,
+                    };
+                    let chat = Chat {
+                        space: room.is_space(),
+                        archived,
+                        folders,
+                        id,
+                        title,
+                        unread: room.unread_notification_counts().notification_count,
+                        encrypted: room.encryption_state().is_encrypted(),
+                        invited,
+                        direct: room.direct_targets_length() > 0,
+                        favourite: room.is_favourite(),
+                        alerts,
+                        topic: room.topic(),
+                        latest,
+                        preview: preview_text,
+                    };
+                    Ok::<_, ChatError>((chat, meta))
+                };
+                let mut loaded = Vec::with_capacity(to_load.len());
+                // Bound concurrent SQLite reads and preserve order for equal timestamps.
+                let (groups, rest) = to_load.as_chunks::<4>();
+                for [a, b, c, d] in groups {
+                    let (a, b, c, d) = tokio::try_join!(load(a), load(b), load(c), load(d))?;
+                    loaded.extend([a, b, c, d]);
+                }
+                for room in rest {
+                    loaded.push(load(room).await?);
+                }
+                if let Some(feed) = &feed {
+                    let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    for (chat, meta) in loaded {
+                        cache.insert(chat.id.clone(), meta);
+                        result.push(chat);
+                    }
+                } else {
+                    for (chat, _) in loaded {
+                        result.push(chat);
+                    }
+                }
             }
-            for room in rest {
-                result.push(load(room).await?);
+            if let (Some(feed), Some(live)) = (feed, live_ids) {
+                feed.room_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain_rooms(&live);
             }
             result.sort_by_key(|chat| std::cmp::Reverse(chat.latest));
             Ok(result)

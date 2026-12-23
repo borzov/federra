@@ -51,7 +51,8 @@ impl Session {
 
     pub fn set_alerts(&self, id: String, alerts: Alerts) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
-        self.runtime
+        let result = self
+            .runtime
             .block_on(async {
                 let settings = self.client.notification_settings().await;
                 let id = room.room_id();
@@ -63,7 +64,11 @@ impl Session {
                 };
                 settings.set_room_notification_mode(id, mode).await
             })
-            .map_err(|_| ChatError::Network)
+            .map_err(|_| ChatError::Network);
+        if result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
     }
 
     /// Open a DM, join by room ID or alias, or create a private encrypted group.
@@ -125,7 +130,7 @@ impl Session {
 
     /// Rejecting an invitation must never make the user leave an already joined room.
     pub fn respond_to_invite(&self, id: String, accept: bool) -> Result<(), ChatError> {
-        self.runtime.block_on(async {
+        let result = self.runtime.block_on(async {
             let room = self.room(&id)?;
             if room.state() != RoomState::Invited {
                 return Err(ChatError::MissingRoom);
@@ -136,7 +141,11 @@ impl Session {
                 room.leave().await
             }
             .map_err(|_| ChatError::Membership)
-        })
+        });
+        if result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
     }
 }
 
