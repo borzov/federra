@@ -56,7 +56,7 @@ impl Session {
         action: NoticeAction,
     ) -> Result<(), ChatError> {
         let prefs = self.notice_settings()?;
-        if tag.is_empty() || prefs.tag != tag || prefs.delivery == Delivery::Off {
+        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
             return Err(ChatError::Notifications);
         }
         match action {
@@ -355,6 +355,11 @@ pub fn linked_room(link: String) -> Option<String> {
     linked_target(&link).map(|(room, _)| room)
 }
 
+#[uniffi::export]
+pub fn linked_event(link: String) -> Option<String> {
+    linked_target(&link)?.1
+}
+
 pub fn linked_target(link: &str) -> Option<(String, Option<String>)> {
     use ruma::{MatrixToUri, MatrixUri, matrix_uri::MatrixId};
     let id = if let Ok(uri) = MatrixUri::parse(link) {
@@ -588,4 +593,39 @@ fn room_links_never_turn_into_a_join_or_external_redirect() {
     ] {
         assert!(linked_room(uri.into()).is_none());
     }
+}
+
+#[uniffi::export]
+pub fn notice_matches(tag: Option<String>, active: &str, delivery: Delivery) -> bool {
+    tag.is_none_or(|tag| !tag.is_empty() && tag == active && delivery != Delivery::Off)
+}
+
+#[test]
+fn route_is_account_scoped() {
+    assert!(notice_matches(None, "", Delivery::Off));
+    assert!(notice_matches(Some("a".into()), "a", Delivery::Hidden));
+    assert!(!notice_matches(Some("".into()), "", Delivery::Preview));
+    assert!(!notice_matches(Some("a".into()), "a", Delivery::Off));
+    assert!(!notice_matches(Some("b".into()), "a", Delivery::Preview));
+}
+
+pub fn protected_delivery(mode: Delivery, locked: bool) -> Delivery {
+    if locked && mode != Delivery::Off {
+        Delivery::Hidden
+    } else {
+        mode
+    }
+}
+
+#[test]
+fn lock_preserves_off_and_hides_previews() {
+    assert_eq!(protected_delivery(Delivery::Off, true), Delivery::Off);
+    assert_eq!(
+        protected_delivery(Delivery::Preview, true),
+        Delivery::Hidden
+    );
+    assert_eq!(
+        protected_delivery(Delivery::Preview, false),
+        Delivery::Preview
+    );
 }

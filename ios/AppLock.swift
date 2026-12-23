@@ -114,6 +114,7 @@ struct ProtectedInbox: View {
                     .onAppear { opened = true }
             }
         }
+        .onAppear { notifications.lock = lock }
         .background(PrivacyCover(lock: lock, active: phase == .active))
         .onChange(of: phase, initial: true) { _, next in
             if next == .background {
@@ -125,7 +126,7 @@ struct ProtectedInbox: View {
         }
         .onOpenURL { url in
             if let room = linkedRoom(link: url.absoluteString) {
-                notifications.route = NoticeRoute(room: room, tag: nil)
+                notifications.route = NoticeRoute(room: room, tag: nil, event: linkedEvent(link: url.absoluteString))
             }
         }
     }

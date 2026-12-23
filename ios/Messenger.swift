@@ -518,6 +518,9 @@ struct Inbox: View {
             return
         }
         notifications.route = nil
+        var target = route
+        target.firstAttempt = revision
+        notifications.target = route.event == nil ? nil : target
         showAccount = false
         showStart = false
         search = ""
@@ -590,8 +593,13 @@ private struct AttachmentDocument: FileDocument {
     }
 }
 
+private struct NoticeLookup: Equatable {
+    let target: NoticeRoute?
+    let revision: Int
+}
+
 struct Conversation: View {
-    let notifications: Notifications
+    @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var archive: ArchiveHit?
     @State private var searching = false
@@ -787,6 +795,29 @@ struct Conversation: View {
                 .padding()
             }
             .scrollPosition(id: $visibleBottom, anchor: .bottom)
+            .task(id: NoticeLookup(target: notifications.target, revision: revision)) {
+                guard let target = notifications.target, target.room == room.id,
+                      let event = target.event, let settings = notifications.settings,
+                      target.matches(settings) else { return }
+                if posts.contains(where: { $0.id == event }) {
+                    found = event
+                    reader.scrollTo(event, anchor: .center)
+                    notifications.target = nil
+                    return
+                }
+                let context = Timeline(session: session, room: room.id)
+                let hit = try? await Task.detached { try context.archiveEvent(event: event) }.value
+                guard !Task.isCancelled, notifications.target == target,
+                      let current = notifications.settings, target.matches(current) else { return }
+                if let hit {
+                    if timeline == nil { timeline = context }
+                    found = hit.target
+                    archive = hit
+                } else if NoticeRoute.shouldWaitForSync(firstAttempt: target.firstAttempt, revision: revision) {
+                    return
+                }
+                notifications.target = nil
+            }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {
                     if searching, let timeline {

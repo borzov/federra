@@ -4,10 +4,15 @@ import UserNotifications
 struct NoticeRoute: Equatable {
     let room: String
     let tag: String?
+    var event: String? = nil
+    var firstAttempt: Int?
+
+    static func shouldWaitForSync(firstAttempt: Int?, revision: Int) -> Bool {
+        firstAttempt == nil || firstAttempt == revision
+    }
 
     func matches(_ settings: NoticeSettings) -> Bool {
-        guard let tag else { return true }
-        return !tag.isEmpty && tag == settings.tag && settings.delivery != .off
+        noticeMatches(tag: tag, active: settings.tag, delivery: settings.delivery)
     }
 }
 
@@ -18,6 +23,8 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     @Published private(set) var status = ""
     @Published private(set) var permissionDenied = false
     @Published var route: NoticeRoute?
+    @Published var target: NoticeRoute?
+    weak var lock: AppLock?
     private weak var client: Session?
     private let center = UNUserNotificationCenter.current()
     private let gateway = Bundle.main.object(forInfoDictionaryKey: "MatrixPushGateway") as? String ?? ""
@@ -127,6 +134,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         permissionDenied = false
         settings = nil
         route = nil
+        target = nil
         status = ""
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
@@ -157,7 +165,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
             content.body = item.body
             content.sound = .default
             content.threadIdentifier = settings.tag + "/" + item.room
-            content.userInfo = ["room_id": item.room, "element_device": settings.tag]
+            content.userInfo = ["room_id": item.room, "event_id": item.event, "element_device": settings.tag]
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in }
         }
     }
@@ -166,7 +174,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let request = notification.request
-        guard !(request.trigger is UNPushNotificationTrigger), UIApplication.shared.applicationState == .active,
+        guard lock?.locked == false, !(request.trigger is UNPushNotificationTrigger), UIApplication.shared.applicationState == .active,
               let settings, settings.delivery != .off, !changing,
               request.content.userInfo["element_device"] as? String == settings.tag else { return [] }
         return [.banner, .sound]
@@ -178,7 +186,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               let room = info["room_id"] as? String,
               let tag = info["element_device"] as? String, !tag.isEmpty else { return }
-        route = NoticeRoute(room: room, tag: tag)
+        route = NoticeRoute(room: room, tag: tag, event: info["event_id"] as? String)
     }
 }
 
