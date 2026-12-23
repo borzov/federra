@@ -59,6 +59,9 @@ impl Messenger {
             return;
         }
         let sent = body.clone();
+        let html = self.format_html(&self.draft, cx);
+        let snapshot = html.clone();
+        let echo = self.format_echo(&self.draft, cx);
         let target = self.reply.clone();
         let owner = session.clone();
         let room = chat.id.clone();
@@ -66,7 +69,7 @@ impl Messenger {
         self.run(
             window,
             cx,
-            move || session.enqueue_message(chat.id, body.to_string(), reply),
+            move || session.enqueue_message_rich(chat.id, body.to_string(), reply, html),
             move |view, txn, window, cx| {
                 if !view
                     .session
@@ -76,13 +79,15 @@ impl Messenger {
                 {
                     return;
                 }
-                view.local_echo(&room, txn, sent.to_string(), None);
+                view.local_echo(&room, txn, echo, None);
                 if element_native::submission_matches(
                     &sent,
                     target,
                     &view.draft.read(cx).value(),
                     view.reply.clone(),
-                ) {
+                ) && snapshot == view.format_html(&view.draft, cx)
+                {
+                    view.formatting.forget(&view.draft);
                     view.reply = None;
                     view.draft
                         .update(cx, |field, cx| field.set_value("", window, cx));
@@ -205,14 +210,6 @@ impl Messenger {
             .bg(tone(0xffffff));
         let Some((_, input)) = &self.editing else {
             return row
-                .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
-                    if v.draft.read(cx).focus_handle(cx).is_focused(w)
-                        && let Some(source) = file_picker::pasted_media(cx)
-                    {
-                        cx.stop_propagation();
-                        v.prepare_upload(source, w, cx);
-                    }
-                }))
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
                         && v.media.is_none()
@@ -234,7 +231,7 @@ impl Messenger {
                 }))
                 .child(self.attachment_menu(cx))
                 .child(
-                    Textarea::new(&self.draft)
+                    format_ui::field(&self.draft, cx)
                         .text_size(rems(1.))
                         .appearance(false)
                         .aria_label(crate::tr("Сообщение", "Message"))
@@ -261,7 +258,7 @@ impl Messenger {
                 );
         };
         row.child(
-            Textarea::new(input)
+            format_ui::field(input, cx)
                 .text_size(rems(1.))
                 .aria_label(crate::tr("Изменить сообщение", "Edit message"))
                 .flex_1(),
@@ -297,23 +294,32 @@ impl Messenger {
         if self.busy {
             return;
         }
-        let input = cx.new(|cx| Self::message_input(w, cx));
+        let input = cx
+            .new(|cx| Self::message_input(w, cx).submit_on_enter(!self.appearance.modified_enter));
+        let runs = self
+            .posts
+            .iter()
+            .find(|p| p.id == edit)
+            .map(|p| p.spans.clone())
+            .unwrap_or_default();
+        let text = if runs.is_empty() {
+            text
+        } else {
+            runs.iter().map(|r| r.text.as_str()).collect()
+        };
         input.update(cx, |field, cx| {
             let end = text.len();
             field.set_value(text, w, cx);
             field.set_selected_range(end..end, cx);
             field.focus(w, cx);
         });
+        self.set_runs(&input, runs, cx);
         self.action_menu = None;
         self.pending_delete = None;
+        Self::watch_format(&input, cx);
         cx.subscribe_in(&input, w, |view, source, event: &InputEvent, w, cx| {
-            if matches!(
-                event,
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary: false
-                }
-            ) && view.panel == Panel::Chats
+            if view.appearance.sends(event)
+                && view.panel == Panel::Chats
                 && view
                     .editing
                     .as_ref()
@@ -322,6 +328,7 @@ impl Messenger {
                 view.save_edit(w, cx);
             }
             if matches!(event, InputEvent::Change) {
+                view.sync_format(source, w, cx);
                 view.suggest(w, cx);
             }
         })
@@ -345,21 +352,24 @@ impl Messenger {
             return;
         }
         let snapshot = (room.clone(), event.clone(), body.clone(), session.clone());
+        let html = self.format_html(input, cx);
+        let original = html.clone();
         self.run(
             w,
             cx,
-            move || session.edit_message(room, event, body),
+            move || session.edit_message_rich(room, event, body, html),
             move |v, _, w, cx| {
                 let (room, event, body, owner) = snapshot;
                 if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &owner))
                     || v.current.as_ref().is_none_or(|c| c.id != room)
                     || !v.editing.as_ref().is_some_and(|(id, input)| {
-                        element_native::submission_matches(
-                            &body,
-                            Some(event),
-                            &input.read(cx).value(),
-                            Some(id.clone()),
-                        )
+                        original == v.format_html(input, cx)
+                            && element_native::submission_matches(
+                                &body,
+                                Some(event),
+                                &input.read(cx).value(),
+                                Some(id.clone()),
+                            )
                     })
                 {
                     return;
@@ -373,10 +383,11 @@ impl Messenger {
 
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
         if let (Some(session), Some(chat)) = (&self.session, &self.current)
-            && let Err(error) = session.save_draft(
+            && let Err(error) = session.save_draft_rich(
                 chat.id.clone(),
                 self.draft.read(cx).value().to_string(),
                 self.reply.clone(),
+                self.document(&self.draft, cx).draft_html(),
             )
         {
             self.error = Some(error);

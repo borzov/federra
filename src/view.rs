@@ -61,6 +61,13 @@ fn room_line(text: &str) -> String {
 }
 
 fn draft_preview(draft: &Draft) -> Option<&str> {
+    if draft
+        .html
+        .as_ref()
+        .is_some_and(|h| h.contains("data-mx-spoiler"))
+    {
+        return Some(tr("Спойлер", "Spoiler"));
+    }
     draft
         .text
         .trim()
@@ -1898,12 +1905,43 @@ impl Render for Messenger {
                 | Panel::Devices
                 | Panel::Backup
         );
-        let root = div();
+        let root = self.format_actions(div(), window, cx);
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
         let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();
         let root = root
+            .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
+                if v.paste_format(false, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &component::input::Undo, w, cx| {
+                if v.format_history(false, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &component::input::Redo, w, cx| {
+                if v.format_history(true, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|v, _: &component::input::Copy, w, cx| {
+                if let Some(input) = v.format_input(w, cx) {
+                    let range = input.read(cx).selected_range();
+                    if !range.is_empty() {
+                        let doc = element_native::compose::Document::from_runs(
+                            v.document(&input, cx).slice(range),
+                        );
+                        if let Some(html) = doc.draft_html() {
+                            cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                                doc.text(),
+                                format!("federra-html:{html}"),
+                            ));
+                            cx.stop_propagation();
+                        }
+                    }
+                    return;
+                }
                 if !v.selected_posts.is_empty() && v.focus.is_focused(w) {
                     v.copy_posts(w, cx);
                     cx.stop_propagation();
@@ -2073,6 +2111,8 @@ impl Render for Messenger {
             )
         })
         .children(self.group_editor(cx))
+        .children(self.format_toolbar(window, cx))
+        .children(self.link_dialog(cx))
     }
 }
 

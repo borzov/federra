@@ -115,6 +115,7 @@ impl Messenger {
         }
         self.reset_lock_form(w, cx);
         self.revealed_spoilers.clear();
+        self.formatting.link = None;
         self.privacy.locked = true;
         self.privacy.failed = false;
         self.player = None;

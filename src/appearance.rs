@@ -26,6 +26,7 @@ pub(super) struct Appearance {
     pub(super) readers: Readers,
     pub(super) hide_preview: bool,
     pub(super) modified_enter: bool,
+    pub(super) format_toolbar: bool,
     pub(super) language: Option<String>,
     sidebar: SidebarWidth,
     pattern: Pattern,
@@ -776,6 +777,7 @@ mod tests {
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
             readers: super::Readers::Boundary,
+            format_toolbar: true,
             hide_preview: true,
             modified_enter: true,
             language: Some("ru".into()),

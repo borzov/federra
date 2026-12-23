@@ -134,7 +134,14 @@ impl Messenger {
             w.prevent_default();
             return;
         }
-        if self.composer_key(event, w, cx) {
+        if self.formatting.link.is_some() {
+            if self.link_key(&event.keystroke.key, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
+        if self.format_key(event, w, cx) || self.composer_key(event, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
             return;

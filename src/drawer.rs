@@ -314,6 +314,7 @@ impl Messenger {
             ),
             cx,
         ));
+        let formatting = format_ui::commands().map(|command| (command.label, command.shortcut));
         let mut found = false;
         for (group, commands) in [
             (
@@ -374,6 +375,7 @@ impl Messenger {
                     ),
                 ][..],
             ),
+            (tr("Форматирование", "Formatting"), &formatting[..]),
             (
                 tr("Фото", "Photos"),
                 &[
@@ -911,6 +913,19 @@ impl Messenger {
                 value.hide_preview = !*on;
                 v.change_appearance(value, w, cx)
             }));
+        let toolbar_label = tr(
+            "Панель форматирования при выделении",
+            "Show formatting toolbar on selection",
+        );
+        let toolbar = Switch::new("format-toolbar")
+            .color(rgb(0x087aff))
+            .accessibility_label(toolbar_label)
+            .checked(self.appearance.format_toolbar)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.format_toolbar = *on;
+                v.change_appearance(value, w, cx)
+            }));
         let app = form_group()
             .child(form_row().child(tr("Язык", "Language")).child(language))
             .child(separator());
@@ -971,6 +986,12 @@ impl Messenger {
                         form_row()
                             .child(div().flex_1().min_w_0().child(label))
                             .child(preview),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(toolbar_label))
+                            .child(toolbar),
                     ),
             )
     }

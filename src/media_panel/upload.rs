@@ -4,7 +4,7 @@ use element_native::PreparedFile;
 
 pub(crate) struct Preview {
     room: String,
-    files: Vec<(Arc<PreparedFile>, Entity<InputState>)>,
+    pub(crate) files: Vec<(Arc<PreparedFile>, Entity<TextareaState>)>,
     image: Option<Arc<Image>>,
 }
 
@@ -95,8 +95,15 @@ impl Messenger {
                         .into_iter()
                         .map(|file| {
                             let field = cx.new(|cx| {
-                                InputState::new(w, cx).placeholder(tr("Подпись", "Caption"))
+                                Self::message_input(w, cx).placeholder(tr("Подпись", "Caption"))
                             });
+                            Self::watch_format(&field, cx);
+                            cx.subscribe_in(&field, w, |v, input, event: &InputEvent, w, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    v.sync_format(input, w, cx);
+                                }
+                            })
+                            .detach();
                             (file, field)
                         })
                         .collect();
@@ -126,15 +133,22 @@ impl Messenger {
         let mut files: Vec<_> = p
             .files
             .iter()
-            .map(|(file, field)| (file.clone(), field.read(cx).value().to_string()))
+            .map(|(file, field)| {
+                (
+                    file.clone(),
+                    field.read(cx).value().to_string(),
+                    self.format_html(field, cx),
+                )
+            })
             .collect();
         let room = p.room.clone();
         self.run(
             w,
             cx,
             move || {
-                let result = enqueue_batch(&mut files, |(file, caption)| {
-                    file.enqueue(&s, &room, caption).map(|_| ())
+                let result = enqueue_batch(&mut files, |(file, caption, html)| {
+                    file.enqueue_rich(&s, &room, caption, html.clone())
+                        .map(|_| ())
                 });
                 Ok((files.len(), result))
             },
@@ -214,7 +228,7 @@ impl Messenger {
                                         format!("{} {}", file.byte_count(), tr("байт", "bytes")),
                                     )),
                             )
-                            .child(Input::new(caption).aria_label(translated_format!(
+                            .child(format_ui::field(caption, cx).aria_label(translated_format!(
                                 "Подпись к {}",
                                 "Caption for {}",
                                 file.name()
@@ -262,7 +276,7 @@ mod tests {
                 room: "!room:localhost".into(),
                 files: vec![(
                     Arc::new(PreparedFile::from_path(file.path()).unwrap()),
-                    cx.new(|cx| super::InputState::new(w, cx)),
+                    cx.new(|cx| super::TextareaState::new(w, cx)),
                 )],
                 image: None,
             });

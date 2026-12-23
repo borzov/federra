@@ -20,6 +20,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 struct Draft {
+    html: Option<String>,
     text: SharedString,
     selections: Vec<(std::ops::Range<usize>, bool)>,
     reply: Option<String>,
@@ -77,6 +78,7 @@ struct Messenger {
     show_recovery: bool,
     trusted_device: bool,
     password: Entity<InputState>,
+    formatting: composing::Editors,
     revealed_spoilers: std::collections::HashSet<String>,
     draft: Entity<TextareaState>,
     composer_limit: Option<(EntityId, usize)>,
@@ -222,6 +224,7 @@ impl Messenger {
         let draft = cx.new(|cx| {
             Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
         });
+        Self::watch_format(&draft, cx);
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
             if view.appearance.sends(event)
                 && view.panel == Panel::Chats
@@ -230,6 +233,7 @@ impl Messenger {
             {
                 view.send(window, cx);
             } else if matches!(event, InputEvent::Change) {
+                view.sync_format(&view.draft.clone(), window, cx);
                 view.save_draft(cx);
                 view.suggest(window, cx);
             }
@@ -253,6 +257,7 @@ impl Messenger {
                     .masked(true)
                     .placeholder(tr("Повторите PIN", "Repeat PIN"))
             }),
+            formatting: Default::default(),
             revealed_spoilers: Default::default(),
             #[cfg(feature = "desktop-tests")]
             preview: false,
@@ -482,6 +487,7 @@ impl Messenger {
                     d.room,
                     Draft {
                         text: d.text.into(),
+                        html: d.html,
                         reply: d.reply,
                         ..Default::default()
                     },
@@ -583,6 +589,7 @@ impl Messenger {
         self.session = None;
         self.target = None;
         self.revealed_spoilers.clear();
+        self.formatting.link = None;
         self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;
@@ -614,6 +621,7 @@ impl Messenger {
         self.rooms_scroll = Default::default();
         self.search_scroll = Default::default();
         self.drafts.clear();
+        self.formatting = Default::default();
         self.filter = 0;
         self.reply = None;
         self.restored = true;
@@ -723,6 +731,7 @@ impl Messenger {
                     previous.id.clone(),
                     Draft {
                         text,
+                        html: self.document(&self.draft, cx).draft_html(),
                         selections: self.draft.read(cx).selections(),
                         reply: self.reply.take(),
                     },
@@ -740,6 +749,7 @@ impl Messenger {
             }
             field.focus(window, cx);
         });
+        self.restore_format(&self.draft.clone(), draft.html.as_deref(), cx);
         self.reply = draft.reply;
     }
 
@@ -793,6 +803,7 @@ impl Messenger {
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.revealed_spoilers.clear();
+        self.formatting.link = None;
         self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;
@@ -889,10 +900,14 @@ mod app_menu;
 mod appearance;
 use appearance::tone;
 mod chat_header;
+mod composing;
 mod desktop_notifications;
 mod device_panel;
 mod drawer;
 mod file_picker;
+mod format_clipboard;
+mod format_link;
+mod format_ui;
 mod forward_panel;
 mod global_search;
 mod images;
