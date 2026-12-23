@@ -1,4 +1,5 @@
 use super::*;
+use component::menu::{DropdownMenu, PopupMenuItem};
 use element_native::Alerts;
 use gpui_kit::base::Disableable;
 
@@ -9,80 +10,94 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let current = self.rooms.iter().find(|r| r.id == id).map(|r| r.alerts);
-        let controls = div().flex().flex_col().gap_3().children(
-            [
-                (
-                    Alerts::Default,
-                    tr("По умолчанию", "Default"),
-                    tr("Как в общих настройках", "Use your general settings"),
-                ),
-                (
-                    Alerts::All,
-                    tr("Все сообщения", "All messages"),
-                    tr("Уведомлять о каждом сообщении", "Notify for every message"),
-                ),
-                (
-                    Alerts::Mentions,
-                    tr("@упоминания и ключевые слова", "@mentions and keywords"),
-                    tr(
-                        "Только упоминания и заданные ключевые слова",
-                        "Only mentions and your keywords",
-                    ),
-                ),
-                (
-                    Alerts::Silent,
-                    tr("Выключить", "Mute"),
-                    tr(
-                        "Без уведомлений из этого чата",
-                        "No notifications from this chat",
-                    ),
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (mode, label, hint))| {
-                let id = id.to_owned();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        component::radio::Radio::new(("room-alert", i))
-                            .label(label)
-                            .disabled(self.busy || current.is_none())
-                            .checked(current == Some(mode))
-                            .on_change(cx.listener(move |v, _, w, cx| {
-                                let Some(s) = v.session.clone() else { return };
-                                let room = id.clone();
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || {
-                                        s.set_alerts(room.clone(), mode)?;
-                                        Ok(room)
-                                    },
-                                    move |v, room, _, _| {
-                                        if let Some(chat) =
-                                            v.rooms.iter_mut().find(|c| c.id == room)
-                                        {
-                                            chat.alerts = mode;
+        let modes = [
+            (Alerts::Default, tr("Как в приложении", "App default")),
+            (Alerts::All, tr("Все сообщения", "All messages")),
+            (
+                Alerts::Mentions,
+                tr("@упоминания и ключевые слова", "@mentions and keywords"),
+            ),
+            (Alerts::Silent, tr("Ничего", "None")),
+        ];
+        let title = tr("Получать", "Receive");
+        let caption = modes
+            .iter()
+            .find(|(mode, _)| Some(*mode) == current)
+            .map_or("—", |(_, label)| *label);
+        let owner = cx.weak_entity();
+        let room_id = id.to_owned();
+        let controls = drawer::form_group().child(
+            drawer::form_row().child(title).child(
+                Button::new("room-alert-mode")
+                    .compact()
+                    .disabled(self.busy || current.is_none())
+                    .label(format!("{caption}  ▾"))
+                    .accessibility_label(format!("{title} · {caption}"))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (i, (mode, label)) in modes.into_iter().enumerate() {
+                            let owner = owner.clone();
+                            let id = room_id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div().id(("room-alert", i)).test_support().child(label)
+                                })
+                                .accessibility_label(label)
+                                .checked(current == Some(mode))
+                                .on_click(move |_, w, cx| {
+                                    let _ = owner.update(cx, |v, cx| {
+                                        if v.busy || current == Some(mode) {
+                                            return;
                                         }
-                                    },
-                                );
-                            })),
-                    )
-                    .child(
-                        div()
-                            .pl_6()
-                            .text_color(tone(0x536980))
-                            .text_sm()
-                            .child(hint),
-                    )
-            }),
+                                        let Some(s) = v.session.clone() else { return };
+                                        let room = id.clone();
+                                        v.run(
+                                            w,
+                                            cx,
+                                            move || {
+                                                s.set_alerts(room.clone(), mode)?;
+                                                Ok(room)
+                                            },
+                                            move |v, room, _, _| {
+                                                if let Some(chat) =
+                                                    v.rooms.iter_mut().find(|c| c.id == room)
+                                                {
+                                                    chat.alerts = mode;
+                                                }
+                                            },
+                                        );
+                                    });
+                                }),
+                            );
+                        }
+                        menu
+                    }),
+            ),
         );
         #[cfg(target_os = "macos")]
-        let controls = controls.child(self.sound_controls(id, cx));
-        controls
+        let controls = controls
+            .child(drawer::separator())
+            .child(self.sound_controls(id, cx));
+        div()
+            .flex()
+            .flex_col()
+            .child(drawer::heading(tr("Только эта комната", "This room only")))
+            .child(controls)
+            .child(
+                drawer::form_row()
+                    .mt_3()
+                    .child(tr(
+                        "Общие настройки уведомлений",
+                        "General notification settings",
+                    ))
+                    .child(
+                        Button::new("general-notifications")
+                            .compact()
+                            .label(tr("Открыть", "Open"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(settings::Change::OpenNotifications)
+                            })),
+                    ),
+            )
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -105,6 +120,7 @@ mod mac {
     #[derive(Default)]
     pub(crate) struct Sound {
         saved: Option<String>,
+        custom: bool,
         pending: Option<(String, Arc<Vec<u8>>)>,
     }
 
@@ -266,74 +282,142 @@ mod mac {
             cx: &mut Context<Self>,
         ) -> impl IntoElement + use<> {
             let sound = &self.desktop.sound;
-            let action = |reset: bool| {
-                let id = id.to_owned();
-                Button::new(if reset { "reset-sound" } else { "save-sound" })
-                    .label(if reset {
-                        tr("Сброс", "Reset")
-                    } else {
-                        tr("Сохранить", "Save")
-                    })
-                    .disabled(
-                        self.busy
-                            || if reset {
-                                sound.saved.is_none()
-                            } else {
-                                sound.pending.is_none()
-                            },
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        let Some(s) = v.session.clone() else { return };
-                        let pending = if reset {
-                            None
-                        } else {
-                            let Some(file) = v.desktop.sound.pending.clone() else {
-                                return;
-                            };
-                            Some(file)
-                        };
-                        let room = id.clone();
-                        v.run(
-                            w,
-                            cx,
-                            move || save(&s, &room, pending),
-                            |v, name, _, _| {
-                                v.desktop.sound.saved = name;
-                                v.desktop.sound.pending = None;
-                            },
-                        );
-                    }))
-            };
+            let owner = cx.weak_entity();
+            let title = tr("Звук на этом Mac", "Sound on this Mac");
+            let default = tr("По умолчанию", "Default");
+            let caption = sound.saved.clone().unwrap_or_else(|| default.to_owned());
+            let room = id.to_owned();
+            let saved = sound.saved.is_some();
             div()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .mt_3()
-                .child(div().text_lg().child(tr("Звук", "Sound")))
                 .child(
-                    sound
-                        .saved
-                        .clone()
-                        .unwrap_or_else(|| tr("По умолчанию", "Default").to_owned()),
+                    drawer::form_row().child(title).child(
+                        Button::new("room-sound")
+                            .compact()
+                            .disabled(self.busy)
+                            .accessibility_label(format!("{title} · {caption}"))
+                            .tooltip(caption.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .max_w(px(190.))
+                                    .child(div().min_w_0().truncate().child(caption))
+                                    .child("▾"),
+                            )
+                            .dropdown_menu(move |menu, _, _| {
+                                let reset = owner.clone();
+                                let room = room.clone();
+                                let custom = owner.clone();
+                                menu.item(
+                                    PopupMenuItem::element(move |_, _| {
+                                        div().id("reset-sound").test_support().child(default)
+                                    })
+                                    .accessibility_label(default)
+                                    .checked(!saved)
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            let _ = reset.update(cx, |v, cx| {
+                                                if v.busy {
+                                                    return;
+                                                }
+                                                if saved {
+                                                    v.set_sound(room.clone(), None, w, cx);
+                                                } else {
+                                                    v.desktop.sound.custom = false;
+                                                    v.desktop.sound.pending = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(
+                                    PopupMenuItem::new(tr("Свой звук…", "Custom sound…"))
+                                        .checked(saved)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = custom.update(cx, |v, cx| {
+                                                v.desktop.sound.custom = true;
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                            }),
+                    ),
                 )
-                .child(div().text_sm().child(tr(
-                    "На этом Mac · WAV PCM 16 бит, 8–48 кГц, до 6 МБ, менее 30 с",
-                    "On this Mac · 16-bit PCM WAV, 8–48 kHz, up to 6 MB, under 30 s",
-                )))
-                .children(sound.pending.as_ref().map(|(name, _)| name.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            Button::new("pick-sound")
-                                .label(tr("Обзор…", "Browse…"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|v, _, w, cx| v.pick_sound(w, cx))),
-                        )
-                        .child(action(false))
-                        .child(action(true)),
-                )
+                .when(sound.custom, |d| {
+                    let id = id.to_owned();
+                    d.child(drawer::separator()).child(
+                        drawer::form_row()
+                            .flex_wrap()
+                            .child(
+                                drawer::form_label(
+                                    sound.pending.as_ref().map_or_else(
+                                        || tr("Выберите WAV", "Choose WAV").to_owned(),
+                                        |(name, _)| name.clone(),
+                                    ),
+                                    tr(
+                                        "WAV PCM 16 бит, 8–48 кГц, до 6 МБ, менее 30 с",
+                                        "16-bit PCM WAV, 8–48 kHz, up to 6 MB, under 30 s",
+                                    ),
+                                )
+                                .min_w(px(175.)),
+                            )
+                            .child(
+                                Button::new("pick-sound")
+                                    .compact()
+                                    .label(tr("Обзор…", "Browse…"))
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|v, _, w, cx| v.pick_sound(w, cx))),
+                            )
+                            .child(
+                                Button::new("save-sound")
+                                    .compact()
+                                    .label(tr("Сохранить", "Save"))
+                                    .disabled(self.busy || sound.pending.is_none())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        if let Some(file) = v.desktop.sound.pending.clone() {
+                                            v.set_sound(id.clone(), Some(file), w, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("cancel-sound")
+                                    .compact()
+                                    .label(tr("Отмена", "Cancel"))
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.desktop.sound.pending = None;
+                                        v.desktop.sound.custom = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+        }
+
+        fn set_sound(
+            &mut self,
+            room: String,
+            pending: Option<(String, Arc<Vec<u8>>)>,
+            w: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let Some(s) = self.session.clone() else {
+                return;
+            };
+            self.run(
+                w,
+                cx,
+                move || save(&s, &room, pending),
+                |v, name, _, _| {
+                    v.desktop.sound = Sound {
+                        saved: name,
+                        ..Default::default()
+                    };
+                },
+            );
         }
     }
 

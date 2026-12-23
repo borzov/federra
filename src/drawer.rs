@@ -66,27 +66,92 @@ pub(super) fn row(
 
 pub(super) fn heading(label: &'static str) -> Div {
     div()
-        .px_3()
-        .pt_4()
-        .pb_1()
+        .px(px(3.))
+        .pt(px(15.))
+        .pb(px(7.))
         .text_size(rems(1.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(tone(0x172438))
         .child(label)
 }
 
 pub(super) fn separator() -> Div {
-    div().h(px(1.)).bg(tone(0xe4e9ef))
+    div().h(px(1.)).bg(rgba(if appearance::dark() {
+        0xffffff1c
+    } else {
+        0x00000012
+    }))
 }
 
 pub(super) fn settings_card(d: Div) -> Div {
     d.bg(tone(0xffffff))
         .border_1()
-        .border_color(tone(0xe4e9ef))
+        .border_color(rgba(if appearance::dark() {
+            0xffffff12
+        } else {
+            0x0000000c
+        }))
         .rounded(px(12.))
-        .px_3()
+        .px(px(13.))
         .py_2()
         .text_size(rems(1.))
+}
+
+pub(super) fn form_group() -> Div {
+    settings_card(div()).py_0()
+}
+
+pub(super) fn form_row() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .min_h(px(43.))
+        .gap(px(10.))
+        .py(px(8.))
+}
+
+pub(super) fn form_label(label: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    let detail = detail.into();
+    div()
+        .min_w_0()
+        .flex_1()
+        .child(label.into())
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                div()
+                    .mt(px(2.))
+                    .text_size(rems(12. / 13.))
+                    .text_color(tone(0x697383))
+                    .child(detail),
+            )
+        })
+}
+
+fn title_area() -> Div {
+    let area = div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .h(px(55.))
+        .relative();
+    #[cfg(target_os = "macos")]
+    let area = area.child(
+        div()
+            .absolute()
+            .inset_0()
+            .child(component::TitleBar::new().h(px(55.)).bg(rgba(0)).border_0()),
+    );
+    area
+}
+
+pub(super) fn settings_title(title: impl Into<SharedString>) -> Div {
+    title_area().px(px(18.)).child(
+        div()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(rems(15. / 13.))
+            .child(title.into()),
+    )
 }
 
 pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
@@ -96,17 +161,30 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
         .w(px(210.))
         .flex_none()
         .h_full()
-        .bg(tone(0xebeef3))
+        .bg(linear_gradient(
+            150.,
+            linear_color_stop(tone(0xf3f1f3), 0.),
+            linear_color_stop(tone(0xe7ebf3), 1.),
+        ))
         .border_r_1()
-        .border_color(tone(0xe4e9ef))
+        .border_color(rgba(0x00000012))
         .px(px(10.))
-        .py_4()
         .gap(px(2.))
         .text_size(rems(1.))
+        .when(cfg!(target_os = "macos"), |d| {
+            d.child(
+                div()
+                    .id("settings-lights")
+                    .flex_none()
+                    .child(title_area())
+                    .mb(px(-2.)),
+            )
+        })
+        .when(!cfg!(target_os = "macos"), |d| d.pt(px(14.)))
         .child(
             Messenger::settings_search(search, tr("Поиск настроек", "Search settings"), cx)
                 .mb(px(11.))
-                .bg(tone(0xffffff)),
+                .bg(rgba(0x00000008)),
         )
 }
 
@@ -134,7 +212,7 @@ pub(super) fn settings_item(
         .border_color(rgba(0))
         .focus_visible(|d| d.border_color(tone(if active { 0xffffff } else { 0x2484e8 })))
         .when(active, |d| {
-            d.bg(rgb(0x0872df))
+            d.bg(rgb(0x147ef6))
                 .text_color(rgb(0xffffff))
                 .font_weight(FontWeight::MEDIUM)
         })
@@ -199,13 +277,13 @@ impl Messenger {
             .items_center()
             .gap_0()
             .px_2()
-            .h(px(30.))
+            .h(px(31.))
             .flex_none()
             .rounded(px(8.))
             .text_size(rems(1.))
-            .bg(tone(0xececf0))
+            .bg(tone(0xffffff))
             .border_1()
-            .border_color(rgba(0))
+            .border_color(rgba(0x00000022))
             .in_focus(|d| d.border_color(tone(0x2484e8)).bg(tone(0xffffff)))
             .child(
                 svg()
@@ -282,7 +360,14 @@ impl Messenger {
                 tr("Переписка", "Messages"),
                 &[
                     (tr("Правка при пустом вводе", "Edit with empty input"), "↑"),
-                    (tr("Отправить сообщение", "Send message"), "Enter"),
+                    (
+                        tr("Отправить сообщение", "Send message"),
+                        if self.appearance.modified_enter {
+                            if mac { "⌘Enter" } else { "Ctrl+Enter" }
+                        } else {
+                            "Enter"
+                        },
+                    ),
                     (
                         tr("Новая строка", "New line"),
                         if mac { "⇧Enter" } else { "Shift+Enter" },
@@ -314,9 +399,15 @@ impl Messenger {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .min_h(px(36.))
+                            .min_h(px(43.))
                             .py_1()
-                            .when(i > 0, |d| d.border_t_1().border_color(tone(0xe4e9ef)))
+                            .when(i > 0, |d| {
+                                d.border_t_1().border_color(rgba(if appearance::dark() {
+                                    0xffffff1c
+                                } else {
+                                    0x00000012
+                                }))
+                            })
                             .child(div().flex_1().min_w_0().child(label))
                             .child(
                                 div()
@@ -325,10 +416,7 @@ impl Messenger {
                                     .py(px(2.))
                                     .min_w(px(28.))
                                     .text_center()
-                                    .rounded(px(5.))
-                                    .border_1()
-                                    .border_color(tone(0xe6ecf2))
-                                    .bg(tone(0xf5f5f7))
+                                    .text_color(tone(0x18191c))
                                     .text_size(rems(12. / 13.))
                                     .child(key),
                             )
@@ -440,7 +528,9 @@ impl Messenger {
                     .bg(tone(0xffffff))
                     .when(!self.in_settings, |d| d.shadow_lg())
                     .when(self.in_settings, |d| {
-                        d.bg(tone(0xf5f5f7)).text_size(rems(1.))
+                        d.bg(tone(0xf7f7f8))
+                            .text_color(tone(0x18191c))
+                            .text_size(rems(1.))
                     })
                     .child(
                         div()
@@ -449,7 +539,12 @@ impl Messenger {
                             .px_4()
                             .gap_2()
                             .h(px(60.))
-                            .when(self.in_settings, |d| d.h(px(54.)).px_5())
+                            .when(self.in_settings, |d| {
+                                d.h(px(55.))
+                                    .px(px(18.))
+                                    .relative()
+                                    .child(div().absolute().inset_0().child(title_area()))
+                            })
                             .flex_none()
                             .when(!self.in_settings, |d| d.border_b_1())
                             .border_color(tone(0xe6ecf2))
@@ -515,7 +610,7 @@ impl Messenger {
                             .overflow_y_scroll()
                             .px_3()
                             .py_4()
-                            .when(self.in_settings, |d| d.px_5().pt_0())
+                            .when(self.in_settings, |d| d.px(px(22.)).pt(px(6.)))
                             .child(
                                 div()
                                     .when(
@@ -685,13 +780,13 @@ impl Messenger {
                         && matches!(self.panel, Panel::Devices | Panel::Backup)
                     || self.panel == Panel::Manage && self.manager.from_settings == Some(panel);
                 let color = match panel {
-                    Panel::General => 0x808995,
-                    Panel::Account => 0x26aa78,
-                    Panel::Appearance => 0xa357dc,
-                    Panel::Notifications => 0xf34c46,
-                    Panel::Shortcuts => 0x637185,
+                    Panel::General => 0x858c97,
+                    Panel::Account => 0x26b586,
+                    Panel::Appearance => 0xaa57df,
+                    Panel::Notifications => 0xff5148,
+                    Panel::Shortcuts => 0x596579,
                     Panel::Backup => 0xe59a25,
-                    _ => 0x2685ee,
+                    _ => 0x308be9,
                 };
                 settings_item(id, icon, label, color, active)
             } else {
@@ -718,115 +813,197 @@ impl Messenger {
         })
     }
 
+    fn profile_card(&self, cx: &Context<Self>) -> Div {
+        let account = self
+            .session
+            .as_ref()
+            .map(|s| s.device_label())
+            .unwrap_or_default();
+        let user = account.split(" · ").next().unwrap_or_default();
+        let name = self.settings_name.as_deref().unwrap_or_else(|| {
+            user.trim_start_matches('@')
+                .split(':')
+                .next()
+                .unwrap_or(user)
+        });
+        let initial = name.chars().take(1).collect::<String>().to_uppercase();
+        form_group().child(
+            form_row()
+                .py(px(9.))
+                .child(self.profile_photo(initial, cx).size(px(42.)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.to_string()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(rems(12. / 13.))
+                                .text_color(tone(0x697383))
+                                .child(user.to_owned()),
+                        ),
+                )
+                .child(
+                    Button::new("edit-profile")
+                        .label(tr("Изменить…", "Edit…"))
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.manage(element_native::Manage::Profile, String::new(), w, cx)
+                        })),
+                ),
+        )
+    }
+
     fn general_panel(&self, cx: &Context<Self>) -> Div {
         use component::switch::Switch;
         let label = tr(
             "Показывать текст в списке чатов",
             "Show message previews in chat list",
         );
-        let account = self
-            .session
-            .as_ref()
-            .map(|s| s.device_label())
-            .unwrap_or_default();
-        let (user, device) = account.split_once(" · ").unwrap_or((&account, ""));
-        let initial = user
-            .trim_start_matches('@')
-            .chars()
-            .take(1)
-            .collect::<String>()
-            .to_uppercase();
-        let line = || {
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .justify_between()
-                .min_h(px(43.))
+        let lang = match self.appearance.language.as_deref() {
+            Some("ru") => 1,
+            Some("en") => 2,
+            _ => 0,
         };
+        let secondary = if cfg!(target_os = "macos") {
+            "⌘ Return"
+        } else {
+            "Ctrl + Enter"
+        };
+        let language = self.preference_menu(
+            "language",
+            &[tr("Системный", "System"), "Русский", "English"],
+            lang,
+            |s, i| {
+                s.language = match i {
+                    1 => Some("ru".into()),
+                    2 => Some("en".into()),
+                    _ => None,
+                }
+            },
+            cx,
+        );
+        let send = self.preference_menu(
+            "send-with",
+            &[
+                if cfg!(target_os = "macos") {
+                    "Return"
+                } else {
+                    "Enter"
+                },
+                secondary,
+            ],
+            self.appearance.modified_enter as usize,
+            |s, i| s.modified_enter = i == 1,
+            cx,
+        );
+        let preview = Switch::new("chat-preview")
+            .color(rgb(0x087aff))
+            .accessibility_label(label)
+            .checked(!self.appearance.hide_preview)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.hide_preview = !*on;
+                v.change_appearance(value, w, cx)
+            }));
+        let app = form_group()
+            .child(form_row().child(tr("Язык", "Language")).child(language))
+            .child(separator());
+        #[cfg(target_os = "macos")]
+        let app = app.child(
+            form_row()
+                .child(tr("Запуск при входе", "Open at login"))
+                .child(
+                    Button::new("login-items")
+                        .label(tr("Настроить в macOS…", "Set up in macOS…"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if open::that_detached(
+                                "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+                            )
+                            .is_err()
+                            {
+                                v.error = Some(ChatError::Storage);
+                                cx.notify();
+                            }
+                        })),
+                ),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let app = app.child(
+            form_row()
+                .child(tr("Версия", "Version"))
+                .child(env!("CARGO_PKG_VERSION")),
+        );
         div()
             .flex()
             .flex_col()
-            .child(
-                settings_card(div()).child(
-                    line()
-                        .child(self.profile_photo(initial, cx).size(px(42.)).flex_none())
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(user.to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(rems(12. / 13.))
-                                        .text_color(tone(0x536980))
-                                        .child(device.to_owned()),
-                                ),
-                        )
-                        .child(
-                            Button::new("edit-profile")
-                                .compact()
-                                .label(tr("Изменить…", "Edit…"))
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.manage(element_native::Manage::Profile, String::new(), w, cx)
-                                })),
-                        ),
-                ),
-            )
+            .child(self.profile_card(cx))
             .child(heading(tr("Приложение", "Application")))
-            .child(
-                settings_card(div())
-                    .py_0()
-                    .child(
-                        line().child(tr("Язык", "Language")).child(
-                            div()
-                                .text_color(tone(0x536980))
-                                .child(tr("Русский", "English")),
-                        ),
-                    )
-                    .child(separator())
-                    .child(
-                        line().child(tr("Версия", "Version")).child(
-                            div()
-                                .text_color(tone(0x536980))
-                                .child(env!("CARGO_PKG_VERSION")),
-                        ),
-                    ),
-            )
+            .child(app)
+            .when(self.appearance.language != self.start_language, |d| {
+                d.child(
+                    div()
+                        .pt(px(4.))
+                        .px(px(3.))
+                        .text_size(rems(12. / 13.))
+                        .text_color(tone(0x697383))
+                        .child(tr(
+                            "Язык изменится после перезапуска Federra.",
+                            "Language changes after restarting Federra.",
+                        )),
+                )
+            })
             .child(heading(tr("Сообщения", "Messages")))
             .child(
-                settings_card(div())
-                    .py_0()
+                form_group()
                     .child(
-                        line().child(div().flex_1().min_w_0().child(label)).child(
-                            Switch::new("chat-preview")
-                                .accessibility_label(label)
-                                .checked(!self.appearance.hide_preview)
-                                .on_change(cx.listener(|v, on: &bool, w, cx| {
-                                    let mut value = v.appearance.clone();
-                                    value.hide_preview = !*on;
-                                    v.change_appearance(value, w, cx)
-                                })),
-                        ),
+                        form_row()
+                            .child(tr("Отправлять по", "Send with"))
+                            .child(send),
                     )
                     .child(separator())
                     .child(
-                        line().child(tr("Клавиши отправки", "Send shortcut")).child(
-                            Button::new("show-keys")
-                                .compact()
-                                .label(tr("Горячие клавиши…", "Shortcuts…"))
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.select_section(Panel::Shortcuts, w, cx)
-                                })),
-                        ),
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(label))
+                            .child(preview),
                     ),
             )
+    }
+
+    fn preference_menu(
+        &self,
+        id: &'static str,
+        choices: &[&'static str],
+        selected: usize,
+        set: fn(&mut appearance::Appearance, usize),
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use component::menu::{DropdownMenu, PopupMenuItem};
+        let owner = cx.weak_entity();
+        let choices = choices.to_vec();
+        Button::new(id)
+            .compact()
+            .label(format!("{}  ▾", choices[selected]))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, &label) in choices.iter().enumerate() {
+                    let owner = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(i == selected).on_click(
+                        move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                let mut value = v.appearance.clone();
+                                set(&mut value, i);
+                                v.change_appearance(value, w, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn settings_panel(&self, cx: &Context<Self>) -> Div {
@@ -842,12 +1019,34 @@ impl Messenger {
             .take(1)
             .collect::<String>()
             .to_uppercase();
-        div()
-            .flex()
-            .flex_col()
-            .child(
+        let page = if self.in_settings {
+            div()
+                .child(self.profile_card(cx))
+                .child(heading(tr("На этом компьютере", "On this computer")))
+                .child(
+                    form_group()
+                        .child(
+                            form_row().child(tr("Устройство", "Device")).child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(tone(0x697383))
+                                    .child(device.to_string()),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr("Аккаунт", "Account")).child(
+                                Button::new("switch")
+                                    .label(tr("Сменить или добавить…", "Switch or add…"))
+                                    .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
+                            ),
+                        ),
+                )
+                .pb(px(14.))
+        } else {
+            div().flex().flex_col().child(
                 div()
-                    .when(self.in_settings, |d| settings_card(d).px_1().py_1())
                     .child(
                         div()
                             .flex()
@@ -882,7 +1081,6 @@ impl Messenger {
                             tr("Изменить профиль", "Edit profile"),
                             false,
                         )
-                        .when(self.in_settings, |d| d.min_h(px(38.)).py_1())
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.manage(element_native::Manage::Profile, String::new(), w, cx)
                         })),
@@ -894,44 +1092,43 @@ impl Messenger {
                             tr("Сменить или добавить аккаунт", "Switch or add account"),
                             false,
                         )
-                        .when(self.in_settings, |d| d.min_h(px(38.)).py_1())
                         .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
                     )
-                    .when(!self.in_settings, |d| d.child(self.settings_sections(cx)))
-                    .when(self.in_settings, |d| d.mb_3()),
+                    .child(self.settings_sections(cx)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        Button::new("logout")
+        };
+        page.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap_2()
+                .child(
+                    Button::new("logout")
+                        .compact()
+                        .label(tr("Выйти…", "Sign out…"))
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.panel = Panel::Logout;
+                            cx.notify();
+                        })),
+                )
+                .when(self.desktop.keep_running(), |d| {
+                    d.child(
+                        Button::new("quit")
                             .compact()
-                            .label(tr("Выйти…", "Sign out…"))
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.panel = Panel::Logout;
-                                cx.notify();
-                            })),
+                            .label(tr("Завершить Federra", "Quit Federra"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.quit())),
                     )
-                    .when(self.desktop.keep_running(), |d| {
-                        d.child(
-                            Button::new("quit")
-                                .compact()
-                                .label(tr("Завершить Federra", "Quit Federra"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.quit())),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .text_center()
-                    .pt_3()
-                    .text_xs()
-                    .text_color(tone(0x718196))
-                    .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
-            )
+                }),
+        )
+        .child(
+            div()
+                .text_center()
+                .pt_3()
+                .text_xs()
+                .text_color(tone(0x718196))
+                .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
+        )
     }
 }
 
@@ -1067,6 +1264,15 @@ mod window_tests {
         assert_eq!(cx.windows().len(), 2);
         cx.update(|w, cx| {
             view.update(cx, |v, cx| v.open_settings(w, cx));
+            view.update(cx, |v, cx| v.open_notification_settings(w, cx));
+            let settings = view
+                .read(cx)
+                .settings_view
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .unwrap();
+            assert!(settings.read(cx).panel == Panel::Notifications);
             assert!(view.read(cx).panel == Panel::Chats);
             assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
         });

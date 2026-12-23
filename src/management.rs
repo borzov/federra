@@ -420,6 +420,7 @@ impl Messenger {
                     {
                         v.manager = Default::default();
                         v.panel = parent;
+                        v.load_settings_name(cx);
                         cx.notify();
                         return;
                     }

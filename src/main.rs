@@ -56,6 +56,9 @@ struct Messenger {
     focus: FocusHandle,
     drawer_focus: FocusHandle,
     settings_window: Option<AnyWindowHandle>,
+    settings_view: Option<WeakEntity<Self>>,
+    settings_name: Option<String>,
+    start_language: Option<String>,
     opening_settings: bool,
     in_settings: bool,
     images: images::Images,
@@ -219,7 +222,7 @@ impl Messenger {
             Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
         });
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+            if view.appearance.sends(event)
                 && view.panel == Panel::Chats
                 && view.media.is_none()
                 && view.forward.is_none()
@@ -255,6 +258,9 @@ impl Messenger {
             room_settings: None,
             privacy: Default::default(),
             settings_window: None,
+            settings_view: None,
+            settings_name: None,
+            start_language: None,
             opening_settings: false,
             in_settings: false,
             drawer_focus: cx.focus_handle(),
@@ -918,6 +924,10 @@ fn main() {
     ) {
         return screenshots::run();
     }
+    let preferences = appearance::Appearance::restore();
+    if let Some(lang @ ("ru" | "en")) = preferences.language.as_deref() {
+        element_native::initialize_language(lang.to_string());
+    }
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     #[cfg(target_os = "windows")]
     if let Some(dir) = dirs::data_local_dir()
@@ -959,7 +969,8 @@ fn main() {
             cx.new(move |cx| {
                 main.observe(window, cx);
                 let mut view = Messenger::new(window, cx);
-                view.init_appearance(window, cx);
+                view.start_language = preferences.language.clone();
+                view.init_appearance(preferences, window, cx);
                 view.init_privacy(window, cx);
                 view.init_notices(tx, rx, window, cx);
                 if !view.privacy.deferred {

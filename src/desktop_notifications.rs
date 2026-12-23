@@ -787,11 +787,7 @@ impl Messenger {
         let enabled = selected != Delivery::Off;
         let toggle =
             |id: &'static str, label: &'static str, checked: bool, available: bool, on, off| {
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .py_2()
+                drawer::form_row()
                     .child(
                         div()
                             .flex_1()
@@ -801,7 +797,7 @@ impl Messenger {
                     .child(
                         Switch::new(id)
                             .accessibility_label(label)
-                            .color(rgb(0x1678dc))
+                            .color(rgb(0x087aff))
                             .checked(checked)
                             .disabled(!available || !self.desktop.ready || self.busy)
                             .on_change(cx.listener(move |v, checked: &bool, w, cx| {
@@ -844,7 +840,7 @@ impl Messenger {
                     )
             };
         let controls = div().flex().flex_col().gap_2().child(
-            drawer::settings_card(div())
+            drawer::form_group()
                 .child(toggle(
                     "delivery-enabled",
                     tr("Разрешить уведомления", "Allow notifications"),
@@ -865,16 +861,16 @@ impl Messenger {
         );
         #[cfg(target_os = "macos")]
         let controls = controls.child(
-            div().flex().flex_wrap().items_center().justify_between().gap_2().px_3()
-                .when_some(self.desktop.access_warning, |d, warning| d.child(div().text_sm().child(warning)))
+            drawer::form_group().child(drawer::form_row()
+                .child(drawer::form_label(tr("Уведомления macOS","macOS notifications"),self.desktop.access_warning.unwrap_or_default()))
                 .child(Button::new("mac-notification-settings").compact()
-                    .label(tr("Настройки уведомлений macOS…", "macOS Notification Settings…"))
+                    .label(tr("Настроить…", "Configure…"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
                             v.error = Some(ChatError::Notifications);
                             cx.notify();
                         }
-                    })))
+                    }))))
         );
         controls.child(drawer::heading(tr("На экране блокировки", "On the lock screen")))
             .child(match notice_example(selected) {

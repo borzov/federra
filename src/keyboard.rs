@@ -454,6 +454,43 @@ mod tests {
     }
 
     #[test]
+    fn modified_send_shortcut_keeps_plain_enter_in_draft() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            Composer(cx.new(|cx| {
+                let mut v = Messenger::new(w, cx);
+                v.appearance.modified_enter = true;
+                v.apply_enter_mode(cx);
+                v.draft.update(cx, |f, cx| f.focus(w, cx));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("first", cx);
+            w.press("enter", cx);
+            w.input("second", cx);
+            let v = scene.read(cx).0.read(cx);
+            assert_eq!(v.draft.read(cx).value().as_ref(), "first\nsecond");
+            assert!(
+                !v.appearance
+                    .sends(&gpui_kit::component::input::InputEvent::PressEnter {
+                        shift: false,
+                        secondary: false
+                    })
+            );
+            assert!(
+                v.appearance
+                    .sends(&gpui_kit::component::input::InputEvent::PressEnter {
+                        shift: false,
+                        secondary: true
+                    })
+            );
+        });
+    }
+
+    #[test]
     fn up_edits_only_from_an_empty_composer_and_escape_preserves_text() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);

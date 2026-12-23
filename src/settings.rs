@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) enum Change {
+    OpenNotifications,
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
@@ -22,7 +23,43 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
 }
 
 impl Messenger {
+    pub(super) fn apply_enter_mode(&self, cx: &mut Context<Self>) {
+        for input in std::iter::once(&self.draft).chain(self.thread.as_ref().map(|t| &t.input)) {
+            input.update(cx, |field, cx| {
+                field.set_submit_on_enter(!self.appearance.modified_enter, cx)
+            });
+        }
+    }
+
+    pub(super) fn load_settings_name(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        let request = cx.background_spawn(async move {
+            let page = s
+                .manage(element_native::Manage::Profile, String::new())
+                .ok()?;
+            page.rows.get(1).map(|row| row.label.clone())
+        });
+        cx.spawn(async move |this, cx| {
+            let name = request.await;
+            let _ = this.update(cx, |v, cx| {
+                v.settings_name = name.filter(|n| n != tr("Имя не задано", "No name set"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Panel::General, w, cx)
+    }
+
+    pub(super) fn open_notification_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Panel::Notifications, w, cx)
+    }
+
+    fn open_settings_at(&mut self, section: Panel, w: &mut Window, cx: &mut Context<Self>) {
         if self.privacy.locked
             || self.opening_settings
             || self.in_settings
@@ -32,7 +69,18 @@ impl Messenger {
         }
         if let Some(handle) = self.settings_window
             && handle
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    if section == Panel::Notifications
+                        && let Some(view) = &self.settings_view
+                    {
+                        let _ = view.update(cx, |v, cx| {
+                            if !matches!(v.panel, Panel::Manage | Panel::Logout | Panel::Forget) {
+                                v.select_section(section, window, cx);
+                            }
+                        });
+                    }
+                })
                 .is_ok()
         {
             return;
@@ -47,7 +95,7 @@ impl Messenger {
                 let mut v = Self::new(w, cx);
                 v.in_settings = true;
                 v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
-                v.panel = Panel::General;
+                v.panel = section;
                 v.restored = true;
                 let main = owner.read(cx);
                 v.session = main.session.clone();
@@ -60,9 +108,11 @@ impl Messenger {
                     v.preview = main.preview;
                 }
                 v.appearance = main.appearance.clone();
+                v.start_language = main.start_language.clone();
                 v.desktop.ready = main.desktop.ready;
                 v.desktop.settings.delivery = main.desktop.settings.delivery;
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
+                v.load_settings_name(cx);
                 #[cfg(target_os = "macos")]
                 {
                     v.check_notification_access(false, w, cx);
@@ -116,13 +166,16 @@ impl Messenger {
                     return;
                 }
                 main.settings_window = Some(window);
+                main.settings_view = Some(child.downgrade());
                 cx.subscribe_in(&child, w, move |v, source, change: &Change, w, cx| {
                     if !same_account(v, source.read(cx)) {
                         return;
                     }
                     match change {
+                        Change::OpenNotifications => v.open_notification_settings(w, cx),
                         Change::Appearance(value) => {
                             v.appearance = value.clone();
+                            v.apply_enter_mode(cx);
                             v.scroll.remeasure();
                             w.refresh();
                         }

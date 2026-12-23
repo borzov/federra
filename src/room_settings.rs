@@ -1,4 +1,9 @@
 use super::*;
+use component::{
+    menu::{DropdownMenu, PopupMenuItem},
+    switch::Switch,
+};
+use drawer::{form_group, form_label, form_row, heading, separator};
 use element_native::{RoomChange, RoomOptions};
 use gpui_kit::base::Disableable;
 
@@ -7,6 +12,7 @@ pub(super) struct RoomSettings {
     options: Option<RoomOptions>,
     section: usize,
     pending: Option<RoomChange>,
+    adding: bool,
 }
 
 impl Messenger {
@@ -46,6 +52,7 @@ impl Messenger {
                         options: None,
                         section: 0,
                         pending: None,
+                        adding: false,
                     });
                     let room_id = id.clone();
                     let valid = move |m: &Messenger| {
@@ -76,12 +83,20 @@ impl Messenger {
                 })
             });
         cx.spawn_in(w, async move |this, cx| {
-            if task.await.is_err() {
-                let _ = this.update(cx, |v, cx| {
+            let opened = task.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                let Ok((_, child)) = opened else {
                     v.error = Some(ChatError::Storage);
                     cx.notify();
-                });
-            }
+                    return;
+                };
+                cx.subscribe_in(&child, w, |v, _, change: &settings::Change, w, cx| {
+                    if matches!(change, settings::Change::OpenNotifications) {
+                        v.open_notification_settings(w, cx);
+                    }
+                })
+                .detach();
+            });
         })
         .detach();
     }
@@ -119,9 +134,12 @@ impl Messenger {
         );
     }
 
-    fn finish_alias(&self, submitted: Option<&str>, w: &mut Window, cx: &mut Context<Self>) {
+    fn finish_alias(&mut self, submitted: Option<&str>, w: &mut Window, cx: &mut Context<Self>) {
         if submitted == Some(self.address.read(cx).value().as_ref()) {
             self.address.update(cx, |f, cx| f.set_value("", w, cx));
+            if let Some(settings) = &mut self.room_settings {
+                settings.adding = false;
+            }
         }
     }
 
@@ -178,102 +196,124 @@ impl Messenger {
         if !found {
             sidebar = sidebar.child(tr("Ничего не найдено", "No results"));
         }
-        let mut body = drawer::settings_card(div())
-            .flex()
-            .flex_col()
-            .gap_3()
-            .py_4()
-            .w_full()
-            .max_w(px(660.));
+        let mut body = div().flex().flex_col().w_full().max_w(px(660.));
         if settings.section == 0 {
             let room = chat.clone();
             let id = room.id.clone();
             let favourite = room.favourite;
+            let kind = if room.space {
+                tr("Пространство", "Space")
+            } else if room.direct {
+                tr("Личный чат", "Direct chat")
+            } else {
+                tr("Группа", "Group")
+            };
+            let favourite_label = tr("В избранном", "Favorite");
             body = body
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.avatar(chat, 44., cx))
+                    form_group()
                         .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(chat.title.clone()),
+                            form_row()
+                                .child(self.avatar(chat, 42., cx))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(chat.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(rems(12. / 13.))
+                                                .text_color(tone(0x536980))
+                                                .child(kind),
+                                        ),
+                                )
+                                .when(self.can_edit_group(chat), |d| {
+                                    d.child(
+                                        Button::new("edit-group")
+                                            .compact()
+                                            .label(tr("Изменить…", "Edit…"))
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                v.edit_group(room.clone(), w, cx)
+                                            })),
+                                    )
+                                }),
                         )
-                        .when(self.can_edit_group(chat), |d| {
-                            d.child(
-                                Button::new("edit-group")
-                                    .label(tr("Изменить…", "Edit…"))
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                        v.edit_group(room.clone(), w, cx)
-                                    })),
-                            )
-                        }),
-                )
-                .child(drawer::separator())
-                .child(
-                    div().child(tr("Описание", "Description")).child(
-                        div().mt_1().text_color(tone(0x536980)).child(
-                            chat.topic
-                                .clone()
-                                .filter(|t| !t.is_empty())
-                                .unwrap_or_else(|| tr("Нет описания", "No description").into()),
+                        .child(separator())
+                        .child(
+                            form_row().child(form_label(
+                                tr("Описание", "Description"),
+                                chat.topic
+                                    .clone()
+                                    .filter(|t| !t.is_empty())
+                                    .unwrap_or_else(|| tr("Нет описания", "No description").into()),
+                            )),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row()
+                                .child(form_label(
+                                    tr("Адрес", "Address"),
+                                    settings
+                                        .options
+                                        .as_ref()
+                                        .and_then(|o| o.main.clone())
+                                        .unwrap_or_else(|| tr("Не указан", "None").into()),
+                                ))
+                                .child(
+                                    Button::new("overview-address")
+                                        .compact()
+                                        .label(tr("Адреса ›", "Addresses ›"))
+                                        .on_click(
+                                            cx.listener(|v, _, _, cx| v.select_room_section(1, cx)),
+                                        ),
+                                ),
                         ),
-                    ),
                 )
-                .child(drawer::separator())
-                .when_some(settings.options.as_ref(), |d, o| {
-                    d.child(
-                        drawer::row(
-                            "overview-address",
-                            include_bytes!("icons/link.svg"),
-                            o.main.clone().unwrap_or_else(|| {
-                                tr("Настроить адрес…", "Set up address…").to_string()
-                            }),
-                            false,
+                .child(heading(tr("Для меня", "For me")))
+                .child(
+                    form_group()
+                        .child(
+                            form_row().child(favourite_label).child(
+                                Switch::new("room-favourite")
+                                    .color(rgb(0x087aff))
+                                    .accessibility_label(favourite_label)
+                                    .checked(favourite)
+                                    .disabled(self.busy)
+                                    .on_change(cx.listener(move |v, on: &bool, w, cx| {
+                                        let Some(s) = v.session.clone() else { return };
+                                        let id = id.clone();
+                                        let on = *on;
+                                        v.run(
+                                            w,
+                                            cx,
+                                            move || s.set_favourite(id, on),
+                                            |v, _, w, cx| v.refresh(w, cx),
+                                        );
+                                    })),
+                            ),
                         )
-                        .on_click(cx.listener(|v, _, _, cx| v.select_room_section(1, cx))),
-                    )
-                })
-                .child(
-                    drawer::row(
-                        "room-favourite",
-                        include_bytes!("icons/star.svg"),
-                        if favourite {
-                            tr("Убрать из избранного", "Remove from favorites")
-                        } else {
-                            tr("В избранное", "Add to favorites")
-                        },
-                        false,
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        let Some(s) = v.session.clone() else { return };
-                        let id = id.clone();
-                        v.run(
-                            w,
-                            cx,
-                            move || s.set_favourite(id, !favourite),
-                            |v, _, w, cx| v.refresh(w, cx),
-                        );
-                    })),
-                )
-                .child(
-                    drawer::row(
-                        "overview-alerts",
-                        include_bytes!("icons/bell.svg"),
-                        sections[3].0,
-                        false,
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| v.select_room_section(3, cx))),
+                        .child(separator())
+                        .child(
+                            form_row().child(sections[3].0).child(
+                                Button::new("overview-alerts")
+                                    .compact()
+                                    .label(tr("Настроить…", "Configure…"))
+                                    .on_click(
+                                        cx.listener(|v, _, _, cx| v.select_room_section(3, cx)),
+                                    ),
+                            ),
+                        ),
                 );
         } else if settings.section == 3 {
             body = body.child(self.room_notification_controls(&settings.id, cx));
         } else if let Some(options) = &settings.options {
-            body = body.child(self.room_controls(settings, options, &chat.title, cx));
+            body = body.child(self.room_controls(settings, options, chat, cx));
         } else if self.busy {
             body = body.child(tr("Загрузка…", "Loading…"));
         }
@@ -281,48 +321,29 @@ impl Messenger {
             .size_full()
             .flex()
             .relative()
-            .bg(tone(0xf5f5f7))
+            .bg(tone(0xf7f7f8))
             .text_color(tone(0x101010))
-            .child(sidebar)
+            .child(
+                sidebar.child(div().flex_1()).child(
+                    Button::new("reload-room")
+                        .ghost()
+                        .compact()
+                        .label(tr("Обновить", "Refresh"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|v, _, w, cx| v.change_room(None, None, w, cx))),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .px_5()
                     .pb_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(54.))
-                            .flex_none()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(rems(15. / 13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(sections[settings.section].0),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(tone(0x536980))
-                                    .child(chat.title.clone()),
-                            )
-                            .child(
-                                Button::new("reload-room")
-                                    .ghost()
-                                    .label(tr("Обновить", "Refresh"))
-                                    .disabled(self.busy)
-                                    .on_click(
-                                        cx.listener(|v, _, w, cx| v.change_room(None, None, w, cx)),
-                                    ),
-                            ),
-                    )
+                    .child(drawer::settings_title(format!(
+                        "{}  /  {}",
+                        chat.title, sections[settings.section].0
+                    )))
                     .children(self.error_banner())
                     .child(
                         div()
@@ -333,6 +354,8 @@ impl Messenger {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .px(px(22.))
+                            .pt(px(6.))
                             .child(body),
                     ),
             )
@@ -342,6 +365,7 @@ impl Messenger {
     fn select_room_section(&mut self, section: usize, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.room_settings {
             p.section = section;
+            p.adding = false;
             p.pending = None;
             cx.notify();
         }
@@ -351,22 +375,16 @@ impl Messenger {
         &self,
         settings: &RoomSettings,
         o: &RoomOptions,
-        title: &str,
+        chat: &Chat,
         cx: &Context<Self>,
     ) -> Div {
         use RoomChange::*;
-        let heading = |label: &'static str| {
-            div()
-                .mt_2()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label)
-        };
         if let Some(change) = &settings.pending {
-            let (label, text) = confirmation(o, change, title);
+            let (label, text) = confirmation(o, change, &chat.title);
             let section = settings.section;
             let change = change.clone();
-            return div()
+            return form_group()
+                .pb_3()
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -386,6 +404,7 @@ impl Messenger {
                         )
                         .child(
                             Button::new("confirm-change")
+                                .when(matches!(change, RemoveLocal { .. }), |b| b.danger())
                                 .label(label)
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.change_room(Some(change.clone()), None, w, cx)
@@ -393,266 +412,366 @@ impl Messenger {
                         ),
                 );
         }
-        let mut index = 0usize;
-        let mut action = |label: String, change: RoomChange, selected: bool, allowed: bool| {
-            index += 1;
-            if matches!(change, Access { .. } | History { .. }) {
-                return component::radio::Radio::new(("room-change", index))
-                    .label(label)
-                    .checked(selected)
-                    .disabled(self.busy || !allowed || selected)
-                    .on_change(cx.listener(move |v, on: &bool, w, cx| {
-                        if *on {
-                            v.request_change(change.clone(), w, cx)
-                        }
-                    }))
-                    .into_any_element();
-            }
-            Button::new(("room-change", index))
-                .label(label)
-                .when(selected, |b| b.primary())
-                .disabled(self.busy || !allowed || selected)
-                .on_click(cx.listener(move |v, _, w, cx| v.request_change(change.clone(), w, cx)))
-                .into_any_element()
+        let menu = |id: ElementId, label: String, choices: Vec<(String, RoomChange, bool)>| {
+            let owner = cx.weak_entity();
+            Button::new(id)
+                .compact()
+                .label(format!("{label} ▾"))
+                .disabled(self.busy)
+                .dropdown_menu(move |mut menu, _, _| {
+                    menu = menu.scrollable(true).max_h(px(260.));
+                    for (title, change, current) in choices.clone() {
+                        let owner = owner.clone();
+                        let item = PopupMenuItem::new(title)
+                            .when(matches!(change, RemoveLocal { .. }), |item| item.danger())
+                            .when(matches!(change, Access { .. } | History { .. }), |item| {
+                                item.checked(current)
+                            })
+                            .disabled(current)
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |v, cx| {
+                                    if !v.busy {
+                                        v.request_change(change.clone(), w, cx);
+                                    }
+                                });
+                            });
+                        menu = menu.item(item);
+                    }
+                    menu
+                })
         };
-        let mut form = div().flex().flex_col().gap_2();
+        let mut form = div().flex().flex_col();
+        let denied = tr(
+            "У вас нет прав на изменение.",
+            "You don’t have permission to change this.",
+        );
         if settings.section == 1 {
-            form = form
-                .child(heading(tr("Публичные адреса", "Public addresses")))
-                .child(tr(
-                    "Сначала создайте адрес на своём сервере, затем опубликуйте его в комнате.",
-                    "Create an alias on your server before publishing it in the room.",
-                ))
-                .child(format!(
-                    "{} · {}",
-                    tr("Главный адрес", "Main address"),
-                    o.main.as_deref().unwrap_or(tr("Не задан", "None"))
+            let mut local_group = form_group();
+            let local = o.local.as_deref().unwrap_or_default();
+            if local.is_empty() {
+                let message = if o.local.is_none() {
+                    tr("Список недоступен", "List unavailable")
+                } else {
+                    tr("Нет локальных адресов", "No local addresses")
+                };
+                local_group =
+                    local_group.child(form_row().child(form_label(message, o.server.clone())));
+            }
+            for (i, address) in local.iter().enumerate() {
+                let published = o.main.as_ref() == Some(address) || o.public.contains(address);
+                let mut row = form_row().child(form_label(
+                    address.clone(),
+                    format!("{} {}", tr("Сервер", "Server"), o.server),
                 ));
-            for address in o.main.iter().chain(&o.public) {
-                let main = o.main.as_ref() == Some(address);
-                form = form.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(div().w_full().child(address.clone()))
-                        .when(o.can_address, |d| {
-                            d.child(action(
-                                if main {
-                                    tr("Снять основной", "Clear main")
-                                } else {
-                                    tr("Сделать главным", "Set as main")
-                                }
-                                .into(),
-                                Main {
-                                    address: (!main).then(|| address.clone()),
+                if published {
+                    row = row.child(tr("Опубликован", "Published"));
+                } else if o.can_address {
+                    row = row.child(menu(
+                        ("local-actions", i).into(),
+                        tr("Действия", "Actions").into(),
+                        vec![
+                            (
+                                tr("Опубликовать", "Publish").into(),
+                                Publish {
+                                    address: address.clone(),
                                 },
                                 false,
-                                true,
-                            ))
-                            .child(action(
+                            ),
+                            (
+                                tr("Удалить…", "Remove…").into(),
+                                RemoveLocal {
+                                    address: address.clone(),
+                                },
+                                false,
+                            ),
+                        ],
+                    ));
+                }
+                local_group = local_group.when(i > 0, |d| d.child(separator())).child(row);
+            }
+            form = form.child(
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .child(heading(tr("Локальные адреса", "Local addresses")))
+                    .when(o.can_address, |d| {
+                        d.child(
+                            Button::new("add-address")
+                                .compact()
+                                .ghost()
+                                .label(if settings.adding {
+                                    tr("Отмена", "Cancel")
+                                } else {
+                                    tr("Добавить…", "Add…")
+                                })
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    if let Some(settings) = &mut v.room_settings {
+                                        settings.adding = !settings.adding;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            );
+            if o.can_address && settings.adding {
+                let ready = !self.address.read(cx).value().trim().is_empty();
+                form = form.child(
+                    form_group()
+                        .mb_2()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            Input::new(&self.address)
+                                .aria_label(tr("Адрес комнаты", "Room address")),
+                        )
+                        .child(
+                            div().flex().flex_wrap().gap_2().children(
+                                [
+                                    tr("Добавить локальный", "Add local"),
+                                    tr("Опубликовать существующий", "Publish existing"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
+                                    Button::new(("submit-alias", i))
+                                        .compact()
+                                        .label(label)
+                                        .disabled(self.busy || !ready)
+                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                            let submitted = v.address.read(cx).value().to_string();
+                                            let address = submitted.trim().to_owned();
+                                            let change = if i == 0 {
+                                                AddLocal { address }
+                                            } else {
+                                                Publish { address }
+                                            };
+                                            v.change_room(Some(change), Some(submitted), w, cx)
+                                        }))
+                                }),
+                            ),
+                        ),
+                );
+            }
+            form = form.child(local_group);
+            let main = tr("Основной адрес", "Main address");
+            let mut publication = form_group();
+            if o.main.is_none() {
+                publication =
+                    publication.child(form_row().child(form_label(main, tr("Не указан", "None"))));
+            }
+            for (i, address) in o.main.iter().chain(&o.public).enumerate() {
+                let primary = o.main.as_ref() == Some(address);
+                let mut row = form_row().child(form_label(
+                    if primary {
+                        main
+                    } else {
+                        tr("Опубликованный адрес", "Published address")
+                    },
+                    address.clone(),
+                ));
+                if o.can_address {
+                    row = row.child(menu(
+                        ("public-actions", i).into(),
+                        tr("Действия", "Actions").into(),
+                        vec![
+                            (
+                                (if primary {
+                                    tr("Снять основной", "Clear main")
+                                } else {
+                                    tr("Сделать основным", "Set as main")
+                                })
+                                .into(),
+                                Main {
+                                    address: (!primary).then(|| address.clone()),
+                                },
+                                false,
+                            ),
+                            (
                                 tr("Скрыть", "Unpublish").into(),
                                 Unpublish {
                                     address: address.clone(),
                                 },
                                 false,
-                                true,
-                            ))
-                        }),
-                );
-            }
-            form = form
-                .child(heading(tr("Локальные адреса", "Local addresses")))
-                .child(format!("#…:{}", o.server));
-            match &o.local {
-                None => form = form.child(tr("Список недоступен", "List unavailable")),
-                Some(local) if local.is_empty() => {
-                    form = form.child(tr("Нет локальных адресов", "No local addresses"))
-                }
-                Some(local) => {
-                    for address in local {
-                        let published =
-                            o.main.as_ref() == Some(address) || o.public.contains(address);
-                        form = form.child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .child(div().w_full().child(address.clone()))
-                                .when(o.can_address, |d| {
-                                    if published {
-                                        d.child(tr("Опубликован", "Published"))
-                                    } else {
-                                        d.child(action(
-                                            tr("Опубликовать", "Publish").into(),
-                                            Publish {
-                                                address: address.clone(),
-                                            },
-                                            false,
-                                            true,
-                                        ))
-                                        .child(action(
-                                            tr("Удалить", "Remove").into(),
-                                            RemoveLocal {
-                                                address: address.clone(),
-                                            },
-                                            false,
-                                            true,
-                                        ))
-                                    }
-                                }),
-                        );
-                    }
-                }
-            }
-            if o.can_address {
-                let ready = !self.address.read(cx).value().trim().is_empty();
-                form = form
-                    .child(
-                        Input::new(&self.address).aria_label(tr("Адрес комнаты", "Room address")),
-                    )
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            [
-                                tr("Добавить локальный", "Add local"),
-                                tr("Опубликовать существующий", "Publish existing"),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, label)| {
-                                Button::new(("submit-alias", i))
-                                    .label(label)
-                                    .disabled(self.busy || !ready)
-                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                        let submitted = v.address.read(cx).value().to_string();
-                                        let address = submitted.trim().to_owned();
-                                        let change = if i == 0 {
-                                            AddLocal { address }
-                                        } else {
-                                            Publish { address }
-                                        };
-                                        v.change_room(Some(change), Some(submitted), w, cx)
-                                    }))
-                            }),
-                        ),
-                    );
-            }
-            form = form.child(heading(tr("Каталог", "Directory")));
-            if let Some(listed) = o.listed {
-                let status = if listed {
-                    tr("Опубликовано", "Listed")
-                } else {
-                    tr("Не опубликовано", "Not listed")
-                };
-                form = form.child(format!("{} · {status}", o.server)).child(
-                    div().flex().child(action(
-                        if listed {
-                            tr("Убрать из каталога", "Unlist from directory")
-                        } else {
-                            tr("Опубликовать в каталоге", "List in directory")
-                        }
-                        .into(),
-                        Directory { listed: !listed },
-                        false,
-                        o.can_address && (listed || o.access == "public"),
-                    )),
-                );
-                if !listed && o.access != "public" {
-                    form = form.child(tr(
-                        "Для публикации откройте доступ всем.",
-                        "Allow anyone to join before listing the room.",
+                            ),
+                        ],
                     ));
                 }
-            } else {
-                form = form.child(tr("Каталог недоступен", "Directory unavailable"));
+                publication = publication
+                    .when(!primary, |d| d.child(separator()))
+                    .child(row);
             }
-            return form;
+            let directory = tr("Показывать в каталоге", "List in directory");
+            let detail = match o.listed {
+                None => tr("Каталог недоступен", "Directory unavailable"),
+                Some(_) if !o.can_address => denied,
+                Some(false) if o.access != "public" => tr(
+                    "Для публикации откройте доступ всем.",
+                    "Allow anyone to join before listing the room.",
+                ),
+                _ => &o.server,
+            };
+            publication = publication.child(separator()).child(
+                form_row()
+                    .child(form_label(directory, detail.to_owned()))
+                    .when_some(o.listed, |d, listed| {
+                        d.child(
+                            Switch::new("room-listed")
+                                .accessibility_label(directory)
+                                .checked(listed)
+                                .disabled(
+                                    self.busy
+                                        || !o.can_address
+                                        || (!listed && o.access != "public"),
+                                )
+                                .on_change(cx.listener(|v, on: &bool, w, cx| {
+                                    v.request_change(Directory { listed: *on }, w, cx)
+                                })),
+                        )
+                    }),
+            );
+            return form
+                .child(heading(tr("Публикация", "Publication")))
+                .child(publication);
         }
-        form = form.child(heading(tr("Шифрование", "Encryption")));
+        let encryption = tr("Сквозное шифрование", "End-to-end encryption");
+        let mut encrypted = form_row();
         if o.encrypted {
-            form = form.child(tr(
-                "Сквозное шифрование включено.",
-                "End-to-end encryption is enabled.",
-            ));
+            encrypted = encrypted
+                .child(form_label(
+                    encryption,
+                    tr(
+                        "Отключить шифрование в этой комнате нельзя.",
+                        "Encryption cannot be turned off in this room.",
+                    ),
+                ))
+                .child(tr("Включено", "On"));
+        } else if o.can_encrypt {
+            encrypted = encrypted.child(encryption).child(
+                Button::new("enable-encryption")
+                    .compact()
+                    .label(tr("Включить…", "Enable…"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|v, _, w, cx| v.request_change(EnableEncryption, w, cx))),
+            );
         } else {
-            form = form.child(action(
-                tr("Включить шифрование", "Enable encryption").into(),
-                EnableEncryption,
-                false,
-                o.can_encrypt,
-            ));
+            encrypted = encrypted
+                .child(form_label(encryption, denied))
+                .child(tr("Выключено", "Off"));
         }
-        form = form.child(heading(tr("Кто может вступить?", "Who can join?")));
-        for rule in ["invite", "public"] {
-            let label = rule_label(rule);
-            form = form.child(action(
-                label.into(),
-                Access { rule: rule.into() },
-                o.access == rule,
-                o.can_access,
-            ));
+        let join = tr("Кто может вступить", "Who can join");
+        let mut summary = rule_label(&o.access).to_owned();
+        if !o.allowed_spaces.is_empty() {
+            summary.push_str(" · ");
+            summary.push_str(&o.allowed_spaces.join(", "));
         }
-        if !matches!(o.access.as_str(), "invite" | "public") {
-            form = form.child(format!(
-                "{} · {}",
-                rule_label(&o.access),
-                o.allowed_spaces.join(", ")
-            ));
-            if !o.allowed_spaces.is_empty() {
-                form = form.child(tr(
-                    "Выбор общего доступа или входа по приглашению заменит список пространств.",
-                    "Choosing public or invite-only access replaces the space list.",
+        let mut access = form_row();
+        if o.can_access {
+            let mut choices = vec![];
+            for rule in ["invite", "public"] {
+                choices.push((
+                    rule_label(rule).into(),
+                    Access { rule: rule.into() },
+                    o.access == rule,
                 ));
             }
+            for space in self
+                .rooms
+                .iter()
+                .filter(|r| r.space && !r.invited && r.id != settings.id)
+            {
+                let allowed = !o.allowed_spaces.contains(&space.id);
+                let action = if allowed {
+                    tr("Разрешить", "Allow")
+                } else {
+                    tr("Убрать доступ", "Remove access")
+                };
+                choices.push((
+                    format!("{action} · {}", space.title),
+                    Space {
+                        id: space.id.clone(),
+                        allowed,
+                    },
+                    false,
+                ));
+            }
+            access = access.child(form_label(join, summary)).child(menu(
+                "room-access".into(),
+                tr("Изменить…", "Change…").into(),
+                choices,
+            ));
+        } else {
+            access = access.child(form_label(join, format!("{summary} · {denied}")));
         }
-        for space in self
-            .rooms
-            .iter()
-            .filter(|r| r.space && !r.invited && r.id != settings.id)
-        {
-            let allowed = o.allowed_spaces.contains(&space.id);
-            let label = if allowed {
+        let history = tr("История для новых участников", "History for new members");
+        let mut history_row = form_row().child(form_label(
+            history,
+            if o.can_history {
                 tr(
-                    "Убрать доступ для участников",
-                    "Remove access for members of",
+                    "Изменения затронут только новые сообщения.",
+                    "Changes apply only to new messages.",
                 )
             } else {
-                tr(
-                    "Разрешить участникам пространства",
-                    "Allow members of space",
-                )
-            };
-            form = form.child(action(
-                format!("{label} · {}", space.title),
-                Space {
-                    id: space.id.clone(),
-                    allowed: !allowed,
-                },
-                false,
-                o.can_access,
+                denied
+            },
+        ));
+        let current = rule_label(&o.history).to_owned();
+        if o.can_history {
+            history_row = history_row.child(menu(
+                "room-history".into(),
+                current,
+                ["invited", "shared", "joined", "world_readable"]
+                    .into_iter()
+                    .map(|value| {
+                        (
+                            rule_label(value).to_owned(),
+                            History {
+                                visibility: value.into(),
+                            },
+                            o.history == value,
+                        )
+                    })
+                    .collect(),
             ));
+        } else {
+            history_row = history_row.child(current);
         }
-        form = form
-            .child(heading(tr(
-                "Кто может читать историю?",
-                "Who can read history?",
-            )))
-            .child(tr(
-                "Изменения затронут только новые сообщения.",
-                "Changes apply only to new messages.",
-            ));
-        for value in ["invited", "shared", "joined", "world_readable"] {
-            let label = rule_label(value);
-            form = form.child(action(
-                label.into(),
-                History {
-                    visibility: value.into(),
-                },
-                o.history == value,
-                o.can_history,
-            ));
+        let rights = self.manager.rights;
+        let editable = self.can_edit_group(chat);
+        let mut allowed = vec![];
+        if editable && rights.name {
+            allowed.push(tr("Название", "Name"));
         }
-        form
+        if editable && rights.topic {
+            allowed.push(tr("Описание", "Description"));
+        }
+        if editable && rights.avatar {
+            allowed.push(tr("Фото", "Photo"));
+        }
+        form.child(heading(tr("Конфиденциальность", "Privacy")))
+            .child(
+                form_group()
+                    .child(encrypted)
+                    .child(separator())
+                    .child(access)
+                    .child(separator())
+                    .child(history_row),
+            )
+            .child(heading(tr("Права", "Permissions")))
+            .child(
+                form_group().child(
+                    form_row()
+                        .child(tr("Редактирование комнаты", "Edit room"))
+                        .child(if allowed.is_empty() {
+                            tr("Только просмотр", "View only").into()
+                        } else {
+                            allowed.join(", ")
+                        }),
+                ),
+            )
     }
 
     fn request_change(&mut self, change: RoomChange, w: &mut Window, cx: &mut Context<Self>) {
@@ -685,7 +804,7 @@ fn rule_label(rule: &str) -> &str {
         ),
         "invited" => tr("С момента приглашения", "From invitation"),
         "shared" => tr("Участники · полная история", "Members · full history"),
-        "joined" => tr("С момента вступления", "From joining"),
+        "joined" => tr("После вступления", "From joining"),
         "world_readable" => tr("Все, включая гостей", "Anyone, including guests"),
         other => other,
     }
@@ -735,7 +854,16 @@ fn confirmation(o: &RoomOptions, change: &RoomChange, title: &str) -> (&'static 
                 )
             ),
         ),
-        Access { rule } => (access, format!("{before} → {}", rule_label(rule))),
+        Access { rule } => {
+            let mut transition = format!("{before} → {}", rule_label(rule));
+            if !o.allowed_spaces.is_empty() {
+                transition.push_str(tr(
+                    "\nСписок пространств будет удалён.",
+                    "\nThe space list will be removed.",
+                ));
+            }
+            (access, transition)
+        }
         Space { id, allowed } => {
             let mut spaces = o.allowed_spaces.clone();
             if *allowed {
@@ -787,6 +915,7 @@ mod tests {
                 }),
                 section: 1,
                 pending: None,
+                adding: false,
             });
             v.rooms.push(room);
             v
@@ -794,6 +923,19 @@ mod tests {
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(440.)));
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert!(w.try_find(("submit-alias", 0usize)).is_none());
+            w.click("add-address", cx);
+            w.render_frame(cx);
+            assert!(w.try_find(("submit-alias", 0usize)).is_some());
+            w.click(("room-tab", 3usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("room-alert-mode").is_some());
+            assert!(w.try_find("general-notifications").is_some());
+            #[cfg(target_os = "macos")]
+            {
+                assert!(w.try_find("room-sound").is_some());
+                assert!(w.try_find("pick-sound").is_none());
+            }
             w.click(("room-tab", 0usize), cx);
             w.render_frame(cx);
             assert!(w.try_find("edit-group").is_none());
@@ -819,6 +961,18 @@ mod tests {
             assert!(w.try_find(("room-tab", 0usize)).is_none());
             w.click(("room-tab", 2usize), cx);
             assert_eq!(view.read(cx).room_settings.as_ref().unwrap().section, 2);
+            w.render_frame(cx);
+            assert!(w.try_find("room-access").is_some());
+            assert!(w.try_find("room-history").is_some());
+            view.update(cx, |v, cx| {
+                let options = v.room_settings.as_mut().unwrap().options.as_mut().unwrap();
+                options.can_access = false;
+                options.can_history = false;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("room-access").is_none());
+            assert!(w.try_find("room-history").is_none());
             for (change, expected) in [
                 (
                     RemoveLocal {

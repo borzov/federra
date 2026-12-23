@@ -45,6 +45,7 @@ impl Messenger {
                 }
                 let input = cx.new(|cx| {
                     Self::message_input(w, cx)
+                        .submit_on_enter(!v.appearance.modified_enter)
                         .placeholder(crate::tr("Сообщение в ветке", "Message in thread"))
                 });
                 let reply = reply.or_else(|| draft.as_ref().and_then(|d| d.reply.clone()));
@@ -59,7 +60,7 @@ impl Messenger {
                         return;
                     }
                     match event {
-                        InputEvent::PressEnter { shift: false, .. } => view.send_discussion(w, cx),
+                        _ if view.appearance.sends(event) => view.send_discussion(w, cx),
                         InputEvent::Change => {
                             view.save_discussion(cx);
                             view.suggest(w, cx);

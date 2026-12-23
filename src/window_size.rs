@@ -29,7 +29,7 @@ impl Kind {
             Self::Settings => {
                 let min = size(px(640.), px(440.));
                 (
-                    Some(saved.unwrap_or(size(px(790.), px(620.))).max(&min)),
+                    Some(saved.unwrap_or(size(px(818.), px(516.))).max(&min)),
                     Some(min),
                 )
             }
@@ -41,10 +41,21 @@ impl Kind {
             bounds.origin.y = bounds.origin.y.round();
             bounds
         });
+        let options = WindowOptions::default();
+        #[cfg(target_os = "macos")]
+        let options = if matches!(self, Self::Settings) {
+            let mut custom = component::TitleBar::window_options();
+            if let Some(titlebar) = custom.titlebar.as_mut() {
+                titlebar.traffic_light_position = Some(point(px(22.), px(20.)));
+            }
+            custom
+        } else {
+            options
+        };
         WindowOptions {
             window_bounds: bounds.map(WindowBounds::Windowed),
             window_min_size: minimum.zip(bounds).map(|(min, b)| min.min(&b.size)),
-            ..Default::default()
+            ..options
         }
     }
 
@@ -153,6 +164,19 @@ mod tests {
             cx.update(|_, cx| view.read(cx).settings_window.unwrap())
         };
         let settings = open();
+        app.update(|cx| {
+            let options = Kind::Settings.options(cx);
+            assert_eq!(
+                options.window_bounds.unwrap().get_bounds().size,
+                size(px(818.), px(516.))
+            );
+            #[cfg(target_os = "macos")]
+            {
+                let bar = options.titlebar.unwrap();
+                assert!(bar.appears_transparent && options.app_owns_titlebar_drag);
+                assert!(bar.traffic_light_position.is_some());
+            }
+        });
         let expected = size(px(887.), px(589.));
         app.simulate_window_resize(settings, expected);
         app.simulate_window_visibility_change(settings, WindowVisibility::Hidden);

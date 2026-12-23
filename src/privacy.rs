@@ -392,31 +392,42 @@ impl Messenger {
         };
         let p = &self.privacy;
         let o = p.editing;
-        let tabs = |id: &'static str,
-                    title: &'static str,
-                    labels: Vec<&'static str>,
-                    selected: usize,
-                    set: fn(&mut Options, usize)| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .justify_between()
-                .min_h(px(40.))
-                .child(title)
-                .child(
-                    TabBar::new(id)
-                        .segmented()
-                        .children(labels.into_iter().map(|name| Tab::new().label(name)))
-                        .selected_index(selected)
-                        .on_click(cx.listener(move |v, i: &usize, _, cx| {
-                            set(&mut v.privacy.editing, *i);
-                            v.privacy.invalid = false;
-                            v.privacy.confirmed = false;
-                            cx.notify();
-                        })),
-                )
+        use component::menu::{DropdownMenu, PopupMenuItem};
+        let choice = |id: &'static str,
+                      title: &'static str,
+                      values: Vec<(u32, &'static str)>,
+                      selected: u32,
+                      set: fn(&mut Options, u32)| {
+            let owner = cx.weak_entity();
+            let caption = values
+                .iter()
+                .find(|(n, _)| *n == selected)
+                .unwrap_or(&values[0])
+                .1;
+            drawer::form_row().child(title).child(
+                Button::new(id)
+                    .compact()
+                    .accessibility_label(format!("{title} · {caption}"))
+                    .label(format!("{caption}  ▾"))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for &(n, name) in &values {
+                            let owner = owner.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(name).checked(selected == n).on_click(
+                                    move |_, _, cx| {
+                                        let _ = owner.update(cx, |v, cx| {
+                                            set(&mut v.privacy.editing, n);
+                                            v.privacy.invalid = false;
+                                            v.privacy.confirmed = false;
+                                            cx.notify();
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    }),
+            )
         };
         let help = |s: &'static str| {
             div()
@@ -424,53 +435,74 @@ impl Messenger {
                 .text_color(tone(0x536980))
                 .child(s)
         };
-        let time = |v| {
-            [0, 1, 5, 15, 30]
-                .iter()
-                .position(|&x| x == v)
-                .unwrap_or_default()
+        let minutes = |first| {
+            vec![
+                (0, first),
+                (1, tr("1 мин", "1 min")),
+                (5, tr("5 мин", "5 min")),
+                (15, tr("15 мин", "15 min")),
+                (30, tr("30 мин", "30 min")),
+            ]
         };
-        let minutes = |first| vec![first, "1", "5", "15", "30"];
         let label = tr(
             "Подтверждаю удаление данных",
             "I confirm local data erasure",
         );
-        div().flex().flex_col().gap_3()
-        .child(drawer::settings_card(div()).gap_2()
-            .child(tabs("unlock-mode",tr("Разблокировка","Unlock with"),vec![tr("Система","System"),"PIN"],o.pin as usize,|o,i|{o.pin=i==1;o.limit=0}))
-            .when(o.pin,|d|d.child(Input::new(&self.pin).aria_label("PIN"))
+        let failures = tr("Ошибок PIN подряд", "Consecutive PIN failures");
+        div().flex().flex_col()
+        .child(drawer::heading(tr("Блокировка Federra","Federra lock")))
+        .child(drawer::form_group()
+            .child(drawer::form_row().child(tr("Разблокировка","Unlock with")).child(
+                TabBar::new("unlock-mode").segmented()
+                .child(Tab::new().label(tr("Система","System"))).child(Tab::new().label("PIN"))
+                .selected_index(o.pin as usize)
+                .on_click(cx.listener(|v, i: &usize, _, cx| {
+                    v.privacy.editing.pin = *i == 1;
+                    v.privacy.editing.limit = 0;
+                    v.privacy.invalid = false;
+                    v.privacy.confirmed = false;
+                    cx.notify();
+                }))))
+            .when(o.pin,|d|d.child(div().flex().flex_col().gap_2().pb_2().child(Input::new(&self.pin).aria_label("PIN"))
                 .child(Input::new(&self.pin_confirm).aria_label(tr("Повторите PIN","Repeat PIN")))
-                .when(p.options.pin,|d|d.child(help(tr("Оставьте оба поля пустыми, чтобы сохранить PIN.","Leave both fields empty to keep your PIN.")))))
+                .when(p.options.pin,|d|d.child(help(tr("Оставьте оба поля пустыми, чтобы сохранить PIN.","Leave both fields empty to keep your PIN."))))))
             .child(drawer::separator())
-            .child(tabs("away-delay",tr("В фоне, мин","Away, min"),minutes(tr("Сразу","Now")),time(o.away),|o,i|o.away=[0,1,5,15,30][i]))
-            .child(tabs("idle-delay",tr("Без действий, мин","Idle, min"),minutes(tr("Нет","Off")),time(o.idle),|o,i|o.idle=[0,1,5,15,30][i]))
-            .child(help(tr("При запуске и переходе в сон блокировка срабатывает сразу.","Lock immediately at startup and on system sleep."))))
-        .child(drawer::settings_card(div()).gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Автоудаление данных","Automatic data erasure")))
-            .when(!o.pin,|d|d.child(help(tr("Только с PIN. Можно удалить все локальные данные после 3 или 5 ошибок подряд.","PIN only. Erase all local data after 3 or 5 consecutive incorrect entries.")))
-                .child(drawer::row("setup-erase-pin",include_bytes!("icons/lock-keyhole.svg"),tr("Настроить PIN…","Set up PIN…"),false)
-                    .test_support().on_click(cx.listener(|v,_,w,cx|{
+            .child(choice("away-delay",tr("В фоне","In background"),minutes(tr("Сразу","Immediately")),o.away,|o,n|o.away=n))
+            .child(drawer::separator())
+            .child(choice("idle-delay",tr("Без действий","When idle"),minutes(tr("Никогда","Never")),o.idle,|o,n|o.idle=n)))
+        .child(help(tr("При запуске и переходе в сон блокировка срабатывает сразу.","Lock immediately at startup and on system sleep.")).px_3().mt_2())
+        .child(drawer::heading(tr("Автоудаление данных","Automatic data erasure")))
+        .child(drawer::form_group()
+            .when(!o.pin,|d|d.child(drawer::form_row().child(drawer::form_label(failures,tr("Доступно только при разблокировке по PIN.","Only available when unlocking with a PIN.")))
+                .child(Button::new("setup-erase-pin").compact().label(tr("Настроить PIN…","Set up PIN…"))
+                    .on_click(cx.listener(|v,_,w,cx|{
                         v.privacy.editing.pin=true;
                         v.privacy.editing.limit=0;
                         v.privacy.confirmed=false;
                         v.privacy.invalid=false;
                         v.pin.update(cx, |field,cx| field.focus(w,cx));
                         cx.notify();
-                    }))))
-            .when(o.pin,|d|d.child(tabs("pin-limit",tr("Ошибок PIN подряд","Consecutive PIN failures"),vec![tr("Выкл.","Off"),"3","5"],match o.limit{3=>1,5=>2,_=>0},|o,i|o.limit=[0,3,5][i]))
+                    })))))
+            .when(o.pin,|d|d.child(choice("pin-limit",failures,vec![(0,tr("Выкл.","Off")),(3,"3"),(5,"5")],o.limit.into(),|o,n|o.limit=n as u8))
             .when(o.limit!=0,|d|d.child(div().text_color(tone(0xa93324)).child(tr("Любой человек может запустить удаление неверным PIN. Все аккаунты, чаты, файлы и ключи Federra на этом компьютере будут удалены. Без резервной копии история может быть утрачена. Сервер и экспортированные файлы не затрагиваются.","Anyone entering wrong PINs can trigger erasure. All local accounts, chats, files and keys will be removed. Without a backup you may lose history. Server data and exports are unaffected.")))
-            .child(div().flex().items_center().gap_2().child(div().min_w_0().flex_1().child(label))
-                .child(Switch::new("confirm-erase").accessibility_label(label).checked(p.confirmed)
+            .child(drawer::form_row().child(div().min_w_0().flex_1().child(label))
+                .child(Switch::new("confirm-erase").color(rgb(0x087aff)).accessibility_label(label).checked(p.confirmed)
                 .on_change(cx.listener(|v,b:&bool,_,cx|{v.privacy.confirmed = *b;cx.notify()})))))))
         .when(p.invalid || p.failed,|d|d.child(div().text_color(tone(0xa93324)).child(if p.invalid{tr("Проверьте PIN, повтор кода и подтверждение удаления.","Check PIN, repeated PIN and erase confirmation.")}else{tr("Не удалось подтвердить изменение.","Could not confirm changes.")})))
-        .child(div().flex().flex_wrap().items_center().gap_2()
+        .child(div().flex().flex_wrap().items_center().justify_end().gap_2().py_2()
             .child(Button::new("screen-lock").primary().disabled(p.checking)
             .label(if p.enabled{tr("Сохранить","Save")}else{tr("Включить блокировку","Enable lock")}).on_click(cx.listener(|v,_,w,cx|v.save_security(true,w,cx))))
             .when(p.enabled,|d|d.child(Button::new("lock-now").label(tr("Заблокировать сейчас","Lock now")).on_click(cx.listener(|v,_,w,cx|if v.in_settings{cx.emit(settings::Change::Lock)}else{v.lock_screen(w,cx)})))
             .child(Button::new("disable-lock").disabled(p.checking).label(tr("Отключить","Disable")).on_click(cx.listener(|v,_,w,cx|v.save_security(false,w,cx))))))
-        .child(drawer::settings_card(div())
-            .child(drawer::row("security-devices",include_bytes!("icons/monitor-smartphone.svg"),tr("Устройства","Devices"),false).on_click(cx.listener(|v,_,w,cx|v.select_section(Panel::Devices,w,cx))))
-            .child(drawer::row("security-backup",include_bytes!("icons/key-round.svg"),tr("Резервная копия ключей","Key backup"),false).on_click(cx.listener(|v,_,w,cx|v.select_section(Panel::Backup,w,cx)))))
+        .child(drawer::form_group()
+            .children([
+                ("security-devices",tr("Устройства","Devices"),Panel::Devices),
+                ("security-backup",tr("Резервная копия ключей","Key backup"),Panel::Backup)
+            ].into_iter().enumerate().map(|(i,(id,name,panel))| div()
+                .when(i>0,|d|d.child(drawer::separator()))
+                .child(drawer::form_row().child(name).child(Button::new(id).compact()
+                    .label(tr("Открыть","Open")).accessibility_label(name)
+                    .on_click(cx.listener(move |v,_,w,cx|v.select_section(panel,w,cx))))))))
     }
 }
 
@@ -502,6 +534,12 @@ mod tests {
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
+            w.click("away-delay", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").click(1usize, cx);
+            w.render_frame(cx);
+            assert_eq!(view.read(cx).privacy.editing.away, 1);
+            assert_eq!(view.read(cx).privacy.options.away, 0);
             w.click("setup-erase-pin", cx);
             let p = &view.read(cx).privacy;
             assert!(p.editing.pin);
