@@ -105,25 +105,6 @@ pub(super) fn time(ms: u64, sidebar: bool) -> String {
         .unwrap_or_default()
 }
 
-fn wallpaper(size: Size<Pixels>) -> Div {
-    let cols = (f32::from(size.width) / 372.).ceil() as usize;
-    let rows = (f32::from(size.height) / 252.).ceil() as usize;
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .children((0..rows).map(|_| {
-            div().flex().children((0..cols).map(|_| {
-                svg()
-                    .data(include_bytes!("icons/wallpaper.svg"))
-                    .w(px(372.))
-                    .h(px(252.))
-                    .flex_none()
-                    .text_color(tone(0xcbdfef))
-            }))
-        }))
-}
-
 impl Messenger {
     pub(super) fn error_banner(&self) -> Option<Div> {
         if self.error.is_none() && element_native::cleanup_pending() {
@@ -977,14 +958,16 @@ impl Messenger {
             .max_w(px(469.))
             .flex_shrink_1()
             .overflow_hidden()
-            .when(mine && !selected && !found, |d| d.text_color(rgb(0xffffff)))
+            .when(mine && !selected && !found, |d| {
+                d.text_color(tone(0x000000))
+            })
             .when(selected, |d| d.border_2().border_color(tone(0x2484e8)))
             .bg(tone(if selected {
                 0xb7dcff
             } else if found {
                 0xffe6a1
             } else if mine {
-                0x1565c0
+                0xcaf5d9
             } else {
                 0xffffff
             }))
@@ -997,7 +980,7 @@ impl Messenger {
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone(0x2479b3))
     }
-    fn message_status(&self, blue: bool, inline: bool) -> Div {
+    fn message_status(&self, outgoing: bool, inline: bool) -> Div {
         let size = self.appearance.message_caption();
         div()
             .flex()
@@ -1007,13 +990,17 @@ impl Messenger {
             .gap(px(4.))
             .text_size(size)
             .line_height(size + px(3.))
-            .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x718196) })
+            .text_color(if outgoing {
+                tone(0x276049)
+            } else {
+                tone(0x718196)
+            })
     }
     fn delivery(
         &self,
         i: usize,
         seen: bool,
-        blue: bool,
+        outgoing: bool,
         readers: &[String],
         count: u64,
     ) -> impl IntoElement {
@@ -1049,8 +1036,8 @@ impl Messenger {
             .items_center()
             .gap(px(2.))
             .when(count > 1, |d| d.child(count.to_string()))
-            .child(svg().data(icon).size(px(16.)).text_color(if blue {
-                rgb(0xe2f3ff)
+            .child(svg().data(icon).size(px(16.)).text_color(if outgoing {
+                tone(0x276049)
             } else {
                 tone(0x146fc8)
             }))
@@ -1096,10 +1083,9 @@ impl Messenger {
             .relative()
             .overflow_hidden()
             .rounded(px(10.))
-            .bg(tone(0xdeecf6))
             .py(px(6.))
             .pb(px(14.))
-            .child(wallpaper(size(px(1500.), px(504.))))
+            .child(self.appearance.wallpaper(size(px(1500.), px(504.))))
             .child(sample(
                 false,
                 tr("Встретимся в десять?", "Meet at ten?"),
@@ -1187,7 +1173,8 @@ impl Messenger {
         let selecting = !self.selected_posts.is_empty();
         let selected = self.selected_posts.contains(&post.id);
         let found = self.found.as_ref() == Some(&post.id);
-        let blue = post.mine && !selected && !found;
+        let outgoing = post.mine && !selected && !found;
+        let blue = outgoing && appearance::dark();
         let inline = !post.undecrypted
             && !post.pinned
             && !post.mentions_me
@@ -1303,7 +1290,7 @@ impl Messenger {
                     })
                     .child({
                         let status = self
-                            .message_status(blue, inline)
+                            .message_status(outgoing, inline)
                             .when(!post.reactions.is_empty(), |d| {
                                 d.child(self.reaction_button(post, i, blue, cx))
                                     .child(div().flex_1())
@@ -1314,7 +1301,7 @@ impl Messenger {
                                 d.child(self.delivery(
                                     i,
                                     post.seen,
-                                    blue,
+                                    outgoing,
                                     &post.readers,
                                     post.reader_count,
                                 ))
@@ -1600,8 +1587,11 @@ impl Render for Messenger {
             .flex_col()
             .bg(tone(0xdeecf6))
             .when(restoring, |d| {
-                d.bg(tone(0xf1f5fa))
-                    .child(wallpaper(window.viewport_size()).opacity(0.38))
+                d.bg(tone(0xf1f5fa)).child(
+                    self.appearance
+                        .wallpaper(window.viewport_size())
+                        .opacity(0.38),
+                )
             })
             .text_size(self.appearance.font())
             .text_color(tone(0x101010))
@@ -1705,7 +1695,7 @@ impl Render for Messenger {
                         cx.stop_propagation();
                     }))
                 })
-                .child(wallpaper(window.viewport_size()))
+                .child(self.appearance.wallpaper(window.viewport_size()))
                 .when(!compact || list_only, |d| {
                     d.child(self.sidebar(px(if compact { width } else { sidebar }), cx))
                 })
@@ -1920,6 +1910,43 @@ pub(crate) mod tests {
             });
             w.render_frame(cx);
             assert!(w.try_find("empty-chats").is_some());
+        });
+    }
+
+    #[test]
+    fn ordered_room_ids() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.replace_rooms(
+                    ["A", "B", "C", "D", "E"]
+                        .into_iter()
+                        .map(|id| element_native::Chat {
+                            id: id.into(),
+                            direct: id == "A",
+                            unread: u64::from(id == "B"),
+                            favourite: matches!(id, "B" | "C"),
+                            archived: id == "C",
+                            space: matches!(id, "D" | "E"),
+                            invited: id == "E",
+                            ..room()
+                        })
+                        .collect(),
+                );
+                for (i, expected) in ["ABE", "A", "BE", "B", "B"].iter().enumerate() {
+                    v.filter = i;
+                    assert_eq!(
+                        v.filtered_chats(cx)
+                            .map(|r| r.id.as_str())
+                            .collect::<String>(),
+                        *expected
+                    );
+                }
+                v.clear_account(w, cx);
+                assert_eq!(v.filter, 0);
+            })
         });
     }
 
