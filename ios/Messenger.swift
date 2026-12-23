@@ -413,6 +413,10 @@ struct Inbox: View {
             VStack(alignment: .leading) {
                 HStack {
                     Text(room.title).font(.headline).lineLimit(large ? nil : 1)
+                    if room.alerts == .silent && !room.invited && !room.space {
+                        Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Уведомления отключены")
+                    }
                     if room.favourite {
                         Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
                             .accessibilityLabel("Избранное")

@@ -328,11 +328,48 @@ impl Messenger {
                             .child(
                                 div()
                                     .flex_1()
-                                    .truncate()
-                                    .text_size(font + px(1.))
-                                    .line_height(line + px(1.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(room_line(&chat.title)),
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(font + px(1.))
+                                            .line_height(line + px(1.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(room_line(&chat.title)),
+                                    )
+                                    .when(
+                                        chat.alerts == element_native::Alerts::Silent
+                                            && !chat.invited
+                                            && !chat.space,
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .id("room-muted")
+                                                    .test_support()
+                                                    .flex_none()
+                                                    .aria_label(tr(
+                                                        "Уведомления отключены",
+                                                        "Notifications muted",
+                                                    ))
+                                                    .child(
+                                                        svg()
+                                                            .data(include_bytes!(
+                                                                "icons/bell-off.svg"
+                                                            ))
+                                                            .size(font)
+                                                            .text_color(if active {
+                                                                rgb(0xddebf7)
+                                                            } else {
+                                                                tone(0x8794a3)
+                                                            }),
+                                                    ),
+                                            )
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
@@ -2735,6 +2772,7 @@ pub(crate) mod tests {
                     id: "!two:test".into(),
                     unread: 123,
                     mentioned: true,
+                    alerts: element_native::Alerts::Silent,
                     title: "Тема\nчата".into(),
                     topic: Some("Один\r\nДва\nТри".into()),
                     ..room()
@@ -2757,6 +2795,12 @@ pub(crate) mod tests {
             assert!(
                 w.within("room-!three:test")
                     .try_find("unread-mention")
+                    .is_none()
+            );
+            assert!(w.within("room-!two:test").try_find("room-muted").is_some());
+            assert!(
+                w.within("room-!three:test")
+                    .try_find("room-muted")
                     .is_none()
             );
             let normal = w

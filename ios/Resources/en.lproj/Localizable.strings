@@ -14,6 +14,7 @@
 "В очереди на отправку" = "Queued to send";
 "Вариант %lld" = "Option %lld";
 "Варианты ответа" = "Answer choices";
+"Уведомления отключены" = "Notifications muted";
 "Вас упомянули" = "You were mentioned";
 "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат." = "Enter @user:server to chat directly or #room:server to join. Matrix links open rooms you already have access to.";
 "Введите Matrix ID вида @user:example.org" = "Enter a Matrix ID such as @user:example.org";
