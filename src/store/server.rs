@@ -51,27 +51,25 @@ pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget
     } else {
         Some(parse_server(&server)?)
     };
-    Runtime::new()
-        .map_err(|_| ChatError::Network)?
-        .block_on(async {
-            let http = reqwest::Client::builder()
-                .https_only(true)
-                .build()
-                .map_err(|_| ChatError::Network)?;
-            let builder = Client::builder().http_client(http);
-            let client = match explicit {
-                Some(url) => builder.homeserver_url(url),
-                None => builder.server_name(user.server_name()),
-            }
+    shared_runtime()?.block_on(async {
+        let http = reqwest::Client::builder()
+            .https_only(true)
             .build()
-            .await
-            .map_err(|_| ChatError::Discovery)?;
-            let url = client.homeserver();
-            if url.scheme() != "https" || parse_server(url.as_str())? != url {
-                return Err(ChatError::ServerAddress);
-            }
-            probe(user, client).await.map(Arc::new)
-        })
+            .map_err(|_| ChatError::Network)?;
+        let builder = Client::builder().http_client(http);
+        let client = match explicit {
+            Some(url) => builder.homeserver_url(url),
+            None => builder.server_name(user.server_name()),
+        }
+        .build()
+        .await
+        .map_err(|_| ChatError::Discovery)?;
+        let url = client.homeserver();
+        if url.scheme() != "https" || parse_server(url.as_str())? != url {
+            return Err(ChatError::ServerAddress);
+        }
+        probe(user, client).await.map(Arc::new)
+    })
 }
 
 async fn probe(user: OwnedUserId, client: Client) -> Result<LoginTarget, ChatError> {
@@ -162,7 +160,7 @@ impl LoginTarget {
 
     fn authenticate(&self, credential: Credential<'_>) -> Result<Arc<Session>, ChatError> {
         let store = Store::open()?;
-        let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
+        let runtime = shared_runtime()?;
         let client = runtime.block_on(store.sign_in(self, credential))?;
         Ok(Arc::new(Session {
             drafts: Default::default(),

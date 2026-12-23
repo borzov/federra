@@ -434,7 +434,7 @@ fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
     let Some(saved) = store.saved()? else {
         return Ok(None);
     };
-    let runtime = Runtime::new().map_err(|_| ChatError::Network)?;
+    let runtime = shared_runtime()?;
     #[cfg(any(feature = "desktop", test))]
     let label = format!(
         "{} · {}",
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn failed_logout_keeps_the_device_until_server_confirms() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (server, client) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             let client = server.client_builder().build().await;
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn restart_reuses_device_and_rooms() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (dir, folder, store) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             server.mock_versions().ok().mount().await;

@@ -79,7 +79,24 @@ use matrix_sdk::{
     },
 };
 use std::{sync::Arc, time::Duration};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
+
+pub(crate) fn shared_runtime() -> Result<Handle, ChatError> {
+    static RUNTIME: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
+    if let Some(rt) = RUNTIME.get() {
+        return Ok(rt.handle().clone());
+    }
+    static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(rt) = RUNTIME.get() {
+        return Ok(rt.handle().clone());
+    }
+    let built = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| ChatError::Network)?;
+    Ok(RUNTIME.get_or_init(|| built).handle().clone())
+}
 
 uniffi::setup_scaffolding!();
 
@@ -637,8 +654,20 @@ pub struct Session {
     drafts: std::sync::OnceLock<drafts::Writer>,
     feed: std::sync::OnceLock<Arc<SyncFeed>>,
     client: Client,
-    runtime: Runtime,
+    runtime: Handle,
     store: store::Store,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(feed) = self.feed.get() {
+            if Handle::try_current().is_ok() {
+                feed.abort();
+            } else {
+                self.runtime.block_on(feed.stop());
+            }
+        }
+    }
 }
 
 impl Session {

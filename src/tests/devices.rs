@@ -1,7 +1,7 @@
 use super::*;
 
 fn fixture() -> (tempfile::TempDir, MatrixMockServer, Arc<Session>) {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let (server, client) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;

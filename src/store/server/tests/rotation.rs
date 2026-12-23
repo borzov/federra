@@ -166,7 +166,7 @@ fn refresh_failure_can_recover_but_revocation_locks_history() {
 
 #[test]
 fn logout_discards_local_session_only_after_refresh_rejection_is_confirmed() {
-    let runtime = Runtime::new().unwrap();
+    let runtime = shared_runtime().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
     let server = runtime.block_on(MatrixMockServer::new());

@@ -25,7 +25,7 @@ pub struct SyncFeed {
     pending: watch::Receiver<Option<VerificationRequest>>,
     updates: Mutex<watch::Receiver<Connection>>,
     wake: Arc<Notify>,
-    worker: Mutex<Option<JoinHandle<()>>>,
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl SyncFeed {
@@ -49,7 +49,7 @@ impl SyncFeed {
             pending,
             updates: Mutex::new(receiver),
             wake,
-            worker: Mutex::new(Some(worker)),
+            worker: std::sync::Mutex::new(Some(worker)),
         }
     }
 
@@ -57,11 +57,24 @@ impl SyncFeed {
         self.pending.borrow().clone()
     }
 
-    async fn stop(&self) {
-        if let Some(worker) = self.worker.lock().await.take() {
+    pub(super) fn abort(&self) {
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            worker.abort();
+        }
+    }
+
+    pub(super) async fn stop(&self) {
+        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(worker) = worker {
             worker.abort();
             let _ = worker.await;
         }
+    }
+}
+
+impl Drop for SyncFeed {
+    fn drop(&mut self) {
+        self.abort();
     }
 }
 
@@ -293,7 +306,7 @@ async fn wait_offline(wake: &Notify, pause: Duration, started: std::time::System
 
 #[test]
 fn sleep_counts_towards_reconnect_delay_and_retry_bypasses_clock_changes() {
-    Runtime::new().unwrap().block_on(async {
+    shared_runtime().unwrap().block_on(async {
         let wake = Notify::new();
         let now = std::time::SystemTime::now();
         let backoff = Duration::from_secs(30);
@@ -305,4 +318,38 @@ fn sleep_counts_towards_reconnect_delay_and_retry_bypasses_clock_changes() {
         .await
         .expect("retry waited through another backoff");
     });
+}
+
+#[test]
+fn shared_runtime_reuses_one_pool_and_session_drop_stops_sync_worker() {
+    let first = shared_runtime().unwrap();
+    let second = shared_runtime().unwrap();
+    assert_eq!(first.id(), second.id());
+
+    let (server, client) = first.block_on(async {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        (server, client)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Session {
+        drafts: Default::default(),
+        feed: Default::default(),
+        client,
+        runtime: first.clone(),
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+    };
+    let feed = session.sync_feed();
+    drop(session);
+    assert_eq!(
+        first.block_on(async {
+            timeout(Duration::from_secs(2), feed.next())
+                .await
+                .expect("dropped session did not stop sync feed")
+        }),
+        None
+    );
+    drop(server);
 }

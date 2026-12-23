@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn private_failure_never_falls_back_to_public_or_advances_to_new_arrivals() {
-        let runtime = Runtime::new().unwrap();
+        let runtime = shared_runtime().unwrap();
         let (server, client, id) = runtime.block_on(async {
             let server = MatrixMockServer::new().await;
             let client = server.client_builder().build().await;

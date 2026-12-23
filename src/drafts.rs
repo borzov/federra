@@ -160,7 +160,7 @@ impl Session {
         let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
         let (tx, rx) = mpsc::channel();
         self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .get_or_init(|| Writer::new(self.runtime.clone()))
             .sender
             .as_ref()
             .ok_or(ChatError::Storage)?
@@ -183,7 +183,7 @@ impl Session {
     ) -> Result<(), ChatError> {
         let room = self.room(&id)?;
         self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .get_or_init(|| Writer::new(self.runtime.clone()))
             .save(room, text, reply, None, html)
     }
 
@@ -197,7 +197,7 @@ impl Session {
     ) -> Result<(), ChatError> {
         let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
         self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .get_or_init(|| Writer::new(self.runtime.clone()))
             .save(self.joined(&id)?, text, reply, Some(target), html)
     }
 }
