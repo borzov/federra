@@ -55,7 +55,7 @@ impl Session {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or(ChatError::Attachment)?;
-        self.queue_file(&room, name, read_file(path)?, "")
+        self.queue_file(&room, name, read_file(path)?, "", None)
     }
 
     pub fn forward_attachment(
@@ -109,6 +109,7 @@ impl Session {
             &expected_name,
             data,
             caption.as_deref().unwrap_or_default(),
+            None,
         )
     }
 }
@@ -184,16 +185,42 @@ impl PreparedFile {
     }
 
     pub fn enqueue(&self, session: &Session, id: &str, caption: &str) -> Result<String, ChatError> {
-        session.queue_file(&session.joined(id)?, &self.name, self.data.clone(), caption)
+        self.enqueue_rich(session, id, caption, None)
+    }
+
+    pub fn enqueue_rich(
+        &self,
+        session: &Session,
+        id: &str,
+        caption: &str,
+        html: Option<String>,
+    ) -> Result<String, ChatError> {
+        session.queue_file(
+            &session.joined(id)?,
+            &self.name,
+            self.data.clone(),
+            caption,
+            html,
+        )
     }
 }
 
-fn attachment_config(caption: &str) -> AttachmentConfig {
+fn attachment_config(caption: &str, html: Option<String>) -> Result<AttachmentConfig, ChatError> {
     use ruma::events::room::message::TextMessageEventContent;
     let text = caption.trim();
-    AttachmentConfig::new()
+    let caption = if text.is_empty() {
+        None
+    } else if html.is_some() {
+        let MessageType::Text(message) = formatting::outgoing(caption.to_owned(), html)? else {
+            unreachable!("formatted caption is always text");
+        };
+        Some(message)
+    } else {
+        Some(TextMessageEventContent::plain(text))
+    };
+    Ok(AttachmentConfig::new()
         .mentions(Some(Default::default()))
-        .caption((!text.is_empty()).then(|| TextMessageEventContent::plain(text)))
+        .caption(caption))
 }
 
 impl Session {
@@ -203,9 +230,10 @@ impl Session {
         name: &str,
         data: Vec<u8>,
         caption: &str,
+        html: Option<String>,
     ) -> Result<String, ChatError> {
         let mime = mime_guess::from_path(name).first_or_octet_stream();
-        let mut config = attachment_config(caption);
+        let mut config = attachment_config(caption, html)?;
         if mime.type_() == "image" {
             config = config.thumbnail(media::thumbnail(&data).ok());
         }
@@ -299,8 +327,21 @@ mod tests {
 
 #[test]
 fn captions_are_plain_text_and_blank_captions_are_omitted() {
-    assert!(attachment_config("  ").caption.is_none());
-    let caption = attachment_config("  **Фото**  ").caption.unwrap();
+    assert!(attachment_config("  ", None).unwrap().caption.is_none());
+    let caption = attachment_config("  **Фото**  ", None)
+        .unwrap()
+        .caption
+        .unwrap();
     assert_eq!(caption.body, "**Фото**");
     assert!(caption.formatted.is_none());
+}
+
+#[test]
+fn rich_captions_keep_formatting_and_hide_spoilers_in_plain_text() {
+    let caption = attachment_config("Фото", Some("<span data-mx-spoiler>Фото</span>".into()))
+        .unwrap()
+        .caption
+        .unwrap();
+    assert!(!caption.body.contains("Фото"));
+    assert!(caption.formatted.unwrap().body.contains("Фото"));
 }

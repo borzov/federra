@@ -25,9 +25,18 @@ pub(super) fn content(
     body: String,
     reply_to: Option<String>,
 ) -> Result<RoomMessageEventContent, ChatError> {
-    let mut content = RoomMessageEventContent::new(formatting::markdown(
+    rich_content(body, reply_to, None)
+}
+
+pub(super) fn rich_content(
+    body: String,
+    reply_to: Option<String>,
+    html: Option<String>,
+) -> Result<RoomMessageEventContent, ChatError> {
+    let mut content = RoomMessageEventContent::new(formatting::outgoing(
         text::message(body).ok_or(ChatError::Empty)?,
-    ));
+        html,
+    )?);
     content.mentions = Some(mentions(content.body()));
     if let Some(target) = reply_to {
         let event_id = EventId::parse(target).map_err(|_| ChatError::Send)?;
@@ -37,8 +46,13 @@ pub(super) fn content(
     Ok(content)
 }
 
-async fn enqueue(room: &Room, body: String, reply_to: Option<String>) -> Result<String, ChatError> {
-    queue_content(room, content(body, reply_to)?).await
+async fn enqueue(
+    room: &Room,
+    body: String,
+    reply_to: Option<String>,
+    html: Option<String>,
+) -> Result<String, ChatError> {
+    queue_content(room, rich_content(body, reply_to, html)?).await
 }
 
 pub(super) async fn queue_content(
@@ -125,8 +139,7 @@ impl Session {
         body: String,
         reply_to: Option<String>,
     ) -> Result<String, ChatError> {
-        self.runtime
-            .block_on(enqueue(&self.room(&id)?, body, reply_to))
+        self.enqueue_message_rich(id, body, reply_to, None)
     }
 
     pub fn change_pending(
@@ -137,6 +150,19 @@ impl Session {
     ) -> Result<(), ChatError> {
         self.runtime
             .block_on(change(&self.room(&id)?, &transaction, action))
+    }
+}
+
+impl Session {
+    pub fn enqueue_message_rich(
+        &self,
+        id: String,
+        body: String,
+        reply_to: Option<String>,
+        html: Option<String>,
+    ) -> Result<String, ChatError> {
+        self.runtime
+            .block_on(enqueue(&self.room(&id)?, body, reply_to, html))
     }
 }
 
@@ -167,7 +193,7 @@ mod tests {
                 .expect(1)
                 .mount()
                 .await;
-            let txn = enqueue(&room, "retry".into(), None).await.unwrap();
+            let txn = enqueue(&room, "retry".into(), None, None).await.unwrap();
             tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
                     if pending(&room).await.unwrap().iter().any(|e| e.failed) {
@@ -220,18 +246,18 @@ mod tests {
             let id = room.room_id().to_owned();
             let saved = client.matrix_auth().session().unwrap();
             let writer = drafts::Writer::new(tokio::runtime::Handle::current());
-            writer.save(room.clone(), "old".into(), None, None).unwrap();
-            writer.save(room.clone(), "  набросок 🦀\n".into(), Some("$source".into()), None).unwrap();
-            assert!(writer.save(room.clone(), "bad".into(), Some("invalid".into()), None).is_err());
-            writer.save(room.clone(), "ветка".into(), Some("$inner".into()), Some(event_id!("$root").to_owned())).unwrap();
+            writer.save(room.clone(), "old".into(), None, None, None).unwrap();
+            writer.save(room.clone(), "  набросок 🦀\n".into(), Some("$source".into()), None, Some("  <strong>набросок</strong> 🦀\n".into())).unwrap();
+            assert!(writer.save(room.clone(), "bad".into(), Some("invalid".into()), None, None).is_err());
+            writer.save(room.clone(), "ветка".into(), Some("$inner".into()), Some(event_id!("$root").to_owned()), Some("<em>ветка</em>".into())).unwrap();
             drop(writer);
-            let first = enqueue(&room, "первое".into(), Some("$source".into()))
+            let first = enqueue(&room, "первое".into(), Some("$source".into()), Some("<strong>первое</strong>".into()))
                 .await
                 .unwrap();
-            let second = enqueue(&room, "лишнее".into(), None).await.unwrap();
-            assert!(enqueue(&room, " ".into(), None).await.is_err());
+            let second = enqueue(&room, "лишнее".into(), None, None).await.unwrap();
+            assert!(enqueue(&room, " ".into(), None, None).await.is_err());
             assert!(
-                enqueue(&room, "ответ".into(), Some("bad".into()))
+                enqueue(&room, "ответ".into(), Some("bad".into()), None)
                     .await
                     .is_err()
             );
@@ -270,13 +296,15 @@ mod tests {
             restored.restore_session(saved).await.unwrap();
             let room = restored.get_room(&id).unwrap();
             let draft = room.load_composer_draft(None).await.unwrap().unwrap();
+            assert_eq!(draft.html_text.as_deref(), Some("  <strong>набросок</strong> 🦀\n"));
             assert_eq!(draft.plain_text, "  набросок 🦀\n");
             assert!(matches!(draft.draft_type, matrix_sdk::ComposerDraftType::Reply{event_id} if event_id.as_str()=="$source"));
             let writer = drafts::Writer::new(tokio::runtime::Handle::current());
-            writer.save(room.clone(), String::new(), None, None).unwrap();
+            writer.save(room.clone(), String::new(), None, None, None).unwrap();
             drop(writer);
             assert!(room.load_composer_draft(None).await.unwrap().is_none());
             let thread = room.load_composer_draft(Some(event_id!("$root"))).await.unwrap().unwrap();
+            assert_eq!(thread.html_text.as_deref(), Some("<em>ветка</em>"));
             assert_eq!(thread.plain_text, "ветка");
             assert!(matches!(thread.draft_type, matrix_sdk::ComposerDraftType::Reply{event_id} if event_id.as_str()=="$inner"));
             let items = pending(&room).await.unwrap();
@@ -293,7 +321,7 @@ mod tests {
             server
                 .mock_room_send()
                 .body_matches_partial_json(serde_json::json!({
-                    "body":"первое","m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}
+                    "body":"первое","formatted_body":"<strong>первое</strong>","m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}
                 }))
                 .ok(event_id!("$sent"))
                 .expect(1)
@@ -331,4 +359,21 @@ fn mentions_are_explicit_matrix_ids_not_handles_or_room_pings() {
         serde_json::to_value(plain).unwrap()["m.mentions"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn hidden_mentions_do_not_ping_or_leak_into_plain_text() {
+    let message = rich_content(
+        "@bob:example.org @ann:example.org".into(),
+        None,
+        Some("@bob:example.org <span data-mx-spoiler>@ann:example.org</span>".into()),
+    )
+    .unwrap();
+    let json = serde_json::to_value(message).unwrap();
+    assert_eq!(
+        json["m.mentions"]["user_ids"],
+        serde_json::json!(["@bob:example.org"])
+    );
+    assert!(!json["body"].as_str().unwrap().contains("@ann"));
+    assert!(json["formatted_body"].as_str().unwrap().contains("@ann"));
 }

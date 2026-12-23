@@ -234,7 +234,7 @@ pub(crate) mod tests {
                 div()
                     .size_full()
                     .track_focus(&self.0)
-                    .child(crate::rich_text::body(&post, None))
+                    .child(crate::rich_text::body(&post, None, false))
             }
         }
         let mut app = TestAppContext::single();

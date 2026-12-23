@@ -91,7 +91,20 @@ impl Session {
         reply_to: Option<String>,
         body: String,
     ) -> Result<String, ChatError> {
-        let mut message = outbox::content(body, None)?;
+        self.enqueue_thread_rich(id, root, reply_to, body, None)
+    }
+}
+
+impl Session {
+    pub fn enqueue_thread_rich(
+        &self,
+        id: String,
+        root: String,
+        reply_to: Option<String>,
+        body: String,
+        html: Option<String>,
+    ) -> Result<String, ChatError> {
+        let mut message = outbox::rich_content(body, None, html)?;
         let posts = self.thread_history(id.clone(), root.clone())?;
         let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
         let thread = if let Some(reply) = reply_to {

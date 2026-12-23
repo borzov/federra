@@ -207,7 +207,11 @@ impl Messenger {
             })
             .children(self.inline_media(post, cx))
             .when(post.filename.as_ref() != Some(&post.body), |d| {
-                d.child(rich_text::body(post, Some(cx.weak_entity())))
+                d.child(rich_text::body(
+                    post,
+                    Some(cx.weak_entity()),
+                    self.revealed_spoilers.contains(&post.id),
+                ))
             })
             .when(post.mentions_me, |d| {
                 d.child(

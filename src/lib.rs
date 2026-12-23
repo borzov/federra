@@ -14,7 +14,7 @@ pub use mentions::{MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
 pub use search_index::{SearchHit, SearchIndex, ServerPage};
-mod formatting;
+pub mod formatting;
 mod polls;
 pub use archive::ArchiveHit;
 pub use formatting::TextSpan;
@@ -198,7 +198,11 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         undecrypted: matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_)),
         id: msg.event_id().to_string(),
         sender: msg.sender().to_string(),
-        body: body.to_owned(),
+        body: if spans.iter().any(|span| span.spoiler) {
+            formatting::masked(&spans)
+        } else {
+            body.to_owned()
+        },
         reply_to,
         thread_root,
         thread_replies: 0,

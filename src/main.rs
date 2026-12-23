@@ -77,6 +77,7 @@ struct Messenger {
     show_recovery: bool,
     trusted_device: bool,
     password: Entity<InputState>,
+    revealed_spoilers: std::collections::HashSet<String>,
     draft: Entity<TextareaState>,
     composer_limit: Option<(EntityId, usize)>,
     address: Entity<InputState>,
@@ -252,6 +253,7 @@ impl Messenger {
                     .masked(true)
                     .placeholder(tr("Повторите PIN", "Repeat PIN"))
             }),
+            revealed_spoilers: Default::default(),
             #[cfg(feature = "desktop-tests")]
             preview: false,
             focus: cx.focus_handle(),
@@ -580,6 +582,7 @@ impl Messenger {
         self.global = None;
         self.session = None;
         self.target = None;
+        self.revealed_spoilers.clear();
         self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;
@@ -789,6 +792,7 @@ impl Messenger {
         let saved = self.positions.get(&chat.id).cloned();
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
+        self.revealed_spoilers.clear();
         self.reader_list = None;
         self.action_menu = None;
         self.room_menu = None;

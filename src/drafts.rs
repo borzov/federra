@@ -7,6 +7,7 @@ use std::{sync::mpsc, thread};
 pub struct SavedDraft {
     pub room: String,
     pub text: String,
+    pub html: Option<String>,
     pub reply: Option<String>,
 }
 
@@ -29,6 +30,7 @@ impl SavedDraft {
         Some(Self {
             room,
             text: draft.plain_text,
+            html: draft.html_text,
             reply,
         })
     }
@@ -83,6 +85,7 @@ impl Writer {
         text: String,
         reply: Option<String>,
         root: Option<OwnedEventId>,
+        html: Option<String>,
     ) -> Result<(), ChatError> {
         let draft_type = match reply {
             Some(id) => ComposerDraftType::Reply {
@@ -93,7 +96,7 @@ impl Writer {
         let draft = (!text.is_empty() || !matches!(draft_type, ComposerDraftType::NewMessage))
             .then_some(ComposerDraft {
                 plain_text: text,
-                html_text: None,
+                html_text: html,
                 draft_type,
                 attachments: vec![],
             });
@@ -139,10 +142,7 @@ impl Session {
         text: String,
         reply: Option<String>,
     ) -> Result<(), ChatError> {
-        let room = self.room(&id)?;
-        self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
-            .save(room, text, reply, None)
+        self.save_draft_rich(id, text, reply, None)
     }
 
     pub fn save_thread_draft(
@@ -152,10 +152,7 @@ impl Session {
         text: String,
         reply: Option<String>,
     ) -> Result<(), ChatError> {
-        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
-        self.drafts
-            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
-            .save(self.joined(&id)?, text, reply, Some(target))
+        self.save_thread_draft_rich(id, root, text, reply, None)
     }
 
     /// Keep a quick close and reopen ordered with the last input change.
@@ -173,6 +170,35 @@ impl Session {
             .recv()
             .map_err(|_| ChatError::Storage)??
             .and_then(|draft| SavedDraft::from_sdk(id, draft)))
+    }
+}
+
+impl Session {
+    pub fn save_draft_rich(
+        &self,
+        id: String,
+        text: String,
+        reply: Option<String>,
+        html: Option<String>,
+    ) -> Result<(), ChatError> {
+        let room = self.room(&id)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .save(room, text, reply, None, html)
+    }
+
+    pub fn save_thread_draft_rich(
+        &self,
+        id: String,
+        root: String,
+        text: String,
+        reply: Option<String>,
+        html: Option<String>,
+    ) -> Result<(), ChatError> {
+        let target = EventId::parse(root).map_err(|_| ChatError::Thread)?;
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.handle().clone()))
+            .save(self.joined(&id)?, text, reply, Some(target), html)
     }
 }
 

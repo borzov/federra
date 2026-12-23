@@ -1575,7 +1575,14 @@ impl Messenger {
                     })
                     .when(
                         !inline && !post.undecrypted && post.filename.as_ref() != Some(&post.body),
-                        |d| d.child(rich_text::body_on(post, Some(cx.weak_entity()), blue)),
+                        |d| {
+                            d.child(rich_text::body_on(
+                                post,
+                                Some(cx.weak_entity()),
+                                blue,
+                                self.revealed_spoilers.contains(&post.id),
+                            ))
+                        },
                     )
                     .when(post.poll.is_some(), |d| {
                         d.child(self.poll_card(post, index, cx))
@@ -1619,7 +1626,12 @@ impl Messenger {
                             });
                         if inline {
                             Self::inline_text(
-                                rich_text::body_on(post, Some(cx.weak_entity()), blue),
+                                rich_text::body_on(
+                                    post,
+                                    Some(cx.weak_entity()),
+                                    blue,
+                                    self.revealed_spoilers.contains(&post.id),
+                                ),
                                 status,
                             )
                         } else {

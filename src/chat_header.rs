@@ -207,7 +207,11 @@ impl Messenger {
                                     .text_color(tone(0x14689e))
                                     .child(self.sender_name(&p.sender)),
                             )
-                            .child(rich_text::body(p, Some(cx.weak_entity())))
+                            .child(rich_text::body(
+                                p,
+                                Some(cx.weak_entity()),
+                                self.revealed_spoilers.contains(&p.id),
+                            ))
                             .when_some(p.reply_to.clone(), |d, event| {
                                 d.child(
                                     Button::new(format!("archive-reply-{}", p.id))
