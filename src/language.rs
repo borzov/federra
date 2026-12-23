@@ -1,7 +1,11 @@
 //! Translate only UI literals. Message bodies, IDs and user-supplied names stay untouched.
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
-static ENGLISH: OnceLock<bool> = OnceLock::new();
+const UNSET: u8 = 0;
+const RUSSIAN: u8 = 1;
+const ENGLISH: u8 = 2;
+
+static LANGUAGE: AtomicU8 = AtomicU8::new(UNSET);
 
 fn prefers_english(locales: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     for tag in locales {
@@ -16,27 +20,35 @@ fn prefers_english(locales: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     false
 }
 
+fn code(english: bool) -> u8 {
+    if english { ENGLISH } else { RUSSIAN }
+}
+
 #[uniffi::export]
 pub fn initialize_language(language: String) {
-    ENGLISH.get_or_init(|| prefers_english([language]));
+    LANGUAGE.store(code(prefers_english([language])), Ordering::Relaxed);
 }
 
 pub fn desktop_language() -> &'static str {
-    if *ENGLISH.get_or_init(|| {
-        prefers_english(
-            std::env::var("ELEMENT_LANGUAGE")
-                .into_iter()
-                .chain(sys_locale::get_locales()),
-        )
-    }) {
-        "en"
-    } else {
-        "ru"
-    }
+    let current = match LANGUAGE.load(Ordering::Relaxed) {
+        UNSET => {
+            let detected = code(prefers_english(
+                std::env::var("ELEMENT_LANGUAGE")
+                    .into_iter()
+                    .chain(sys_locale::get_locales()),
+            ));
+            match LANGUAGE.compare_exchange(UNSET, detected, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => detected,
+                Err(existing) => existing,
+            }
+        }
+        existing => existing,
+    };
+    if current == ENGLISH { "en" } else { "ru" }
 }
 
 pub fn tr(ru: &'static str, en: &'static str) -> &'static str {
-    if ENGLISH.get().copied().unwrap_or_default() {
+    if LANGUAGE.load(Ordering::Relaxed) == ENGLISH {
         en
     } else {
         ru
