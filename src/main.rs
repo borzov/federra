@@ -28,6 +28,7 @@ struct Draft {
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Chats,
+    General,
     Account,
     Security,
     Shortcuts,

@@ -15,6 +15,7 @@ enum Mode {
 #[serde(default)]
 pub(super) struct Appearance {
     mode: Mode,
+    pub(super) hide_preview: bool,
     sidebar: SidebarWidth,
     pattern: Pattern,
     background: Palette,
@@ -107,6 +108,7 @@ pub(super) fn tone(light: u32) -> Rgba {
 
 fn dark_color(light: u32) -> u32 {
     match light {
+        0xebeef3 => 0x192534,
         0xececf0 => 0x304152,
         0x1976d2 => 0x285a87,
         0xffffff => 0x202e3d,
@@ -295,7 +297,12 @@ impl Messenger {
         .detach();
     }
 
-    fn change_appearance(&mut self, value: Appearance, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn change_appearance(
+        &mut self,
+        value: Appearance,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.appearance == value {
             return;
         }
@@ -677,6 +684,7 @@ mod tests {
     #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
+            hide_preview: true,
             mode: Mode::Dark,
             interface: Typeface {
                 family: "Georgia".into(),

@@ -238,6 +238,10 @@ impl Messenger {
     }
 
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.reader_list.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.cancel_group_edit(w, cx) {
             return;
         }
@@ -266,7 +270,7 @@ impl Messenger {
             return self.leave_viewer(w, cx);
         } else {
             match self.panel {
-                Panel::Account if self.in_settings => return w.remove_window(),
+                Panel::General | Panel::Account if self.in_settings => return w.remove_window(),
                 Panel::Manage => self.management_back(cx),
                 Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
@@ -339,7 +343,7 @@ impl Messenger {
                 _ => self.account_back(w, cx),
             }
         }
-        if matches!(self.panel, Panel::Manage | Panel::Account) {
+        if matches!(self.panel, Panel::Manage | Panel::General | Panel::Account) {
             self.drawer_focus.focus(w, cx);
         } else if self.rooms_only && self.panel == Panel::Chats {
             self.focus.focus(w, cx);

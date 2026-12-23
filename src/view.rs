@@ -199,6 +199,8 @@ impl Messenger {
             .filter(|_| !chat.invited);
         let subtitle = if chat.invited {
             tr("Приглашение", "Invitation")
+        } else if self.appearance.hide_preview {
+            ""
         } else {
             draft
                 .or(chat.preview.as_deref())
@@ -1674,7 +1676,15 @@ impl Render for Messenger {
             return self.lock_view(cx);
         }
         if self.room_settings.is_some() {
-            return self.render_room_settings(window, cx);
+            return self
+                .render_room_settings(window, cx)
+                .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
+                    v.privacy.activity.set(Some(std::time::Instant::now()));
+                    if e.keystroke.key == "escape" && v.cancel_group_edit(w, cx) {
+                        cx.stop_propagation();
+                    }
+                }));
         }
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
@@ -1698,6 +1708,7 @@ impl Render for Messenger {
             Panel::Start
                 | Panel::Manage
                 | Panel::Account
+                | Panel::General
                 | Panel::Security
                 | Panel::Shortcuts
                 | Panel::Notifications

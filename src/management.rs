@@ -13,8 +13,8 @@ struct GroupEditor {
 #[derive(Default)]
 pub(super) struct Manager {
     pages: Vec<(Manage, Management)>,
-    from_settings: bool,
-    rights: GroupPermissions,
+    pub(super) from_settings: Option<Panel>,
+    pub(super) rights: GroupPermissions,
     editor: Option<GroupEditor>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
 }
@@ -409,11 +409,20 @@ impl Messenger {
                 }
                 v.manager.pending = None;
                 if v.panel != Panel::Manage {
-                    v.manager.from_settings = v.panel == Panel::Account;
+                    v.manager.from_settings =
+                        matches!(v.panel, Panel::General | Panel::Account).then_some(v.panel);
                 }
                 v.panel = Panel::Manage;
                 v.drawer_focus.focus(w, cx);
                 if page.rows.is_empty() {
+                    if v.in_settings
+                        && let Some(parent) = v.manager.from_settings
+                    {
+                        v.manager = Default::default();
+                        v.panel = parent;
+                        cx.notify();
+                        return;
+                    }
                     v.manager.pages.clear();
                     v.refresh(w, cx);
                 }
@@ -449,11 +458,7 @@ impl Messenger {
         if self.manager.pending.take().is_none() {
             self.manager.pages.pop();
             if self.manager.pages.is_empty() {
-                self.panel = if std::mem::take(&mut self.manager.from_settings) {
-                    Panel::Account
-                } else {
-                    Panel::Chats
-                };
+                self.panel = self.manager.from_settings.take().unwrap_or(Panel::Chats);
             }
         }
         cx.notify();
@@ -490,6 +495,44 @@ impl Messenger {
             }
             self.manage(item.action.clone(), text, w, cx);
         }
+    }
+
+    pub(super) fn profile_sheet(&self, cx: &Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .bg(rgba(0x0b1c3640))
+            .p_4()
+            .tab_group()
+            .child(
+                div()
+                    .id("profile-sheet")
+                    .test_support()
+                    .w(px(412.))
+                    .max_w_full()
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .bg(tone(0xffffff))
+                    .rounded(px(16.))
+                    .shadow_lg()
+                    .p_4()
+                    .children(self.error_banner())
+                    .child(self.management_panel(cx))
+                    .when(self.manager.pending.is_none(), |d| {
+                        d.child(
+                            div().flex().justify_end().pt_2().child(
+                                Button::new("profile-done")
+                                    .disabled(self.busy)
+                                    .label(tr("Готово", "Done"))
+                                    .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                            ),
+                        )
+                    }),
+            )
     }
 
     pub(super) fn management_panel(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -596,13 +639,37 @@ impl Messenger {
                 .child(item.label.clone())
                 .children(item.confirmation.clone())
                 .when_some(input.as_ref(), |d, input| {
-                    d.child(Input::new(input).aria_label(item.prompt.clone().unwrap_or_default()))
+                    d.child(
+                        Input::new(input)
+                            .disabled(self.busy)
+                            .aria_label(item.prompt.clone().unwrap_or_default()),
+                    )
                 })
                 .child(
-                    Button::new("apply")
-                        .primary()
-                        .label(crate::tr("Подтвердить", "Confirm"))
-                        .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .when(self.in_settings, |d| {
+                            d.child(
+                                Button::new("profile-cancel")
+                                    .disabled(self.busy)
+                                    .label(tr("Отмена", "Cancel"))
+                                    .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                            )
+                        })
+                        .child(
+                            Button::new("apply")
+                                .disabled(self.busy)
+                                .primary()
+                                .label(match item.action {
+                                    RenameProfile => tr("Сохранить", "Save"),
+                                    Avatar => tr("Выбрать фото…", "Choose photo…"),
+                                    RemoveAvatar => tr("Убрать фото", "Remove photo"),
+                                    _ => tr("Подтвердить", "Confirm"),
+                                })
+                                .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
+                        ),
                 );
         }
         let mut rows: Vec<_> = page.rows.iter().enumerate().skip(skip).collect();
@@ -816,7 +883,16 @@ impl Messenger {
                     } else {
                         let field = item.prompt.clone().map(|hint| {
                             let input = cx.new(|cx| InputState::new(w, cx).placeholder(hint));
-                            input.update(cx, |field, cx| field.focus(w, cx));
+                            input.update(cx, |field, cx| {
+                                if item.action == Manage::RenameProfile
+                                    && let Some((_, page)) = v.manager.pages.last()
+                                    && let Some(name) = page.rows.get(1)
+                                    && name.label != tr("Имя не задано", "No name set")
+                                {
+                                    field.set_value(name.label.clone(), w, cx);
+                                }
+                                field.focus(w, cx);
+                            });
                             if item.confirmation.is_none() {
                                 cx.subscribe_in(
                                     &input,
@@ -1133,7 +1209,9 @@ mod tests {
         let (view, cx) = app.add_window_view(|w, cx| {
             let mut v = Messenger::new(w, cx);
             v.panel = Panel::Manage;
-            v.manager.from_settings = true;
+            v.in_settings = true;
+            v.preview = true;
+            v.manager.from_settings = Some(Panel::Account);
             v.manager.pages.push((
                 Manage::Profile,
                 Management {
@@ -1145,9 +1223,10 @@ mod tests {
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert!(w.try_find("profile-sheet").is_some());
             w.press("escape", cx);
             assert!(view.read(cx).panel == Panel::Account);
-            assert!(!view.read(cx).manager.from_settings);
+            assert!(view.read(cx).manager.from_settings.is_none());
             view.update(cx, |v, cx| {
                 v.panel = Panel::Manage;
                 v.manager.pages.push((

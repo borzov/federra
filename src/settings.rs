@@ -47,7 +47,7 @@ impl Messenger {
                 let mut v = Self::new(w, cx);
                 v.in_settings = true;
                 v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
-                v.panel = Panel::Account;
+                v.panel = Panel::General;
                 v.restored = true;
                 let main = owner.read(cx);
                 v.session = main.session.clone();
