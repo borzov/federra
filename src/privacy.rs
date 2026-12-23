@@ -11,6 +11,8 @@ pub(super) struct Privacy {
     pub activity: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     pub options: Options,
     pub deferred: bool,
+    pub danger: element_native::DangerZoneSettings,
+    pending_danger: Option<element_native::DangerOption>,
     editing: Options,
     confirmed: bool,
     invalid: bool,
@@ -47,6 +49,7 @@ fn authenticate(reason: &'static str) -> bool {
 
 impl Messenger {
     pub(super) fn init_privacy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.privacy.danger = element_native::load_danger_zone();
         match start_lock() {
             Ok(None) => {}
             Ok(Some((options, failures))) => {
@@ -137,8 +140,47 @@ impl Messenger {
         self.pin_confirm
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.privacy.editing = self.privacy.options;
+        self.privacy.pending_danger = None;
         self.privacy.confirmed = false;
         self.privacy.invalid = false;
+    }
+
+    fn request_danger_toggle(
+        &mut self,
+        option: element_native::DangerOption,
+        enable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if enable {
+            if !self.privacy.danger.is_enabled(option) {
+                self.privacy.pending_danger = Some(option);
+                cx.notify();
+            }
+            return;
+        }
+        self.privacy.pending_danger = None;
+        let mut next = self.privacy.danger;
+        next.set(option, false);
+        if element_native::save_danger_zone(next).is_ok() {
+            self.privacy.danger = next;
+        } else {
+            self.privacy.failed = true;
+        }
+        cx.notify();
+    }
+
+    fn confirm_danger_toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(option) = self.privacy.pending_danger.take() else {
+            return;
+        };
+        let mut next = self.privacy.danger;
+        next.set(option, true);
+        if element_native::save_danger_zone(next).is_ok() {
+            self.privacy.danger = next;
+        } else {
+            self.privacy.failed = true;
+        }
+        cx.notify();
     }
 
     pub(super) fn configure_lock(
@@ -505,6 +547,88 @@ impl Messenger {
                 .child(drawer::form_row().child(name).child(Button::new(id).compact()
                     .label(tr("Открыть","Open")).accessibility_label(name)
                     .on_click(cx.listener(move |v,_,w,cx|v.select_section(panel,w,cx))))))))
+        .child(drawer::heading(tr("Опасная зона","Danger Zone")))
+        .child(drawer::form_group()
+            .child(drawer::form_row()
+                .child(drawer::form_label(
+                    tr("Неверифицированные устройства E2EE","Unverified E2EE devices"),
+                    tr("По умолчанию ключи отправляются только устройствам с кросс-подписью владельца, а автопересылка исторических ключей отключена.","By default, keys are only shared with cross-signed devices and automatic key forwarding is disabled."),
+                ))
+                .child(Switch::new("danger-unverified-devices")
+                    .color(rgb(0xa93324))
+                    .accessibility_label(tr("Разрешить неверифицированные устройства","Allow unverified devices"))
+                    .checked(p.danger.allow_unverified_devices)
+                    .on_change(cx.listener(|v, enabled: &bool, _, cx| {
+                        v.request_danger_toggle(element_native::DangerOption::AllowUnverifiedDevices, *enabled, cx);
+                    }))))
+            .child(drawer::separator())
+            .child(drawer::form_row()
+                .child(drawer::form_label(
+                    tr("Незашифрованный HTTP (dev)","Insecure HTTP (dev)"),
+                    tr("По умолчанию разрешён только HTTPS. Включайте лишь для локальных тестовых серверов.","HTTPS is enforced by default. Enable only for local test servers."),
+                ))
+                .child(Switch::new("danger-insecure-http")
+                    .color(rgb(0xa93324))
+                    .accessibility_label(tr("Разрешить HTTP","Allow insecure HTTP"))
+                    .checked(p.danger.allow_insecure_http)
+                    .on_change(cx.listener(|v, enabled: &bool, _, cx| {
+                        v.request_danger_toggle(element_native::DangerOption::AllowInsecureHttp, *enabled, cx);
+                    })))))
+        .when_some(p.pending_danger, |d, option| {
+            let warning = element_native::danger_warning(option);
+            d.child(
+                div()
+                    .id("danger-warning")
+                    .test_support()
+                    .mt_2()
+                    .p_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(tone(0xa93324))
+                    .bg(tone(0xfff5f4))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tone(0xa93324))
+                            .child(warning.title),
+                    )
+                    .child(div().text_size(rems(12. / 13.)).child(warning.summary))
+                    .children(warning.risks.into_iter().map(|risk| {
+                        div()
+                            .text_size(rems(12. / 13.))
+                            .text_color(tone(0x536980))
+                            .child(format!("• {risk}"))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                Button::new("danger-cancel")
+                                    .compact()
+                                    .label(tr("Отмена", "Cancel"))
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.privacy.pending_danger = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("danger-confirm")
+                                    .compact()
+                                    .danger()
+                                    .label(warning.confirm_label)
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.confirm_danger_toggle(cx);
+                                    })),
+                            ),
+                    ),
+            )
+        })
     }
 }
 
@@ -566,5 +690,45 @@ mod tests {
         assert!(p.timed_out());
         p.options.idle = 0;
         assert!(!p.timed_out());
+    }
+
+    #[test]
+    fn danger_zone_requires_explicit_warning_confirmation_before_enabling() {
+        use super::super::{Messenger, Panel};
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.in_settings = true;
+            v.preview = true;
+            v.panel = Panel::Security;
+            v.privacy = Privacy::default();
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_none());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+
+            // Requesting activation opens the warning card without enabling the setting.
+            view.update(cx, |v, cx| {
+                v.request_danger_toggle(
+                    element_native::DangerOption::AllowUnverifiedDevices,
+                    true,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_some());
+            assert!(w.try_find("danger-confirm").is_some());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+
+            // Cancelling dismisses the warning and keeps the strict default intact.
+            w.click("danger-cancel", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_none());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+        });
     }
 }

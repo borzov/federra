@@ -1,0 +1,439 @@
+//! Security policy, Danger Zone risk confirmations, and Matrix E2EE trust shields.
+use crate::{ChatError, Session, tr};
+use matrix_sdk::{Room, RoomMemberships};
+use matrix_sdk_crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// Opt-in security relaxations. Every field defaults to `false` (strictest mode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct DangerZoneSettings {
+    /// Relax E2EE device trust from `IdentityBasedStrategy` + `CrossSignedOrLegacy`
+    /// to `AllDevices` + `Untrusted`.
+    #[serde(default)]
+    pub allow_unverified_devices: bool,
+    /// Permit plain `http://` homeserver connections (for local/dev testing only).
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+impl DangerZoneSettings {
+    pub fn collect_strategy(&self) -> CollectStrategy {
+        if self.allow_unverified_devices {
+            CollectStrategy::AllDevices
+        } else {
+            CollectStrategy::IdentityBasedStrategy
+        }
+    }
+
+    pub fn decryption_settings(&self) -> DecryptionSettings {
+        DecryptionSettings {
+            sender_device_trust_requirement: if self.allow_unverified_devices {
+                TrustRequirement::Untrusted
+            } else {
+                TrustRequirement::CrossSignedOrLegacy
+            },
+        }
+    }
+
+    pub fn https_only(&self) -> bool {
+        !self.allow_insecure_http
+    }
+
+    pub fn any_enabled(&self) -> bool {
+        self.allow_unverified_devices || self.allow_insecure_http
+    }
+
+    pub fn is_enabled(&self, option: DangerOption) -> bool {
+        match option {
+            DangerOption::AllowUnverifiedDevices => self.allow_unverified_devices,
+            DangerOption::AllowInsecureHttp => self.allow_insecure_http,
+        }
+    }
+
+    pub fn set(&mut self, option: DangerOption, enabled: bool) {
+        match option {
+            DangerOption::AllowUnverifiedDevices => self.allow_unverified_devices = enabled,
+            DangerOption::AllowInsecureHttp => self.allow_insecure_http = enabled,
+        }
+    }
+}
+
+/// Every Danger Zone relaxation requires explicit user confirmation with a risk warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DangerOption {
+    AllowUnverifiedDevices,
+    AllowInsecureHttp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct DangerWarning {
+    pub title: String,
+    pub summary: String,
+    pub risks: Vec<String>,
+    pub confirm_label: String,
+}
+
+#[uniffi::export]
+pub fn danger_warning(option: DangerOption) -> DangerWarning {
+    match option {
+        DangerOption::AllowUnverifiedDevices => DangerWarning {
+            title: tr(
+                "Разрешить отправку ключей неверифицированным устройствам?",
+                "Allow sharing keys with unverified devices?",
+            )
+            .into(),
+            summary: tr(
+                "По умолчанию Federra использует строгий режим доверия (MSC4153): ключи шифрования отправляются только устройствам, подписанным кросс-подписью их владельца, а автоматическая пересылка исторических ключей отключена.",
+                "By default, Federra enforces strict device trust (MSC4153): room keys are only shared with devices cross-signed by their owner, and automatic historical key forwarding is disabled.",
+            )
+            .into(),
+            risks: vec![
+                tr(
+                    "Скомпрометированный или вредоносный сервер может незаметно подмешать чужое неподписанное устройство в список устройств собеседника и получить ключи новых сообщений.",
+                    "A compromised or malicious homeserver could silently inject an unsigned device into a contact's device list and receive keys for new messages.",
+                )
+                .into(),
+                tr(
+                    "Клиент начнёт расшифровывать сообщения от неподписанных устройств без криптографического подтверждения авторства.",
+                    "The client will decrypt messages from unsigned devices without cryptographic proof of device ownership.",
+                )
+                .into(),
+                tr(
+                    "Изменение вступит в силу при следующем подключении или перезапуске Federra.",
+                    "This change takes effect on the next reconnect or restart of Federra.",
+                )
+                .into(),
+            ],
+            confirm_label: tr(
+                "Понимаю риски, ослабить защиту E2EE",
+                "I understand the risks, relax E2EE trust",
+            )
+            .into(),
+        },
+        DangerOption::AllowInsecureHttp => DangerWarning {
+            title: tr(
+                "Разрешить незашифрованные HTTP-подключения?",
+                "Allow unencrypted HTTP connections?",
+            )
+            .into(),
+            summary: tr(
+                "По умолчанию Federra принудительно требует HTTPS (TLS) для всех запросов к серверу Matrix. Ослабление предназначено только для локальной разработки и изолированных тестовых стендов.",
+                "By default, Federra enforces HTTPS (TLS) for all Matrix server requests. Relaxing this is only intended for local development and isolated test environments.",
+            )
+            .into(),
+            risks: vec![
+                tr(
+                    "Логин, пароль, токены доступа и метаданные комнат (кто с кем и когда общается) могут быть перехвачены в открытом виде в сети (MITM).",
+                    "Passwords, access tokens, and room metadata can be intercepted in plaintext on the network (MITM).",
+                )
+                .into(),
+                tr(
+                    "Активный злоумышленник в сети сможет подменить ответы сервера, списки ключей устройств и вложения в незашифрованных чатах.",
+                    "An active network attacker could tamper with server responses, device key lists, and unencrypted room attachments.",
+                )
+                .into(),
+                tr(
+                    "Не используйте этот режим для публичных серверов и реальных переписок.",
+                    "Never enable this mode for public servers or real conversations.",
+                )
+                .into(),
+            ],
+            confirm_label: tr(
+                "Понимаю риски, разрешить HTTP",
+                "I understand the risks, allow HTTP",
+            )
+            .into(),
+        },
+    }
+}
+
+fn config_path() -> Result<PathBuf, ChatError> {
+    Ok(dirs::data_local_dir()
+        .ok_or(ChatError::Storage)?
+        .join("ElementNative")
+        .join("security.json"))
+}
+
+pub(crate) fn load_danger_zone_from(path: &Path) -> DangerZoneSettings {
+    // Fail closed: any missing, unreadable, or malformed config reverts to strictest defaults.
+    let Ok(bytes) = std::fs::read(path) else {
+        return DangerZoneSettings::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub(crate) fn save_danger_zone_to(
+    path: &Path,
+    settings: DangerZoneSettings,
+) -> Result<(), ChatError> {
+    if let Some(parent) = path.parent() {
+        crate::private_dir(parent).map_err(|_| ChatError::Storage)?;
+    }
+    let data = serde_json::to_vec_pretty(&settings).map_err(|_| ChatError::Storage)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data).map_err(|_| ChatError::Storage)?;
+    std::fs::rename(&tmp, path).map_err(|_| ChatError::Storage)?;
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn load_danger_zone() -> DangerZoneSettings {
+    config_path()
+        .map(|path| load_danger_zone_from(&path))
+        .unwrap_or_default()
+}
+
+#[uniffi::export]
+pub fn save_danger_zone(settings: DangerZoneSettings) -> Result<(), ChatError> {
+    let path = config_path()?;
+    save_danger_zone_to(&path, settings)
+}
+
+/// Visual trust indicator ("shield") for an encrypted room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum TrustShield {
+    #[default]
+    Unencrypted,
+    /// All other room members are verified via cross-signing.
+    Verified,
+    /// All other members' devices are cross-signed by their owners (no violations).
+    CrossSigned,
+    /// At least one member has an unsigned/unverified device or no published identity.
+    UnverifiedDevices,
+    /// At least one previously verified member changed their cryptographic identity.
+    IdentityChanged,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct RoomTrust {
+    pub shield: TrustShield,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MemberTrust {
+    pub verified: bool,
+    pub violation: bool,
+    pub has_identity: bool,
+    pub has_unsigned_device: bool,
+}
+
+pub(crate) fn classify_room_trust(encrypted: bool, members: &[MemberTrust]) -> TrustShield {
+    if !encrypted {
+        return TrustShield::Unencrypted;
+    }
+    if members.iter().any(|m| m.violation) {
+        return TrustShield::IdentityChanged;
+    }
+    if members
+        .iter()
+        .any(|m| !m.has_identity || m.has_unsigned_device)
+    {
+        return TrustShield::UnverifiedDevices;
+    }
+    if !members.is_empty() && members.iter().all(|m| m.verified) {
+        return TrustShield::Verified;
+    }
+    TrustShield::CrossSigned
+}
+
+pub(crate) fn trust_detail(shield: TrustShield) -> String {
+    match shield {
+        TrustShield::Unencrypted => String::new(),
+        TrustShield::Verified => tr(
+            "Все собеседники и их устройства подтверждены",
+            "All participants and their devices are verified",
+        )
+        .into(),
+        TrustShield::CrossSigned => tr(
+            "Сквозное шифрование · устройства подписаны владельцами",
+            "End-to-end encrypted · devices are cross-signed by their owners",
+        )
+        .into(),
+        TrustShield::UnverifiedDevices => tr(
+            "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
+            "Unsigned devices detected — keys are withheld in strict mode",
+        )
+        .into(),
+        TrustShield::IdentityChanged => tr(
+            "Внимание: ключи безопасности одного из собеседников изменились",
+            "Warning: a participant's security identity has changed",
+        )
+        .into(),
+    }
+}
+
+pub(crate) async fn inspect_room_trust(client: &matrix_sdk::Client, room: &Room) -> RoomTrust {
+    let encrypted = room.encryption_state().is_encrypted();
+    if !encrypted {
+        return RoomTrust::default();
+    }
+    let me = client.user_id();
+    let Ok(members) = room.members_no_sync(RoomMemberships::JOIN).await else {
+        let shield = TrustShield::CrossSigned;
+        return RoomTrust {
+            shield,
+            detail: trust_detail(shield),
+        };
+    };
+    let encryption = client.encryption();
+    let mut states = Vec::new();
+    // Cap inspection to avoid slowdowns in huge public rooms while still covering DMs & groups.
+    for member in members.into_iter().take(64) {
+        let uid = member.user_id();
+        if me == Some(uid) {
+            continue;
+        }
+        let identity = encryption.get_user_identity(uid).await.ok().flatten();
+        let (has_identity, verified, violation) = match &identity {
+            Some(id) => (true, id.is_verified(), id.has_verification_violation()),
+            None => (false, false, false),
+        };
+        let has_unsigned_device = match encryption.get_user_devices(uid).await {
+            Ok(devices) => devices
+                .devices()
+                .any(|d| !d.is_verified_with_cross_signing() && !d.is_verified()),
+            Err(_) => false,
+        };
+        states.push(MemberTrust {
+            verified,
+            violation,
+            has_identity,
+            has_unsigned_device,
+        });
+    }
+    let shield = classify_room_trust(true, &states);
+    RoomTrust {
+        shield,
+        detail: trust_detail(shield),
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn room_trust(&self, room_id: String) -> Result<RoomTrust, ChatError> {
+        let room = self.room(&room_id)?;
+        Ok(self
+            .runtime
+            .block_on(inspect_room_trust(&self.client, &room)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn danger_zone_defaults_are_strict_and_fail_closed() {
+        let defaults = DangerZoneSettings::default();
+        assert!(!defaults.allow_unverified_devices);
+        assert!(!defaults.allow_insecure_http);
+        assert!(!defaults.any_enabled());
+        assert_eq!(
+            defaults.collect_strategy(),
+            CollectStrategy::IdentityBasedStrategy
+        );
+        assert!(matches!(
+            defaults
+                .decryption_settings()
+                .sender_device_trust_requirement,
+            TrustRequirement::CrossSignedOrLegacy
+        ));
+        assert!(defaults.https_only());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("security.json");
+        assert_eq!(load_danger_zone_from(&path), DangerZoneSettings::default());
+
+        // Corrupted JSON must fail closed to strict defaults.
+        std::fs::write(&path, b"{not-valid-json").unwrap();
+        assert_eq!(load_danger_zone_from(&path), DangerZoneSettings::default());
+    }
+
+    #[test]
+    fn danger_zone_persists_and_relaxes_only_selected_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("security.json");
+
+        let mut settings = DangerZoneSettings::default();
+        settings.set(DangerOption::AllowUnverifiedDevices, true);
+        assert_eq!(settings.collect_strategy(), CollectStrategy::AllDevices);
+        assert!(matches!(
+            settings
+                .decryption_settings()
+                .sender_device_trust_requirement,
+            TrustRequirement::Untrusted
+        ));
+        assert!(settings.https_only());
+
+        save_danger_zone_to(&path, settings).unwrap();
+        let loaded = load_danger_zone_from(&path);
+        assert_eq!(loaded, settings);
+        assert!(loaded.is_enabled(DangerOption::AllowUnverifiedDevices));
+        assert!(!loaded.is_enabled(DangerOption::AllowInsecureHttp));
+    }
+
+    #[test]
+    fn every_danger_option_has_a_complete_risk_warning() {
+        for option in [
+            DangerOption::AllowUnverifiedDevices,
+            DangerOption::AllowInsecureHttp,
+        ] {
+            let warning = danger_warning(option);
+            assert!(!warning.title.trim().is_empty());
+            assert!(!warning.summary.trim().is_empty());
+            assert!(warning.risks.len() >= 2);
+            assert!(warning.risks.iter().all(|r| !r.trim().is_empty()));
+            assert!(!warning.confirm_label.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn trust_shield_classification_prioritizes_identity_violation_over_all_other_states() {
+        assert_eq!(classify_room_trust(false, &[]), TrustShield::Unencrypted);
+        assert_eq!(classify_room_trust(true, &[]), TrustShield::CrossSigned);
+
+        let verified = MemberTrust {
+            verified: true,
+            violation: false,
+            has_identity: true,
+            has_unsigned_device: false,
+        };
+        let cross_signed = MemberTrust {
+            verified: false,
+            violation: false,
+            has_identity: true,
+            has_unsigned_device: false,
+        };
+        let unsigned = MemberTrust {
+            verified: false,
+            violation: false,
+            has_identity: true,
+            has_unsigned_device: true,
+        };
+        let violated = MemberTrust {
+            verified: false,
+            violation: true,
+            has_identity: true,
+            has_unsigned_device: false,
+        };
+
+        assert_eq!(
+            classify_room_trust(true, &[verified, verified]),
+            TrustShield::Verified
+        );
+        assert_eq!(
+            classify_room_trust(true, &[verified, cross_signed]),
+            TrustShield::CrossSigned
+        );
+        assert_eq!(
+            classify_room_trust(true, &[verified, unsigned]),
+            TrustShield::UnverifiedDevices
+        );
+        assert_eq!(
+            classify_room_trust(true, &[verified, unsigned, violated]),
+            TrustShield::IdentityChanged
+        );
+    }
+}

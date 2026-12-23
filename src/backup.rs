@@ -8,9 +8,17 @@ use matrix_sdk::ruma::{
 use matrix_sdk_crypto::secret_storage::SecretStorageKey;
 
 pub(super) fn client_builder() -> matrix_sdk::ClientBuilder {
+    client_builder_with(crate::security::load_danger_zone())
+}
+
+pub(super) fn client_builder_with(
+    danger: crate::security::DangerZoneSettings,
+) -> matrix_sdk::ClientBuilder {
     // An invitation alone does not grant consent to share encrypted history.
     Client::builder()
         .with_enable_share_history_on_invite(false)
+        .with_room_key_recipient_strategy(danger.collect_strategy())
+        .with_decryption_settings(danger.decryption_settings())
         .with_encryption_settings(EncryptionSettings {
             auto_enable_cross_signing: true,
             backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,

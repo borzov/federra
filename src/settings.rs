@@ -101,6 +101,7 @@ impl Messenger {
                 v.session = main.session.clone();
                 v.privacy.options = main.privacy.options;
                 v.privacy.enabled = main.privacy.enabled;
+                v.privacy.danger = main.privacy.danger;
                 v.privacy.activity = main.privacy.activity.clone();
                 v.privacy.locked = main.privacy.locked;
                 #[cfg(feature = "desktop-tests")]

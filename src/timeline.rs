@@ -16,6 +16,7 @@ pub struct RoomPeople {
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
     pub online: Option<u64>,
+    pub trust: crate::security::RoomTrust,
 }
 
 #[derive(uniffi::Record)]
@@ -237,6 +238,7 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
+        people.trust = crate::security::inspect_room_trust(&self.session.client, room).await;
         let senders = posts.iter().map(|post| &post.sender);
         #[cfg(feature = "desktop")]
         let readers = people.readers.iter();

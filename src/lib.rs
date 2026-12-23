@@ -45,6 +45,11 @@ pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;
 pub mod screen_lock;
+pub mod security;
+pub use security::{
+    DangerOption, DangerWarning, DangerZoneSettings, RoomTrust, TrustShield, danger_warning,
+    load_danger_zone, save_danger_zone,
+};
 mod store;
 pub use store::{cleanup_pending, private_dir};
 mod private;

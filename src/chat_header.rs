@@ -582,12 +582,36 @@ impl Messenger {
                                             .child(chat.title.clone()),
                                     )
                                     .when(chat.encrypted, |d| {
+                                        use element_native::TrustShield;
+                                        let shield_color = match self.people.trust.shield {
+                                            TrustShield::Verified => 0x1d8a4e,
+                                            TrustShield::UnverifiedDevices => 0xc27803,
+                                            TrustShield::IdentityChanged => 0xa93324,
+                                            TrustShield::CrossSigned | TrustShield::Unencrypted => {
+                                                0x718196
+                                            }
+                                        };
+                                        let tip = self.people.trust.detail.clone();
                                         d.child(
-                                            svg()
-                                                .data(include_bytes!("icons/lock-keyhole.svg"))
-                                                .size(px(14.))
-                                                .flex_none()
-                                                .text_color(tone(0x718196)),
+                                            div()
+                                                .id("room-trust-shield")
+                                                .when(!tip.is_empty(), |el| {
+                                                    el.tooltip(move |w, cx| {
+                                                        component::tooltip::Tooltip::new(
+                                                            tip.clone(),
+                                                        )
+                                                        .build(w, cx)
+                                                    })
+                                                })
+                                                .child(
+                                                    svg()
+                                                        .data(include_bytes!(
+                                                            "icons/lock-keyhole.svg"
+                                                        ))
+                                                        .size(px(14.))
+                                                        .flex_none()
+                                                        .text_color(tone(shield_color)),
+                                                ),
                                         )
                                     }),
                             )
@@ -676,6 +700,30 @@ impl Messenger {
                             )
                             .child(self.room_commands(chat, cx)),
                     ),
+            )
+            .when(
+                chat.encrypted
+                    && matches!(
+                        self.people.trust.shield,
+                        element_native::TrustShield::IdentityChanged
+                            | element_native::TrustShield::UnverifiedDevices
+                    ),
+                |d| {
+                    let critical = self.people.trust.shield
+                        == element_native::TrustShield::IdentityChanged;
+                    d.child(
+                        div()
+                            .id("room-trust-banner")
+                            .px_4()
+                            .py_1()
+                            .text_size(rems(12. / 13.))
+                            .bg(tone(if critical { 0xfff0ee } else { 0xfff8e6 }))
+                            .text_color(tone(if critical { 0xa93324 } else { 0x8a5300 }))
+                            .border_b_1()
+                            .border_color(tone(if critical { 0xf5c2bb } else { 0xf0d58c }))
+                            .child(self.people.trust.detail.clone()),
+                    )
+                },
             )
             .when(
                 self.return_to.is_some() && self.query.is_none() && self.archive.is_none(),
