@@ -14,6 +14,7 @@ pub use mentions::{MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
 pub use search_index::{SearchHit, SearchIndex, ServerPage};
+pub mod compose;
 pub mod formatting;
 mod polls;
 pub use archive::ArchiveHit;
