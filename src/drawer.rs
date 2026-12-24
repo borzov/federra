@@ -618,6 +618,9 @@ impl Messenger {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .when(section == Panel::Manage, |d| {
+                                d.track_scroll(&self.manager.scroll)
+                            })
                             .px_3()
                             .py_4()
                             .when(self.in_settings, |d| d.px(px(22.)).pt(px(6.)))

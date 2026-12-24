@@ -1811,7 +1811,12 @@ impl Messenger {
                                     component::Icon::default()
                                         .data(include_bytes!("icons/lock-keyhole.svg").as_slice()),
                                 )
-                                .child(post.body.clone()),
+                                .child(div().min_w_0().flex_1().child(post.body.clone()))
+                                .when(self.session.is_some() && self.panel==Panel::Chats && !self.busy,|d|d.child(
+                                    Button::new(("decrypt-devices",i)).compact().ghost().icon(component::Icon::default().data(include_bytes!("icons/monitor-smartphone.svg").as_slice()))
+                                    .accessibility_label(tr("Проверить мои устройства","Check my devices"))
+                                    .tooltip(tr("Для чтения может потребоваться ключ с другого устройства. Проверить мои устройства…","You may need a key from another device. Check my devices…"))
+                                    .on_click(cx.listener(|v,_,w,cx|v.list_devices(w,cx))))),
                         )
                     })
                     .when(

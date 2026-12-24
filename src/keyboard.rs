@@ -320,7 +320,7 @@ impl Messenger {
         } else {
             match self.panel {
                 Panel::General | Panel::Account if self.in_settings => return w.remove_window(),
-                Panel::Manage => self.management_back(cx),
+                Panel::Manage => return self.management_back(w, cx),
                 Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }

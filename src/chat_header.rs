@@ -651,36 +651,39 @@ impl Messenger {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .text_size(rems(12. / 13.))
-                                    .truncate()
-                                    .text_color(tone(if typing.is_some() {
-                                        0x1976d2
-                                    } else {
-                                        0x718196
-                                    }))
-                                    .child(if let Some(label) = typing {
-                                        label
-                                    } else if chat.direct || self.people.joined == 0 {
-                                        chat.topic.clone().unwrap_or_else(|| {
-                                            if chat.direct {
-                                                tr("Личный чат", "Direct chat")
-                                            } else {
-                                                tr("Групповой чат", "Group chat")
-                                            }
-                                            .to_owned()
-                                        })
-                                    } else {
-                                        group_summary(
-                                            self.people.joined,
-                                            self.people.online.filter(|_| {
-                                                width >= px(460.)
-                                                    && self.connection == Some(Connection::Online)
-                                            }),
-                                        )
-                                    }),
-                            ),
+                            .when(width >= px(420.) || typing.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(rems(12. / 13.))
+                                        .truncate()
+                                        .text_color(tone(if typing.is_some() {
+                                            0x1976d2
+                                        } else {
+                                            0x718196
+                                        }))
+                                        .child(if let Some(label) = typing {
+                                            label
+                                        } else if chat.direct || self.people.joined == 0 {
+                                            chat.topic.clone().unwrap_or_else(|| {
+                                                if chat.direct {
+                                                    tr("Личный чат", "Direct chat")
+                                                } else {
+                                                    tr("Групповой чат", "Group chat")
+                                                }
+                                                .to_owned()
+                                            })
+                                        } else {
+                                            group_summary(
+                                                self.people.joined,
+                                                self.people.online.filter(|_| {
+                                                    width >= px(460.)
+                                                        && self.connection
+                                                            == Some(Connection::Online)
+                                                }),
+                                            )
+                                        }),
+                                )
+                            }),
                     )
                     .child(div().flex_1().min_w(px(12.)))
                     .when(self.archive.is_some(), |header| {
@@ -766,7 +769,18 @@ impl Messenger {
                             .text_color(tone(if critical { 0xa93324 } else { 0x8a5300 }))
                             .border_b_1()
                             .border_color(tone(if critical { 0xf5c2bb } else { 0xf0d58c }))
-                            .child(self.people.trust.detail.clone()),
+                            .child(self.people.trust.detail.clone())
+                            .when(!self.people.trust.unsigned_users.is_empty(), |d| {
+                                d.child(
+                                    Button::new("unsigned-members")
+                                        .ghost()
+                                        .compact()
+                                        .label(tr("Показать участников", "Show members"))
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| v.unsigned_members(w, cx)),
+                                        ),
+                                )
+                            }),
                     )
                 },
             )

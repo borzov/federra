@@ -13,6 +13,10 @@ struct GroupEditor {
 #[derive(Default)]
 pub(super) struct Manager {
     pages: Vec<(Manage, Management)>,
+    pub(super) scroll: ScrollHandle,
+    history: Vec<(ScrollHandle, usize)>,
+    selected_row: Option<usize>,
+    restored_row: Option<(usize, FocusHandle)>,
     pub(super) from_settings: Option<Panel>,
     pub(super) rights: GroupPermissions,
     editor: Option<GroupEditor>,
@@ -21,7 +25,56 @@ pub(super) struct Manager {
     pending: Option<(Choice, Option<Entity<InputState>>)>,
 }
 
+impl Manager {
+    fn push(&mut self) {
+        if let Some(i) = self.selected_row.take() {
+            self.history.push((std::mem::take(&mut self.scroll), i));
+            self.restored_row = None;
+        }
+    }
+}
+
 impl Messenger {
+    pub(super) fn unsigned_members(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = &self.current else { return };
+        if self.busy
+            || self.panel != Panel::Chats
+            || !chat.encrypted
+            || self.people.trust.unsigned_users.is_empty()
+        {
+            return;
+        }
+        let id = chat.id.clone();
+        let status = tr("Есть устройство без подписи", "Has an unsigned device");
+        let mut rows: Vec<_> = self
+            .people
+            .trust
+            .unsigned_users
+            .iter()
+            .map(|user| Choice {
+                label: format!("{} · {user} · {status}", self.sender_name(user)),
+                action: Manage::Member {
+                    id: id.clone(),
+                    user: user.clone(),
+                },
+                prompt: None,
+                confirmation: None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.label.cmp(&b.label));
+        self.manager = Default::default();
+        self.manager.pages.push((
+            Manage::Members { id },
+            Management {
+                title: status.into(),
+                rows,
+            },
+        ));
+        self.panel = Panel::Manage;
+        self.drawer_focus.focus(w, cx);
+        cx.notify();
+    }
+
     pub(super) fn group_editing(&self) -> bool {
         self.manager.editor.is_some()
     }
@@ -404,7 +457,11 @@ impl Messenger {
                     v.invite_succeeded(w, cx);
                     return;
                 }
-                v.manager.pending = None;
+                if v.manager.pending.take().is_none() {
+                    v.manager.push();
+                } else {
+                    v.manager.scroll = Default::default();
+                }
                 if v.panel != Panel::Manage {
                     v.manager.from_settings =
                         matches!(v.panel, Panel::General | Panel::Account).then_some(v.panel);
@@ -422,6 +479,7 @@ impl Messenger {
                         return;
                     }
                     v.manager.pages.clear();
+                    v.manager.history.clear();
                     v.refresh(w, cx);
                 }
                 v.manager.pages.push((route, page));
@@ -468,7 +526,7 @@ impl Messenger {
         self.error = Some(error);
     }
 
-    pub(super) fn management_back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn management_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -477,6 +535,20 @@ impl Messenger {
             self.manager.pages.pop();
             if self.manager.pages.is_empty() {
                 self.panel = self.manager.from_settings.take().unwrap_or(Panel::Chats);
+                if self.panel == Panel::Chats {
+                    self.focus_composer(w, cx);
+                }
+            }
+        }
+        if let Some((scroll, i)) = self.manager.history.pop() {
+            self.manager.scroll = scroll;
+            let focus = cx.focus_handle();
+            focus.focus(w, cx);
+            self.manager.restored_row = Some((i, focus));
+        } else if self.panel != Panel::Chats {
+            self.drawer_focus.focus(w, cx);
+            if self.panel == Panel::Manage {
+                self.manager.scroll = Default::default();
             }
         }
         cx.notify();
@@ -500,6 +572,7 @@ impl Messenger {
             return tr("Добавить участника", "Add member");
         }
         match self.manager.pages.last().map(|(route, _)| route) {
+            Some(Manage::Home) => tr("Организация", "Organization"),
             Some(Manage::Room { .. }) => tr("Информация о чате", "Chat information"),
             Some(Manage::Profile) => tr("Мой профиль", "My profile"),
             Some(Manage::Member { .. }) => tr("Профиль участника", "Member profile"),
@@ -545,7 +618,7 @@ impl Messenger {
         .detach();
     }
 
-    fn invite_panel(&self, input: &Entity<InputState>, cx: &Context<Self>) -> Div {
+    fn invite_panel(&self, id: &str, input: &Entity<InputState>, cx: &Context<Self>) -> Div {
         let value = input.read(cx).value();
         let query = value.trim();
         let valid = ruma::UserId::parse(query).is_ok();
@@ -560,6 +633,22 @@ impl Messenger {
             .flex_col()
             .gap_2()
             .child(
+                div().font_weight(FontWeight::SEMIBOLD).child(
+                    self.rooms
+                        .iter()
+                        .find(|r| r.id == id)
+                        .map_or_else(|| id.to_owned(), |r| r.title.clone()),
+                ),
+            )
+            .when(valid, |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(tone(0x536980))
+                        .child(query.to_owned()),
+                )
+            })
+            .child(
                 Input::new(input)
                     .disabled(self.busy)
                     .aria_label(tr("Найти участника", "Find a member")),
@@ -573,7 +662,7 @@ impl Messenger {
                         Button::new("invite-cancel")
                             .label(tr("Отмена", "Cancel"))
                             .disabled(self.busy)
-                            .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                            .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                     )
                     .child(
                         Button::new("invite-send")
@@ -691,7 +780,7 @@ impl Messenger {
                                 Button::new("profile-done")
                                     .disabled(self.busy)
                                     .label(tr("Готово", "Done"))
-                                    .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                                    .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                             ),
                         )
                     }),
@@ -702,13 +791,13 @@ impl Messenger {
         use Manage::*;
         if let Some((
             Choice {
-                action: Invite { .. },
+                action: Invite { id },
                 ..
             },
             Some(input),
         )) = &self.manager.pending
         {
-            return self.invite_panel(input, cx);
+            return self.invite_panel(id, input, cx);
         }
         let (route, page) = self.manager.pages.last().unwrap();
         let room = match route {
@@ -757,56 +846,57 @@ impl Messenger {
                 }
                 _ => None,
             };
-        let card = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .when(!matches!(route, Members { .. }), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .py_3()
-                        .children(portrait)
-                        .child(
-                            div()
-                                .max_w_full()
-                                .truncate()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .when_some(subtitle, |d, text| {
-                            d.child(
+        let card =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(!matches!(route, Members { .. } | Home), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .py_3()
+                            .children(portrait)
+                            .child(
                                 div()
                                     .max_w_full()
-                                    .text_sm()
-                                    .text_color(tone(0x718196))
-                                    .child(drawer::matrix_id(text, cx)),
+                                    .truncate()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
                             )
-                        })
-                        .when_some(room, |d, c| {
-                            d.child(div().text_sm().text_color(tone(0x567085)).child(
-                                if c.encrypted {
-                                    tr(
-                                        "Сквозное шифрование в Matrix",
-                                        "End-to-end encrypted in Matrix",
-                                    )
-                                } else {
-                                    tr("Без шифрования", "Not encrypted")
-                                },
-                            ))
-                            .children(
-                                c.topic
-                                    .clone()
-                                    .filter(|s| !s.is_empty())
-                                    .map(|s| div().text_sm().text_center().child(s)),
-                            )
-                        }),
-                )
-            });
+                            .when_some(subtitle, |d, text| {
+                                d.child(
+                                    div()
+                                        .max_w_full()
+                                        .text_sm()
+                                        .text_color(tone(0x718196))
+                                        .child(drawer::matrix_id(text, cx)),
+                                )
+                            })
+                            .when_some(room, |d, c| {
+                                d.child(div().text_sm().text_color(tone(0x567085)).child(
+                                    if c.encrypted {
+                                        tr(
+                                            "Сквозное шифрование в Matrix",
+                                            "End-to-end encrypted in Matrix",
+                                        )
+                                    } else {
+                                        tr("Без шифрования", "Not encrypted")
+                                    },
+                                ))
+                                .children(
+                                    c.topic
+                                        .clone()
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| div().text_sm().text_center().child(s)),
+                                )
+                            }),
+                    )
+                });
         if let Some((item, input)) = &self.manager.pending {
             return card
                 .child(item.label.clone())
@@ -828,7 +918,7 @@ impl Messenger {
                                 Button::new("profile-cancel")
                                     .disabled(self.busy)
                                     .label(tr("Отмена", "Cancel"))
-                                    .on_click(cx.listener(|v, _, _, cx| v.management_back(cx))),
+                                    .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                             )
                         })
                         .child(
@@ -1030,11 +1120,19 @@ impl Messenger {
                 )
             };
             button
+                .when_some(
+                    self.manager
+                        .restored_row
+                        .as_ref()
+                        .filter(|(index, _)| *index == i),
+                    |d, (_, focus)| d.track_focus(focus),
+                )
                 .test_support()
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if v.busy {
                         return;
                     }
+                    v.manager.selected_row = Some(i);
                     if item.prompt.is_none() && item.confirmation.is_none() {
                         v.manage(item.action.clone(), String::new(), w, cx);
                     } else {
@@ -1087,6 +1185,7 @@ impl Messenger {
                         if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
                             v.load_invite_contacts(id.clone(), input.clone(), w, cx);
                         }
+                        v.manager.push();
                         v.manager.pending = Some((item.clone(), field));
                         cx.notify();
                     }
@@ -1099,6 +1198,55 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn unsigned_members_restore_the_selected_row_after_back() {
+        use gpui_kit::{TestAppContext, point, px, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let mut chat = crate::view::tests::room();
+            chat.encrypted = true;
+            v.current = Some(chat);
+            v.people.trust.unsigned_users = (0..100)
+                .map(|i| format!("@person{i:02}:example.org"))
+                .collect();
+            v.unsigned_members(w, cx);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let scroll = view.read(cx).manager.scroll.clone();
+            scroll.set_offset(point(px(0.), px(-1200.)));
+            w.render_frame(cx);
+            let before = scroll.offset();
+            assert!(before.y < px(0.));
+            view.update(cx, |v, cx| {
+                let page = &v.manager.pages[0].1;
+                assert_eq!(page.rows.len(), 100);
+                let action = page.rows[16].action.clone();
+                assert!(matches!(action, Manage::Member { .. }));
+                v.manager.selected_row = Some(16);
+                v.manager.push();
+                v.manager.pages.push((
+                    action,
+                    Management {
+                        title: "Person".into(),
+                        rows: vec![],
+                    },
+                ));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            let manager = &view.read(cx).manager;
+            assert_eq!(manager.scroll.offset(), before);
+            assert!(manager.restored_row.as_ref().unwrap().1.is_focused(w));
+        });
+    }
+
     #[test]
     fn invite_search_selects_without_sending() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};
@@ -1466,7 +1614,7 @@ mod tests {
                         rows: vec![],
                     },
                 ));
-                v.management_back(cx);
+                v.management_back(w, cx);
                 assert!(v.panel == Panel::Chats);
             });
         });
