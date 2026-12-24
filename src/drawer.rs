@@ -959,6 +959,13 @@ impl Messenger {
         let page = if self.in_settings {
             div()
                 .child(self.profile_card(cx))
+                .child(
+                    Button::new("blocked-users")
+                        .label(tr::blocked_users())
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.manage(element_native::Manage::BlockedUsers, String::new(), w, cx)
+                        })),
+                )
                 .child(heading(tr::on_this_computer()))
                 .child(
                     form_group()
@@ -1247,6 +1254,7 @@ mod window_tests {
                     assert!(w.try_find("general").is_some());
                     w.click("settings-account", cx);
                     w.render_frame(cx);
+                    assert!(w.try_find("blocked-users").is_some());
                     w.click("general", cx);
                     w.render_frame(cx);
                     w.click("appearance", cx);

@@ -109,6 +109,7 @@ impl Remote {
     }
 }
 pub(super) struct Global {
+    blocked: Vec<String>,
     tab: Tab,
     author: Option<String>,
     names: HashMap<String, String>,
@@ -213,6 +214,11 @@ impl Messenger {
         })
         .detach();
         self.global = Some(Global {
+            blocked: self
+                .session
+                .as_ref()
+                .map(|session| session.blocked_user_ids())
+                .unwrap_or_default(),
             tab: Tab::All,
             author: None,
             names: HashMap::new(),
@@ -233,6 +239,27 @@ impl Messenger {
             limit: 50,
         });
     }
+    pub(super) fn refresh_search_blocks(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.global.is_none() && self.archive.is_none() {
+            return;
+        }
+        let Some(session) = &self.session else { return };
+        let blocked = session.blocked_user_ids();
+        if self
+            .archive
+            .as_ref()
+            .is_some_and(|hit| hit.posts.iter().any(|post| blocked.contains(&post.sender)))
+        {
+            self.close_search();
+        }
+        if let Some(g) = &mut self.global
+            && g.blocked != blocked
+        {
+            g.blocked = blocked;
+            self.run_global(false, w, cx);
+        }
+    }
+
     pub(super) fn search_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.search.read(cx).value().trim().is_empty()
             || self.connection == Some(Connection::Expired)

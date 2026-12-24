@@ -89,7 +89,10 @@ impl CachedEvent {
 
 // History and chat previews scan the cache from newest to oldest.
 #[derive(Default)]
-pub(super) struct Edits(HashMap<(String, String, MessageProtection), Update>);
+pub(super) struct Edits<'a> {
+    updates: HashMap<(String, String, MessageProtection), Update>,
+    blocked: Option<&'a std::collections::BTreeSet<ruma::OwnedUserId>>,
+}
 
 #[derive(Default, Eq, Ord, PartialEq, PartialOrd)]
 struct Update {
@@ -100,7 +103,18 @@ struct Update {
     spans: Vec<TextSpan>,
 }
 
-impl Edits {
+impl<'a> Edits<'a> {
+    pub(super) fn new(blocked: &'a std::collections::BTreeSet<ruma::OwnedUserId>) -> Self {
+        Self {
+            blocked: Some(blocked),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn blocked(&self, user: &UserId) -> bool {
+        self.blocked.is_some_and(|ids| ids.contains(user))
+    }
+
     // Server search is restricted to rooms known to be unencrypted.
     pub(super) fn project(&mut self, event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         self.apply(event, me, MessageProtection::Plain)
@@ -116,6 +130,9 @@ impl Edits {
         me: &UserId,
         protection: MessageProtection,
     ) -> Option<Post> {
+        if self.blocked(event.sender()) {
+            return None;
+        }
         if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncRoomMessageEvent::Original(original),
         )) = &event
@@ -138,7 +155,7 @@ impl Edits {
                             .as_ref()
                             .is_some_and(|m| m.user_ids.contains(me)),
                     };
-                    let current = self.0.entry(key).or_default();
+                    let current = self.updates.entry(key).or_default();
                     if update > *current {
                         *current = update;
                     }
@@ -146,8 +163,8 @@ impl Edits {
                 return None;
             }
             if matches!(original.content.msgtype, MessageType::Text(_))
-                && !self.0.is_empty()
-                && let Some(update) = self.0.remove(&(
+                && !self.updates.is_empty()
+                && let Some(update) = self.updates.remove(&(
                     original.event_id.to_string(),
                     original.sender.to_string(),
                     protection,

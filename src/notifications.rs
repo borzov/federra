@@ -82,7 +82,8 @@ impl Session {
 #[derive(Default)]
 pub(super) struct Inbox {
     seen: VecDeque<String>,
-    pending: VecDeque<Notice>,
+    pending: VecDeque<(ruma::OwnedUserId, Notice)>,
+    blocked: std::collections::BTreeSet<ruma::OwnedUserId>,
 }
 
 fn line(s: &str) -> String {
@@ -93,6 +94,11 @@ fn line(s: &str) -> String {
 }
 
 impl Inbox {
+    pub(super) fn set_blocked(&mut self, blocked: std::collections::BTreeSet<ruma::OwnedUserId>) {
+        self.pending.retain(|(sender, _)| !blocked.contains(sender));
+        self.blocked = blocked;
+    }
+
     pub(super) fn collect(
         &mut self,
         me: &UserId,
@@ -118,14 +124,16 @@ impl Inbox {
             self.seen.push_back(id);
             if initial
                 || event.sender() == me
+                || self.blocked.contains(event.sender())
                 || !notification.actions.iter().any(|a| a.should_notify())
             {
                 continue;
             }
+            let sender = event.sender().to_owned();
             let Some(post) = post(event, me) else {
                 continue;
             };
-            self.pending.retain(|n| n.room != room);
+            self.pending.retain(|(_, n)| n.room != room);
             if self.pending.len() >= 32 {
                 self.pending.pop_front();
             }
@@ -142,18 +150,22 @@ impl Inbox {
             } else {
                 post.body
             };
-            self.pending.push_back(Notice {
-                event: post.id,
-                room: room.to_owned(),
-                title: line(&post.sender),
-                body: line(&body),
-            });
+            self.pending.push_back((
+                sender,
+                Notice {
+                    event: post.id,
+                    room: room.to_owned(),
+                    title: line(&post.sender),
+                    body: line(&body),
+                },
+            ));
         }
     }
 
     pub(super) fn take(&mut self, delivery: Delivery, active: Option<&str>) -> Vec<Notice> {
         self.pending
             .drain(..)
+            .map(|(_, notice)| notice)
             .filter(|n| delivery != Delivery::Off && Some(n.room.as_str()) != active)
             .map(|mut n| {
                 if delivery == Delivery::Hidden {
@@ -403,6 +415,30 @@ mod tests {
             .unwrap()
             .into(),
         }
+    }
+
+    #[test]
+    fn blocking_drops_pending_and_future_notices() {
+        let mut inbox = Inbox::default();
+        let me = user_id!("@me:host");
+        let sender = user_id!("@other:host");
+        let send = |inbox: &mut Inbox, id| {
+            inbox.collect(
+                me,
+                "!room:host",
+                &[message(id, sender.as_str())],
+                false,
+                None,
+            );
+        };
+        send(&mut inbox, "$pending");
+        inbox.set_blocked([sender.to_owned()].into());
+        assert!(inbox.take(Delivery::Hidden, None).is_empty());
+        send(&mut inbox, "$blocked");
+        assert!(inbox.take(Delivery::Preview, None).is_empty());
+        inbox.set_blocked(Default::default());
+        send(&mut inbox, "$visible");
+        assert_eq!(inbox.take(Delivery::Preview, None)[0].event, "$visible");
     }
 
     #[test]

@@ -170,7 +170,8 @@ impl Timeline {
         let me = client.user_id().ok_or(ChatError::Login)?;
         let room = self.session.joined(&self.room)?;
         let roots = roots(&self.session.records(), room.room_id()).await?;
-        let mut edits = edits::Edits::default();
+        let blocked = organize::blocked_users(client);
+        let mut edits = edits::Edits::new(&blocked);
         for thread in std::iter::once(None).chain(roots.iter().map(Some)) {
             let id = match thread {
                 None => LinkedChunkId::Room(room.room_id()),

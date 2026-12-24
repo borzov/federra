@@ -65,12 +65,12 @@ pub use sync::{Connection, SyncFeed};
 mod text;
 mod threads;
 mod timeline;
+pub use store::{
+    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device,
+    login, resume_session, saved_accounts, select_account,
+};
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
-pub use store::{
-    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
-    resume_session, saved_accounts, select_account,
-};
 pub use timeline::{History, RoomPeople, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -487,6 +487,7 @@ impl Session {
             rooms.extend(self.client.invited_rooms());
             let me = self.client.user_id().ok_or(ChatError::Login)?;
             let feed = self.feed.get().cloned();
+            let blocked = organize::blocked_users(&self.client);
             let mut result = Vec::with_capacity(rooms.len());
             let mut to_load = Vec::new();
             let mut live_ids = feed
@@ -544,7 +545,7 @@ impl Session {
                         && let Some(cache) = self.client.event_cache()
                         && let Ok((events, _)) = cache.room(room.room_id()).await
                     {
-                        let mut edits = edits::Edits::default();
+                        let mut edits = edits::Edits::new(&blocked);
                         events
                             .rfind_map_event_in_memory_by(|event| {
                                 edits.cached(
@@ -626,6 +627,10 @@ impl Session {
                 }
                 if let Some(feed) = &feed {
                     let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    // A concurrent sync may already have invalidated these previews.
+                    if blocked != organize::blocked_users(&self.client) {
+                        return Err(ChatError::Cancelled);
+                    }
                     for (chat, meta) in loaded {
                         cache.insert(chat.id.clone(), meta);
                         result.push(chat);

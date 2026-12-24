@@ -35,11 +35,16 @@ impl Session {
             .ok_or(ChatError::MissingRoom)?;
         let encrypted = room.encryption_state().is_encrypted();
         let original = edits::CachedEvent::read(&event, encrypted).ok_or(ChatError::Storage)?;
+        let blocked = organize::blocked_users(&self.client);
+        if blocked.contains(original.event.sender()) {
+            return Err(ChatError::MissingRoom);
+        }
         Ok((
             original,
             relations
                 .iter()
                 .filter_map(|r| edits::CachedEvent::read(r, encrypted))
+                .filter(|item| !blocked.contains(item.event.sender()))
                 .collect(),
         ))
     }

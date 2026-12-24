@@ -575,6 +575,7 @@ impl Messenger {
             Some(Manage::Home) => tr::organization(),
             Some(Manage::Room { .. }) => tr::chat_information(),
             Some(Manage::Profile) => tr::my_profile(),
+            Some(Manage::BlockedUsers) => tr::blocked_users(),
             Some(Manage::Member { .. }) => tr::member_profile(),
             Some(Manage::Members { .. }) => tr::members_and_roles(),
             _ => tr::manage(),
@@ -987,7 +988,10 @@ impl Messenger {
                 Invite { .. } => include_bytes!("icons/user-plus.svg"),
                 Rename { .. } | RenameProfile => include_bytes!("icons/pencil.svg"),
                 Leave { .. } => include_bytes!("icons/log-out.svg"),
-                Report { .. } | ReportMessage { .. } => include_bytes!("icons/flag.svg"),
+                BlockedUsers | Block { .. } => include_bytes!("icons/lock-keyhole.svg"),
+                Report { .. } | ReportMessage { .. } | ReportUser { .. } => {
+                    include_bytes!("icons/flag.svg")
+                }
                 Directory { .. } => include_bytes!("icons/globe.svg"),
                 Integrations { .. } | External { .. } => include_bytes!("icons/link.svg"),
                 Tag { .. } | Spaces | Children { .. } => include_bytes!("icons/layers.svg"),
@@ -1105,6 +1109,8 @@ impl Messenger {
                         Leave { .. }
                             | Report { .. }
                             | ReportMessage { .. }
+                            | ReportUser { .. }
+                            | Block { blocked: true, .. }
                             | Redact { .. }
                             | RemoveAvatar
                             | RemoveWidget { .. }

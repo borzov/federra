@@ -432,6 +432,9 @@ async fn listen(
                         }
                     }
                     let mut inbox = notices.lock().unwrap_or_else(|e| e.into_inner());
+                    if initial || !response.account_data.is_empty() {
+                        inbox.set_blocked(organize::blocked_users(&client));
+                    }
                     for (id, items) in &response.notifications {
                         if let Some(room) = client.get_room(id)
                             && room.state() == matrix_sdk::RoomState::Joined

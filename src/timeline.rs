@@ -146,7 +146,8 @@ async fn snapshot(
         .into_iter()
         .collect();
     let mut posts = Vec::new();
-    let mut edits = edits::Edits::default();
+    let blocked = organize::blocked_users(&room.client());
+    let mut edits = edits::Edits::new(&blocked);
     let mut own = Vec::new();
     for thread in [
         ruma::events::receipt::ReceiptThread::Unthreaded,
@@ -175,6 +176,9 @@ async fn snapshot(
                 AnySyncTimelineEvent::State(ruma::events::AnySyncStateEvent::RoomCreate(_))
             ) {
                 return Some(false);
+            }
+            if edits.blocked(event.sender()) {
+                return None;
             }
             reactions.collect(&event);
             polls.collect(&event);

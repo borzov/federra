@@ -85,6 +85,7 @@ impl Session {
                 page.row(crate::tr::direct_message(), Direct { user: user.clone() })
                     .confirm(crate::tr::open_a_direct_chat_with_user(&user));
             }
+            page.user_actions(&self.client, &uid);
             for (operation, label) in allowed(&pl, me, &uid, m.membership()) {
                 let warning = if operation == Administrator {
                     crate::tr::this_user_will_have_full_access_you()

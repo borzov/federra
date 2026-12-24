@@ -64,6 +64,7 @@ struct Inbox: View {
     @State private var invitation: Chat?
     @State private var selected: Chat?
     @State private var showAccount = false
+    @State private var showBlockedUsers = false
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
 
@@ -194,6 +195,11 @@ struct Inbox: View {
                             }
                             Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
                             NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
+                            Button("Заблокированные пользователи") { showBlockedUsers = true }
+                                .disabled(busy)
+                                .sheet(isPresented: $showBlockedUsers) {
+                                    OrganizationView(session: session, start: .blockedUsers) { _ in }
+                                }
                             NavigationLink("Резервная копия ключей") {
                                 BackupView(session: session)
                             }.disabled(busy)
@@ -572,6 +578,9 @@ struct Inbox: View {
             }
             revision += 1
             followNotice(afterOnlineRefresh: online)
+        } catch ChatError.Cancelled {
+            // A newer sync invalidated these previews.
+            return
         } catch { failure = String(localized: "Не удалось прочитать список чатов") }
     }
 
@@ -597,6 +606,7 @@ struct Inbox: View {
     }
 
     private func clearAccount() {
+        showBlockedUsers = false
         organization = nil
         notifications.reset()
         showAccount = false
@@ -653,6 +663,7 @@ struct Conversation: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var archive: ArchiveHit?
+    @State private var blockedUsers = [String]()
     @State private var searching = false
     @State private var found: String?
     @State private var transfer: Transfer?
@@ -1036,6 +1047,13 @@ struct Conversation: View {
             }.padding().background(.bar)
         }
         .task(id: revision) {
+            let blocked = session.blockedUserIds()
+            if blockedUsers != blocked {
+                blockedUsers = blocked
+                archive = nil
+                searching = false
+                found = nil
+            }
             if timeline == nil { timeline = Timeline(session: session, room: room.id) }
             await load(older: false)
         }

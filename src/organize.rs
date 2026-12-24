@@ -5,6 +5,7 @@ use ruma::{
     api::client::directory::get_public_rooms_filtered,
     events::{
         StateEventType,
+        ignored_user_list::{IgnoredUser, IgnoredUserListEventContent},
         room::{
             member::MembershipState,
             power_levels::{RoomPowerLevels, UserPowerLevel},
@@ -31,6 +32,14 @@ pub enum Manage {
         user: String,
     },
     Profile,
+    BlockedUsers,
+    Block {
+        user: String,
+        blocked: bool,
+    },
+    ReportUser {
+        user: String,
+    },
     RenameProfile,
     Avatar,
     RemoveAvatar,
@@ -165,6 +174,41 @@ impl Management {
         });
         self.rows.last_mut().unwrap()
     }
+    fn block(&mut self, user: &UserId, blocked: bool, show_id: bool) {
+        let (label, confirmation) = if blocked {
+            (tr::block_user(), tr::block_confirmation(&user))
+        } else {
+            (tr::unblock_user(), tr::unblock_confirmation(&user))
+        };
+        self.row(
+            if show_id {
+                format!("{label} · {user}")
+            } else {
+                label.into()
+            },
+            Manage::Block {
+                user: user.to_string(),
+                blocked,
+            },
+        )
+        .confirm(confirmation);
+    }
+
+    fn user_actions(&mut self, client: &Client, user: &UserId) {
+        if Some(user) == client.user_id() {
+            return;
+        }
+        self.block(user, !blocked_users(client).contains(user), false);
+        self.row(
+            tr::report_user(),
+            Manage::ReportUser {
+                user: user.to_string(),
+            },
+        )
+        .ask(tr::reason())
+        .confirm(tr::report_disclosure(&user));
+    }
+
     fn room(&mut self, c: &Chat) {
         self.row(c.title.clone(), Manage::Room { id: c.id.clone() });
     }
@@ -202,12 +246,27 @@ fn widget_link(s: &str) -> Result<url::Url, ChatError> {
         })
         .ok_or(ChatError::Address)
 }
+pub(super) fn blocked_users(client: &Client) -> BTreeSet<ruma::OwnedUserId> {
+    client
+        .subscribe_to_ignore_user_list_changes()
+        .get()
+        .into_iter()
+        .collect()
+}
+
 fn denied<T>(_: T) -> ChatError {
     ChatError::Membership
 }
 
 #[uniffi::export]
 impl Session {
+    pub fn blocked_user_ids(&self) -> Vec<String> {
+        blocked_users(&self.client)
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
+
     pub fn manage(&self, action: Manage, input: String) -> Result<Management, ChatError> {
         use Manage::*;
         let text = input.trim();
@@ -314,6 +373,7 @@ impl Session {
             page.row(crate::tr::remove_photo(), RemoveAvatar)
                 .confirm(crate::tr::remove_profile_photo());
         }
+        page.row(tr::blocked_users(), BlockedUsers);
         Ok(page)
     }
     async fn message_page(
@@ -325,6 +385,7 @@ impl Session {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         let r = self.joined(&id)?;
+        let uid = UserId::parse(&user).map_err(denied)?;
         let mut page = Management::new(crate::tr::message());
         page.row(
             user.clone(),
@@ -333,15 +394,16 @@ impl Session {
                 user,
             },
         );
+        page.user_actions(&self.client, &uid);
         page.row(
-            crate::tr::report(),
+            tr::report_message(),
             ReportMessage {
                 id: id.clone(),
                 event: event.clone(),
             },
         )
         .ask(crate::tr::reason())
-        .confirm(crate::tr::send_this_report_to_the_server_administrator());
+        .confirm(tr::report_disclosure(&format!("{id} · {event}")));
         if r.power_levels()
             .await
             .map_err(denied)?
@@ -431,6 +493,51 @@ impl Session {
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         match action {
             Profile => return self.profile_page().await,
+            BlockedUsers => {
+                let mut page = Management::new(tr::blocked_users());
+                for user in blocked_users(&self.client) {
+                    page.block(&user, false, true);
+                }
+                if page.rows.is_empty() {
+                    page.row(tr::nothing_here_yet(), Info);
+                }
+                return Ok(page);
+            }
+            Block { user, blocked } => {
+                let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
+                if user == me {
+                    return Err(ChatError::Address);
+                }
+                // Matrix replaces the entire list. Preserve changes made since the last sync.
+                let account = self.client.account();
+                let mut list = account
+                    .fetch_account_data_static::<IgnoredUserListEventContent>()
+                    .await
+                    .map_err(|_| ChatError::Network)?
+                    .map(|raw| raw.deserialize())
+                    .transpose()
+                    .map_err(denied)?
+                    .unwrap_or_default();
+                if blocked {
+                    list.ignored_users.insert(user, IgnoredUser::new());
+                } else {
+                    list.ignored_users.remove(&user);
+                }
+                account
+                    .set_account_data(list)
+                    .await
+                    .map_err(|_| ChatError::Network)?;
+            }
+            ReportUser { user } => {
+                let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
+                if user == me || text.is_empty() {
+                    return Err(ChatError::Address);
+                }
+                self.client
+                    .report_user(&user, text.to_owned())
+                    .await
+                    .map_err(denied)?;
+            }
             Avatar => {
                 let bytes = files::read_file(std::path::Path::new(text))?;
                 let image = media::thumbnail(&bytes)?;
@@ -587,6 +694,7 @@ impl Session {
         match action {
             Home => {
                 p.row(crate::tr::my_profile(), Profile);
+                p.row(tr::blocked_users(), BlockedUsers);
                 p.row(
                     crate::tr::room_directory(),
                     Directory {
@@ -735,9 +843,9 @@ impl Session {
                     p.row(crate::tr::rename(), Rename { id: id.clone() })
                         .ask(crate::tr::name());
                 }
-                p.row(crate::tr::report(), Report { id: id.clone() })
+                p.row(tr::report_room(), Report { id: id.clone() })
                     .ask(crate::tr::reason())
-                    .confirm(crate::tr::send_this_report_to_the_server_administrator());
+                    .confirm(tr::report_disclosure(&id));
                 p.row(crate::tr::leave(), Leave { id: id.clone() })
                     .confirm(crate::tr::leave_room_confirmation(&id));
             }
