@@ -433,11 +433,18 @@ async fn listen(
                     }
                     let mut inbox = notices.lock().unwrap_or_else(|e| e.into_inner());
                     for (id, items) in &response.notifications {
-                        if client
-                            .get_room(id)
-                            .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+                        if let Some(room) = client.get_room(id)
+                            && room.state() == matrix_sdk::RoomState::Joined
                         {
-                            inbox.collect(me, id.as_str(), items, initial);
+                            let encrypted = room.encryption_state().is_encrypted().then(|| {
+                                response
+                                    .rooms
+                                    .joined
+                                    .get(id)
+                                    .map(|update| update.timeline.events.as_slice())
+                                    .unwrap_or_default()
+                            });
+                            inbox.collect(me, id.as_str(), items, initial, encrypted);
                         }
                     }
                 }

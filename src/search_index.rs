@@ -36,7 +36,7 @@ impl Entry {
         {
             text = format!("{name} · {text}");
         }
-        let preview = text.chars().take(180).collect();
+        let preview = post.protection.preview(&text).chars().take(180).collect();
         Self {
             hit: SearchHit {
                 room: room.into(),

@@ -1049,11 +1049,12 @@ impl Messenger {
             .unwrap_or_else(|| tr("Ответ на сообщение", "Reply to message").into());
         let text = post
             .map(|p| {
-                if p.media.is_some() {
+                let body = if p.media.is_some() {
                     media_panel::label(p)
                 } else {
                     rich_text::displayed(p).chars().take(120).collect()
-                }
+                };
+                p.protection.preview(&body)
             })
             .unwrap_or_else(|| tr("К исходному сообщению", "Original message").into());
         let target = target.to_owned();
@@ -1709,6 +1710,14 @@ impl Messenger {
                                 .cursor_pointer()
                                 .on_click(cx.listener(profile))
                                 .child(self.sender_name(&post.sender)),
+                        )
+                    })
+                    .when_some(post.protection.warning(), |d, warning| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("⚠ {warning}")),
                         )
                     })
                     .when_some(post.reply_to.as_ref(), |d, id| {

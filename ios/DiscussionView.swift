@@ -44,6 +44,7 @@ struct DiscussionView: View {
                                     .disabled(!posts.contains { $0.id == id })
                             }
                             RichText(post: post)
+                            post.protectionNotice
                             if post.edited { Text("изменено").font(.caption).foregroundStyle(.secondary) }
                             if !post.mine {
                                 Button("Упомянуть") {
@@ -76,7 +77,7 @@ struct DiscussionView: View {
     }
 
     private func quote(_ id: String) -> some View {
-        Text(verbatim: "↪ " + (posts.first { $0.id == id }?.body ?? String(localized: "Недоступное сообщение")))
+        Text(verbatim: "↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Недоступное сообщение")))
             .font(.caption).lineLimit(2).foregroundStyle(.secondary)
     }
 

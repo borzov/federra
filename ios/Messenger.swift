@@ -651,6 +651,7 @@ struct Conversation: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                         }
                         VStack(alignment: .leading, spacing: 3) {
+                            post.protectionNotice
                             if !post.mine {
                                 Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
                             }
@@ -679,7 +680,7 @@ struct Conversation: View {
                                         }
                                     }
                                 } label: {
-                                    Text("↪ " + (posts.first { $0.id == id }?.body ?? String(localized: "Ответ на сообщение")))
+                                    Text("↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Ответ на сообщение")))
                                         .font(.caption).lineLimit(2)
                                 }
                             }
@@ -941,7 +942,7 @@ struct Conversation: View {
                     }
                 } else if let reply = draft.reply {
                     HStack {
-                        Text("↪ " + (posts.first { $0.id == reply }?.body ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
+                        Text("↪ " + (posts.first { $0.id == reply }?.protectedPreview ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
                         Spacer()
                         Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
                     }
@@ -1029,7 +1030,7 @@ struct Conversation: View {
                 }
                 ForEach(pins, id: \.id) { post in
                     Button { reader.scrollTo(post.id, anchor: .center) } label: {
-                        Text(verbatim: String(post.body.prefix(60)))
+                        Text(verbatim: String(post.protectedPreview.prefix(60)))
                     }
                 }
             } label: {

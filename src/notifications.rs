@@ -67,7 +67,7 @@ impl Session {
                     .runtime
                     .block_on(self.cached_events(&joined, &target))?;
                 let me = self.client.user_id().ok_or(ChatError::Login)?;
-                if post(original, me).is_none_or(|p| p.mine || p.undecrypted) {
+                if post(original.event, me).is_none_or(|p| p.mine || p.undecrypted) {
                     return Err(ChatError::Send);
                 }
                 self.enqueue_message(room, text, Some(event))?;
@@ -99,6 +99,7 @@ impl Inbox {
         room: &str,
         items: &[Notification],
         initial: bool,
+        encrypted: Option<&[matrix_sdk::deserialized_responses::TimelineEvent]>,
     ) {
         for notification in items {
             let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &notification.event else {
@@ -128,11 +129,24 @@ impl Inbox {
             if self.pending.len() >= 32 {
                 self.pending.pop_front();
             }
+            // Raw notifications omit encryption metadata. Never show a body
+            // from an encrypted room without its matching timeline event.
+            let body = if let Some(events) = encrypted {
+                events
+                    .iter()
+                    .find(|e| e.event_id().is_some_and(|id| id.as_str() == post.id))
+                    .and_then(|event| edits::CachedEvent::read(event, true))
+                    .and_then(|event| edits::Edits::default().cached(event, me))
+                    .map(|item| item.protection.preview(&item.body))
+                    .unwrap_or_else(|| tr("Новое сообщение", "New message").into())
+            } else {
+                post.body
+            };
             self.pending.push_back(Notice {
                 event: post.id,
                 room: room.to_owned(),
                 title: line(&post.sender),
-                body: line(&post.body),
+                body: line(&body),
             });
         }
     }
@@ -399,12 +413,13 @@ mod tests {
         let other = "@other:host";
         let mut muted = message("$silent", other);
         muted.actions.clear();
-        inbox.collect(me, room, &[message("$old", other)], true);
+        inbox.collect(me, room, &[message("$old", other)], true, None);
         inbox.collect(
             me,
             room,
             &[message("$old", other), message("$mine", me.as_str()), muted],
             false,
+            None,
         );
         assert!(inbox.take(Delivery::Preview, None).is_empty());
         inbox.collect(
@@ -412,6 +427,7 @@ mod tests {
             room,
             &[message("$a", other), message("$b", other)],
             false,
+            None,
         );
         let batch = inbox.take(Delivery::Hidden, None);
         assert_eq!(batch.len(), 1);
@@ -419,16 +435,21 @@ mod tests {
         assert_eq!(batch[0].title, "Federra");
         assert_eq!(batch[0].room, room);
         assert_eq!(batch[0].event, "$b");
-        inbox.collect(me, room, &[message("$b", other)], false);
+        inbox.collect(me, room, &[message("$b", other)], false, None);
         assert!(inbox.take(Delivery::Preview, None).is_empty());
-        inbox.collect(me, room, &[message("$c", other)], false);
+        inbox.collect(me, room, &[message("$c", other)], false, None);
         assert!(inbox.take(Delivery::Preview, Some(room)).is_empty());
-        inbox.collect(me, room, &[message("$d", other)], false);
+        inbox.collect(me, room, &[message("$d", other)], false, None);
         assert!(inbox.take(Delivery::Off, None).is_empty());
         assert!(inbox.take(Delivery::Preview, None).is_empty());
-        inbox.collect(me, room, &[message("$e", other)], false);
+        inbox.collect(me, room, &[message("$e", other)], false, None);
         let preview = inbox.take(Delivery::Preview, None);
         assert_eq!(preview[0].body, "private text");
+        inbox.collect(me, room, &[message("$missing", other)], false, Some(&[]));
+        assert_eq!(
+            inbox.take(Delivery::Preview, None)[0].body,
+            "Новое сообщение"
+        );
         assert_eq!(preview[0].title, other);
     }
 

@@ -4,6 +4,7 @@ pub(super) struct Forward {
     source: String,
     event: String,
     body: String,
+    warning: Option<&'static str>,
     attachment: bool,
     caption: Option<String>,
     include_caption: bool,
@@ -87,6 +88,7 @@ impl Messenger {
             source: source.id.clone(),
             event: post.id.clone(),
             body: post.filename.clone().unwrap_or_else(|| post.body.clone()),
+            warning: post.protection.warning(),
             attachment: post.filename.is_some(),
             caption: post
                 .filename
@@ -123,6 +125,9 @@ impl Messenger {
             } else {
                 crate::tr("Переслать текст", "Forward text")
             }))
+            .when_some(forward.warning, |d, warning| {
+                d.child(format!("⚠ {warning}"))
+            })
             .child(
                 div()
                     .id("quoted")
@@ -336,6 +341,7 @@ mod tests {
                 source: "!origin:localhost".into(),
                 event: "$original".into(),
                 body: "notes.txt".into(),
+                warning: None,
                 attachment: true,
                 caption: Some("Заметки".into()),
                 include_caption: true,

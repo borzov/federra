@@ -114,7 +114,8 @@ async fn read_block(
     client: &Client,
     id: LinkedChunkId<'_>,
     before: Option<ChunkIdentifier>,
-) -> Result<(Option<ChunkIdentifier>, Vec<AnySyncTimelineEvent>), ChatError> {
+    encrypted: bool,
+) -> Result<(Option<ChunkIdentifier>, Vec<edits::CachedEvent>), ChatError> {
     let store = match client
         .event_cache_store()
         .lock()
@@ -154,7 +155,7 @@ async fn read_block(
             if duplicates.contains(event.event_id()?) {
                 return None;
             }
-            event.raw().deserialize().ok()
+            edits::CachedEvent::read(&event, encrypted)
         })
         .collect();
     Ok((next, events))
@@ -178,9 +179,10 @@ impl Timeline {
             let mut first = true;
             let mut before = None;
             loop {
-                let (next, events) = read_block(client, id, before).await?;
+                let (next, events) =
+                    read_block(client, id, before, room.encryption_state().is_encrypted()).await?;
                 for event in events.into_iter().rev() {
-                    let Some(item) = edits.project(event, me) else {
+                    let Some(item) = edits.cached(event, me) else {
                         continue;
                     };
                     if thread.is_some_and(|root| item.thread_root.as_deref() != Some(root.as_str()))
@@ -313,10 +315,10 @@ impl Timeline {
             let me = self.session.client.user_id().ok_or(ChatError::Login)?;
             let mut edits = edits::Edits::default();
             for relation in related {
-                edits.project(relation, me);
+                edits.cached(relation, me);
             }
             posts.clear();
-            posts.push_back(edits.project(original, me).ok_or(ChatError::Archive)?);
+            posts.push_back(edits.cached(original, me).ok_or(ChatError::Archive)?);
         }
         Ok(ArchiveHit {
             posts: posts.into(),

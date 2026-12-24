@@ -202,6 +202,10 @@ fn synapse_encrypted_round_trip() {
     bob.enqueue_message(id.clone(), "Привет".into(), None)
         .unwrap();
     let msg = receive(&alice, &id, "Привет");
+    assert!(matches!(
+        msg.protection,
+        MessageProtection::Signed | MessageProtection::Verified
+    ));
     let bob_room = bob.room(&id).unwrap();
     for typing in [true, false] {
         bob.runtime

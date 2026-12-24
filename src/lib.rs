@@ -9,6 +9,7 @@ mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
+pub use edits::{MessageProtection, message_warning};
 mod mentions;
 pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
 mod archive;
@@ -129,6 +130,7 @@ pub struct Chat {
 /// Plain content for display without executing event HTML.
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct Post {
+    pub protection: MessageProtection,
     pub undecrypted: bool,
     pub id: String,
     pub sender: String,
@@ -220,8 +222,14 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         _ if poll.is_some() => &poll.as_ref()?.question,
         _ => return None,
     };
+    let undecrypted = matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
     Some(Post {
-        undecrypted: matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_)),
+        protection: if undecrypted {
+            MessageProtection::Undecrypted
+        } else {
+            MessageProtection::Plain
+        },
+        undecrypted,
         id: msg.event_id().to_string(),
         sender: msg.sender().to_string(),
         body: if spans.iter().any(|span| span.spoiler) {
@@ -800,7 +808,13 @@ impl Session {
                         let mut edits = edits::Edits::default();
                         events
                             .rfind_map_event_in_memory_by(|event| {
-                                edits.project(event.raw().deserialize().ok()?, me)
+                                edits.cached(
+                                    edits::CachedEvent::read(
+                                        event,
+                                        room.encryption_state().is_encrypted(),
+                                    )?,
+                                    me,
+                                )
                             })
                             .await
                             .ok()
@@ -826,7 +840,8 @@ impl Session {
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
                     let preview_text: Option<String> = preview.map(|p| {
-                        preview_body(&p.body, p.reply_to.is_some())
+                        p.protection
+                            .preview(preview_body(&p.body, p.reply_to.is_some()))
                             .chars()
                             .take(140)
                             .collect()

@@ -1,5 +1,19 @@
 import SwiftUI
 
+extension Post {
+    var protectedPreview: String {
+        guard let warning = messageWarning(protection: protection) else { return body }
+        return "⚠ \(warning) · \(body)"
+    }
+
+    @ViewBuilder var protectionNotice: some View {
+        if let warning = messageWarning(protection: protection) {
+            Label(warning, systemImage: "exclamationmark.triangle")
+                .font(.caption.bold()).foregroundStyle(.primary)
+        }
+    }
+}
+
 struct RichText: View {
     let post: Post
     @Environment(\.openURL) private var openURL

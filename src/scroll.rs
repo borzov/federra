@@ -61,6 +61,7 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
         .map(|n| Post {
             id: format!("${n}"),
             body: "same".into(),
+            protection: element_native::MessageProtection::Plain,
             undecrypted: false,
             sender: "@a:example.org".into(),
             timestamp: 123,

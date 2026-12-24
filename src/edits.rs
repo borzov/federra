@@ -1,13 +1,103 @@
 use super::*;
+use matrix_sdk::deserialized_responses::{
+    DeviceLinkProblem, TimelineEvent, TimelineEventKind, VerificationLevel, VerificationState,
+};
 use matrix_sdk::{
     room::edit::EditedContent,
     ruma::events::room::message::{MessageType, RoomMessageEventContentWithoutRelation},
 };
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, uniffi::Enum)]
+pub enum MessageProtection {
+    Plain,
+    PlainInEncryptedRoom,
+    Undecrypted,
+    Verified,
+    Signed,
+    IdentityChanged,
+    Unsigned,
+    UnknownDevice,
+    InsecureSource,
+    MismatchedSender,
+}
+
+impl MessageProtection {
+    pub(super) fn of(event: &TimelineEvent, encrypted: bool) -> Self {
+        match &event.kind {
+            TimelineEventKind::PlainText { .. } if encrypted => Self::PlainInEncryptedRoom,
+            TimelineEventKind::PlainText { .. } => Self::Plain,
+            TimelineEventKind::UnableToDecrypt { .. } => Self::Undecrypted,
+            TimelineEventKind::Decrypted(event) => {
+                match &event.encryption_info.verification_state {
+                    VerificationState::Verified => Self::Verified,
+                    VerificationState::Unverified(level) => match level {
+                        VerificationLevel::UnverifiedIdentity => Self::Signed,
+                        VerificationLevel::VerificationViolation => Self::IdentityChanged,
+                        VerificationLevel::UnsignedDevice => Self::Unsigned,
+                        VerificationLevel::None(DeviceLinkProblem::MissingDevice) => {
+                            Self::UnknownDevice
+                        }
+                        VerificationLevel::None(DeviceLinkProblem::InsecureSource) => {
+                            Self::InsecureSource
+                        }
+                        VerificationLevel::MismatchedSender => Self::MismatchedSender,
+                    },
+                }
+            }
+        }
+    }
+
+    pub fn warning(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Plain | Self::Verified | Self::Signed | Self::Undecrypted => return None,
+            Self::PlainInEncryptedRoom => {
+                tr("Отправлено без шифрования", "Sent without encryption")
+            }
+            Self::IdentityChanged => tr("Ключ отправителя изменился", "Sender’s identity changed"),
+            Self::Unsigned => tr(
+                "Устройство без подписи владельца",
+                "Device not signed by its owner",
+            ),
+            Self::UnknownDevice => tr("Неизвестное устройство", "Unknown device"),
+            Self::InsecureSource => tr("Источник ключа не подтверждён", "Unverified key source"),
+            Self::MismatchedSender => tr(
+                "Отправитель не совпадает с владельцем ключа",
+                "Sender does not match key owner",
+            ),
+        })
+    }
+
+    pub fn preview(self, body: &str) -> String {
+        match self.warning() {
+            Some(warning) => format!("⚠ {warning} · {body}"),
+            None => body.into(),
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn message_warning(protection: MessageProtection) -> Option<String> {
+    protection.warning().map(str::to_owned)
+}
+
+pub(super) struct CachedEvent {
+    pub event: AnySyncTimelineEvent,
+    pub protection: MessageProtection,
+}
+
+impl CachedEvent {
+    pub fn read(event: &TimelineEvent, encrypted: bool) -> Option<Self> {
+        Some(Self {
+            event: event.raw().deserialize().ok()?,
+            protection: MessageProtection::of(event, encrypted),
+        })
+    }
+}
+
 // History and chat previews scan the cache from newest to oldest.
 #[derive(Default)]
-pub(super) struct Edits(HashMap<(String, String), Update>);
+pub(super) struct Edits(HashMap<(String, String, MessageProtection), Update>);
 
 #[derive(Default, Eq, Ord, PartialEq, PartialOrd)]
 struct Update {
@@ -19,7 +109,21 @@ struct Update {
 }
 
 impl Edits {
+    // Server search is restricted to rooms known to be unencrypted.
     pub(super) fn project(&mut self, event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
+        self.apply(event, me, MessageProtection::Plain)
+    }
+
+    pub(super) fn cached(&mut self, item: CachedEvent, me: &UserId) -> Option<Post> {
+        self.apply(item.event, me, item.protection)
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        event: AnySyncTimelineEvent,
+        me: &UserId,
+        protection: MessageProtection,
+    ) -> Option<Post> {
         if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncRoomMessageEvent::Original(original),
         )) = &event
@@ -29,6 +133,7 @@ impl Edits {
                     let key = (
                         replacement.event_id.to_string(),
                         original.sender.to_string(),
+                        protection,
                     );
                     let update = Update {
                         timestamp: original.origin_server_ts.0.into(),
@@ -50,11 +155,14 @@ impl Edits {
             }
             if matches!(original.content.msgtype, MessageType::Text(_))
                 && !self.0.is_empty()
-                && let Some(update) = self
-                    .0
-                    .remove(&(original.event_id.to_string(), original.sender.to_string()))
+                && let Some(update) = self.0.remove(&(
+                    original.event_id.to_string(),
+                    original.sender.to_string(),
+                    protection,
+                ))
             {
                 let mut item = post(event, me)?;
+                item.protection = protection;
                 item.body = if update.spans.iter().any(|span| span.spoiler) {
                     formatting::masked(&update.spans)
                 } else {
@@ -66,7 +174,11 @@ impl Edits {
                 return Some(item);
             }
         }
-        post(event, me)
+        let mut item = post(event, me)?;
+        if !item.undecrypted {
+            item.protection = protection;
+        }
+        Some(item)
     }
 }
 
@@ -115,6 +227,42 @@ impl Session {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_replacement_must_match_the_protection_of_its_original() {
+        use MessageProtection::*;
+        let me = ruma::user_id!("@me:localhost");
+        for (original, edit, allowed) in [
+            (Verified, PlainInEncryptedRoom, false),
+            (PlainInEncryptedRoom, Verified, false),
+            (Verified, Signed, false),
+            (Signed, Unsigned, false),
+            (Signed, Signed, true),
+            (Verified, Verified, true),
+        ] {
+            let mut edits = Edits::default();
+            let replacement = serde_json::from_value(json!({
+                "type":"m.room.message","event_id":"$edit","sender":me,"origin_server_ts":2,
+                "content":{"body":"* changed","msgtype":"m.text",
+                    "m.new_content":{"msgtype":"m.text","body":"changed"},
+                    "m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}
+            }))
+            .unwrap();
+            assert!(edits.apply(replacement, me, edit).is_none());
+            let event = serde_json::from_value(json!({
+                "type":"m.room.message","event_id":"$original","sender":me,"origin_server_ts":1,
+                "content":{"body":"original","msgtype":"m.text"}
+            }))
+            .unwrap();
+            let item = edits.apply(event, me, original).unwrap();
+            assert_eq!(item.protection, original);
+            assert_eq!(item.edited, allowed);
+            assert_eq!(item.body, if allowed { "changed" } else { "original" });
+        }
+        assert!(PlainInEncryptedRoom.warning().is_some());
+        assert!(Plain.warning().is_none());
+        assert!(Signed.warning().is_none());
+    }
 
     #[test]
     fn only_latest_text_edit_from_original_sender_changes_the_post() {

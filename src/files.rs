@@ -93,7 +93,7 @@ impl Session {
         let check = || {
             let (event, _) = self.runtime.block_on(self.cached_events(&from, &target))?;
             let me = self.client.user_id().ok_or(ChatError::Login)?;
-            let original = post(event, me).ok_or(ChatError::Forward)?;
+            let original = post(event.event, me).ok_or(ChatError::Forward)?;
             if original.filename.as_deref() != Some(&expected_name)
                 || caption.as_ref().is_some_and(|text| text != &original.body)
             {

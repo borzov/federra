@@ -20,7 +20,7 @@ impl Session {
         &self,
         room: &Room,
         target: &EventId,
-    ) -> Result<(AnySyncTimelineEvent, Vec<AnySyncTimelineEvent>), ChatError> {
+    ) -> Result<(edits::CachedEvent, Vec<edits::CachedEvent>), ChatError> {
         let (cache, _guard) = self
             .client
             .event_cache()
@@ -33,12 +33,13 @@ impl Session {
             .await
             .map_err(|_| ChatError::Storage)?
             .ok_or(ChatError::MissingRoom)?;
-        let original = event.raw().deserialize().map_err(|_| ChatError::Storage)?;
+        let encrypted = room.encryption_state().is_encrypted();
+        let original = edits::CachedEvent::read(&event, encrypted).ok_or(ChatError::Storage)?;
         Ok((
             original,
             relations
                 .iter()
-                .filter_map(|r| r.raw().deserialize().ok())
+                .filter_map(|r| edits::CachedEvent::read(r, encrypted))
                 .collect(),
         ))
     }
@@ -62,9 +63,9 @@ impl Session {
         let (original, related) = self.runtime.block_on(self.cached_events(&from, &target))?;
         let mut edits = edits::Edits::default();
         for event in related {
-            edits.project(event, me);
+            edits.cached(event, me);
         }
-        let post = edits.project(original, me).ok_or(ChatError::Forward)?;
+        let post = edits.cached(original, me).ok_or(ChatError::Forward)?;
         if !post.forwardable || post.body != expected {
             return Err(ChatError::Forward);
         }

@@ -27,20 +27,20 @@ impl Session {
         // Relations fetched outside the room timeline can lack a room position.
         // Process replacements first even when their timestamp ties the original.
         related.sort_by_key(|event| {
-            let edit = matches!(event, AnySyncTimelineEvent::MessageLike(
+            let edit = matches!(&event.event, AnySyncTimelineEvent::MessageLike(
                 AnySyncMessageLikeEvent::RoomMessage(SyncRoomMessageEvent::Original(msg))
             ) if matches!(msg.content.relates_to, Some(Relation::Replacement(_))));
-            (edit, event.origin_server_ts())
+            (edit, event.event.origin_server_ts())
         });
         let mut edits = edits::Edits::default();
         let mut posts: Vec<_> = related
             .into_iter()
             .rev()
-            .filter_map(|event| edits.project(event, me))
+            .filter_map(|event| edits.cached(event, me))
             .filter(|item| item.thread_root.as_deref() == Some(root.as_str()))
             .collect();
         let first = edits
-            .project(original, me)
+            .cached(original, me)
             .filter(|p| p.thread_root.is_none())
             .ok_or(ChatError::Thread)?;
         posts.push(first);

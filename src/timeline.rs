@@ -167,7 +167,8 @@ async fn snapshot(
                 newer = Some(posts.len());
             }
             receipts.record(id, posts.len());
-            let event = event.raw().deserialize().ok()?;
+            let edits::CachedEvent { event, protection } =
+                edits::CachedEvent::read(event, room.encryption_state().is_encrypted())?;
             if matches!(
                 event,
                 AnySyncTimelineEvent::State(ruma::events::AnySyncStateEvent::RoomCreate(_))
@@ -178,7 +179,7 @@ async fn snapshot(
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
             let transaction = event.transaction_id().map(ToString::to_string);
-            let mut item = edits.project(event, me)?;
+            let mut item = edits.apply(event, me, protection)?;
             polls.apply(&mut item, me);
             item.pinned = is_pinned;
             item.reactions = reactions.take(&item.id, me);

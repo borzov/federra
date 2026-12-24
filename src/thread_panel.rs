@@ -192,6 +192,14 @@ impl Messenger {
                     .text_color(tone(0x14689e))
                     .child(self.sender_name(&post.sender)),
             )
+            .when_some(post.protection.warning(), |d, warning| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(tone(0xa93324))
+                        .child(format!("⚠ {warning}")),
+                )
+            })
             .when_some(post.reply_to.as_ref(), |d, id| {
                 let event = id.clone();
                 d.child(
@@ -375,6 +383,6 @@ fn quote(posts: &[Post], id: &str) -> String {
     posts
         .iter()
         .find(|p| p.id == id)
-        .map(|p| format!("↪ {}", p.body))
+        .map(|p| format!("↪ {}", p.protection.preview(&p.body)))
         .unwrap_or_else(|| crate::tr("↪ Недоступное сообщение", "↪ Message unavailable").into())
 }

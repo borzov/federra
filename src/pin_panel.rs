@@ -41,7 +41,7 @@ impl Messenger {
         {
             return pane
                 .p_2()
-                .child(div().truncate().child(post.body.clone()))
+                .child(div().truncate().child(post.protection.preview(&post.body)))
                 .child(
                     Button::new("confirm-pin")
                         .primary()
@@ -129,7 +129,13 @@ impl Messenger {
                         div().child(
                             Button::new(("jump-pin", i))
                                 .ghost()
-                                .label(post.body.chars().take(50).collect::<String>())
+                                .label(
+                                    post.protection
+                                        .preview(&post.body)
+                                        .chars()
+                                        .take(50)
+                                        .collect::<String>(),
+                                )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if let Some(index) =
                                         v.posts.iter().position(|p| p.id == target && p.pinned)

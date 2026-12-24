@@ -205,11 +205,11 @@ impl Session {
         self.runtime.block_on(async {
             let (start, related) = self.cached_events(&room, &target).await?;
             let mut polls = Polls::default();
-            polls.collect(&start);
+            polls.collect(&start.event);
             for e in related {
-                polls.collect(&e);
+                polls.collect(&e.event);
             }
-            let mut item = post(start, me).ok_or(ChatError::Poll)?;
+            let mut item = post(start.event, me).ok_or(ChatError::Poll)?;
             polls.apply(&mut item, me);
             let poll = item.poll.filter(|p| !p.closed).ok_or(ChatError::Poll)?;
             match choice {
