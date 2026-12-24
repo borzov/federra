@@ -81,21 +81,18 @@ for size in 16 32 128 256 512; do
     sips -Z "$((size*2))" "$icon" --out "$base@2x.png" >/dev/null
 done
 iconutil -c icns "$work/icon.iconset" -o "$res/Federra.icns"
-for language in ru en; do
-    mkdir "$res/$language.lproj"
-    grep '"NSMicrophoneUsageDescription"' "ios/Resources/$language.lproj/InfoPlist.strings" >"$res/$language.lproj/InfoPlist.strings"
-done
+python3 scripts/localize.py macos "$res"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleExecutable -string federra "$plist"
 plutil -insert CFBundleName -string "Federra" "$plist"
 plutil -insert CFBundleIdentifier -string org.example.ElementNative "$plist"
-plutil -insert CFBundleDevelopmentRegion -string ru "$plist"
+plutil -insert CFBundleDevelopmentRegion -string en "$plist"
 plutil -insert CFBundleIconFile -string Federra.icns "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$number" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
-plutil -insert NSMicrophoneUsageDescription -string "Микрофон нужен для записи голосовых сообщений." "$plist"
+plutil -insert NSMicrophoneUsageDescription -string "Record voice messages to send in chats." "$plist"
 plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"Matrix","CFBundleURLSchemes":["matrix"]}]' "$plist"
 plutil -lint "$plist"
 if [[ $identity = - ]]; then

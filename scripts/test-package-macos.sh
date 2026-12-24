@@ -5,6 +5,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/target/release" "$tmp/prototype" "$tmp/bin"
 cp "$(dirname "$0")/package-macos.sh" "$tmp/scripts/"
+cp "$(dirname "$0")/localize.py" "$tmp/scripts/"
+mkdir "$tmp/ios"
+cp "$(dirname "$0")/../ios/localization.json" "$tmp/ios/"
+cp -R "$(dirname "$0")/../locales" "$tmp/"
 cd "$tmp"
 echo original >target/release/federra
 touch prototype/LUCIDE-LICENSE
@@ -50,6 +54,10 @@ compgen -G 'target/dist/*.dmg' >/dev/null
 [[ $(cat target/release/federra) == original ]]
 [[ $(cat target/symbols/federra-1234) == original ]]
 [[ $(cat target/release/Federra.app/Contents/MacOS/federra) == stripped ]]
+for catalog in locales/*.json; do
+    lang=$(basename "$catalog" .json)
+    test -s "target/release/Federra.app/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
 mkdir target/debug
 cp target/release/federra target/debug/
 bash scripts/package-macos.sh
