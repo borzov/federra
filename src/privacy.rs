@@ -482,7 +482,7 @@ impl Messenger {
         };
         let p = &self.privacy;
         let o = p.editing;
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
         let choice = |id: &'static str,
                       title: &'static str,
                       values: Vec<(u32, &'static str)>,
@@ -503,16 +503,16 @@ impl Messenger {
                         for &(n, name) in &values {
                             let owner = owner.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(name).checked(selected == n).on_click(
-                                    move |_, _, cx| {
+                                appearance::menu_choice(name)
+                                    .checked(selected == n)
+                                    .on_click(move |_, _, cx| {
                                         let _ = owner.update(cx, |v, cx| {
                                             set(&mut v.privacy.editing, n);
                                             v.privacy.invalid = false;
                                             v.privacy.confirmed = false;
                                             cx.notify();
                                         });
-                                    },
-                                ),
+                                    }),
                             );
                         }
                         menu

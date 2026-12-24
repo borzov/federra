@@ -745,6 +745,7 @@ impl Messenger {
         });
         if self.first_unread.as_ref().map(|u| u.index) != unread.as_ref().map(|u| u.index)
             || self.people.names != page.people.names
+            || self.people.trust.unsigned_users != page.people.trust.unsigned_users
         {
             self.scroll.remeasure();
         }

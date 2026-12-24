@@ -415,7 +415,7 @@ impl Messenger {
     }
 
     fn room_commands(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement {
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
         let owner = cx.weak_entity();
         let id = chat.id.clone();
         let favourite = chat.favourite;
@@ -432,7 +432,7 @@ impl Messenger {
                  action: fn(&mut Self, Chat, &mut Window, &mut Context<Self>)| {
                     let owner = owner.clone();
                     let id = id.clone();
-                    PopupMenuItem::new(label)
+                    appearance::menu_choice(label)
                         .icon(component::Icon::default().data(icon))
                         .on_click(move |_, w, cx| {
                             let _ = owner.update(cx, |v, cx| {

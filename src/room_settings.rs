@@ -431,19 +431,22 @@ impl Messenger {
                     menu = menu.scrollable(true).max_h(px(260.));
                     for (title, change, current) in choices.clone() {
                         let owner = owner.clone();
-                        let item = PopupMenuItem::new(title)
-                            .when(matches!(change, RemoveLocal { .. }), |item| item.danger())
-                            .when(matches!(change, Access { .. } | History { .. }), |item| {
-                                item.checked(current)
-                            })
-                            .disabled(current)
-                            .on_click(move |_, w, cx| {
-                                let _ = owner.update(cx, |v, cx| {
-                                    if !v.busy {
-                                        v.request_change(change.clone(), w, cx);
-                                    }
-                                });
+                        let item = if matches!(change, RemoveLocal { .. }) {
+                            PopupMenuItem::new(title).danger()
+                        } else {
+                            appearance::menu_choice(title)
+                        }
+                        .when(matches!(change, Access { .. } | History { .. }), |item| {
+                            item.checked(current)
+                        })
+                        .disabled(current)
+                        .on_click(move |_, w, cx| {
+                            let _ = owner.update(cx, |v, cx| {
+                                if !v.busy {
+                                    v.request_change(change.clone(), w, cx);
+                                }
                             });
+                        });
                         menu = menu.item(item);
                     }
                     menu

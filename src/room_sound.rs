@@ -39,7 +39,10 @@ impl Messenger {
                             let id = room_id.clone();
                             menu = menu.item(
                                 PopupMenuItem::element(move |_, _| {
-                                    div().id(("room-alert", i)).test_support().child(label)
+                                    appearance::menu_label()
+                                        .id(("room-alert", i))
+                                        .test_support()
+                                        .child(label)
                                 })
                                 .accessibility_label(label)
                                 .checked(current == Some(mode))
@@ -312,7 +315,10 @@ mod mac {
                                 let custom = owner.clone();
                                 menu.item(
                                     PopupMenuItem::element(move |_, _| {
-                                        div().id("reset-sound").test_support().child(default)
+                                        appearance::menu_label()
+                                            .id("reset-sound")
+                                            .test_support()
+                                            .child(default)
                                     })
                                     .accessibility_label(default)
                                     .checked(!saved)
@@ -334,7 +340,7 @@ mod mac {
                                     ),
                                 )
                                 .item(
-                                    PopupMenuItem::new(tr("Свой звук…", "Custom sound…"))
+                                    appearance::menu_choice(tr("Свой звук…", "Custom sound…"))
                                         .checked(saved)
                                         .on_click(move |_, _, cx| {
                                             let _ = custom.update(cx, |v, cx| {

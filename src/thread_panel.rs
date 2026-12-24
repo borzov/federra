@@ -190,7 +190,11 @@ impl Messenger {
                 div()
                     .text_size(self.appearance.message_caption())
                     .text_color(tone(0x14689e))
-                    .child(self.sender_name(&post.sender)),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().truncate().child(self.sender_name(&post.sender)))
+                    .children(self.unsigned_badge(&post.sender, ("thread-warning", i))),
             )
             .when_some(post.protection.warning(), |d, warning| {
                 d.child(

@@ -267,6 +267,7 @@ pub enum TrustShield {
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct RoomTrust {
     pub shield: TrustShield,
+    pub unsigned_users: Vec<String>,
     pub detail: String,
 }
 
@@ -405,6 +406,7 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
     let Ok(members) = room.members_no_sync(RoomMemberships::JOIN).await else {
         let shield = classify_room_trust(true, &[], true);
         return RoomTrust {
+            unsigned_users: Vec::new(),
             shield,
             detail: trust_detail_with(shield, danger),
         };
@@ -443,6 +445,7 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
         .collect()
         .await;
     let encryption = client.encryption();
+    let mut unsigned_users = Vec::new();
     let mut states = Vec::with_capacity(others.len().min(MAX_INSPECTED_MEMBERS));
     // Cap per-room inspection so large rooms never block the UI, marking status Incomplete instead of Verified.
     for (member, (_, identity)) in others.iter().zip(&identities).take(MAX_INSPECTED_MEMBERS) {
@@ -471,6 +474,9 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
                 continue;
             }
         }
+        if unsigned == Some(true) {
+            unsigned_users.push(uid.to_string());
+        }
         states.push(MemberTrust {
             verified,
             violation,
@@ -480,6 +486,7 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
     }
     let shield = classify_room_trust(true, &states, incomplete);
     let mut trust = RoomTrust {
+        unsigned_users,
         shield,
         detail: trust_detail_with(shield, danger),
     };

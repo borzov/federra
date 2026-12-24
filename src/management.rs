@@ -973,9 +973,23 @@ impl Messenger {
                             .min_w_0()
                             .child(
                                 div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name.to_owned()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name.to_owned()),
+                                    )
+                                    .when(
+                                        self.current.as_ref().is_some_and(|chat| &chat.id == id),
+                                        |d| {
+                                            d.children(
+                                                self.unsigned_badge(user, ("member-warning", i)),
+                                            )
+                                        },
+                                    ),
                             )
                             .child(
                                 div()
@@ -1456,6 +1470,37 @@ mod tests {
                 assert!(v.panel == Panel::Chats);
             });
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn left_drawer_clears_window_controls() {
+        use gpui_kit::{TestAppContext, px, size, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Home,
+                Management {
+                    title: "Организация".into(),
+                    rows: vec![],
+                },
+            ));
+            v
+        });
+        for width in [1100., 375.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let back = w.find("manage-back").bounds();
+                let close = w.find("manage-close").bounds();
+                assert!(back.left() >= px(80.), "{back:?}");
+                assert!(back.right() < close.left());
+                assert!(close.right() <= w.find("info-panel").bounds().right());
+            });
+        }
     }
 
     #[test]

@@ -433,7 +433,12 @@ impl Messenger {
         })
     }
 
-    pub(super) fn drawer(&self, docked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn drawer(
+        &self,
+        docked: bool,
+        windowed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let sheet = self.in_settings && self.panel == Panel::Manage;
         let section = if sheet {
             self.manager.from_settings.unwrap_or(Panel::General)
@@ -541,6 +546,7 @@ impl Messenger {
                             .flex()
                             .items_center()
                             .px_4()
+                            .when(windowed && !docked, |d| d.pl(view::WINDOW_CONTROLS_INSET))
                             .gap_2()
                             .h(px(60.))
                             .when(self.in_settings, |d| {
@@ -1009,7 +1015,7 @@ impl Messenger {
         set: fn(&mut appearance::Appearance, usize),
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
         let owner = cx.weak_entity();
         let choices = choices.to_vec();
         Button::new(id)
@@ -1018,15 +1024,17 @@ impl Messenger {
             .dropdown_menu(move |mut menu, _, _| {
                 for (i, &label) in choices.iter().enumerate() {
                     let owner = owner.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(i == selected).on_click(
-                        move |_, w, cx| {
-                            let _ = owner.update(cx, |v, cx| {
-                                let mut value = v.appearance.clone();
-                                set(&mut value, i);
-                                v.change_appearance(value, w, cx);
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        appearance::menu_choice(label)
+                            .checked(i == selected)
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |v, cx| {
+                                    let mut value = v.appearance.clone();
+                                    set(&mut value, i);
+                                    v.change_appearance(value, w, cx);
+                                });
+                            }),
+                    );
                 }
                 menu
             })

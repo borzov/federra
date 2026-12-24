@@ -492,6 +492,13 @@ pub(crate) mod tests {
             assert!(delivery.right() < w.find(("bubble", 99usize)).bounds().right());
             w.click(("reactions", 99usize), cx);
             assert_eq!(view.read(cx).reaction_target.as_deref(), Some("$99"));
+            w.render_frame(cx);
+            let first = w.find(("react", 0usize)).bounds();
+            let close = w.find("dismiss-reactions").bounds();
+            assert!(first.top() >= close.bottom());
+            assert!(first.bottom() <= px(480.));
+            w.click("dismiss-reactions", cx);
+            assert!(view.read(cx).reaction_target.is_none());
         });
     }
 

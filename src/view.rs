@@ -29,10 +29,12 @@ pub(super) fn toolbar_button(id: &'static str, data: &'static [u8], label: &'sta
 
 pub(super) const COMPACT_WIDTH: f32 = 760.;
 
+pub(super) const WINDOW_CONTROLS_INSET: Pixels = px(84.);
+
 pub(super) fn window_header(lights: bool) -> Div {
     drawer::title_row(px(54.))
         .px(px(12.))
-        .when(lights, |d| d.pl(px(84.)))
+        .when(lights, |d| d.pl(WINDOW_CONTROLS_INSET))
         .gap(px(7.))
         .bg(tone(0xffffff))
 }
@@ -499,8 +501,8 @@ impl Messenger {
                         .id("room-actions")
                         .test_support()
                         .occlude()
-                        .bg(tone(0xffffff))
-                        .rounded_xl()
+                        .bg(tone(0xf7f7f8))
+                        .rounded_lg()
                         .shadow_lg()
                         .w(px(242.))
                         .p_2()
@@ -1004,8 +1006,8 @@ impl Messenger {
                         .id("message-actions")
                         .test_support()
                         .occlude()
-                        .bg(tone(0xffffff))
-                        .rounded_xl()
+                        .bg(tone(0xf7f7f8))
+                        .rounded_lg()
                         .shadow_lg()
                         .w(px(width).min(viewport.width - px(16.)))
                         .p_2()
@@ -1111,6 +1113,33 @@ impl Messenger {
                 0xffffff
             }))
     }
+    pub(super) fn unsigned_badge(
+        &self,
+        user: &str,
+        id: (&'static str, usize),
+    ) -> Option<impl IntoElement + use<>> {
+        self.people
+            .trust
+            .unsigned_users
+            .iter()
+            .any(|u| u == user)
+            .then(|| {
+                let tip = tr(
+                    "У участника есть устройство без подписи владельца",
+                    "This member has a device without its owner's signature",
+                );
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex_none()
+                    .text_size(px(14.))
+                    .text_color(tone(0xc27803))
+                    .aria_label(tip)
+                    .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip).build(w, cx))
+                    .child("⚠︎")
+            })
+    }
+
     fn author_label(&self) -> Div {
         let size = self.appearance.message_size().min(px(15.));
         div()
@@ -1705,11 +1734,22 @@ impl Messenger {
                     .when(continued && !post.mine, |d| d.rounded_tl(px(5.)))
                     .when(group.is_some() && !continued, |d| {
                         d.child(
-                            self.author_label()
-                                .id(("author", index))
-                                .cursor_pointer()
-                                .on_click(cx.listener(profile))
-                                .child(self.sender_name(&post.sender)),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    self.author_label()
+                                        .truncate()
+                                        .id(("author", index))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(profile))
+                                        .child(self.sender_name(&post.sender)),
+                                )
+                                .children(
+                                    self.unsigned_badge(&post.sender, ("author-warning", index)),
+                                ),
                         )
                     })
                     .when_some(post.protection.warning(), |d, warning| {
@@ -2220,7 +2260,7 @@ impl Render for Messenger {
                 },
             );
         if self.in_settings && drawer {
-            return root.child(self.drawer(true, cx));
+            return root.child(self.drawer(true, false, cx));
         }
         if self.connection == Some(Connection::Expired) && self.panel != Panel::Forget {
             return root
@@ -2341,7 +2381,7 @@ impl Render for Messenger {
             },
         )
         .children(self.room_actions(cx))
-        .when(drawer, |d| d.child(self.drawer(docked, cx)))
+        .when(drawer, |d| d.child(self.drawer(docked, windowed, cx)))
         .when_some(forwarding, |d, f| {
             d.child(
                 div()
@@ -2879,6 +2919,35 @@ pub(crate) mod tests {
             assert!(w.try_find("room-!9000:test").is_some());
         });
     }
+    #[test]
+    fn author_hit_area_ends_before_the_device_warning_and_message_edge() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(room());
+            let mut history = crate::scroll::page(0..2, false);
+            history.posts[0].body = "A much wider message than its author's name".into();
+            history.posts[1].sender = "@b:example.org".into();
+            history
+                .people
+                .trust
+                .unsigned_users
+                .push(history.posts[0].sender.clone());
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let name = w.find(("author", 0usize)).bounds();
+            let badge = w.find(("author-warning", 0usize)).bounds();
+            assert!(name.right() <= badge.left());
+            assert!(badge.right() < w.find(("bubble", 0usize)).bounds().right());
+            assert!(w.try_find(("author-warning", 1usize)).is_none());
+        });
+    }
+
     #[test]
     fn grouping_breaks_at_five_minutes_reactions_threads_replies_and_sender_changes() {
         let posts = crate::scroll::tests::page(1..3, false).posts;

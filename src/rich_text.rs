@@ -192,6 +192,11 @@ pub(super) fn body_on(
     let event_id = post.id.clone();
     let mirror = StyledText::new(text.clone()).with_highlights(highlights.clone());
     let layout = mirror.layout().clone();
+    // Let GPUI paint per-line hand cursors. The parent checks selection and click type.
+    let mirror = InteractiveText::new("link-cursors", mirror).on_click(
+        targets.iter().map(|(range, _)| range.clone()).collect(),
+        |_, _, _| {},
+    );
     div().child(
         container
             .id(format!("links-{}", post.id))

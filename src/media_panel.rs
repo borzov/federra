@@ -89,7 +89,7 @@ impl Messenger {
     }
 
     pub(super) fn attachment_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
 
         let owner = cx.weak_entity();
         view::toolbar_button(
@@ -103,7 +103,7 @@ impl Messenger {
                  icon: &'static [u8],
                  action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                     let owner = owner.clone();
-                    PopupMenuItem::new(label)
+                    appearance::menu_choice(label)
                         .icon(component::Icon::default().data(icon))
                         .on_click(move |_, w, cx| {
                             let _ = owner.update(cx, |v, cx| {

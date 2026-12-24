@@ -151,6 +151,23 @@ pub(super) fn dark() -> bool {
     DARK.get()
 }
 
+pub(super) fn menu_label() -> Div {
+    div()
+        .font_family(".SystemUIFont")
+        .font_weight(FontWeight::NORMAL)
+        .text_size(rems(1.))
+        .line_height(rems(1.35))
+}
+
+pub(super) fn menu_choice(label: impl Into<SharedString>) -> component::menu::PopupMenuItem {
+    let label = label.into();
+    let text = label.clone();
+    component::menu::PopupMenuItem::element(move |_, _| {
+        menu_label().min_w_0().truncate().child(text.clone())
+    })
+    .accessibility_label(label)
+}
+
 fn appearance_row() -> Div {
     drawer::form_row().min_h(px(34.)).py_0()
 }
@@ -292,6 +309,8 @@ impl Appearance {
             theme.font_size = self.font();
             theme.font_family = self.interface.name();
             let colors = &mut theme.colors;
+            colors.popover_foreground = tone(0x18191c).into();
+            colors.popover = tone(0xf7f7f8).into();
             colors.button_primary = rgb(0x1976d2).into();
             colors.button_primary_hover = rgb(0x146fc8).into();
             colors.button_primary_active = rgb(0x125faa).into();
@@ -356,7 +375,7 @@ impl Messenger {
     }
 
     fn font_row(&self, messages: bool, cx: &Context<Self>) -> Div {
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
         let owner = cx.weak_entity();
         let style = self.appearance.typeface(messages);
         let family = style.family.clone();
@@ -413,15 +432,17 @@ impl Messenger {
                         name.clone()
                     };
                     let target = family_owner.clone();
-                    menu = menu.item(PopupMenuItem::new(title).checked(name == family).on_click(
-                        move |_, w, cx| {
-                            let _ = target.update(cx, |v, cx| {
-                                let mut value = v.appearance.clone();
-                                value.typeface_mut(messages).family = name.clone();
-                                v.change_appearance(value, w, cx);
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        appearance::menu_choice(title)
+                            .checked(name == family)
+                            .on_click(move |_, w, cx| {
+                                let _ = target.update(cx, |v, cx| {
+                                    let mut value = v.appearance.clone();
+                                    value.typeface_mut(messages).family = name.clone();
+                                    v.change_appearance(value, w, cx);
+                                });
+                            }),
+                    );
                 }
                 menu
             });
@@ -436,7 +457,7 @@ impl Messenger {
                 for n in sizes.clone() {
                     let target = owner.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("{n} pt"))
+                        appearance::menu_choice(format!("{n} pt"))
                             .checked(points == n)
                             .on_click(move |_, w, cx| {
                                 let _ = target.update(cx, |v, cx| {
@@ -562,7 +583,7 @@ impl Messenger {
                             for (pattern, name) in patterns {
                                 let owner = owner.clone();
                                 menu = menu.item(
-                                    PopupMenuItem::new(name)
+                                    appearance::menu_choice(name)
                                         .checked(pattern == current)
                                         .on_click(move |_, w, cx| {
                                             let _ = owner.update(cx, |v, cx| {

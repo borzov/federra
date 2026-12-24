@@ -13,18 +13,18 @@ pub(super) fn menu_item(
         .compact()
         .accessibility_label(label.clone())
         .child(
-            div()
+            appearance::menu_label()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .w_full()
-                .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x17334b }))
+                .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c }))
                 .child(
                     svg()
                         .data(icon)
-                        .size(px(17.))
+                        .size(px(15.))
                         .flex_none()
-                        .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x2479b3 })),
+                        .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c })),
                 )
                 .child(div().truncate().child(label)),
         )
