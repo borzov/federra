@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry profile cleanup on startup if Windows kept database files open when you removed the device.
+
 ## [0.1.9] - 2026-12-24
 
 ### Added

@@ -111,6 +111,8 @@ impl Saved {
         .read_flag(sync::REVOKED)
         .await?
         {
+            // Release SQLite handles before the locked device can be forgotten on Windows.
+            let _ = client.pause().await;
             return Err(ChatError::Revoked);
         }
         store.track_tokens(&client, self.folder)?;
@@ -224,10 +226,13 @@ fn clean_profile(root: &std::path::Path, owned: impl Fn(Uuid) -> bool) -> std::i
         let retired = name
             .strip_prefix("retired-")
             .is_some_and(|id| Uuid::parse_str(id).is_ok());
-        let interrupted = item.path().join(".federra-retired").is_file()
-            && Uuid::parse_str(&name).is_ok_and(|id| !owned(id));
-        if retired || interrupted {
+        if retired {
             note_cleanup_error(fs::remove_dir_all(item.path()));
+        } else if let Ok(folder) = Uuid::parse_str(&name)
+            && item.path().join(".federra-retired").is_file()
+            && !owned(folder)
+        {
+            note_cleanup_error(retire_profile(&item.path(), folder));
         }
     }
     Ok(())
@@ -246,22 +251,25 @@ impl Session {
     }
 }
 
+fn retire_profile(original: &std::path::Path, folder: Uuid) -> std::io::Result<()> {
+    if !original.try_exists()? {
+        return Ok(());
+    }
+    let retired = original.with_file_name(format!("retired-{folder}"));
+    if let Err(error) = fs::rename(original, &retired) {
+        // Recursive deletion could remove the retry marker before hitting a locked file.
+        File::create_new(original.join(".federra-retired"))?;
+        return Err(error);
+    }
+    fs::remove_dir_all(retired)
+}
+
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(folder) = self.retired.get() {
             // The token and passphrase are already gone. Only this device directory is ours.
             let original = self.root.join(folder.to_string());
-            let retired = self.root.join(format!("retired-{folder}"));
-            if !original.exists() {
-                return;
-            }
-            if fs::rename(&original, &retired).is_ok() {
-                note_cleanup_error(fs::remove_dir_all(retired));
-            } else {
-                // Windows may keep database handles open briefly after logout.
-                note_cleanup_error(File::create_new(original.join(".federra-retired")).map(drop));
-                note_cleanup_error(fs::remove_dir_all(original));
-            }
+            note_cleanup_error(retire_profile(&original, *folder));
         }
     }
 }
@@ -778,8 +786,6 @@ mod tests {
             ));
             (dir, folder, store)
         });
-        // Match Session drop order so Windows releases SQLite handles before cleanup.
-        drop(runtime);
         let Some(Profile::Locked(device)) = load_profile(store).unwrap() else {
             panic!("revoked profile must stay locked")
         };
@@ -804,8 +810,49 @@ mod tests {
         device.store.forget().unwrap();
         assert!(device.store.saved().unwrap().is_none());
         drop(device);
-        assert!(!dir.path().join(folder.to_string()).exists());
+        let original = dir.path().join(folder.to_string());
+        let retired = dir.path().join(format!("retired-{folder}"));
+        // SQLite can release its last Windows handle after pause. Only retry marked profiles.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while cfg!(windows)
+            && (original.join(".federra-retired").is_file() || retired.is_dir())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+            clean_profile(dir.path(), |id| id != folder).unwrap();
+        }
+        assert!(!original.try_exists().unwrap() && !retired.try_exists().unwrap());
     }
+}
+
+#[test]
+fn blocked_retirement_keeps_its_marker_until_cleanup_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let folder = Uuid::new_v4();
+    let original = root.join(folder.to_string());
+    let retired = root.join(format!("retired-{folder}"));
+    fs::create_dir(&original).unwrap();
+    fs::write(original.join("matrix-sdk-state.sqlite3"), b"fixture").unwrap();
+    // A file at the destination prevents the directory rename on every platform.
+    fs::write(&retired, b"obstruction").unwrap();
+    assert!(retire_profile(&original, folder).is_err());
+    assert!(original.join(".federra-retired").is_file());
+    fs::remove_file(&retired).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(original.join("matrix-sdk-state.sqlite3"))
+            .unwrap();
+        assert!(retire_profile(&original, folder).is_err());
+        assert!(retired.is_dir() || original.join(".federra-retired").is_file());
+        drop(locked);
+    }
+    clean_profile(root, |_| false).unwrap();
+    assert!(!original.exists() && !retired.exists());
 }
 
 #[test]
