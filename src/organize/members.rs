@@ -161,6 +161,11 @@ impl Session {
                 },
             );
         }
+        if pl.user_can_invite(me) {
+            page.row(crate::tr("Приглашение", "Invite someone"), Invite { id })
+                .ask(crate::tr("@имя:сервер", "@user:server"))
+                .confirm(crate::tr("Отправить приглашение?", "Send invitation?"));
+        }
         Ok(page)
     }
 

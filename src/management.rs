@@ -859,7 +859,7 @@ impl Messenger {
             rows.retain(|(_, row)| !matches!(row.action, Rename { .. }));
         }
         if room.is_some() {
-            rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. } | Invite { .. }));
+            rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. }));
         }
         let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
             let id = chat.id.clone();
@@ -1056,6 +1056,7 @@ impl Messenger {
                 )
             };
             button
+                .test_support()
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if v.busy {
                         return;
@@ -1126,7 +1127,7 @@ mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
     #[test]
     fn invite_search_selects_without_sending() {
-        use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
         let (view, cx) = app.add_window_view(|w, cx| {
@@ -1137,32 +1138,31 @@ mod tests {
             let id = room.id.clone();
             v.rooms.push(room);
             v.manager.pages.push((
-                Manage::Room { id: id.clone() },
+                Manage::Members { id: id.clone() },
                 Management {
                     title: "Test".into(),
-                    rows: vec![],
+                    rows: vec![Choice {
+                        action: Manage::Invite { id },
+                        label: "Invite".into(),
+                        prompt: Some("ID".into()),
+                        confirmation: Some("Confirm".into()),
+                    }],
                 },
             ));
-            let input = cx.new(|cx| super::InputState::new(w, cx));
-            v.load_invite_contacts(id.clone(), input.clone(), w, cx);
-            v.manager.pending = Some((
-                Choice {
-                    action: Manage::Invite { id },
-                    label: "Invite".into(),
-                    prompt: Some("ID".into()),
-                    confirmation: Some("Confirm".into()),
-                },
-                Some(input),
-            ));
-            v.manager.contacts = Some(vec![element_native::InviteContact {
-                id: "@anna:example.org".into(),
-                name: "Анна".into(),
-                room: "!other:example.org".into(),
-                recent: false,
-            }]);
             v
         });
         cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("manage", 0usize), cx);
+            view.update(cx, |v, cx| {
+                v.manager.contacts = Some(vec![element_native::InviteContact {
+                    id: "@anna:example.org".into(),
+                    name: "Анна".into(),
+                    room: "!other:example.org".into(),
+                    recent: false,
+                }]);
+                cx.notify();
+            });
             w.render_frame(cx);
             assert!(w.try_find("invite-@anna:example.org").is_none());
             let input = view

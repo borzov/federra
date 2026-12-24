@@ -155,7 +155,18 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
             .iter()
             .any(|r| matches!(r.action, External { .. }))
     });
-    run(a, Invite { id: id.clone() }, "@charlie:localhost");
+    let room_page = run(a, Manage::Room { id: id.clone() }, "");
+    assert!(
+        !room_page
+            .rows
+            .iter()
+            .any(|r| matches!(r.action, Invite { .. }))
+    );
+    let members = run(a, Members { id: id.clone() }, "");
+    let invite = members.rows.last().unwrap();
+    assert_eq!(invite.action, Invite { id: id.clone() });
+    assert!(invite.prompt.is_some() && invite.confirmation.is_some());
+    run(a, invite.action.clone(), "@charlie:localhost");
     until(|| {
         c.cached_chats()
             .unwrap()

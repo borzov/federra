@@ -766,11 +766,6 @@ impl Session {
                     crate::tr("Участники и роли", "Members and roles"),
                     Members { id: id.clone() },
                 );
-                if pl.user_can_invite(me) {
-                    p.row(crate::tr("Пригласить", "Invite"), Invite { id: id.clone() })
-                        .ask(crate::tr("@имя:сервер", "@user:server"))
-                        .confirm(crate::tr("Отправить приглашение?", "Send invitation?"));
-                }
                 if pl.user_can_send_state(me, StateEventType::RoomName) {
                     p.row(
                         crate::tr("Переименовать", "Rename"),
