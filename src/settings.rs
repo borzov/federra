@@ -173,6 +173,21 @@ impl Messenger {
                 }
                 main.settings_window = Some(window);
                 main.settings_view = Some(child.downgrade());
+                cx.observe_release_in(&child, w, move |v, _, w, cx| {
+                    if v.settings_window == Some(window) {
+                        v.settings_window = None;
+                        v.settings_view = None;
+                        if v.panel == Panel::Chats
+                            && !v.privacy.locked
+                            && !v.has_modal_overlay()
+                            && v.query.is_none()
+                            && v.current.is_some()
+                        {
+                            v.focus_composer(w, cx);
+                        }
+                    }
+                })
+                .detach();
                 cx.subscribe_in(&child, w, move |v, source, change: &Change, w, cx| {
                     if !same_account(v, source.read(cx)) {
                         return;

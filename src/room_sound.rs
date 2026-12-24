@@ -83,7 +83,10 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
-            .child(drawer::heading(tr("Только эта комната", "This room only")))
+            .child(drawer::heading(tr(
+                "Для меня в этой комнате",
+                "For me in this room",
+            )))
             .child(controls)
             .child(
                 drawer::form_row()
@@ -339,9 +342,9 @@ mod mac {
                                         },
                                     ),
                                 )
+                                .separator()
                                 .item(
                                     appearance::menu_choice(tr("Свой звук…", "Custom sound…"))
-                                        .checked(saved)
                                         .on_click(move |_, _, cx| {
                                             let _ = custom.update(cx, |v, cx| {
                                                 v.desktop.sound.custom = true;

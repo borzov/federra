@@ -437,6 +437,7 @@ impl Messenger {
         &self,
         docked: bool,
         windowed: bool,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sheet = self.in_settings && self.panel == Panel::Manage;
@@ -498,6 +499,12 @@ impl Messenger {
             ),
             _ => unreachable!(),
         };
+        if self.in_settings {
+            let name = format!("{title} — Federra");
+            if w.window_title() != name {
+                w.set_window_title(&name);
+            }
+        }
         div()
             .track_focus(&self.drawer_focus)
             .tab_group()
@@ -730,8 +737,8 @@ impl Messenger {
                 include_bytes!("icons/palette.svg"),
                 tr("Оформление", "Appearance"),
                 tr(
-                    "тема фон обои узор цвет шрифт размер текста сообщений интерфейса ширина списка чатов",
-                    "readers receipts прочитали галочки аватары theme wallpaper background pattern color font text size messages interface chat list width",
+                    "контраст повышенный контраст анимации прочтение тема фон обои узор цвет шрифт размер текста сообщений интерфейса ширина списка чатов",
+                    "increase contrast animation readers receipts прочитали галочки аватары theme wallpaper background pattern color font text size messages interface chat list width",
                 ),
             ),
             (
@@ -780,20 +787,17 @@ impl Messenger {
                 tr("безопасность ключей восстановление", "security recovery"),
             ),
         ] {
-            if self.in_settings
-                && query.is_empty()
-                && matches!(panel, Panel::Devices | Panel::Backup)
-                || !self.in_settings && matches!(panel, Panel::Account | Panel::General)
+            if !self.in_settings && matches!(panel, Panel::Account | Panel::General)
                 || !label.to_lowercase().contains(&query) && !keywords.contains(&query)
             {
                 continue;
             }
             found = true;
             let item = if self.in_settings {
+                if panel == Panel::Account && query.is_empty() {
+                    sections = sections.child(separator().my_2());
+                }
                 let active = self.panel == panel
-                    || query.is_empty()
-                        && panel == Panel::Security
-                        && matches!(self.panel, Panel::Devices | Panel::Backup)
                     || self.panel == Panel::Manage && self.manager.from_settings == Some(panel);
                 let color = match panel {
                     Panel::General => 0x858c97,
@@ -1218,6 +1222,8 @@ mod window_tests {
             });
             w.render_frame(cx);
             assert!(w.try_find("theme-choice").is_some());
+            assert!(w.try_find("devices").is_some());
+            assert!(w.try_find("backup").is_some());
             w.click("notifications", cx);
             assert!(view.read(cx).panel == Panel::Notifications);
         });

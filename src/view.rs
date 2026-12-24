@@ -2173,7 +2173,9 @@ impl Render for Messenger {
             .as_ref()
             .and_then(|s| s.sync_feed().pending_device());
         let notice = self.notice_banner(cx);
-        let error = self.error_banner().filter(|_| !drawer && !restoring);
+        let error = self
+            .error_banner()
+            .filter(|_| !drawer && !restoring && !self.checking_server_form());
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed
@@ -2289,7 +2291,7 @@ impl Render for Messenger {
                 },
             );
         if self.in_settings && drawer {
-            return root.child(self.drawer(true, false, cx));
+            return root.child(self.drawer(true, false, window, cx));
         }
         if self.connection == Some(Connection::Expired) && self.panel != Panel::Forget {
             return root
@@ -2410,7 +2412,9 @@ impl Render for Messenger {
             },
         )
         .children(self.room_actions(cx))
-        .when(drawer, |d| d.child(self.drawer(docked, windowed, cx)))
+        .when(drawer, |d| {
+            d.child(self.drawer(docked, windowed, window, cx))
+        })
         .when_some(forwarding, |d, f| {
             d.child(
                 div()

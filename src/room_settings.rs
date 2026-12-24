@@ -174,6 +174,10 @@ impl Messenger {
                 "звук sound",
             ),
         ];
+        let title = format!("{} — {}", sections[settings.section].0, chat.title);
+        if w.window_title() != title {
+            w.set_window_title(&title);
+        }
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut sidebar = drawer::settings_sidebar(&self.search, cx);
         let mut found = false;
@@ -262,27 +266,28 @@ impl Messenger {
                                     .filter(|t| !t.is_empty())
                                     .unwrap_or_else(|| tr("Нет описания", "No description").into()),
                             )),
-                        )
-                        .child(separator())
-                        .child(
-                            form_row()
-                                .child(form_label(
-                                    tr("Адрес", "Address"),
-                                    settings
-                                        .options
-                                        .as_ref()
-                                        .and_then(|o| o.main.clone())
-                                        .unwrap_or_else(|| tr("Не указан", "None").into()),
-                                ))
-                                .child(
-                                    Button::new("overview-address")
-                                        .compact()
-                                        .label(tr("Адреса ›", "Addresses ›"))
-                                        .on_click(
-                                            cx.listener(|v, _, _, cx| v.select_room_section(1, cx)),
-                                        ),
-                                ),
                         ),
+                )
+                .child(
+                    form_group().child(
+                        form_row()
+                            .child(form_label(
+                                tr("Адрес", "Address"),
+                                settings
+                                    .options
+                                    .as_ref()
+                                    .and_then(|o| o.main.clone())
+                                    .unwrap_or_else(|| tr("Не указан", "None").into()),
+                            ))
+                            .child(
+                                Button::new("overview-address")
+                                    .compact()
+                                    .label(tr("Адреса ›", "Addresses ›"))
+                                    .on_click(
+                                        cx.listener(|v, _, _, cx| v.select_room_section(1, cx)),
+                                    ),
+                            ),
+                    ),
                 )
                 .child(heading(tr("Для меня", "For me")))
                 .child(
@@ -429,9 +434,12 @@ impl Messenger {
                 .disabled(self.busy)
                 .dropdown_menu(move |mut menu, _, _| {
                     menu = menu.scrollable(true).max_h(px(260.));
-                    for (title, change, current) in choices.clone() {
+                    for (i, (title, change, current)) in choices.clone().into_iter().enumerate() {
                         let owner = owner.clone();
                         let item = if matches!(change, RemoveLocal { .. }) {
+                            if i > 0 {
+                                menu = menu.separator();
+                            }
                             PopupMenuItem::new(title).danger()
                         } else {
                             appearance::menu_choice(title)

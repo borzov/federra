@@ -453,6 +453,16 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn checking_server_form(&self) -> bool {
+        self.restored
+            && self.session.is_none()
+            && self.panel == Panel::Chats
+            && self.target.is_none()
+            && !self.busy
+            && self.sso.is_none()
+            && self.connection != Some(Connection::Expired)
+    }
+
     pub(super) fn account_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card = div()
             .id("account-panel")
@@ -980,10 +990,15 @@ impl Messenger {
                         Input::new(&self.server).aria_label(tr("Сервер Matrix", "Matrix server")),
                     )
                 })
+                .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .child(
                     Button::new("check-server")
                         .primary()
-                        .label(tr("Продолжить", "Continue"))
+                        .label(if self.error.is_some() {
+                            tr("Повторить", "Retry")
+                        } else {
+                            tr("Продолжить", "Continue")
+                        })
                         .on_click(cx.listener(|v, _, w, cx| v.check_server(w, cx))),
                 )
                 .when(self.parked_slot.is_some(), |d| {
