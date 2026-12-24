@@ -865,40 +865,21 @@ impl Messenger {
                 .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
             )
         });
-        card.when(active.is_some(), |d| {
-            d.when(self.thread.is_none(), |d| {
-                d.child(
-                    drawer::row(
-                        "room-search",
-                        include_bytes!("icons/search.svg"),
-                        tr("Поиск в переписке", "Find messages"),
-                        false,
-                    )
-                    .test_support()
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        if !v.busy {
-                            v.close_drawer(w, cx);
-                            v.find_messages(w, cx);
-                        }
-                    })),
+        card.when(active.is_some() && self.timeline.is_some(), |d| {
+            d.child(
+                drawer::row(
+                    "room-media",
+                    include_bytes!("icons/paperclip.svg"),
+                    tr("Медиа и файлы", "Media and files"),
+                    false,
                 )
-            })
-            .when(self.timeline.is_some(), |d| {
-                d.child(
-                    drawer::row(
-                        "room-media",
-                        include_bytes!("icons/paperclip.svg"),
-                        tr("Медиа и файлы", "Media and files"),
-                        false,
-                    )
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        if !v.busy {
-                            v.close_drawer(w, cx);
-                            v.show_media(w, cx);
-                        }
-                    })),
-                )
-            })
+                .on_click(cx.listener(|v, _, w, cx| {
+                    if !v.busy {
+                        v.close_drawer(w, cx);
+                        v.show_media(w, cx);
+                    }
+                })),
+            )
         })
         .child(div().children(rows.into_iter().map(|(i, row)| {
             if active.is_some() && matches!(row.action, Open { .. }) {
@@ -1399,12 +1380,13 @@ mod tests {
     }
 
     #[test]
-    fn search_link_only_targets_the_open_room_and_preserves_the_draft() {
+    fn search_stays_in_the_header_and_preserves_the_draft() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
         let (view, cx) = app.add_window_view(|w, cx| {
             let mut v = Messenger::new(w, cx);
+            v.preview = true;
             v.panel = Panel::Manage;
             v.draft
                 .update(cx, |field, cx| field.set_value("unfinished", w, cx));
@@ -1418,22 +1400,16 @@ mod tests {
                     rows: vec![],
                 },
             ));
-            v.current = Some(element_native::Chat {
-                id: "!two:example.org".into(),
-                ..room.clone()
-            });
+            v.current = Some(room.clone());
             v.rooms.push(room);
             v
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
             assert!(w.try_find("room-search").is_none());
-            view.update(cx, |v, cx| {
-                v.current = v.rooms.first().cloned();
-                cx.notify()
-            });
+            w.click("manage-close", cx);
             w.render_frame(cx);
-            w.click("room-search", cx);
+            w.click("find", cx);
             let v = view.read(cx);
             assert!(v.panel == Panel::Chats && v.query.is_some());
             assert!(v.manager.pages.is_empty());
