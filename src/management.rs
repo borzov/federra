@@ -391,21 +391,12 @@ impl Messenger {
         self.run(
             w,
             cx,
-            move || {
-                let rights = match &action {
-                    Manage::Room { id } => Some(s.group_permissions(id).unwrap_or_default()),
-                    _ => None,
-                };
-                Ok((s.manage(action, text), rights))
-            },
-            move |v, (result, rights), w, cx| {
+            move || Ok(s.manage(action, text)),
+            move |v, result, w, cx| {
                 let page = match result {
                     Ok(page) => page,
                     Err(error) => return v.management_failed(&route, error, w, cx),
                 };
-                if let Some(rights) = rights {
-                    v.manager.rights = rights;
-                }
                 if profile_changed {
                     v.images.clear_avatar(None, cx);
                 }
@@ -870,20 +861,8 @@ impl Messenger {
                     tr("Настройки комнаты", "Room settings"),
                     false,
                 )
-                .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
-            )
-        });
-        let card = card.when_some(room.filter(|c| self.can_edit_group(c)), |d, chat| {
-            let chat = chat.clone();
-            d.child(
-                drawer::row(
-                    "edit-group",
-                    include_bytes!("icons/pencil.svg"),
-                    tr("Редактировать", "Edit"),
-                    false,
-                )
                 .test_support()
-                .on_click(cx.listener(move |v, _, w, cx| v.edit_group(chat.clone(), w, cx))),
+                .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
             )
         });
         card.when(active.is_some(), |d| {
@@ -1214,14 +1193,16 @@ mod tests {
             v
         });
         cx.update(|w, cx| {
-            w.render_frame(cx);
-            assert!(w.try_find("edit-group").is_none());
             view.update(cx, |v, cx| {
+                v.edit_group(v.rooms[0].clone(), w, cx);
+                assert!(!v.group_editing());
                 v.manager.rights.topic = true;
                 cx.notify();
             });
             w.render_frame(cx);
-            w.click("edit-group", cx);
+            assert!(w.try_find("edit-group").is_none());
+            assert!(w.try_find("room-options").is_some());
+            view.update(cx, |v, cx| v.edit_group(v.rooms[0].clone(), w, cx));
             w.render_frame(cx);
             assert!(w.try_find("group-editor").is_some());
             let editor = view.read(cx).manager.editor.as_ref().unwrap();
@@ -1239,14 +1220,14 @@ mod tests {
                 v.rooms[0].direct = true;
                 cx.notify();
             });
-            w.render_frame(cx);
-            assert!(w.try_find("edit-group").is_none());
             view.update(cx, |v, cx| {
+                v.edit_group(v.rooms[0].clone(), w, cx);
+                assert!(!v.group_editing());
                 v.rooms[0].direct = false;
                 cx.notify();
             });
             w.render_frame(cx);
-            w.click("edit-group", cx);
+            view.update(cx, |v, cx| v.edit_group(v.rooms[0].clone(), w, cx));
             w.render_frame(cx);
             assert!(
                 view.read(cx)
