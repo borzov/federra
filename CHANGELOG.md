@@ -4,14 +4,18 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-24
+
 ### Added
 
+- See who is typing in the desktop chat header and spot unread mentions and muted chats in the chat list. Find messages by date or author and choose where to search.
 - Use Federra in German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese or Simplified Chinese. If no preferred language is supported, Federra now uses English.
 - Block users across chats and manage the synced list in account settings. Report a user, message or room after checking what the server administrators will receive.
 - Request permanent Matrix account deletion from account settings on desktop and iOS. Servers that require password confirmation are supported.
 
 ### Changed
 
+- Refine desktop menus, keyboard navigation and room settings. On macOS, respect increased contrast and reduced transparency.
 - Reduce the macOS download size and the disk space used by the installed app.
 
 ### Security
@@ -175,7 +179,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/borzov/federra/compare/v0.1.5...v0.1.6
