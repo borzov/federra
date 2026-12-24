@@ -34,7 +34,7 @@ Federra is a native Matrix client without Electron, Chromium, a JavaScript runti
 - **App Lock.** Desktop supports system authentication, a six-digit PIN or an 8–128 character passphrase. Both input formats count toward an enabled erasure limit. A successful legacy PIN unlock upgrades its verifier to Argon2id (`m=64 MiB, t=3, p=1`). Keep a verified device and recovery key available before upgrading. Version 0.1.8 may fail to read migrated records. iOS uses device authentication and a privacy cover.
 - **Recovery keys.** The Copy button requests a local-only pasteboard on Apple platforms and disables Windows clipboard history and roaming. iOS expires the item after 60 seconds. Keep the desktop app running for one minute so it can clear matching text. Other clipboard tools may retain copies.
 - **External content.** Federra strips directional controls from display names, mentions, device names, filenames and notifications. It checks link schemes and warns about internationalized domains. Photos, stickers and Opus voice clips play inside Federra. Packaged macOS builds also play MP4 videos. iOS uses QuickLook. Opening a downloaded file in an external desktop app requires confirmation.
-- **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --all-features check`. Public macOS packaging uses Hardened Runtime and notarization. Gatekeeper must accept the app mounted from the final DMG.
+- **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --all-features check`. The optional macOS `--distribution` workflow requires notarization and Gatekeeper acceptance of the app mounted from the final DMG. Check the release notes for the signing status of each download.
 
 ## Screenshots
 
@@ -48,7 +48,7 @@ On desktop, drag over part of a message to copy the text. To copy several messag
 
 ## Getting started
 
-[Download Federra for Apple Silicon Macs](https://github.com/borzov/federra/releases/latest). The app is ad hoc signed and has not been notarized by Apple. macOS may block it from opening.
+[Download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
 
 ### Build from source
 
