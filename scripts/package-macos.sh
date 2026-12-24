@@ -50,6 +50,15 @@ app="$work/image/Federra.app"
 res="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$res" "$work/icon.iconset"
 install -m 755 "$build/$profile/federra" "$app/Contents/MacOS/federra"
+if [[ $profile = release ]]; then
+    binary="$app/Contents/MacOS/federra"
+    uuid=$(xcrun dwarfdump --uuid "$binary" | awk '/^UUID:/ {print $2}')
+    [[ -n $uuid ]] || { echo "Missing Mach-O UUID" >&2; exit 1; }
+    mkdir -p target/symbols
+    archive="target/symbols/federra-$uuid"
+    cp -n "$binary" "$archive" || cmp "$binary" "$archive"
+    xcrun strip -x "$binary"
+fi
 auth="$app/Contents/MacOS/FederraAuth"
 xcrun swiftc -O packaging/Auth.swift -o "$auth"
 if [[ $identity = - ]]; then
@@ -103,7 +112,7 @@ if [[ $profile = release ]]; then
     dmg="$work/$image.dmg"
     # Leave space for filesystem metadata when hdiutil underestimates the volume.
     size_kb=$(du -sk "$work/image" | cut -f1)
-    hdiutil create -size "$((size_kb + 32768))k" -volname "Federra" -srcfolder "$work/image" -format UDZO "$dmg"
+    hdiutil create -size "$((size_kb + 32768))k" -volname "Federra" -srcfolder "$work/image" -format ULFO "$dmg"
     if [[ $1 == --distribution ]]; then
         codesign --verify --deep --strict "$app"
         codesign --timestamp --sign "$identity" "$dmg"

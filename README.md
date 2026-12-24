@@ -72,6 +72,8 @@ For a local macOS app and disk image, run `bash scripts/package-macos.sh --relea
 
 For a public macOS image, set `BUILD_NUMBER`, `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`, then run `bash scripts/package-macos.sh --distribution`.
 
+All macOS release modes save the original executable in `target/symbols/federra-<UUID>` before stripping local symbols from the bundled copy and compressing the DMG with LZFSE. Archive the matching executable privately before cleaning `target` so you can resolve addresses in crash reports.
+
 On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell for an unsigned test installer. For a signed build, set `WINDOWS_CERT_THUMBPRINT` and `WINDOWS_TIMESTAMP_URL` and pass `-Sign` with SignTool on PATH.
 
 ### iOS simulator

@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Changed
+
+- Reduce the macOS download size and the disk space used by the installed app.
+
 ### Security
 
 - Show changed contact keys and affected Matrix IDs on desktop and iOS. Check remembered keys beyond the 64-member device inspection limit.

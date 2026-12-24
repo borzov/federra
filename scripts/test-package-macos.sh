@@ -6,13 +6,21 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/target/release" "$tmp/prototype" "$tmp/bin"
 cp "$(dirname "$0")/package-macos.sh" "$tmp/scripts/"
 cd "$tmp"
-touch target/release/federra prototype/LUCIDE-LICENSE
-for cmd in codesign xcrun sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"; done
+echo original >target/release/federra
+touch prototype/LUCIDE-LICENSE
+for cmd in codesign sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"; done
+cat >bin/xcrun <<'EOF'
+#!/bin/bash
+case $1 in
+    dwarfdump) echo 'UUID: 1234 (arm64) federra' ;;
+    strip) [[ $2 == -x ]] && echo stripped >"$3" ;;
+esac
+EOF
 printf '#!/bin/sh\necho fixture#0.1.9\n' >bin/cargo
 cat >bin/hdiutil <<'EOF'
 #!/bin/bash
 case $1 in
-    create) touch "${!#}" ;;
+    create) [[ $* == *"-format ULFO "* ]] && touch "${!#}" ;;
     attach) mkdir -p "$3/Federra.app"; touch attached ;;
     detach) touch detached ;;
 esac
@@ -22,7 +30,7 @@ cat >bin/spctl <<'EOF'
 echo "${!#}" >> assessed
 exit "$ASSESS_STATUS"
 EOF
-chmod +x bin/{cargo,hdiutil,spctl}
+chmod +x bin/{cargo,hdiutil,spctl,xcrun}
 export PATH="$tmp/bin:$PATH" MACOS_SIGN_IDENTITY=test MACOS_NOTARY_PROFILE=test
 unset CARGO_TARGET_DIR BUILD_NUMBER
 if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
@@ -39,5 +47,18 @@ fi
 if compgen -G 'target/dist/*.dmg' >/dev/null; then exit 1; fi
 ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution
 compgen -G 'target/dist/*.dmg' >/dev/null
+[[ $(cat target/release/federra) == original ]]
+[[ $(cat target/symbols/federra-1234) == original ]]
+[[ $(cat target/release/Federra.app/Contents/MacOS/federra) == stripped ]]
+mkdir target/debug
+cp target/release/federra target/debug/
+bash scripts/package-macos.sh
+cmp target/debug/federra target/debug/Federra.app/Contents/MacOS/federra
 ASSESS_STATUS=3 bash scripts/package-macos.sh --signed-local
 [[ $(wc -l <assessed) -eq 2 ]]
+echo different >target/release/federra
+if bash scripts/package-macos.sh --release; then
+    echo 'Reused a UUID with different symbols' >&2
+    exit 1
+fi
+[[ $(cat target/symbols/federra-1234) == original ]]
