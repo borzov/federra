@@ -138,16 +138,21 @@ fn grouped(a: &Post, b: &Post) -> bool {
         && b.poll.is_none()
 }
 
+pub(super) fn local_time(ms: u64) -> Option<jiff::ZonedDateTime> {
+    jiff::Timestamp::from_millisecond(ms.try_into().ok()?)
+        .ok()
+        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
+}
+
 pub(super) fn time(ms: u64, sidebar: bool) -> String {
     if ms == 0 {
         return String::new();
     }
-    chrono::DateTime::from_timestamp_millis(ms as i64)
-        .map(|d| {
-            let local = d.with_timezone(&chrono::Local);
+    local_time(ms)
+        .map(|local| {
             local
-                .format(
-                    if !sidebar || local.date_naive() == chrono::Local::now().date_naive() {
+                .strftime(
+                    if !sidebar || local.date() == jiff::ZonedDateTime::now().date() {
                         "%H:%M"
                     } else {
                         "%d.%m"
@@ -1595,11 +1600,7 @@ impl Messenger {
         }
         let i = index - usize::from(self.older);
         let post = &self.posts[i];
-        let day = |ms: u64| {
-            chrono::DateTime::from_timestamp_millis(ms as i64)
-                .filter(|_| ms != 0)
-                .map(|d| d.with_timezone(&chrono::Local).date_naive())
-        };
+        let day = |ms| local_time(ms).filter(|_| ms != 0).map(|d| d.date());
         let date = day(post.timestamp)
             .filter(|date| i == 0 || day(self.posts[i - 1].timestamp) != Some(*date));
         let unread = self.first_unread.as_ref().is_some_and(|u| u.index == i);
@@ -1890,10 +1891,10 @@ impl Messenger {
                             .py_1()
                             .text_xs()
                             .text_color(rgb(0xffffff))
-                            .child(if date == chrono::Local::now().date_naive() {
+                            .child(if date == jiff::ZonedDateTime::now().date() {
                                 tr("Сегодня", "Today").to_owned()
                             } else {
-                                date.format("%d.%m.%Y").to_string()
+                                date.strftime("%d.%m.%Y").to_string()
                             }),
                     ),
                 )

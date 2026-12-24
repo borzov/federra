@@ -7,6 +7,13 @@ on:
 permissions:
   contents: read
 jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-deny --locked --version 0.22.0
+      - run: cargo deny --locked --features desktop check
+      - run: cargo deny --locked --all-features check
   desktop:
     runs-on: windows-latest
     steps:

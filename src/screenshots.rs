@@ -6,14 +6,13 @@ use gpui_kit::test::TestWindowExt;
 fn populate(view: &mut Messenger, cx: &mut App) {
     view.preview = true;
     view.connection = Some(Connection::Online);
-    let now = chrono::Local::now()
-        .date_naive()
-        .and_hms_opt(14, 32, 0)
+    let now = jiff::ZonedDateTime::now()
+        .with()
+        .time(jiff::civil::time(14, 32, 0, 0))
+        .build()
         .unwrap()
-        .and_local_timezone(chrono::Local)
-        .earliest()
-        .unwrap()
-        .timestamp_millis() as u64;
+        .timestamp()
+        .as_millisecond() as u64;
     for (n, (title, last)) in [
         ("July in the Alps", "Perfect, I'll book the train! 🙌"),
         ("Anna Reed", "I'll send the photos tonight"),

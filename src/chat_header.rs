@@ -2,11 +2,11 @@ use super::*;
 
 pub(super) struct HistoryFilter {
     author: String,
-    day: Option<chrono::NaiveDate>,
+    day: Option<jiff::civil::Date>,
 }
 
 impl HistoryFilter {
-    pub(super) fn new(author: &str, date: &str) -> Result<Self, chrono::ParseError> {
+    pub(super) fn new(author: &str, date: &str) -> Result<Self, jiff::Error> {
         let date = date.trim();
         Ok(Self {
             author: author.trim().to_owned(),
@@ -16,10 +16,9 @@ impl HistoryFilter {
 
     pub(super) fn matches(&self, sender: &str, ms: u64) -> bool {
         (self.author.is_empty() || self.author == sender)
-            && self.day.is_none_or(|day| {
-                chrono::DateTime::from_timestamp_millis(ms as i64)
-                    .is_some_and(|time| time.with_timezone(&chrono::Local).date_naive() == day)
-            })
+            && self
+                .day
+                .is_none_or(|day| view::local_time(ms).is_some_and(|time| time.date() == day))
     }
 }
 
@@ -938,14 +937,11 @@ fn group_counts_distinguish_missing_presence_from_zero() {
 #[::core::prelude::v1::test]
 fn filters_match_exact_authors_and_local_calendar_days() {
     let ms = 1_800_000_000_000;
-    let day = chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap()
-        .with_timezone(&chrono::Local)
-        .date_naive();
+    let day = view::local_time(ms).unwrap().date();
     let filter = HistoryFilter::new(" @bob:example.org ", &day.to_string()).unwrap();
-    assert!(filter.matches("@bob:example.org", ms as u64));
-    assert!(!filter.matches("@bob:elsewhere", ms as u64));
-    assert!(!filter.matches("@bob:example.org", ms as u64 + 172800000));
+    assert!(filter.matches("@bob:example.org", ms));
+    assert!(!filter.matches("@bob:elsewhere", ms));
+    assert!(!filter.matches("@bob:example.org", ms + 172800000));
     assert!(HistoryFilter::new("", "2026-02-29").is_err());
     assert!(
         HistoryFilter::new("", "")
