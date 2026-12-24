@@ -7,6 +7,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Added
 
 - Use Federra in German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese or Simplified Chinese. If no preferred language is supported, Federra now uses English.
+- Block users across chats and manage the synced list in account settings. Report a user, message or room after checking what the server administrators will receive.
+- Request permanent Matrix account deletion from account settings on desktop and iOS. Servers that require password confirmation are supported.
 
 ### Changed
 
