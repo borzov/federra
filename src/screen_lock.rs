@@ -161,7 +161,14 @@ impl Policy {
 }
 
 fn entry() -> Result<Entry, ChatError> {
-    Entry::new("org.federra.screen-lock", "local-v1").map_err(|_| ChatError::Storage)
+    let service = "org.federra.screen-lock";
+    #[cfg(target_os = "macos")]
+    let service = if crate::SANDBOX_PREVIEW {
+        "org.federra.sandbox-preview.screen-lock"
+    } else {
+        service
+    };
+    Entry::new(service, "local-v1").map_err(|_| ChatError::Storage)
 }
 
 fn marker() -> Result<std::path::PathBuf, ChatError> {

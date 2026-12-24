@@ -8,6 +8,10 @@ const SERVICE: &str = "org.federra.matrix";
 const NOT_FOUND: i32 = -25300; // errSecItemNotFound
 
 pub(super) fn service(name: &str) -> Result<&'static str, ChatError> {
+    // A separate container must never migrate or revoke the DMG's credentials.
+    if crate::SANDBOX_PREVIEW {
+        return Ok("org.federra.sandbox-preview.matrix");
+    }
     let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
         .map_err(|_| ChatError::Storage)?;
     resolve(&keychain, name)

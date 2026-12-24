@@ -54,6 +54,8 @@ pub use security::{
     update_danger_zone,
 };
 mod store;
+#[cfg(target_os = "macos")]
+pub const SANDBOX_PREVIEW: bool = option_env!("FEDERRA_SANDBOX_PREVIEW").is_some();
 pub use store::{cleanup_pending, private_dir};
 mod private;
 pub use notifications::{

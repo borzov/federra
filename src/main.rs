@@ -992,7 +992,42 @@ mod window_size;
 #[cfg(feature = "desktop-tests")]
 mod screenshots;
 
+#[cfg(target_os = "macos")]
+fn sandbox_smoke() {
+    let dir = dirs::data_local_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = tempfile::NamedTempFile::new_in(dir).unwrap();
+    std::fs::write(file.path(), b"test").unwrap();
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"test");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let entry = keyring::Entry::new(
+        "org.federra.sandbox-preview.matrix",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+    entry.set_password("test").unwrap();
+    let result = entry.get_password();
+    entry.delete_credential().unwrap();
+    assert_eq!(result.unwrap(), "test");
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    let smoke = std::env::args().nth(1).as_deref() == Some("--sandbox-smoke");
+    #[cfg(target_os = "macos")]
+    if element_native::SANDBOX_PREVIEW {
+        let home = dirs::home_dir().expect("Sandbox home unavailable");
+        assert!(
+            home.ends_with("Library/Containers/org.federra.sandbox-preview/Data"),
+            "Refusing to start outside the preview container"
+        );
+        if smoke {
+            sandbox_smoke();
+        }
+    } else if smoke {
+        std::process::exit(2);
+    }
     #[cfg(feature = "desktop-tests")]
     if matches!(
         std::env::args().nth(1).as_deref(),
@@ -1050,6 +1085,14 @@ fn main() {
                 let mut view = Messenger::new(window, cx);
                 view.start_language = preferences.language.clone();
                 view.init_appearance(preferences, window, cx);
+                #[cfg(target_os = "macos")]
+                if smoke {
+                    window.on_next_frame(|_, cx| {
+                        println!("Sandbox window ready");
+                        cx.quit();
+                    });
+                    return view;
+                }
                 view.init_privacy(window, cx);
                 view.init_notices(tx, rx, window, cx);
                 if !view.privacy.deferred {
