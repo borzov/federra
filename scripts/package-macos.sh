@@ -1,11 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+unset FEDERRA_SANDBOX_PREVIEW
 profile=debug
 identity=-
 case "${1:-}" in
   "") ;;
-  --release) profile=release ;;
+  --release|--sandbox) profile=release ;;
   --signed-local|--distribution)
     profile=release
     identity=${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}
@@ -14,7 +15,7 @@ case "${1:-}" in
         : "${BUILD_NUMBER:?Set a new build number for distribution}"
     fi
     [[ "$identity" != "-" ]] || exit 2 ;;
-  *) echo "Usage: $0 [--release|--signed-local|--distribution]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--sandbox|--release|--signed-local|--distribution]" >&2; exit 2 ;;
 esac
 build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
@@ -22,15 +23,20 @@ version=${version##*#}
 version=${version##*@}
 number=${BUILD_NUMBER:-27}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
-if [[ "$profile" = release ]]; then
+output="target/$profile"
+if [[ ${1:-} == --sandbox ]]; then
+    build=target/sandbox
+    output=$build
+    scripts/build-sandbox-macos.sh
+elif [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra
 else
     cargo build --locked --target-dir "$build" --features desktop --bin federra
 fi
 
-mkdir -p "target/$profile"
-work=$(mktemp -d "target/$profile/package.XXXXXXXX")
-dest="target/$profile/Federra.app"
+mkdir -p "$output"
+work=$(mktemp -d "$output/package.XXXXXXXX")
+dest="$output/Federra.app"
 mounted=
 cleanup() {
     if [[ -n $mounted ]]; then
@@ -94,15 +100,24 @@ plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$number" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert NSMicrophoneUsageDescription -string "Record voice messages to send in chats." "$plist"
-plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"Matrix","CFBundleURLSchemes":["matrix"]}]' "$plist"
+if [[ ${1:-} == --sandbox ]]; then
+    plutil -replace CFBundleIdentifier -string org.federra.sandbox-preview "$plist"
+    plutil -replace CFBundleName -string "Federra Sandbox" "$plist"
+    install -m 644 "$build/GPUI-LICENSE.txt" "$res/"
+else
+    plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"Matrix","CFBundleURLSchemes":["matrix"]}]' "$plist"
+fi
 plutil -lint "$plist"
-if [[ $identity = - ]]; then
+if [[ ${1:-} == --sandbox ]]; then
+    scripts/check-appkit.sh "$binary" "$auth" "$video"
+    scripts/sign-sandbox-macos.sh "$app"
+elif [[ $identity = - ]]; then
     codesign --force --sign - "$app"
 else
     codesign --force --timestamp --options runtime --entitlements packaging/macOS.entitlements --sign "$identity" "$app"
 fi
 codesign --verify --strict "$app"
-if [[ $profile = release ]]; then
+if [[ $profile = release && ${1:-} != --sandbox ]]; then
     mkdir -p target/dist
     ln -s /Applications "$work/image/Applications"
     image="Federra-$version-$number-$(uname -m)"

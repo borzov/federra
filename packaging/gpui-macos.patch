@@ -1,0 +1,137 @@
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -0,0 +1 @@
++// Modified for Federra to use public AppKit APIs for window handling and cursors.
+@@ -88 +88,0 @@
+-static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
+@@ -267,5 +266,0 @@
+-                sel!(_opaqueRectForWindowMoveWhenInTitlebar),
+-                opaque_rect_for_window_move_when_in_titlebar as extern "C" fn(_, Sel) -> NSRect,
+-            );
+-
+-            decl.add_method(
+@@ -301,11 +295,0 @@
+-        WINDOW_STATE_UNARCHIVER_CLASS = {
+-            let mut decl =
+-                ClassBuilder::new(c"GPUIWindowStateKeyedUnarchiver", class!(NSKeyedUnarchiver))
+-                    .unwrap();
+-            decl.add_method(
+-                sel!(_windowRestorationOptions),
+-                window_state_unarchiver_restoration_options
+-                    as extern "C" fn(_, Sel) -> *mut AnyObject,
+-            );
+-            decl.register()
+-        };
+@@ -337,29 +320,0 @@
+-        }
+-    }
+-}
+-
+-// Override of the private `_windowRestorationOptions` on our NSKeyedUnarchiver subclass.
+-// Returning a default-initialized `NSWindowRestorationOptions` tells AppKit to restore the
+-// window to its original Space. This is the macOS 15+ path (FB15644170: the
+-// `NSWindowRestoresWorkspaceAtLaunch` user default no longer works there).
+-extern "C" fn window_state_unarchiver_restoration_options(
+-    _this: &AnyObject,
+-    _sel: Sel,
+-) -> *mut AnyObject {
+-    if !is_macos_version_at_least(NSOperatingSystemVersion {
+-        majorVersion: 15,
+-        minorVersion: 0,
+-        patchVersion: 0,
+-    }) {
+-        return ptr::null_mut();
+-    }
+-    // SAFETY: we look the class up by name and only send it `alloc`/`init`/`autorelease`, all of
+-    // which have the standard `-> id` signature. Returning `nil` when the class is absent is valid.
+-    unsafe {
+-        match AnyClass::get(c"NSWindowRestorationOptions") {
+-            Some(class) => {
+-                let options: *mut AnyObject = msg_send![class, alloc];
+-                let options: *mut AnyObject = msg_send![options, init];
+-                msg_send![options, autorelease]
+-            }
+-            None => ptr::null_mut(),
+@@ -700,5 +654,0 @@
+-    // When true, the whole content view is reported as app-owned titlebar content via
+-    // `_opaqueRectForWindowMoveWhenInTitlebar`, so AppKit does not drag the window from
+-    // the titlebar or delay titlebar clicks (a delay first observed on macOS 27). Such
+-    // windows draw their own titlebar and move the window via `start_window_move`.
+-    app_owns_titlebar_drag: bool,
+@@ -1026 +976 @@
+-            app_owns_titlebar_drag,
++            app_owns_titlebar_drag: _,
+@@ -1218 +1167,0 @@
+-                    app_owns_titlebar_drag,
+@@ -1704,4 +1653 @@
+-            // On macOS < 15 the `NSWindowRestoresWorkspaceAtLaunch` user default controls whether
+-            // the window is restored to its original Space. On macOS 15+ that default is broken
+-            // (FB15644170), and the `_windowRestorationOptions` override on our unarchiver subclass
+-            // handles it instead.
++            // Older versions support restoring the window to its original Space.
+@@ -1728 +1674 @@
+-            let unarchiver: *mut AnyObject = msg_send![WINDOW_STATE_UNARCHIVER_CLASS, alloc];
++            let unarchiver: *mut AnyObject = msg_send![class!(NSKeyedUnarchiver), alloc];
+@@ -2430,18 +2375,0 @@
+-                            "Maximize" => {
+-                                if is_resizable {
+-                                    let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
+-                                }
+-                            }
+-                            "Fill" => {
+-                                if is_resizable {
+-                                    // Unlike `zoom:`, AppKit's private Fill action honors the system's
+-                                    // "Tiled windows have margins" setting.
+-                                    let responds_to_zoom_fill: Bool =
+-                                        msg_send![window, respondsToSelector: sel!(_zoomFill:)];
+-                                    if responds_to_zoom_fill == Bool::YES {
+-                                        let _: () = msg_send![window, _zoomFill: ptr::null_mut::<AnyObject>()];
+-                                    } else {
+-                                        let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
+-                                    }
+-                                }
+-                            }
+@@ -2846,7 +2774,16 @@
+-            // Undocumented, private class methods:
+-            // https://stackoverflow.com/questions/27242353/cocoa-predefined-resize-mouse-cursor
+-            CursorStyle::ResizeUpLeftDownRight => {
+-                msg_send![class!(NSCursor), _windowResizeNorthWestSouthEastCursor]
+-            }
+-            CursorStyle::ResizeUpRightDownLeft => {
+-                msg_send![class!(NSCursor), _windowResizeNorthEastSouthWestCursor]
++            CursorStyle::ResizeUpLeftDownRight | CursorStyle::ResizeUpRightDownLeft => {
++                if is_macos_version_at_least(NSOperatingSystemVersion {
++                    majorVersion: 15,
++                    minorVersion: 0,
++                    patchVersion: 0,
++                }) {
++                    // NSCursorFrameResizePositionTopLeft / TopRight, both directions.
++                    let corner = if matches!(style, CursorStyle::ResizeUpLeftDownRight) {
++                        3usize
++                    } else {
++                        9usize
++                    };
++                    msg_send![class!(NSCursor), frameResizeCursorFromPosition: corner, inDirections: 3usize]
++                } else {
++                    msg_send![class!(NSCursor), crosshairCursor]
++                }
+@@ -4007,19 +3943,0 @@
+-// Reports which region of the view AppKit should treat as app-owned titlebar content
+-// (rather than a system-owned window-move region). When `app_owns_titlebar_drag` is
+-// true, we claim the entire view so AppKit neither drags the window from the titlebar
+-// nor waits to disambiguate double-clicks before delivering titlebar clicks (the macOS
+-// 27 delay); such windows implement dragging themselves via [`Window::start_window_move`].
+-// Otherwise we return an empty rect so AppKit's native titlebar dragging keeps working.
+-// This is independent of `NSWindow.isMovable`, so the Window-menu tiling items stay
+-// enabled regardless.
+-extern "C" fn opaque_rect_for_window_move_when_in_titlebar(this: &AnyObject, _: Sel) -> NSRect {
+-    let zero_rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
+-    let window_state = unsafe { get_window_state(this) };
+-    let app_owns_titlebar_drag = window_state.as_ref().lock().app_owns_titlebar_drag;
+-    if app_owns_titlebar_drag {
+-        unsafe { msg_send![this, bounds] }
+-    } else {
+-        zero_rect
+-    }
+-}
+-

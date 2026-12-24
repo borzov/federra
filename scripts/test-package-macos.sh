@@ -66,6 +66,17 @@ bash scripts/package-macos.sh
 cmp target/debug/federra target/debug/Federra.app/Contents/MacOS/federra
 ASSESS_STATUS=3 bash scripts/package-macos.sh --signed-local
 [[ $(wc -l <assessed) -eq 2 ]]
+mkdir -p target/sandbox/release
+cp target/release/federra target/sandbox/release/
+touch target/sandbox/GPUI-LICENSE.txt
+for cmd in build-sandbox-macos sign-sandbox-macos check-appkit; do
+    ln -s /usr/bin/true "scripts/$cmd.sh"
+done
+echo keep >target/release/Federra.app/marker
+BUILD_NUMBER=123 bash scripts/package-macos.sh --sandbox
+[[ -f target/sandbox/Federra.app/Contents/Resources/GPUI-LICENSE.txt ]]
+[[ -f target/release/Federra.app/marker ]]
+if compgen -G 'target/dist/*-123-*.dmg' >/dev/null; then exit 1; fi
 echo different >target/release/federra
 if bash scripts/package-macos.sh --release; then
     echo 'Reused a UUID with different symbols' >&2
