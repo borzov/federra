@@ -15,6 +15,18 @@ pub struct DeviceInfo {
     pub ip: Option<String>,
 }
 
+fn device_name(name: Option<&str>) -> String {
+    name.map(sanitize_display_text)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| tr("Устройство без названия", "Unnamed device").into())
+}
+
+#[test]
+fn device_labels_cannot_reorder_text_or_inject_lines() {
+    assert_eq!(device_name(Some("phone\u{202e}\nuser")), "phone user");
+    assert_eq!(device_name(Some("\u{2067}")), device_name(None));
+}
+
 /// The server's challenge and its exact target stay together in Rust.
 #[derive(uniffi::Object)]
 pub struct DeviceChallenge {
@@ -55,12 +67,7 @@ impl Session {
                     },
                     current: d.device_id.as_str() == current.as_str(),
                     id: d.device_id.to_string(),
-                    name: d
-                        .display_name
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| {
-                            crate::tr("Устройство без названия", "Unnamed device").into()
-                        }),
+                    name: device_name(d.display_name.as_deref()),
                     last_seen: d.last_seen_ts.map(|ts| ts.0.into()),
                     ip: d.last_seen_ip,
                 })

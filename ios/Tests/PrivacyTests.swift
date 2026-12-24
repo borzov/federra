@@ -4,6 +4,12 @@ import LocalAuthentication
 @testable import Federra
 
 final class PrivacyTests: XCTestCase {
+    func testOnlyApprovedLinksCanOpen() throws {
+        XCTAssertFalse(canOpenMessageLink(try XCTUnwrap(URL(string: "file:///local"))))
+        XCTAssertFalse(canOpenMessageLink(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
+        XCTAssertTrue(canOpenMessageLink(try XCTUnwrap(URL(string: "https://example.org"))))
+    }
+
     func testSessionProtectionUpgradePreservesSecretAndIgnoresUnrelatedEntries() throws {
         let service = "test." + UUID().uuidString
         let query = [kSecClass: kSecClassGenericPassword, kSecAttrService: service] as [CFString: Any]

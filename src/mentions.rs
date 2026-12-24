@@ -41,9 +41,9 @@ impl Session {
             .filter_map(|m| {
                 let name = m.display_name().unwrap_or_default();
                 let id = m.user_id();
-                matches_member(&query, name, id.localpart()).then(|| MentionOption {
+                matching_name(&query, name, id.localpart()).map(|name| MentionOption {
                     id: id.to_string(),
-                    name: name.into(),
+                    name,
                 })
             })
             .take(5)
@@ -51,8 +51,10 @@ impl Session {
     }
 }
 
-fn matches_member(query: &str, name: &str, localpart: &str) -> bool {
-    name.to_lowercase().contains(query) || localpart.to_lowercase().starts_with(query)
+fn matching_name(query: &str, name: &str, localpart: &str) -> Option<String> {
+    let name = sanitize_display_text(name);
+    (name.to_lowercase().contains(query) || localpart.to_lowercase().starts_with(query))
+        .then_some(name)
 }
 
 #[test]
@@ -63,9 +65,13 @@ fn completes_only_the_last_token_and_matches_unicode_names() {
     assert_eq!(mention_query("@".into()).as_deref(), Some(""));
     let draft = "Привет @a:example.org\n  @ЛЁ";
     let query = mention_query(draft.into()).unwrap();
-    assert!(matches_member(&query, "Алёна", "alyona"));
-    assert!(matches_member("aly", "", "alyona"));
-    assert!(!matches_member("al", "Елена", "elena"));
+    assert!(matching_name(&query, "Алёна", "alyona").is_some());
+    assert_eq!(
+        matching_name(&query, "Ал\u{202e}ёна", "alyona").as_deref(),
+        Some("Алёна")
+    );
+    assert!(matching_name("aly", "", "alyona").is_some());
+    assert!(matching_name("al", "Елена", "elena").is_none());
     assert_eq!(
         complete_mention(draft.into(), "@alyona:example.org".into()),
         "Привет @a:example.org\n  @alyona:example.org "

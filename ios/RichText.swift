@@ -14,6 +14,10 @@ extension Post {
     }
 }
 
+func canOpenMessageLink(_ url: URL) -> Bool {
+    inspectLink(url: url.absoluteString).safe
+}
+
 struct RichText: View {
     let post: Post
     @Environment(\.openURL) private var openURL
@@ -30,7 +34,9 @@ struct RichText: View {
                 set: { if !$0 { destination = nil } }
             ), presenting: destination) { url in
                 Button("Отмена", role: .cancel) {}
-                Button("Открыть") { openURL(url) }
+                if canOpenMessageLink(url) {
+                    Button("Открыть") { openURL(url) }
+                }
             } message: { url in
                 let check = inspectLink(url: url.absoluteString)
                 if let warning = check.warning {
