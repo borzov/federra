@@ -4,6 +4,18 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Security
+
+- Show changed contact keys and affected Matrix IDs on desktop and iOS. Check remembered keys beyond the 64-member device inspection limit.
+- Preserve message protection in history, replies and previews. Only apply text edits with matching sender, original event and protection level.
+- Explain encrypted send failures and offer device verification or key recovery. Retrying uses the existing queue entry.
+- Restrict optional HTTP to explicit loopback servers. Clear security exceptions during full local erasure and retain a fallback revocation marker if encrypted storage fails.
+- Upgrade desktop PIN verification to Argon2id after successful unlock. Accept passphrases of 8–128 characters. Both valid input formats count toward an enabled erasure limit.
+- Migrate iOS session credentials in place, restrict recovery key copying and filter misleading display names and unsafe links.
+- Check desktop dependency policy in CI and stop public macOS packaging if Gatekeeper rejects the app on the final disk image.
+
+**Before upgrading from 0.1.8**, keep a verified device and your recovery key available. Older builds may be unable to read the upgraded lock verifier or encrypted backup setup records.
+
 ## [0.1.8] - 2026-12-23
 
 ### Added
