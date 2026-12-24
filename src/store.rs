@@ -256,7 +256,12 @@ fn retire_profile(original: &std::path::Path, folder: Uuid) -> std::io::Result<(
         return Ok(());
     }
     let retired = original.with_file_name(format!("retired-{folder}"));
-    if let Err(error) = fs::rename(original, &retired) {
+    let rename = if retired.try_exists()? {
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    } else {
+        fs::rename(original, &retired)
+    };
+    if let Err(error) = rename {
         // Recursive deletion could remove the retry marker before hitting a locked file.
         File::create_new(original.join(".federra-retired"))?;
         return Err(error);
@@ -810,19 +815,24 @@ mod tests {
         device.store.forget().unwrap();
         assert!(device.store.saved().unwrap().is_none());
         drop(device);
-        let original = dir.path().join(folder.to_string());
-        let retired = dir.path().join(format!("retired-{folder}"));
-        // SQLite can release its last Windows handle after pause. Only retry marked profiles.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while cfg!(windows)
-            && (original.join(".federra-retired").is_file() || retired.is_dir())
-            && std::time::Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(20));
-            clean_profile(dir.path(), |id| id != folder).unwrap();
-        }
-        assert!(!original.try_exists().unwrap() && !retired.try_exists().unwrap());
+        assert_profile_removed(dir.path(), folder);
     }
+}
+
+#[cfg(test)]
+fn assert_profile_removed(root: &std::path::Path, folder: Uuid) {
+    let original = root.join(folder.to_string());
+    let retired = root.join(format!("retired-{folder}"));
+    // SQLite can release its last Windows handle after pause. Only retry marked profiles.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while cfg!(windows)
+        && (original.join(".federra-retired").is_file() || retired.is_dir())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+        clean_profile(root, |id| id != folder).unwrap();
+    }
+    assert!(!original.try_exists().unwrap() && !retired.try_exists().unwrap());
 }
 
 #[test]
@@ -834,9 +844,9 @@ fn blocked_retirement_keeps_its_marker_until_cleanup_can_finish() {
     let retired = root.join(format!("retired-{folder}"));
     fs::create_dir(&original).unwrap();
     fs::write(original.join("matrix-sdk-state.sqlite3"), b"fixture").unwrap();
-    // A file at the destination prevents the directory rename on every platform.
     fs::write(&retired, b"obstruction").unwrap();
     assert!(retire_profile(&original, folder).is_err());
+    assert_eq!(fs::read(&retired).unwrap(), b"obstruction");
     assert!(original.join(".federra-retired").is_file());
     fs::remove_file(&retired).unwrap();
     #[cfg(windows)]

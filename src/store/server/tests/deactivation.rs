@@ -42,7 +42,7 @@ fn deactivation_requires_confirmation_and_preserves_session_until_success() {
     let (server, session) = fixture(&dir);
     let parked = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
     let mut profile = session.store.saved().unwrap().unwrap();
-    let active = dir.path().join(profile.folder.to_string());
+    let active = profile.folder;
     profile.folder = Uuid::new_v4();
     profile.session.meta.user_id = UserId::parse("@parked:localhost").unwrap();
     let folder = dir.path().join(profile.folder.to_string());
@@ -94,7 +94,9 @@ fn deactivation_requires_confirmation_and_preserves_session_until_success() {
         confirm.confirm("refused".into()),
         Err(ChatError::Deactivation)
     ));
-    assert!(session.store.saved().unwrap().is_some() && active.exists());
+    assert!(
+        session.store.saved().unwrap().is_some() && dir.path().join(active.to_string()).exists()
+    );
     assert_eq!(read(&parked).unwrap().unwrap().folder, profile.folder);
     confirm.confirm("correct".into()).unwrap();
     assert!(!session.client.send_queue().is_enabled());
@@ -102,7 +104,7 @@ fn deactivation_requires_confirmation_and_preserves_session_until_success() {
     session.runtime.block_on(server.verify_and_reset());
     drop(confirm);
     drop(session);
-    assert!(!active.exists());
+    assert_profile_removed(dir.path(), active);
     assert!(folder.exists());
     assert_eq!(read(&parked).unwrap().unwrap().folder, profile.folder);
 }

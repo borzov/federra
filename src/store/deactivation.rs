@@ -55,6 +55,7 @@ impl Session {
                 .block_on(self.owned_records().persist_revocation());
             return Err(ChatError::DeactivationCleanup);
         }
+        let _ = self.runtime.block_on(self.client.pause());
         Ok(None)
     }
 }
