@@ -30,7 +30,11 @@ fi
 mkdir -p "target/$profile"
 work=$(mktemp -d "target/$profile/package.XXXXXXXX")
 dest="target/$profile/Federra.app"
+mounted=
 cleanup() {
+    if [[ -n $mounted ]]; then
+        hdiutil detach "$mounted" || return 1
+    fi
     if [[ -d "$work/previous.app" && ! -e "$dest" ]]; then
         mv "$work/previous.app" "$dest" || return 1
     fi
@@ -105,7 +109,12 @@ if [[ $profile = release ]]; then
         xcrun notarytool submit "$dmg" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
         xcrun stapler staple "$dmg"
         xcrun stapler validate "$dmg"
-        spctl --assess --type execute --verbose "$app" || true
+        mkdir "$work/mounted"
+        hdiutil attach -mountpoint "$PWD/$work/mounted" -readonly -nobrowse "$dmg"
+        mounted="$PWD/$work/mounted"
+        spctl --assess --type execute --verbose "$mounted/Federra.app"
+        hdiutil detach "$mounted"
+        mounted=
     fi
     hdiutil verify "$dmg"
     mv "$dmg" target/dist/
