@@ -1,6 +1,6 @@
 name: Federra
 options:
-  developmentLanguage: ru
+  developmentLanguage: en
 targets:
   Federra:
     type: application
@@ -11,6 +11,7 @@ targets:
       Release: ../target/ios/Version.xcconfig
     sources:
       - Resources
+      - ../target/ios/Localized
       - Messenger.swift
       - AppLock.swift
       - OrganizationView.swift
@@ -40,10 +41,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: $(MATRIX_PUSH_ENTITLEMENTS)
         APNS_ENVIRONMENT: development
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Координаты нужны для отправки выбранной геопозиции в чат.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Микрофон нужен для записи голосовых сообщений.
-        INFOPLIST_KEY_NSFaceIDUsageDescription: Face ID позволяет открывать Federra на этом устройстве.
-        INFOPLIST_KEY_NSCameraUsageDescription: Камера нужна для сканирования QR-кода на вашем другом устройстве Matrix.
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Share your location in a chat when you choose to.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record voice messages to send in chats.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Use Face ID to unlock Federra on this device.
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan the verification QR code on your other Matrix device.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         SWIFT_VERSION: "5.0"

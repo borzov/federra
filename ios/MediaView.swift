@@ -150,7 +150,7 @@ private struct LocationComposer: View {
                     if location.waiting { ProgressView() }
                 }.disabled(location.waiting)
                 if let failure = location.failure { Text(failure) }
-                Button(String(localized: "Отправить в «") + title + "»") {
+                Button(String(localized: "Отправить в «\(title)»")) {
                     send(location.point)
                     dismiss()
                 }.disabled(location.waiting || location.point.isEmpty)

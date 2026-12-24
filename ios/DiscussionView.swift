@@ -68,7 +68,7 @@ struct DiscussionView: View {
             }
             .scrollPosition(id: $bottom, anchor: .bottom)
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(String(localized: "Ветка · загружено ответов ") + String(max(0, posts.count - 1)))
+            .navigationTitle(String(localized: "Ветка · загружено ответов \(max(0, posts.count - 1))"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
             .interactiveDismissDisabled(sending)
@@ -90,7 +90,7 @@ struct DiscussionView: View {
                     Text("Не удалось отметить ветку прочитанной. Проверьте последний ответ и соединение.")
                         .font(.caption).foregroundStyle(.red)
                 }
-                Button(String(localized: "Новых ") + String(unread) + String(localized: " · Прочитать лично")) {
+                Button(String(localized: "Новых \(unread) · Прочитать лично")) {
                     markRead(last.id)
                 }.disabled(marking).font(.callout)
             }

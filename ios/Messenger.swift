@@ -36,7 +36,7 @@ func protectSessionItems(service: String = "org.element-native.matrix") throws {
 @main
 struct Messenger: App {
     init() {
-        initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "ru")
+        initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "en")
     }
     @StateObject private var playback = VoicePlayback()
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
@@ -708,7 +708,7 @@ struct Conversation: View {
                                     discussion = DiscussionSelection(id: root, reply: nil)
                                 }.font(.caption).disabled(sending)
                             } else if post.threadReplies > 0 {
-                                let label = post.threadUnread > 0 ? String(localized: "Ветка · новых ") + String(post.threadUnread) : String(localized: "Ветка · ") + String(post.threadReplies)
+                                let label = post.threadUnread > 0 ? String(localized: "Ветка · новых \(post.threadUnread)") : String(localized: "Ветка · ") + String(post.threadReplies)
                                 Button(label, systemImage: "bubble.left.and.bubble.right") {
                                     discussion = DiscussionSelection(id: post.id, reply: nil)
                                 }.font(.caption).disabled(sending)
@@ -918,7 +918,7 @@ struct Conversation: View {
                 confirmUpload = true
             } catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
         }
-        .confirmationDialog(String(localized: "Отправить файл в «") + room.title + "»?", isPresented: $confirmUpload,
+        .confirmationDialog(String(localized: "Отправить файл в «\(room.title)»?"), isPresented: $confirmUpload,
                             titleVisibility: .visible, presenting: selection) { url in
             Button("Отправить") { upload(url) }
             Button("Отмена", role: .cancel) { selection = nil }
@@ -946,7 +946,7 @@ struct Conversation: View {
             ForEach(quick + post.reactions.map(\.key).filter { !quick.contains($0) }, id: \.self) { key in
                 let mine = post.reactions.contains { $0.key == key && $0.mine }
                 Button { react(post.id, key: key, enabled: !mine) } label: {
-                    Text(verbatim: mine ? String(localized: "Снять ") + key : key)
+                    Text(verbatim: mine ? String(localized: "Убрать реакцию \(key)") : key)
                 }
             }
         } message: { _ in

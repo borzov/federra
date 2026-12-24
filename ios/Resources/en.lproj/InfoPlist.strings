@@ -1,4 +1,0 @@
-"NSCameraUsageDescription" = "Scan the verification QR code on your other Matrix device.";
-"NSMicrophoneUsageDescription" = "Record voice messages to send in chats.";
-"NSLocationWhenInUseUsageDescription" = "Share your location in a chat when you choose to.";
-"NSFaceIDUsageDescription" = "Use Face ID to unlock Federra on this device.";
