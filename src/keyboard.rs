@@ -141,6 +141,30 @@ impl Messenger {
             }
             return;
         }
+        if self.menu_focus.contains_focused(w, cx)
+            && (self.room_menu.is_some() || self.action_menu.is_some())
+        {
+            match event.keystroke.key.as_str() {
+                "escape" => self.escape(w, cx),
+                "down" | "up" | "tab" | "left" | "right" => {
+                    let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
+                        || event.keystroke.modifiers.shift;
+                    if reverse {
+                        w.focus_prev(cx);
+                    } else {
+                        w.focus_next(cx);
+                    }
+                    if !self.menu_focus.contains_focused(w, cx) {
+                        self.menu_focus.focus(w, cx);
+                        w.focus_next(cx);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.format_key(event, w, cx) || self.composer_key(event, w, cx) {
             cx.stop_propagation();
             w.prevent_default();

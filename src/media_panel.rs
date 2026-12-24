@@ -24,7 +24,7 @@ pub(super) fn label(post: &Post) -> String {
 }
 
 pub(super) struct Panel {
-    point: Entity<InputState>,
+    pub(super) point: Entity<InputState>,
     items: Vec<Post>,
     pub(super) recording: Option<Recording>,
     timer: Option<Task<()>>,
@@ -88,69 +88,53 @@ impl Messenger {
         }
     }
 
-    pub(super) fn attachment_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        use component::menu::DropdownMenu;
-
-        let owner = cx.weak_entity();
-        view::toolbar_button(
-            "pick-file",
-            include_bytes!("icons/paperclip.svg"),
-            tr("Вложения", "Attachments"),
-        )
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-            let item =
-                |label: &'static str,
-                 icon: &'static [u8],
-                 action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                    let owner = owner.clone();
-                    appearance::menu_choice(label)
-                        .icon(component::Icon::default().data(icon))
-                        .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |v, cx| {
-                                if !v.busy && v.connection != Some(Connection::Expired) {
-                                    action(v, w, cx);
-                                }
-                            });
-                        })
-                };
-            menu.min_w(px(248.))
-                .item(item(
+    pub(super) fn attachment_menu(&self) -> AnyElement {
+        use toolbar::Command::*;
+        toolbar::commands(
+            view::toolbar_button(
+                "pick-file",
+                include_bytes!("icons/paperclip.svg"),
+                tr("Вложения", "Attachments"),
+            ),
+            self.current
+                .as_ref()
+                .map(|r| r.id.clone())
+                .unwrap_or_default(),
+            Anchor::BottomLeft,
+            vec![
+                Some((
                     tr("Фото, видео или файл…", "Photo, video or file…"),
                     include_bytes!("icons/paperclip.svg"),
-                    |v, w, cx| v.pick_file(false, w, cx),
-                ))
-                .item(item(
+                    File,
+                )),
+                Some((
                     tr("Стикер из файла…", "Sticker from file…"),
                     include_bytes!("icons/smile.svg"),
-                    |v, w, cx| v.pick_file(true, w, cx),
-                ))
-                .item(item(
-                    tr("Опрос", "Poll"),
+                    Sticker,
+                )),
+                Some((
+                    tr("Опрос…", "Poll…"),
                     include_bytes!("icons/chart-column.svg"),
-                    Self::new_poll,
-                ))
-                .item(item(
-                    tr("Геопозиция", "Location"),
+                    Poll,
+                )),
+                Some((
+                    tr("Геопозиция…", "Location…"),
                     include_bytes!("icons/map-pin.svg"),
-                    |v, w, cx| {
-                        v.show_media(w, cx);
-                        if let Some(panel) = &v.media {
-                            panel.point.update(cx, |input, cx| input.focus(w, cx));
-                        }
-                    },
-                ))
-                .item(item(
+                    Location,
+                )),
+                Some((
                     tr("Записать голосовое", "Record voice message"),
                     include_bytes!("icons/mic.svg"),
-                    Self::record,
-                ))
-                .separator()
-                .item(item(
+                    Voice,
+                )),
+                None,
+                Some((
                     tr("Медиа и файлы", "Media and files"),
                     include_bytes!("icons/layers.svg"),
-                    Self::show_media,
-                ))
-        })
+                    Media,
+                )),
+            ],
+        )
     }
 
     pub(super) fn show_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -780,9 +764,12 @@ mod tests {
                 w.press("down", cx);
             }
             w.press("enter", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
             w.render_frame(cx);
             assert!(view.read(cx).poll_draft.is_some());
-            assert_eq!(draft.read(cx).value().as_ref(), "draft");
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
         });
     }
 

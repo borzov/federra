@@ -11,6 +11,7 @@ pub(super) fn menu_item(
     Button::new(id)
         .ghost()
         .compact()
+        .h(rems(1.625))
         .accessibility_label(label.clone())
         .child(
             appearance::menu_label()
@@ -231,7 +232,7 @@ impl Messenger {
                         cx.stop_propagation();
                     }
                 }))
-                .child(self.attachment_menu(cx))
+                .child(self.attachment_menu())
                 .child(
                     format_ui::field(&self.draft, cx)
                         .text_size(rems(1.))
@@ -529,7 +530,7 @@ impl Messenger {
         let id = post.id.clone();
         let reply = id.clone();
         let root = post.thread_root.clone().unwrap_or_else(|| id.clone());
-        let row = div().flex().flex_col().gap_1();
+        let row = div().flex().flex_col().gap(px(2.));
         if self.editing.is_some() {
             return row;
         }
@@ -577,6 +578,9 @@ impl Messenger {
                         })),
                 );
         }
+        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
+            d.child(self.quick_reactions(post, cx))
+        });
         let row = row.when(self.can_reply(), |d| {
             d.child(
                 menu_item(
@@ -586,9 +590,6 @@ impl Messenger {
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
             )
-        });
-        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
-            d.child(self.quick_reactions(post, cx))
         });
         let row = row.when(!post.undecrypted, |d| {
             let text = crate::rich_text::displayed(post);
@@ -614,7 +615,20 @@ impl Messenger {
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
             )
         });
-        let row = row.when(post.reactions.is_empty(), |d| {
+        let row = row
+            .when(post.forwardable || post.filename.is_some(), |d| {
+                let target = post.id.clone();
+                d.child(
+                    actions::menu_item(
+                        ("forward", index),
+                        include_bytes!("icons/forward.svg"),
+                        crate::tr("Переслать…", "Forward…"),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                )
+            })
+            .child(drawer::separator());
+        let row = row.when(!post.undecrypted && post.reactions.is_empty(), |d| {
             d.child(self.reaction_button(post, index, false, None, cx))
         });
         let row = row.when_some(post.coordinates.clone(), |d, point| {
@@ -705,18 +719,7 @@ impl Messenger {
         .when(self.pins.allowed, |d| {
             d.child(self.pin_action(post, index, cx))
         })
-        .when(post.forwardable || post.filename.is_some(), |d| {
-            let target = post.id.clone();
-            d.child(
-                actions::menu_item(
-                    ("forward", index),
-                    include_bytes!("icons/forward.svg"),
-                    crate::tr("Переслать…", "Forward…"),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
-            )
-        })
-        .when(post.editable, |d| {
+        .when(post.mine && post.editable, |d| {
             let edit = id.clone();
             let text = post.body.clone();
             d.child(
@@ -731,7 +734,7 @@ impl Messenger {
             )
         })
         .when(post.mine, |d| {
-            d.child(
+            d.child(drawer::separator()).child(
                 actions::menu_item(
                     ("delete", index),
                     include_bytes!("icons/trash-2.svg"),

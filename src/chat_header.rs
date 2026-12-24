@@ -414,97 +414,52 @@ impl Messenger {
         }))
     }
 
-    fn room_commands(&self, chat: &Chat, cx: &Context<Self>) -> impl IntoElement {
-        use component::menu::DropdownMenu;
-        let owner = cx.weak_entity();
-        let id = chat.id.clone();
-        let favourite = chat.favourite;
-        let has_posts = !self.posts.is_empty();
-        view::toolbar_button(
-            "room-settings",
-            include_bytes!("icons/ellipsis.svg"),
-            tr("Действия чата", "Chat actions"),
+    fn room_commands(&self, chat: &Chat) -> AnyElement {
+        use toolbar::Command::*;
+        let mut items: Vec<toolbar::Item> = vec![
+            Some((
+                tr("Информация о чате", "Chat information"),
+                include_bytes!("icons/users.svg"),
+                Info,
+            )),
+            Some((
+                if chat.favourite {
+                    tr("Убрать из избранного", "Remove from favorites")
+                } else {
+                    tr("В избранное", "Add to favorites")
+                },
+                include_bytes!("icons/star.svg"),
+                Favourite(!chat.favourite),
+            )),
+            Some((
+                tr("Уведомления…", "Notifications…"),
+                include_bytes!("icons/bell.svg"),
+                Alerts,
+            )),
+        ];
+        if chat.unread > 0 && !self.posts.is_empty() {
+            items.push(Some((
+                tr("Отметить чат прочитанным…", "Mark chat as read…"),
+                include_bytes!("icons/check-check.svg"),
+                Read,
+            )));
+        }
+        items.push(None);
+        items.push(Some((
+            tr("Настройки комнаты", "Room settings"),
+            include_bytes!("icons/settings.svg"),
+            Settings,
+        )));
+        toolbar::commands(
+            view::toolbar_button(
+                "room-settings",
+                include_bytes!("icons/ellipsis.svg"),
+                tr("Действия чата", "Chat actions"),
+            ),
+            chat.id.clone(),
+            Anchor::TopRight,
+            items,
         )
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let item =
-                |label: &'static str,
-                 icon: &'static [u8],
-                 action: fn(&mut Self, Chat, &mut Window, &mut Context<Self>)| {
-                    let owner = owner.clone();
-                    let id = id.clone();
-                    appearance::menu_choice(label)
-                        .icon(component::Icon::default().data(icon))
-                        .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |v, cx| {
-                                if !v.privacy.locked
-                                    && v.panel == Panel::Chats
-                                    && !v.busy
-                                    && v.connection != Some(Connection::Expired)
-                                    && let Some(current) = v.current.as_ref().filter(|r| r.id == id)
-                                {
-                                    let chat =
-                                        v.rooms.iter().find(|r| r.id == id).unwrap_or(current);
-                                    action(v, chat.clone(), w, cx);
-                                }
-                            });
-                        })
-                };
-            menu.min_w(px(232.))
-                .item(item(
-                    tr("Информация о чате", "Chat information"),
-                    include_bytes!("icons/users.svg"),
-                    |v, c, w, cx| {
-                        v.manage(
-                            element_native::Manage::Room { id: c.id },
-                            String::new(),
-                            w,
-                            cx,
-                        )
-                    },
-                ))
-                .item(item(
-                    if favourite {
-                        tr("Убрать из избранного", "Remove from favorites")
-                    } else {
-                        tr("В избранное", "Add to favorites")
-                    },
-                    include_bytes!("icons/star.svg"),
-                    |v, c, w, cx| {
-                        if let Some(s) = v.session.clone() {
-                            v.run(
-                                w,
-                                cx,
-                                move || s.set_favourite(c.id, !c.favourite),
-                                |v, _, w, cx| v.refresh(w, cx),
-                            );
-                        }
-                    },
-                ))
-                .item(item(
-                    tr("Уведомления", "Notifications"),
-                    include_bytes!("icons/bell.svg"),
-                    |v, _, _, cx| {
-                        v.show_alerts = !v.show_alerts;
-                        cx.notify();
-                    },
-                ))
-                .when(has_posts, |m| {
-                    m.item(item(
-                        tr("Отметить чат прочитанным", "Mark chat as read"),
-                        include_bytes!("icons/check-check.svg"),
-                        |v, _, _, cx| {
-                            v.read_target = v.posts.last().map(|p| p.id.clone());
-                            cx.notify();
-                        },
-                    ))
-                })
-                .separator()
-                .item(item(
-                    tr("Настройки комнаты", "Room settings"),
-                    include_bytes!("icons/settings.svg"),
-                    |v, c, w, cx| v.open_room_settings(c.id, w, cx),
-                ))
-        })
     }
 
     pub(super) fn chat_header(
@@ -709,7 +664,7 @@ impl Messenger {
                                 )
                                 .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
                             )
-                            .child(self.room_commands(chat, cx)),
+                            .child(self.room_commands(chat)),
                     ),
             )
             .when(

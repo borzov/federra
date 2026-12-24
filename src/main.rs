@@ -56,6 +56,8 @@ struct Messenger {
     privacy: privacy::Privacy,
     focus: FocusHandle,
     drawer_focus: FocusHandle,
+    menu_focus: FocusHandle,
+    menu_return: Option<FocusHandle>,
     settings_window: Option<AnyWindowHandle>,
     settings_view: Option<WeakEntity<Self>>,
     settings_name: Option<String>,
@@ -272,6 +274,8 @@ impl Messenger {
             opening_settings: false,
             in_settings: false,
             drawer_focus: cx.focus_handle(),
+            menu_focus: cx.focus_handle(),
+            menu_return: None,
             images: Default::default(),
             restored: false,
             manager: Default::default(),
@@ -985,6 +989,7 @@ mod scroll;
 mod settings;
 mod start;
 mod thread_panel;
+mod toolbar;
 mod updates;
 mod view;
 mod voice;

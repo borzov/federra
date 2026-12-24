@@ -86,7 +86,7 @@ impl Messenger {
                 }
                 let paths = match path {
                     Ok(Ok(Some(paths))) => paths,
-                    Ok(Ok(None)) => return,
+                    Ok(Ok(None)) => return v.focus_composer(w, cx),
                     _ => {
                         v.error = Some(ChatError::Attachment);
                         cx.notify();

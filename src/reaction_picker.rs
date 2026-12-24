@@ -103,7 +103,7 @@ impl Messenger {
         div().flex().justify_between().children(
             element_native::reaction_choices()
                 .into_iter()
-                .take(4)
+                .take(6)
                 .enumerate()
                 .map(|(i, key)| self.reaction_option(post, i, key, true, cx)),
         )
@@ -127,6 +127,7 @@ impl Messenger {
         };
         Button::new((if quick { "quick-reaction" } else { "react" }, index))
             .compact()
+            .when(quick, |b| b.min_w_0().w(px(34.)).px_0())
             .when(!quick, |b| b.min_w(px(34.)).h(px(34.)).px_1())
             .child(
                 div()

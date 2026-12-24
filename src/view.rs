@@ -454,7 +454,17 @@ impl Messenger {
                     ),
             )
             .when(!chat.invited && !chat.space, |d| {
-                d.on_mouse_down(
+                let key_target = target.clone();
+                d.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+                    if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
+                        v.clear_popups();
+                        v.room_menu = Some((key_target.clone(), w.viewport_size().center()));
+                        v.load_menu_rights(key_target.clone(), w, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                         if v.panel == Panel::Chats && !v.busy {
@@ -499,6 +509,10 @@ impl Messenger {
                 .child(
                     div()
                         .id("room-actions")
+                        .tab_group()
+                        .track_focus(&self.menu_focus)
+                        .max_h(relative(0.94))
+                        .overflow_y_scroll()
                         .test_support()
                         .occlude()
                         .bg(tone(0xf7f7f8))
@@ -530,14 +544,6 @@ impl Messenger {
                                 v.manage(Manage::Room { id: r.id }, String::new(), w, cx);
                             },
                         ))
-                        .when(self.can_edit_group(chat), |d| {
-                            d.child(item(
-                                "room-edit",
-                                include_bytes!("icons/pencil.svg"),
-                                tr("Редактировать", "Edit"),
-                                Self::edit_group,
-                            ))
-                        })
                         .child(item(
                             "room-star",
                             include_bytes!("icons/star.svg"),
@@ -585,6 +591,15 @@ impl Messenger {
                                 }
                             },
                         ))
+                        .child(drawer::separator())
+                        .when(self.can_edit_group(chat), |d| {
+                            d.child(item(
+                                "room-edit",
+                                include_bytes!("icons/pencil.svg"),
+                                tr("Редактировать…", "Edit…"),
+                                Self::edit_group,
+                            ))
+                        })
                         .child(item(
                             "room-archive",
                             include_bytes!("icons/archive.svg"),
@@ -993,10 +1008,6 @@ impl Messenger {
         let Some((i, post)) = self.posts.iter().enumerate().find(|(_, p)| &p.id == id) else {
             return root;
         };
-        // A media message can expose up to 13 rows, including quick reactions.
-        let two_columns = viewport.height < self.appearance.font().max(px(16.)) * 30. + px(16.)
-            && self.pending_delete.is_none();
-        let width = if two_columns { 426. } else { 215. };
         root.child(deferred(
             anchored()
                 .position(*position)
@@ -1004,12 +1015,16 @@ impl Messenger {
                 .child(
                     div()
                         .id("message-actions")
+                        .tab_group()
+                        .track_focus(&self.menu_focus)
                         .test_support()
                         .occlude()
                         .bg(tone(0xf7f7f8))
                         .rounded_lg()
                         .shadow_lg()
-                        .w(px(width).min(viewport.width - px(16.)))
+                        .w(px(252.).min(viewport.width - px(16.)))
+                        .max_h(viewport.height - px(16.))
+                        .overflow_y_scroll()
                         .p_2()
                         .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
                             v.action_menu = None;
@@ -1020,10 +1035,7 @@ impl Messenger {
                             }
                             cx.notify();
                         }))
-                        .child(
-                            self.message_actions(post, i, cx)
-                                .when(two_columns, |d| d.grid().grid_cols(2)),
-                        ),
+                        .child(self.message_actions(post, i, cx)),
                 ),
         ))
     }
@@ -2107,6 +2119,16 @@ impl Render for Messenger {
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }
+        if self.action_menu.is_some() || self.room_menu.is_some() {
+            if self.menu_return.is_none() {
+                self.menu_return = window.focused(cx);
+                self.menu_focus.focus(window, cx);
+            }
+        } else if let Some(previous) = self.menu_return.take()
+            && self.menu_focus.contains_focused(window, cx)
+        {
+            previous.focus(window, cx);
+        }
         let compact = window.viewport_size().width < px(COMPACT_WIDTH);
         if !compact {
             self.rooms_only = false;
@@ -2135,7 +2157,9 @@ impl Render for Messenger {
                 | Panel::Backup
         );
         self.update_motion(drawer, window, cx);
-        let root = self.format_actions(div(), window, cx);
+        let root = self
+            .format_actions(div(), window, cx)
+            .on_action(cx.listener(Self::toolbar_action));
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
         let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();
