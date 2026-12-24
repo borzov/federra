@@ -211,9 +211,17 @@ impl LockedDevice {
 #[cfg(feature = "desktop")]
 impl Session {
     pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
-        if !self
-            .runtime
-            .block_on(self.records().read_flag(sync::REVOKED))?
+        let marked = self
+            .store
+            .revocation_marker
+            .get()
+            .ok_or(ChatError::Storage)?
+            .try_exists()
+            .map_err(|_| ChatError::Storage)?;
+        if !marked
+            && !self
+                .runtime
+                .block_on(self.records().read_flag(sync::REVOKED))?
         {
             return Err(ChatError::Storage);
         }
@@ -238,6 +246,7 @@ impl Session {
                 record_lock: Default::default(),
                 cipher: Default::default(),
                 retired: Default::default(),
+                revocation_marker: Default::default(),
                 _lock: self
                     .store
                     ._lock

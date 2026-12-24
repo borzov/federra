@@ -83,6 +83,13 @@ impl Saved {
 
     async fn restore(self, store: &Store) -> Result<Client, ChatError> {
         let path = store.root.join(self.folder.to_string());
+        if store
+            .bind_revocation_marker(self.folder)
+            .try_exists()
+            .map_err(|_| ChatError::Storage)?
+        {
+            return Err(ChatError::Revoked);
+        }
         // Never silently generate replacement keys for an existing Matrix device.
         for file in ["matrix-sdk-crypto.sqlite3", "matrix-sdk-state.sqlite3"] {
             if !fs::metadata(path.join(file)).is_ok_and(|f| f.is_file() && f.len() > 0) {
@@ -131,6 +138,7 @@ pub(crate) struct Store {
     pub(crate) record_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) cipher: Arc<tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>>,
     retired: std::sync::OnceLock<Uuid>,
+    pub(crate) revocation_marker: std::sync::OnceLock<PathBuf>,
     slot: Uuid,
     _lock: File,
 }
@@ -320,9 +328,15 @@ impl Store {
             record_lock: Default::default(),
             cipher: Default::default(),
             retired: Default::default(),
+            revocation_marker: Default::default(),
             slot,
             _lock: lock,
         })
+    }
+
+    fn bind_revocation_marker(&self, folder: Uuid) -> &std::path::Path {
+        self.revocation_marker
+            .get_or_init(|| self.root.join(folder.to_string()).join("revoked"))
     }
 
     pub(crate) fn forget(&self) -> Result<(), ChatError> {
@@ -420,6 +434,7 @@ impl PendingDevice {
             client.logout().await.map_err(|_| ChatError::Orphaned)?;
             return Err(error);
         }
+        store.bind_revocation_marker(self.folder);
         self.cleanup.0 = None;
         Ok(client)
     }

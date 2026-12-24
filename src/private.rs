@@ -11,6 +11,7 @@ pub(crate) struct Records<'a> {
 }
 
 pub(crate) struct OwnedRecords {
+    revocation_marker: Option<std::path::PathBuf>,
     client: Client,
     entry: Arc<std::sync::Mutex<keyring::Entry>>,
     record_lock: Arc<tokio::sync::Mutex<()>>,
@@ -45,7 +46,21 @@ impl OwnedRecords {
             .await
     }
 
-    pub async fn write_flag(&self, key: &[u8]) -> Result<(), ChatError> {
+    pub async fn persist_revocation(&self) -> Result<(), ChatError> {
+        if self.write_flag(sync::REVOKED).await.is_ok() {
+            return Ok(());
+        }
+        // No keychain or SQLite access needed. The empty file belongs to this
+        // device directory only and is removed with it on explicit deletion.
+        let path = self.revocation_marker.as_ref().ok_or(ChatError::Storage)?;
+        match std::fs::File::create_new(path) {
+            Ok(file) => file.sync_all().map_err(|_| ChatError::Storage),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(_) => Err(ChatError::Storage),
+        }
+    }
+
+    async fn write_flag(&self, key: &[u8]) -> Result<(), ChatError> {
         let _guard = self.record_lock.lock().await;
         let cipher = self.cipher().await?;
         let sealed = seal(cipher, key, b"true")?;
@@ -70,6 +85,7 @@ impl Session {
 
     pub(crate) fn owned_records(&self) -> OwnedRecords {
         OwnedRecords {
+            revocation_marker: self.store.revocation_marker.get().cloned(),
             client: self.client.clone(),
             entry: self.store.entry.clone(),
             record_lock: self.store.record_lock.clone(),

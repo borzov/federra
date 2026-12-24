@@ -506,7 +506,7 @@ async fn listen(
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
     let saved_revoked = if let Some(records) = &records {
-        records.write_flag(REVOKED).await.is_ok()
+        records.persist_revocation().await.is_ok()
     } else {
         client
             .state_store()

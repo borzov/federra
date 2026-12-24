@@ -88,6 +88,55 @@ fn refresh_retries_the_request_and_persists_rotation_across_restart() {
 }
 
 #[test]
+fn revocation_survives_a_keychain_failure_and_offline_restart() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let client = renewable(&server, &store).await;
+        let session = Session {
+            runtime: tokio::runtime::Handle::current(),
+            client,
+            drafts: Default::default(),
+            feed: Default::default(),
+            store,
+        };
+        let records = session.owned_records();
+        session
+            .store
+            .entry
+            .lock()
+            .unwrap()
+            .get_credential()
+            .downcast_ref::<keyring::mock::MockCredential>()
+            .unwrap()
+            .set_error(keyring::Error::Invalid("fixture".into(), "locked".into()));
+        records.persist_revocation().await.unwrap();
+        assert!(
+            session
+                .client
+                .state_store()
+                .get_custom_value(sync::REVOKED)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let serialized = session.store.entry.lock().unwrap().get_password().unwrap();
+        drop(records);
+        drop(session);
+        drop(server);
+        let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        entry.set_password(&serialized).unwrap();
+        let reopened = Store::lock(dir.path().into(), entry).unwrap();
+        let saved = reopened.saved().unwrap().unwrap();
+        assert!(matches!(
+            saved.restore(&reopened).await,
+            Err(ChatError::Revoked)
+        ));
+    });
+}
+
+#[test]
 fn refresh_failure_can_recover_but_revocation_locks_history() {
     Runtime::new().unwrap().block_on(async {
         let server = MatrixMockServer::new().await;
