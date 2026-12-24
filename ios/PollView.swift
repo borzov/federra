@@ -100,11 +100,12 @@ struct PollCard: View {
                 } label: {
                     HStack {
                         Image(systemName: choice.selected ? "checkmark.circle.fill" : "circle")
+                            .accessibilityHidden(true)
                         Text(verbatim: choice.text).multilineTextAlignment(.leading)
                         Spacer()
                         if !poll.hidden { Text(String(choice.votes)).monospacedDigit() }
                     }.padding(.vertical, 6)
-                }.disabled(poll.closed)
+                }.accessibilityAddTraits(choice.selected ? .isSelected : []).disabled(poll.closed)
             }
             if mine && !poll.closed {
                 Button("Завершить опрос") { confirmEnd = true }
