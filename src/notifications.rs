@@ -138,7 +138,7 @@ impl Inbox {
                     .and_then(|event| edits::CachedEvent::read(event, true))
                     .and_then(|event| edits::Edits::default().cached(event, me))
                     .map(|item| item.protection.preview(&item.body))
-                    .unwrap_or_else(|| tr("Новое сообщение", "New message").into())
+                    .unwrap_or_else(|| tr::new_message().into())
             } else {
                 post.body
             };
@@ -158,7 +158,7 @@ impl Inbox {
             .map(|mut n| {
                 if delivery == Delivery::Hidden {
                     n.title = "Federra".into();
-                    n.body = crate::tr("Новое сообщение", "New message").into();
+                    n.body = crate::tr::new_message().into();
                 }
                 n
             })
@@ -310,7 +310,7 @@ async fn register(
         serde_json::json!({
             "element_device": tag,
             "aps": {
-                "alert": {"title": "Federra", "body": crate::tr("Новое сообщение", "New message")},
+                "alert": {"title": "Federra", "body": crate::tr::new_message()},
                 "sound": "default"
             }
         }),
@@ -324,7 +324,7 @@ async fn register(
         app_display_name: "Federra".into(),
         device_display_name: "iOS".into(),
         profile_tag: None,
-        lang: "ru".into(),
+        lang: crate::desktop_language().into(),
     };
     client
         .client
@@ -431,7 +431,7 @@ mod tests {
         );
         let batch = inbox.take(Delivery::Hidden, None);
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].body, "Новое сообщение");
+        assert_eq!(batch[0].body, crate::tr::new_message());
         assert_eq!(batch[0].title, "Federra");
         assert_eq!(batch[0].room, room);
         assert_eq!(batch[0].event, "$b");
@@ -448,7 +448,7 @@ mod tests {
         inbox.collect(me, room, &[message("$missing", other)], false, Some(&[]));
         assert_eq!(
             inbox.take(Delivery::Preview, None)[0].body,
-            "Новое сообщение"
+            crate::tr::new_message()
         );
         assert_eq!(preview[0].title, other);
     }
@@ -548,11 +548,12 @@ mod tests {
                     .mock_set_pusher()
                     .body_matches_partial_json(json!({
                         "kind": "http", "app_id": app, "pushkey": token,
+                        "lang": crate::desktop_language(),
                         "data": {
                             "url": gateway, "format": "event_id_only",
                             "default_payload": {
                                 "element_device": config.tag,
-                                "aps": {"alert":{"body":"Новое сообщение"}}
+                                "aps": {"alert":{"body":crate::tr::new_message()}}
                             }
                         }
                     }))

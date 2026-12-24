@@ -11,15 +11,12 @@ impl Messenger {
     ) -> impl IntoElement + use<> {
         let current = self.rooms.iter().find(|r| r.id == id).map(|r| r.alerts);
         let modes = [
-            (Alerts::Default, tr("Как в приложении", "App default")),
-            (Alerts::All, tr("Все сообщения", "All messages")),
-            (
-                Alerts::Mentions,
-                tr("@упоминания и ключевые слова", "@mentions and keywords"),
-            ),
-            (Alerts::Silent, tr("Ничего", "None")),
+            (Alerts::Default, tr::app_default()),
+            (Alerts::All, tr::all_messages()),
+            (Alerts::Mentions, tr::mentions_and_keywords_label()),
+            (Alerts::Silent, tr::no_alerts()),
         ];
-        let title = tr("Получать", "Receive");
+        let title = tr::receive();
         let caption = modes
             .iter()
             .find(|(mode, _)| Some(*mode) == current)
@@ -83,22 +80,16 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
-            .child(drawer::heading(tr(
-                "Для меня в этой комнате",
-                "For me in this room",
-            )))
+            .child(drawer::heading(tr::for_me_in_this_room()))
             .child(controls)
             .child(
                 drawer::form_row()
                     .mt_3()
-                    .child(tr(
-                        "Общие настройки уведомлений",
-                        "General notification settings",
-                    ))
+                    .child(tr::general_notification_settings())
                     .child(
                         Button::new("general-notifications")
                             .compact()
-                            .label(tr("Открыть", "Open"))
+                            .label(tr::open())
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(settings::Change::OpenNotifications)
                             })),
@@ -260,7 +251,7 @@ mod mac {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some(tr("Выбрать WAV", "Choose WAV").into()),
+                prompt: Some(tr::choose_wav().into()),
             });
             cx.spawn_in(w, async move |this, cx| {
                 let choice = picker.await;
@@ -289,8 +280,8 @@ mod mac {
         ) -> impl IntoElement + use<> {
             let sound = &self.desktop.sound;
             let owner = cx.weak_entity();
-            let title = tr("Звук на этом Mac", "Sound on this Mac");
-            let default = tr("По умолчанию", "Default");
+            let title = tr::sound_on_this_mac();
+            let default = tr::default();
             let caption = sound.saved.clone().unwrap_or_else(|| default.to_owned());
             let room = id.to_owned();
             let saved = sound.saved.is_some();
@@ -344,13 +335,14 @@ mod mac {
                                 )
                                 .separator()
                                 .item(
-                                    appearance::menu_choice(tr("Свой звук…", "Custom sound…"))
-                                        .on_click(move |_, _, cx| {
+                                    appearance::menu_choice(tr::custom_sound()).on_click(
+                                        move |_, _, cx| {
                                             let _ = custom.update(cx, |v, cx| {
                                                 v.desktop.sound.custom = true;
                                                 cx.notify();
                                             });
-                                        }),
+                                        },
+                                    ),
                                 )
                             }),
                     ),
@@ -363,27 +355,24 @@ mod mac {
                             .child(
                                 drawer::form_label(
                                     sound.pending.as_ref().map_or_else(
-                                        || tr("Выберите WAV", "Choose WAV").to_owned(),
+                                        || tr::wav_prompt().to_owned(),
                                         |(name, _)| name.clone(),
                                     ),
-                                    tr(
-                                        "WAV PCM 16 бит, 8–48 кГц, до 6 МБ, менее 30 с",
-                                        "16-bit PCM WAV, 8–48 kHz, up to 6 MB, under 30 s",
-                                    ),
+                                    tr::duration_16_bit_pcm_wav_8_48_khz(),
                                 )
                                 .min_w(px(175.)),
                             )
                             .child(
                                 Button::new("pick-sound")
                                     .compact()
-                                    .label(tr("Обзор…", "Browse…"))
+                                    .label(tr::browse())
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|v, _, w, cx| v.pick_sound(w, cx))),
                             )
                             .child(
                                 Button::new("save-sound")
                                     .compact()
-                                    .label(tr("Сохранить", "Save"))
+                                    .label(tr::save())
                                     .disabled(self.busy || sound.pending.is_none())
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         if let Some(file) = v.desktop.sound.pending.clone() {
@@ -394,7 +383,7 @@ mod mac {
                             .child(
                                 Button::new("cancel-sound")
                                     .compact()
-                                    .label(tr("Отмена", "Cancel"))
+                                    .label(tr::cancel())
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|v, _, _, cx| {
                                         v.desktop.sound.pending = None;

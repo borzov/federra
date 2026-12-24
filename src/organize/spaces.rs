@@ -94,7 +94,7 @@ impl Session {
         req.limit = Some(50u32.into());
         req.from = next;
         let result = self.client.send(req).await.map_err(denied)?;
-        let mut page = Management::new(crate::tr("Комнаты пространства", "Space rooms"));
+        let mut page = Management::new(crate::tr::space_rooms());
         for child in result.rooms {
             let child = child.summary;
             if child.room_id == r.room_id() {
@@ -104,22 +104,19 @@ impl Session {
             self.offer_room(&mut page, key.clone(), child.name.unwrap_or_default());
             if edit {
                 page.row(
-                    crate::tr("Убрать из пространства", "Remove from space"),
+                    crate::tr::remove_from_space(),
                     Manage::Link {
                         id: id.clone(),
                         child: key.clone(),
                         add: false,
                     },
                 )
-                .confirm(crate::translated_format!(
-                    "Убрать {key} из {id}? Сама комната останется.",
-                    "Remove {key} from {id}? The room will remain available."
-                ));
+                .confirm(crate::tr::space_unlink_confirmation(&key, &id));
             }
         }
         if result.next_batch.is_some() {
             page.row(
-                crate::tr("Далее", "Next"),
+                crate::tr::next(),
                 Manage::Children {
                     id,
                     next: result.next_batch,
@@ -127,10 +124,7 @@ impl Session {
             );
         }
         if page.rows.is_empty() {
-            page.row(
-                crate::tr("Нет доступных комнат", "No accessible rooms"),
-                Manage::Info,
-            );
+            page.row(crate::tr::no_accessible_rooms(), Manage::Info);
         }
         Ok(page)
     }
@@ -169,21 +163,15 @@ impl Session {
         let r = self.joined(&id)?;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         let pl = r.power_levels().await.map_err(denied)?;
-        let mut p = Management::new(crate::tr("Мосты и виджеты", "Bridges and widgets"));
+        let mut p = Management::new(crate::tr::bridges_and_widgets());
         let edit = pl.user_can_send_state(me, StateEventType::from(WIDGET));
         if edit {
-            p.row(crate::tr("Добавить виджет", "Add widget"),AddWidget{id:id.clone()}).ask("https://…").confirm("Ссылка будет видна участникам и серверу без шифрования. Не публикуйте секретные ссылки.");
+            p.row(crate::tr::add_widget(),AddWidget{id:id.clone()}).ask("https://…").confirm("Ссылка будет видна участникам и серверу без шифрования. Не публикуйте секретные ссылки.");
         }
         if pl.user_can_invite(me) {
-            p.row(
-                crate::tr("Пригласить бота моста", "Invite bridge bot"),
-                Invite { id: id.clone() },
-            )
-            .ask(crate::tr("@бот:сервер", "@bot:server"))
-            .confirm(crate::tr(
-                "Бот сможет читать и передавать сообщения за пределы комнаты. Пригласить?",
-                "The bot can read and relay messages outside this room. Invite it?",
-            ));
+            p.row(crate::tr::invite_bridge_bot(), Invite { id: id.clone() })
+                .ask(crate::tr::bot_server())
+                .confirm(crate::tr::the_bot_can_read_and_relay_messages());
         }
         for kind in ["m.bridge", "uk.half-shot.bridge", WIDGET] {
             for event in r
@@ -205,11 +193,9 @@ impl Session {
                 }
                 if kind != WIDGET {
                     p.row(
-                        crate::translated_format!(
-                            "Мост · {} · {}",
-                            "Bridge · {} · {}",
+                        crate::tr::bridge(
                             c["protocol"]["displayname"].as_str().unwrap_or(&key),
-                            c["channel"]["displayname"].as_str().unwrap_or("")
+                            c["channel"]["displayname"].as_str().unwrap_or(""),
                         ),
                         Info,
                     );
@@ -223,39 +209,24 @@ impl Session {
                             url: url.to_string(),
                         },
                     )
-                    .confirm(crate::translated_format!(
-                        "Открыть во внешнем браузере?\n{url}",
-                        "Open in external browser?\n{url}"
-                    ));
+                    .confirm(crate::tr::open_in_external_browser_url(&url));
                 } else {
-                    p.row(
-                        crate::translated_format!(
-                            "{title} · неподдерживаемая ссылка",
-                            "{title} · unsupported link"
-                        ),
-                        Info,
-                    );
+                    p.row(crate::tr::title_unsupported_link(&title), Info);
                 }
                 if edit {
                     p.row(
-                        crate::tr("Удалить виджет", "Remove widget"),
+                        crate::tr::remove_widget(),
                         RemoveWidget {
                             id: id.clone(),
                             key: key.clone(),
                         },
                     )
-                    .confirm(crate::translated_format!(
-                        "Удалить {title} ({key}) у всех участников?",
-                        "Remove {title} ({key}) for everyone?"
-                    ));
+                    .confirm(crate::tr::remove_widget_confirmation(&title, &key));
                 }
             }
         }
         if p.rows.is_empty() {
-            p.row(
-                crate::tr("Нет подключённых интеграций", "No integrations connected"),
-                Info,
-            );
+            p.row(crate::tr::no_integrations_connected(), Info);
         }
         Ok(p)
     }

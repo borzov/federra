@@ -28,11 +28,11 @@ impl Scope {
 
     fn label(&self) -> String {
         match self {
-            Self::All => tr("Все чаты", "All chats").into(),
-            Self::Room(_) => tr("Область", "Scope").into(),
-            Self::Archive => tr("Архив", "Archive").into(),
-            Self::Folder(name) => translated_format!("Папка · {name}", "Folder · {name}"),
-            Self::Space(_, name) => translated_format!("Пространство · {name}", "Space · {name}"),
+            Self::All => tr::all_chats().into(),
+            Self::Room(_) => tr::scope().into(),
+            Self::Archive => tr::archive().into(),
+            Self::Folder(name) => tr::folder_name(&name),
+            Self::Space(_, name) => tr::space_name(&name),
         }
     }
 }
@@ -48,10 +48,10 @@ enum Tab {
 impl Tab {
     fn label(self) -> &'static str {
         match self {
-            Self::All => tr("Везде", "All"),
-            Self::Rooms => tr("Чаты", "Chats"),
-            Self::Authors => tr("Авторы", "Authors"),
-            Self::Messages => tr("Сообщения", "Messages"),
+            Self::All => tr::all(),
+            Self::Rooms => tr::chats(),
+            Self::Authors => tr::authors(),
+            Self::Messages => tr::messages(),
         }
     }
 }
@@ -203,7 +203,9 @@ impl Messenger {
         }
     }
     fn begin_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let date = cx.new(|cx| DatePickerState::new(w, cx).date_format(tr("%d.%m.%Y", "%m/%d/%Y")));
+        let date = cx.new(|cx| {
+            DatePickerState::new(w, cx).date_format(element_native::localize::date_formats().0)
+        });
         cx.subscribe_in(&date, w, |v, input, _: &DatePickerEvent, w, cx| {
             if v.global.as_ref().is_some_and(|g| g.date == *input) {
                 v.run_global(false, w, cx);
@@ -550,13 +552,13 @@ impl Messenger {
 
     fn search_types(&self, g: &Global, cx: &Context<Self>) -> Div {
         let options = [
-            (None, tr("Всё", "All")),
-            (Some(MediaKind::Photo), tr("Фото", "Photos")),
-            (Some(MediaKind::Video), tr("Видео", "Video")),
-            (Some(MediaKind::Document), tr("Файлы", "Files")),
-            (Some(MediaKind::Voice), tr("Голосовые", "Voice")),
-            (Some(MediaKind::Audio), tr("Аудио", "Audio")),
-            (Some(MediaKind::Sticker), tr("Стикеры", "Stickers")),
+            (None, tr::all_search_results()),
+            (Some(MediaKind::Photo), tr::photos()),
+            (Some(MediaKind::Video), tr::video()),
+            (Some(MediaKind::Document), tr::files()),
+            (Some(MediaKind::Voice), tr::voice()),
+            (Some(MediaKind::Audio), tr::audio()),
+            (Some(MediaKind::Sticker), tr::stickers()),
         ];
         div()
             .flex()
@@ -582,9 +584,9 @@ impl Messenger {
                         Button::new("current-chat")
                             .compact()
                             .label(if g.scope == scope {
-                                tr("✓ В этом чате", "✓ This chat")
+                                tr::this_chat()
                             } else {
-                                tr("В этом чате", "This chat")
+                                tr::this_chat_scope()
                             })
                             .tooltip(room.title.clone())
                             .when(g.scope == scope, |b| b.primary())
@@ -636,9 +638,9 @@ impl Messenger {
                     key: chat.id.clone(),
                     title: chat.title.clone(),
                     detail: if chat.encrypted {
-                        tr("Зашифрованный чат", "Encrypted chat")
+                        tr::encrypted_chat()
                     } else {
-                        tr("Открытый чат", "Unencrypted chat")
+                        tr::unencrypted_chat()
                     }
                     .into(),
                     stamp: String::new(),
@@ -663,11 +665,7 @@ impl Messenger {
                     continue;
                 };
                 let sender = g.names.get(&h.sender).unwrap_or(&h.sender);
-                let label = if remote {
-                    tr("Сервер · ", "Server · ")
-                } else {
-                    ""
-                };
+                let label = if remote { tr::server() } else { "" };
                 rows.push(Row {
                     tab: Tab::Messages,
                     room: h.room.clone(),
@@ -862,10 +860,7 @@ impl Messenger {
                 Button::new("expand-results")
                     .compact()
                     .ghost()
-                    .label(translated_format!(
-                        "Показать ещё · {remaining}",
-                        "Show more · {remaining}"
-                    ))
+                    .label(tr::show_more_remaining(&remaining))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(g) = &mut v.global {
                             g.limit += 50;
@@ -882,9 +877,9 @@ impl Messenger {
                     .p_4()
                     .text_color(tone(0x567085))
                     .child(if g.request.is_some() {
-                        tr("Ищем…", "Searching…")
+                        tr::searching()
                     } else {
-                        tr("Совпадений нет", "No matches")
+                        tr::no_matches()
                     }),
             );
         }
@@ -894,7 +889,7 @@ impl Messenger {
                 Button::new("more-local")
                     .ghost()
                     .disabled(g.request.is_some())
-                    .label(tr("Показать ещё", "Show more"))
+                    .label(tr::show_more())
                     .on_click(cx.listener(|v, _, w, cx| v.run_global(true, w, cx))),
             );
         }
@@ -912,10 +907,7 @@ impl Messenger {
                     .text_center()
                     .py_2()
                     .when(g.remote.failed, |d| {
-                        d.child(tr(
-                            "Сервер не ответил или поиск недоступен.",
-                            "Server search unavailable.",
-                        ))
+                        d.child(tr::server_search_unavailable())
                     })
                     .when(!g.remote.enabled || g.remote.next.is_some(), |d| {
                         d.child(
@@ -925,16 +917,13 @@ impl Messenger {
                                 .compact()
                                 .disabled(g.remote.pending.is_some())
                                 .label(if g.remote.pending.is_some() {
-                                    tr("Ищем…", "Searching…")
+                                    tr::searching()
                                 } else if g.remote.enabled {
-                                    tr("Ещё с сервера", "More from server")
+                                    tr::more_from_server()
                                 } else {
-                                    tr("Искать также на сервере →", "Also search server →")
+                                    tr::also_search_server()
                                 })
-                                .tooltip(tr(
-                                    "Отправить запрос серверу для чатов без шифрования",
-                                    "Send the query to your server for unencrypted chats",
-                                ))
+                                .tooltip(tr::send_the_query_to_your_server_for())
                                 .on_click(cx.listener(|v, _, w, cx| v.server_search(w, cx))),
                         )
                     })
@@ -943,7 +932,7 @@ impl Messenger {
                             Button::new("stop-server")
                                 .ghost()
                                 .compact()
-                                .label(tr("Отключить сервер", "Disconnect server"))
+                                .label(tr::disconnect_server())
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     if let Some(g) = &mut v.global {
                                         g.remote = Default::default();
@@ -989,7 +978,7 @@ impl Messenger {
                         view::tool(
                             "toggle-filters",
                             include_bytes!("icons/sliders-horizontal.svg"),
-                            tr("Фильтры", "Filters"),
+                            tr::filters(),
                         )
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(g) = &mut v.global {
@@ -1028,7 +1017,7 @@ impl Messenger {
                     Button::new("reset-scope")
                         .compact()
                         .ghost()
-                        .accessibility_label(tr("Искать во всех чатах", "Search all chats"))
+                        .accessibility_label(tr::search_all_chats())
                         .tooltip(label.clone())
                         .child(div().truncate().child(label))
                         .child("×")
@@ -1053,8 +1042,8 @@ impl Messenger {
                         .child(
                             DatePicker::new(&g.date)
                                 .cleanable(true)
-                                .placeholder(tr("Дата", "Date"))
-                                .accessibility_label(tr("Дата сообщения", "Message date")),
+                                .placeholder(tr::date())
+                                .accessibility_label(tr::message_date()),
                         ),
                 )
             })
@@ -1067,17 +1056,11 @@ impl Messenger {
                     .text_color(tone(0x567085))
                     .py_1()
                     .child(if g.remote.enabled {
-                        tr(
-                            "На устройстве и сервере · без повторов",
-                            "Device and server · duplicates hidden",
-                        )
+                        tr::device_and_server_duplicates_hidden()
                     } else if g.request.is_some() {
-                        tr("Поиск на устройстве…", "Searching on device…")
+                        tr::searching_on_device()
                     } else {
-                        tr(
-                            "На устройстве · ↑ ↓ выбор · Enter открыть",
-                            "On device · ↑ ↓ select · Enter open",
-                        )
+                        tr::on_device_select_enter_open()
                     }),
             )
     }

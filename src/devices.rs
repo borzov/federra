@@ -18,7 +18,7 @@ pub struct DeviceInfo {
 fn device_name(name: Option<&str>) -> String {
     name.map(sanitize_display_text)
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| tr("Устройство без названия", "Unnamed device").into())
+        .unwrap_or_else(|| tr::unnamed_device().into())
 }
 
 #[test]

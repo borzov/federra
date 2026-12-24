@@ -102,24 +102,24 @@ impl Messenger {
                 d.child(
                     Button::new("remove-link")
                         .ghost()
-                        .label(tr("Убрать ссылку", "Remove link"))
+                        .label(tr::remove_link())
                         .on_click(cx.listener(|v, _, w, cx| v.finish_link(Finish::Remove, w, cx))),
                 )
             })
             .child(div().flex_1())
             .child(
                 Button::new("cancel-link")
-                    .label(tr("Отмена", "Cancel"))
+                    .label(tr::cancel())
                     .on_click(cx.listener(|v, _, w, cx| v.finish_link(Finish::Cancel, w, cx))),
             )
             .child(
                 Button::new("save-link")
                     .primary()
                     .disabled(!valid)
-                    .label(tr("Сохранить", "Save"))
+                    .label(tr::save())
                     .on_click(cx.listener(|v, _, w, cx| v.finish_link(Finish::Save, w, cx))),
             );
-        let label = tr("Адрес ссылки", "Link address");
+        let label = tr::link_address();
         let body = div()
             .id("link-dialog")
             .role(Role::Dialog)
@@ -137,10 +137,12 @@ impl Messenger {
             .child(div().font_weight(FontWeight::MEDIUM).child(label))
             .child(Input::new(&dialog.address).aria_label(label))
             .when(!valid && !address.is_empty(), |d| {
-                d.child(div().text_sm().text_color(tone(0x536980)).child(tr(
-                    "Введите адрес с https://, http:// или mailto:",
-                    "Enter an https://, http:// or mailto: address",
-                )))
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(tone(0x536980))
+                        .child(tr::enter_an_https_http_or_mailto_address()),
+                )
             })
             .child(buttons);
         Some(

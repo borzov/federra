@@ -40,43 +40,36 @@ pub(super) fn install(cx: &mut App) {
     use MenuItem as Item;
     cx.set_menus([
         Menu::new("Federra").items([
-            Item::action(tr("Настройки…", "Settings…"), Settings),
+            Item::action(tr::settings(), Settings),
             Item::separator(),
-            Item::os_submenu(tr("Службы", "Services"), SystemMenuType::Services),
+            Item::os_submenu(tr::services(), SystemMenuType::Services),
             Item::separator(),
-            Item::action(tr("Скрыть Federra", "Hide Federra"), Hide),
-            Item::action(tr("Скрыть остальные", "Hide Others"), HideOthers),
-            Item::action(tr("Показать все", "Show All"), ShowAll),
+            Item::action(tr::hide_federra(), Hide),
+            Item::action(tr::hide_others(), HideOthers),
+            Item::action(tr::show_all(), ShowAll),
             Item::separator(),
-            Item::action(tr("Завершить Federra", "Quit Federra"), Quit),
+            Item::action(tr::quit_federra(), Quit),
         ]),
-        Menu::new(tr("Чаты", "Chats")).items([
-            Item::action(tr("Новый чат…", "New Chat…"), NewChat),
-            Item::action(tr("Перейти к поиску", "Focus Search"), FindChat),
-            Item::action(tr("Поиск везде", "Search Everywhere"), FindGlobal),
-            Item::action(tr("Поиск в переписке", "Find Messages"), FindMessage),
+        Menu::new(tr::chats()).items([
+            Item::action(tr::new_chat(), NewChat),
+            Item::action(tr::focus_search(), FindChat),
+            Item::action(tr::search_everywhere(), FindGlobal),
+            Item::action(tr::find_messages(), FindMessage),
         ]),
-        Menu::new(tr("Правка", "Edit")).items([
-            Item::os_action(tr("Отменить", "Undo"), input::Undo, OsAction::Undo),
-            Item::os_action(tr("Повторить", "Redo"), input::Redo, OsAction::Redo),
+        Menu::new(tr::edit_menu()).items([
+            Item::os_action(tr::undo(), input::Undo, OsAction::Undo),
+            Item::os_action(tr::redo(), input::Redo, OsAction::Redo),
             Item::separator(),
-            Item::os_action(tr("Вырезать", "Cut"), input::Cut, OsAction::Cut),
-            Item::os_action(tr("Скопировать", "Copy"), input::Copy, OsAction::Copy),
-            Item::os_action(tr("Вставить", "Paste"), input::Paste, OsAction::Paste),
-            Item::os_action(
-                tr("Выделить всё", "Select All"),
-                input::SelectAll,
-                OsAction::SelectAll,
-            ),
+            Item::os_action(tr::cut(), input::Cut, OsAction::Cut),
+            Item::os_action(tr::copy(), input::Copy, OsAction::Copy),
+            Item::os_action(tr::paste(), input::Paste, OsAction::Paste),
+            Item::os_action(tr::select_all(), input::SelectAll, OsAction::SelectAll),
         ]),
         formatting,
-        Menu::new(tr("Вид", "View")).items([Item::action(
-            tr("Переключить полноэкранный режим", "Toggle Full Screen"),
-            FullScreen,
-        )]),
-        Menu::new(tr("Окно", "Window")).items([
-            Item::action(tr("Свернуть", "Minimize"), Minimize),
-            Item::action(tr("Изменить масштаб", "Zoom"), Zoom),
+        Menu::new(tr::view()).items([Item::action(tr::toggle_full_screen(), FullScreen)]),
+        Menu::new(tr::window()).items([
+            Item::action(tr::minimize(), Minimize),
+            Item::action(tr::zoom(), Zoom),
         ]),
     ]);
 }
@@ -123,7 +116,14 @@ mod tests {
             assert!(menus.iter().all(|m| !m.items.is_empty()));
             assert_eq!(
                 menus.iter().map(|m| m.name.as_ref()).collect::<Vec<&str>>(),
-                ["Federra", "Чаты", "Правка", "Формат", "Вид", "Окно"]
+                [
+                    "Federra",
+                    crate::tr::chats(),
+                    crate::tr::edit_menu(),
+                    crate::tr::format(),
+                    crate::tr::view(),
+                    crate::tr::window()
+                ]
             );
         });
     }

@@ -211,17 +211,17 @@ impl Messenger {
             let (icon, title, action) = match kind {
                 MediaKind::Voice => {
                     let (icon, action) = self.voice_action(&target);
-                    (icon, tr("Голосовое сообщение", "Voice message"), action)
+                    (icon, tr::voice_message(), action)
                 }
                 MediaKind::Audio => (
                     include_bytes!("icons/music.svg").as_slice(),
-                    tr("Аудиозапись", "Audio"),
-                    tr("Воспроизвести", "Play"),
+                    tr::audio_recording(),
+                    tr::play(),
                 ),
                 _ => (
                     include_bytes!("icons/file-text.svg").as_slice(),
-                    tr("Документ", "Document"),
-                    tr("Сохранить…", "Save as…"),
+                    tr::document(),
+                    tr::save_as(),
                 ),
             };
             let name = post.filename.clone().unwrap_or_else(|| title.into());
@@ -293,9 +293,9 @@ impl Messenger {
         let room = &self.current.as_ref()?.id;
         let key = Key::Attachment(room.clone(), post.id.clone());
         let label = if kind == MediaKind::Video {
-            tr("▶ Открыть видео", "▶ Open video")
+            tr::open_video()
         } else {
-            tr("Открыть изображение", "Open image")
+            tr::open_image()
         };
         let loaded = matches!(self.images.cached(&key), Some(Some(_)));
         let t = window.map_or(1., |w| {

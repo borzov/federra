@@ -248,6 +248,23 @@ fn choice_button(
         .into_any_element()
 }
 
+pub(super) fn languages() -> [(Option<&'static str>, &'static str); 12] {
+    [
+        (None, tr::system()),
+        (Some("ru"), "Русский"),
+        (Some("en"), "English"),
+        (Some("de"), "Deutsch"),
+        (Some("fr"), "Français"),
+        (Some("es"), "Español"),
+        (Some("pt-BR"), "Português (Brasil)"),
+        (Some("it"), "Italiano"),
+        (Some("pl"), "Polski"),
+        (Some("nl"), "Nederlands"),
+        (Some("ja"), "日本語"),
+        (Some("zh-Hans"), "简体中文"),
+    ]
+}
+
 pub(super) fn preference_menu<const N: usize>(
     id: &'static str,
     choices: [(&'static str, Preference); N],
@@ -331,6 +348,12 @@ impl Appearance {
         }
         appearance.interface.points = appearance.interface.points.clamp(12, 17);
         appearance.messages.points = appearance.messages.points.clamp(11, 24);
+        if !languages()
+            .iter()
+            .any(|(code, _)| *code == appearance.language.as_deref())
+        {
+            appearance.language = None;
+        }
         Some(appearance)
     }
     fn typeface(&self, messages: bool) -> &Typeface {
@@ -519,11 +542,11 @@ impl Messenger {
         let family = style.family.clone();
         let points = style.points;
         let label = if messages {
-            tr("Сообщения", "Messages")
+            tr::messages()
         } else {
-            tr("Интерфейс", "Interface")
+            tr::interface()
         };
-        let system = tr("Системный", "System");
+        let system = tr::system();
         let caption = if family.is_empty() {
             system.to_owned()
         } else {
@@ -606,37 +629,33 @@ impl Messenger {
     fn wallpaper_controls(&self, cx: &Context<Self>) -> Div {
         use component::menu::{DropdownMenu, PopupMenuItem};
         let patterns = [
-            (Pattern::Doodles, tr("Рисунки", "Doodles")),
-            (Pattern::Dots, tr("Точки", "Dots")),
-            (Pattern::Grid, tr("Клетка", "Grid")),
-            (Pattern::Waves, tr("Волны", "Waves")),
-            (Pattern::Stars, tr("Звёзды", "Stars")),
-            (Pattern::Solid, tr("Без узора", "Solid")),
+            (Pattern::Doodles, tr::doodles()),
+            (Pattern::Dots, tr::dots()),
+            (Pattern::Grid, tr::grid()),
+            (Pattern::Waves, tr::waves()),
+            (Pattern::Stars, tr::stars()),
+            (Pattern::Solid, tr::solid()),
         ];
         let current = self.appearance.pattern;
         let palette = |ink: bool| {
             let (id, label, selected) = if ink {
-                (
-                    "wallpaper-ink",
-                    tr("Цвет узора", "Pattern color"),
-                    self.appearance.ink,
-                )
+                ("wallpaper-ink", tr::pattern_color(), self.appearance.ink)
             } else {
                 (
                     "wallpaper-bg",
-                    tr("Цвет фона", "Background color"),
+                    tr::background_color(),
                     self.appearance.background,
                 )
             };
             let colors = [
-                (Palette::Sky, tr("Голубой", "Sky")),
-                (Palette::Mint, tr("Мятный", "Mint")),
-                (Palette::Sage, tr("Шалфей", "Sage")),
-                (Palette::Sand, tr("Песочный", "Sand")),
-                (Palette::Peach, tr("Персиковый", "Peach")),
-                (Palette::Rose, tr("Розовый", "Rose")),
-                (Palette::Lilac, tr("Сиреневый", "Lilac")),
-                (Palette::Gray, tr("Серый", "Gray")),
+                (Palette::Sky, tr::sky()),
+                (Palette::Mint, tr::mint()),
+                (Palette::Sage, tr::sage()),
+                (Palette::Sand, tr::sand()),
+                (Palette::Peach, tr::peach()),
+                (Palette::Rose, tr::rose()),
+                (Palette::Lilac, tr::lilac()),
+                (Palette::Gray, tr::gray()),
             ];
             let owner = cx.weak_entity();
             let swatch = move |color: Palette, name: &'static str| {
@@ -691,15 +710,11 @@ impl Messenger {
             )
         };
         drawer::form_group()
-            .child(
-                appearance_row()
-                    .child(tr("Узор", "Pattern"))
-                    .child(preference_menu(
-                        "wallpaper-pattern",
-                        patterns.map(|(p, name)| (name, Preference::Wallpaper(p))),
-                        patterns.iter().position(|(p, _)| *p == current).unwrap(),
-                    )),
-            )
+            .child(appearance_row().child(tr::pattern()).child(preference_menu(
+                "wallpaper-pattern",
+                patterns.map(|(p, name)| (name, Preference::Wallpaper(p))),
+                patterns.iter().position(|(p, _)| *p == current).unwrap(),
+            )))
             .child(drawer::separator())
             .child(palette(false))
             .when(current != Pattern::Solid, |d| {
@@ -709,7 +724,7 @@ impl Messenger {
 
     pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
         let current = &self.appearance;
-        let contrast = tr("Повышенный контраст", "Increase contrast");
+        let contrast = tr::increase_contrast();
         use component::tab::{Tab, TabBar};
         let group =
             |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
@@ -743,24 +758,16 @@ impl Messenger {
                     .mt(px(6.))
                     .child(
                         appearance_row()
-                            .child(tr("Прочтение в группах", "Group read receipts"))
+                            .flex_wrap()
+                            .child(tr::group_read_receipts())
                             .child(preference_menu(
                                 "reader-style",
                                 [
+                                    (tr::beside_time(), Preference::Receipts(Readers::Inline)),
+                                    (tr::below_message(), Preference::Receipts(Readers::Below)),
+                                    (tr::checks_only(), Preference::Receipts(Readers::Checks)),
                                     (
-                                        tr("Рядом со временем", "Beside time"),
-                                        Preference::Receipts(Readers::Inline),
-                                    ),
-                                    (
-                                        tr("Под сообщением", "Below message"),
-                                        Preference::Receipts(Readers::Below),
-                                    ),
-                                    (
-                                        tr("Только галочки", "Checks only"),
-                                        Preference::Receipts(Readers::Checks),
-                                    ),
-                                    (
-                                        tr("Граница прочтения", "Reading position"),
+                                        tr::reading_position(),
                                         Preference::Receipts(Readers::Boundary),
                                     ),
                                 ],
@@ -770,11 +777,11 @@ impl Messenger {
                     .child(drawer::separator())
                     .child(group(
                         "theme-choice",
-                        tr("Тема", "Theme"),
+                        tr::theme(),
                         [
-                            (tr("Светлая", "Light"), Mode::Light),
-                            (tr("Тёмная", "Dark"), Mode::Dark),
-                            (tr("Система", "System"), Mode::System),
+                            (tr::light(), Mode::Light),
+                            (tr::dark(), Mode::Dark),
+                            (tr::system_mode(), Mode::System),
                         ]
                         .map(|(label, mode)| {
                             (
@@ -789,11 +796,11 @@ impl Messenger {
                     .child(drawer::separator())
                     .child(group(
                         "width-choice",
-                        tr("Ширина списка", "Chat list width"),
+                        tr::chat_list_width(),
                         [
-                            (tr("Узкая", "Narrow"), SidebarWidth::Narrow),
-                            (tr("Авто", "Auto"), SidebarWidth::Automatic),
-                            (tr("Широкая", "Wide"), SidebarWidth::Wide),
+                            (tr::narrow(), SidebarWidth::Narrow),
+                            (tr::auto(), SidebarWidth::Automatic),
+                            (tr::wide(), SidebarWidth::Wide),
                         ]
                         .map(|(label, sidebar)| {
                             (
@@ -813,12 +820,12 @@ impl Messenger {
                     .justify_between()
                     .mt(px(2.))
                     .mb(px(2.))
-                    .child(drawer::heading(tr("Текст", "Text")).py_0())
+                    .child(drawer::heading(tr::text()).py_0())
                     .child(
                         Button::new("reset-fonts")
                             .ghost()
                             .compact()
-                            .label(tr("Сбросить шрифты", "Reset fonts"))
+                            .label(tr::reset_fonts())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.change_appearance(
                                     Appearance {
@@ -838,7 +845,7 @@ impl Messenger {
                     .child(drawer::separator())
                     .child(self.font_row(true)),
             )
-            .child(drawer::heading(tr("Обои чата", "Chat wallpaper")).pt(px(8.)))
+            .child(drawer::heading(tr::chat_wallpaper()).pt(px(8.)))
             .child(self.wallpaper_controls(cx))
             .child(
                 drawer::form_group()
@@ -856,28 +863,20 @@ impl Messenger {
                         ),
                     )
                     .child(drawer::separator())
-                    .child(
-                        appearance_row()
-                            .child(tr("Анимации интерфейса", "Interface animations"))
-                            .child(preference_menu(
-                                "motion-mode",
-                                [
-                                    (
-                                        tr("Как в системе", "System"),
-                                        Preference::Motion(motion::Mode::Soft),
-                                    ),
-                                    (
-                                        tr("Выключены", "Off"),
-                                        Preference::Motion(motion::Mode::Off),
-                                    ),
-                                    (
-                                        tr("Выразительные", "Expressive"),
-                                        Preference::Motion(motion::Mode::Expressive),
-                                    ),
-                                ],
-                                self.appearance.motion as usize,
-                            )),
-                    ),
+                    .child(appearance_row().child(tr::interface_animations()).child(
+                        preference_menu(
+                            "motion-mode",
+                            [
+                                (tr::follow_system(), Preference::Motion(motion::Mode::Soft)),
+                                (tr::off(), Preference::Motion(motion::Mode::Off)),
+                                (
+                                    tr::expressive(),
+                                    Preference::Motion(motion::Mode::Expressive),
+                                ),
+                            ],
+                            self.appearance.motion as usize,
+                        ),
+                    )),
             )
     }
 }
@@ -935,6 +934,27 @@ mod tests {
             Appearance::load(br#"{"mode":"Dark","size":"Large","sidebar":"Wide"}"#).unwrap();
         assert_eq!(wide.sidebar_width(1200.), 440.);
         assert_eq!(wide.sidebar_width(760.), 326.);
+    }
+
+    #[test]
+    fn language_choices_survive_restart_and_unknown_codes_use_system() {
+        let mut choices: Vec<_> = super::languages()
+            .into_iter()
+            .filter_map(|(code, _)| code)
+            .collect();
+        choices.sort_unstable();
+        assert_eq!(choices, crate::tr::LANGUAGES);
+        for (code, _) in super::languages() {
+            let settings = Appearance {
+                language: code.map(str::to_owned),
+                ..Default::default()
+            };
+            let restored = Appearance::load(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(restored.language, settings.language);
+        }
+        let restored = Appearance::load(br#"{"language":"unknown","mode":"Dark"}"#).unwrap();
+        assert_eq!(restored.language, None);
+        assert!(restored.mode == Mode::Dark);
     }
 
     #[test]

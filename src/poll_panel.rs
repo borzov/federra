@@ -12,14 +12,14 @@ fn input(label: &'static str, w: &mut Window, cx: &mut Context<Messenger>) -> En
 
 impl Messenger {
     pub(super) fn new_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let question = input(crate::tr("Вопрос", "Question"), w, cx);
+        let question = input(crate::tr::question(), w, cx);
         question.update(cx, |f, cx| f.focus(w, cx));
         self.poll_draft = Some(PollDraft {
             question,
             hide_results: false,
             answers: vec![
-                input(crate::tr("Вариант", "Option"), w, cx),
-                input(crate::tr("Вариант", "Option"), w, cx),
+                input(crate::tr::option(), w, cx),
+                input(crate::tr::option(), w, cx),
             ],
         });
         cx.notify();
@@ -36,17 +36,14 @@ impl Messenger {
             .gap_2()
             .max_h(px(320.))
             .overflow_y_scroll()
-            .child(crate::tr(
-                "Один вариант ответа. Голосование не анонимное.",
-                "Single choice. Votes are public.",
-            ))
+            .child(crate::tr::single_choice_votes_are_public())
             .child(
                 Button::new("poll-visibility")
                     .compact()
                     .label(if draft.hide_results {
-                        crate::tr("Результаты после завершения", "Results when closed")
+                        crate::tr::results_when_closed()
                     } else {
-                        crate::tr("Результаты сразу", "Results immediately")
+                        crate::tr::results_immediately()
                     })
                     .on_click(cx.listener(|v, _, _, cx| {
                         if !v.busy
@@ -57,21 +54,21 @@ impl Messenger {
                         }
                     })),
             )
-            .child(Input::new(&draft.question).aria_label(crate::tr("Вопрос", "Question")))
+            .child(Input::new(&draft.question).aria_label(crate::tr::question()))
             .children(draft.answers.iter().enumerate().map(|(i, field)| {
                 div()
                     .flex()
                     .gap_2()
                     .child(
                         Input::new(field)
-                            .aria_label(crate::tr("Вариант ответа", "Answer option"))
+                            .aria_label(crate::tr::answer_option())
                             .flex_1(),
                     )
                     .when(draft.answers.len() > 2, |d| {
                         d.child(
                             Button::new(("remove-answer", i))
                                 .compact()
-                                .label(crate::tr("Убрать", "Remove"))
+                                .label(crate::tr::remove())
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if !v.busy
                                         && let Some(d) = &mut v.poll_draft
@@ -93,13 +90,13 @@ impl Messenger {
                         d.child(
                             Button::new("add-answer")
                                 .compact()
-                                .label(crate::tr("+ Вариант", "+ Option"))
+                                .label(crate::tr::add_poll_option())
                                 .on_click(cx.listener(|v, _, w, cx| {
                                     if !v.busy
                                         && let Some(d) = &mut v.poll_draft
                                         && d.answers.len() < 20
                                     {
-                                        let field = input(crate::tr("Вариант", "Option"), w, cx);
+                                        let field = input(crate::tr::option(), w, cx);
                                         field.update(cx, |f, cx| f.focus(w, cx));
                                         d.answers.push(field);
                                         cx.notify();
@@ -110,7 +107,7 @@ impl Messenger {
                     .child(
                         Button::new("cancel-poll")
                             .compact()
-                            .label(crate::tr("Отмена", "Cancel"))
+                            .label(crate::tr::cancel())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if !v.busy {
                                     v.poll_draft = None;
@@ -122,7 +119,7 @@ impl Messenger {
                         Button::new("publish-poll")
                             .primary()
                             .compact()
-                            .label(crate::tr("Создать опрос", "Create poll"))
+                            .label(crate::tr::create_poll())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let (Some(s), Some(c), Some(d)) =
                                     (v.session.clone(), &v.current, &v.poll_draft)
@@ -164,14 +161,11 @@ impl Messenger {
             .flex_col()
             .gap_1()
             .child(div().text_xs().child(if poll.closed {
-                crate::tr("Опрос завершён", "Poll closed")
+                crate::tr::poll_closed()
             } else if poll.hidden {
-                crate::tr("Результаты после завершения", "Results when closed")
+                crate::tr::results_when_closed()
             } else {
-                crate::tr(
-                    "Опрос · голоса видны участникам",
-                    "Poll · members can see votes",
-                )
+                crate::tr::poll_members_can_see_votes()
             }))
             .children(poll.choices.iter().enumerate().map(|(i, choice)| {
                 let event = post.id.clone();
@@ -195,7 +189,7 @@ impl Messenger {
                     Button::new(("poll-end", index))
                         .ghost()
                         .compact()
-                        .label(crate::tr("Завершить опрос", "End poll"))
+                        .label(crate::tr::end_poll())
                         .on_click(cx.listener(move |v, _, w, cx| {
                             v.submit_poll(target.clone(), None, w, cx)
                         })),

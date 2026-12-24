@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 use element_native::{
     Chat, ChatError, Connection, History, LoginTarget, Post, Session, Timeline, discover_login,
-    forget_local_device, tr, translated_format,
+    forget_local_device, tr,
 };
 use gpui_kit::{
     component::{
@@ -177,9 +177,9 @@ impl Messenger {
     ) -> Entity<InputState> {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if only_rooms {
-                tr("По названию чата", "Filter by chat name")
+                tr::filter_by_chat_name()
             } else {
-                tr("Поиск", "Search")
+                tr::search_title()
             })
         });
         cx.subscribe_in(&search, window, |v, input, event: &InputEvent, w, cx| {
@@ -224,9 +224,7 @@ impl Messenger {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = Self::room_search(false, window, cx);
-        let draft = cx.new(|cx| {
-            Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
-        });
+        let draft = cx.new(|cx| Self::message_input(window, cx).placeholder(crate::tr::message()));
         Self::watch_format(&draft, cx);
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
             if view.appearance.sends(event)
@@ -242,10 +240,9 @@ impl Messenger {
         })
         .detach();
         let pin = cx.new(|cx| {
-            InputState::new(window, cx).masked(true).placeholder(tr(
-                "PIN (6 цифр) или фраза (8+)",
-                "6-digit PIN or passphrase (8+)",
-            ))
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr::pin_or_passphrase_hint())
         });
         cx.subscribe_in(&pin, window, |v, _, event: &InputEvent, w, cx| {
             if v.privacy.locked && matches!(event, InputEvent::PressEnter { shift: false, .. }) {
@@ -258,7 +255,7 @@ impl Messenger {
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder(tr("Повторите PIN или фразу", "Repeat PIN or passphrase"))
+                    .placeholder(tr::repeat_pin_or_passphrase())
             }),
             formatting: Default::default(),
             revealed_spoilers: Default::default(),
@@ -282,14 +279,10 @@ impl Messenger {
             accounts: None,
             desktop: Default::default(),
             address: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr(
-                    "@имя:сервер или #комната:сервер",
-                    "@user:server or #room:server",
-                ))
+                InputState::new(window, cx).placeholder(crate::tr::user_server_or_room_server())
             }),
-            group_name: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr("Название группы", "Group name"))
-            }),
+            group_name: cx
+                .new(|cx| InputState::new(window, cx).placeholder(crate::tr::group_name())),
             creating_group: false,
             room_review: None,
             group_members: vec![],
@@ -348,7 +341,7 @@ impl Messenger {
             backup_note: None,
             recovery: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(crate::tr("Ключ восстановления", "Recovery key"))
+                    .placeholder(crate::tr::recovery_key())
                     .masked(true)
             }),
             account: cx.new(|cx| InputState::new(window, cx).placeholder("@user:example.org")),
@@ -367,7 +360,7 @@ impl Messenger {
                 .new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org")),
             password: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(crate::tr("Пароль", "Password"))
+                    .placeholder(crate::tr::password())
                     .masked(true)
             }),
             draft,
@@ -528,10 +521,7 @@ impl Messenger {
                 } else if v.panel == Panel::Backup {
                     v.check_backup_status(w, cx);
                 }
-                v.backup_note = Some(crate::tr(
-                    "Ключ принят. Расшифровка истории может занять время.",
-                    "Key accepted. Decrypting history may take time.",
-                ));
+                v.backup_note = Some(crate::tr::key_accepted_decrypting_history_may_take_time());
                 v.refresh(w, cx);
             },
         );
@@ -1007,8 +997,8 @@ fn main() {
         return screenshots::run();
     }
     let preferences = appearance::Appearance::restore();
-    if let Some(lang @ ("ru" | "en")) = preferences.language.as_deref() {
-        element_native::initialize_language(lang.to_string());
+    if let Some(lang) = &preferences.language {
+        element_native::initialize_language(lang.clone());
     }
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     #[cfg(target_os = "windows")]
@@ -1042,7 +1032,10 @@ fn main() {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);
-        gpui_kit::component::set_locale(element_native::desktop_language());
+        gpui_kit::component::set_locale(match element_native::desktop_language() {
+            "zh-Hans" => "zh-CN",
+            language => language,
+        });
         if let Some(dir) = dirs::config_dir() {
             cx.set_global(window_size::WindowDirectory(dir.join("ElementNative")));
         }

@@ -94,9 +94,8 @@ impl Messenger {
                     let files = files
                         .into_iter()
                         .map(|file| {
-                            let field = cx.new(|cx| {
-                                Self::message_input(w, cx).placeholder(tr("Подпись", "Caption"))
-                            });
+                            let field =
+                                cx.new(|cx| Self::message_input(w, cx).placeholder(tr::caption()));
                             Self::watch_format(&field, cx);
                             cx.subscribe_in(&field, w, |v, input, event: &InputEvent, w, cx| {
                                 if matches!(event, InputEvent::Change) {
@@ -194,13 +193,12 @@ impl Messenger {
                     .flex_col()
                     .p_5()
                     .gap_3()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
-                        translated_format!(
-                            "Вложения · {}",
-                            "Attachments · {}",
-                            preview.files.len()
-                        ),
-                    ))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr::attachments(preview.files.len())),
+                    )
                     .child(div().truncate().child(title))
                     .child(
                         div()
@@ -224,15 +222,18 @@ impl Messenger {
                                     .flex()
                                     .gap_2()
                                     .child(div().flex_1().truncate().child(file.name().to_owned()))
-                                    .child(div().text_sm().text_color(tone(0x567085)).child(
-                                        format!("{} {}", file.byte_count(), tr("байт", "bytes")),
-                                    )),
+                                    .child(
+                                        div().text_sm().text_color(tone(0x567085)).child(format!(
+                                            "{} {}",
+                                            file.byte_count(),
+                                            tr::bytes()
+                                        )),
+                                    ),
                             )
-                            .child(format_ui::field(caption, cx).aria_label(translated_format!(
-                                "Подпись к {}",
-                                "Caption for {}",
-                                file.name()
-                            )))
+                            .child(
+                                format_ui::field(caption, cx)
+                                    .aria_label(tr::caption_for(file.name())),
+                            )
                     }))
                     .child(
                         div()
@@ -242,13 +243,13 @@ impl Messenger {
                             .child(
                                 Button::new("upload-cancel")
                                     .ghost()
-                                    .label(tr("Отмена", "Cancel"))
+                                    .label(tr::cancel())
                                     .on_click(cx.listener(|v, _, w, cx| v.escape(w, cx))),
                             )
                             .child(
                                 Button::new("upload-send")
                                     .primary()
-                                    .label(tr("Отправить", "Send"))
+                                    .label(tr::send())
                                     .on_click(cx.listener(|v, _, w, cx| v.confirm_upload(w, cx))),
                             ),
                     ),

@@ -229,9 +229,9 @@ pub(super) fn body_on(
                         };
                         let answer = w.prompt(
                             PromptLevel::Warning,
-                            tr("Открыть ссылку?", "Open link?"),
+                            tr::open_link(),
                             Some(&detail),
-                            &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
+                            &[tr::cancel(), tr::open()],
                             cx,
                         );
                         let url = url.clone();
@@ -329,7 +329,7 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(cx.opened_url(), None);
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(super::tr("Открыть", "Open"));
+        cx.simulate_prompt_answer(super::tr::open());
         cx.run_until_parked();
         assert_eq!(cx.opened_url().as_deref(), Some("https://actual.org/"));
     }

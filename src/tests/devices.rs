@@ -49,7 +49,7 @@ fn current_device_is_identified_by_id_and_cannot_be_revoked() {
     );
     assert!(devices[0].current);
     assert!(devices.iter().skip(1).all(|d| !d.current));
-    assert_eq!(devices[3].name, "Устройство без названия");
+    assert_eq!(devices[3].name, crate::tr::unnamed_device());
     assert!(matches!(
         session.clone().revoke_device(current.into()),
         Err(ChatError::CurrentDevice)

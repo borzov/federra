@@ -31,15 +31,11 @@ impl Messenger {
         let owner = cx.entity();
         let task =
             gpui_kit::open_window(window_size::Kind::Settings.options(cx), cx, move |w, cx| {
-                w.set_window_title(tr("Настройки комнаты", "Room settings"));
+                w.set_window_title(tr::room_settings());
                 cx.new(|cx| {
                     let mut v = Self::new(w, cx);
-                    v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
-                    v.address = Self::filter_input(
-                        w,
-                        cx,
-                        tr("Название или #адрес:сервер", "Name or #alias:server"),
-                    );
+                    v.search = Self::filter_input(w, cx, tr::search_settings());
+                    v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
                     let main = owner.read(cx);
                     v.in_settings = true;
                     v.restored = true;
@@ -150,25 +146,25 @@ impl Messenger {
         };
         let sections: [(&str, &[u8], u32, &str); 4] = [
             (
-                tr("Обзор", "Overview"),
+                tr::overview(),
                 include_bytes!("icons/users.svg"),
                 0x858c97,
                 "описание название фото избранное description name photo favorites",
             ),
             (
-                tr("Адреса", "Addresses"),
+                tr::addresses(),
                 include_bytes!("icons/link.svg"),
                 0xaa57df,
                 "ссылка каталог публикация alias link directory publish",
             ),
             (
-                tr("Доступ", "Access"),
+                tr::access(),
                 include_bytes!("icons/lock-keyhole.svg"),
                 0xff5148,
                 "безопасность шифрование история вступление пространства security encryption history join spaces",
             ),
             (
-                tr("Уведомления", "Notifications"),
+                tr::notifications_title(),
                 include_bytes!("icons/bell.svg"),
                 0x308be9,
                 "звук sound",
@@ -198,7 +194,7 @@ impl Messenger {
             }
         }
         if !found {
-            sidebar = sidebar.child(tr("Ничего не найдено", "No results"));
+            sidebar = sidebar.child(tr::no_search_results());
         }
         let (_, t) =
             self.appearance
@@ -215,13 +211,13 @@ impl Messenger {
             let id = room.id.clone();
             let favourite = room.favourite;
             let kind = if room.space {
-                tr("Пространство", "Space")
+                tr::space()
             } else if room.direct {
-                tr("Личный чат", "Direct chat")
+                tr::direct_chat()
             } else {
-                tr("Группа", "Group")
+                tr::group()
             };
-            let favourite_label = tr("В избранном", "Favorite");
+            let favourite_label = tr::favorite();
             body = body
                 .child(
                     form_group()
@@ -249,7 +245,7 @@ impl Messenger {
                                     d.child(
                                         Button::new("edit-group")
                                             .compact()
-                                            .label(tr("Изменить…", "Edit…"))
+                                            .label(tr::edit_dialog())
                                             .disabled(self.busy)
                                             .on_click(cx.listener(move |v, _, w, cx| {
                                                 v.edit_group(room.clone(), w, cx)
@@ -260,11 +256,11 @@ impl Messenger {
                         .child(separator())
                         .child(
                             form_row().child(form_label(
-                                tr("Описание", "Description"),
+                                tr::description(),
                                 chat.topic
                                     .clone()
                                     .filter(|t| !t.is_empty())
-                                    .unwrap_or_else(|| tr("Нет описания", "No description").into()),
+                                    .unwrap_or_else(|| tr::no_description().into()),
                             )),
                         ),
                 )
@@ -272,24 +268,24 @@ impl Messenger {
                     form_group().child(
                         form_row()
                             .child(form_label(
-                                tr("Адрес", "Address"),
+                                tr::address(),
                                 settings
                                     .options
                                     .as_ref()
                                     .and_then(|o| o.main.clone())
-                                    .unwrap_or_else(|| tr("Не указан", "None").into()),
+                                    .unwrap_or_else(|| tr::none().into()),
                             ))
                             .child(
                                 Button::new("overview-address")
                                     .compact()
-                                    .label(tr("Адреса ›", "Addresses ›"))
+                                    .label(tr::addresses_disclosure())
                                     .on_click(
                                         cx.listener(|v, _, _, cx| v.select_room_section(1, cx)),
                                     ),
                             ),
                     ),
                 )
-                .child(heading(tr("Для меня", "For me")))
+                .child(heading(tr::for_me()))
                 .child(
                     form_group()
                         .child(
@@ -317,7 +313,7 @@ impl Messenger {
                             form_row().child(sections[3].0).child(
                                 Button::new("overview-alerts")
                                     .compact()
-                                    .label(tr("Настроить…", "Configure…"))
+                                    .label(tr::configure())
                                     .on_click(
                                         cx.listener(|v, _, _, cx| v.select_room_section(3, cx)),
                                     ),
@@ -329,7 +325,7 @@ impl Messenger {
         } else if let Some(options) = &settings.options {
             body = body.child(self.room_controls(settings, options, chat, cx));
         } else if self.busy {
-            body = body.child(tr("Загрузка…", "Loading…"));
+            body = body.child(tr::loading());
         }
         div()
             .size_full()
@@ -342,7 +338,7 @@ impl Messenger {
                     Button::new("reload-room")
                         .ghost()
                         .compact()
-                        .label(tr("Обновить", "Refresh"))
+                        .label(tr::refresh())
                         .disabled(self.busy)
                         .on_click(cx.listener(|v, _, w, cx| v.change_room(None, None, w, cx))),
                 ),
@@ -409,13 +405,9 @@ impl Messenger {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(
-                            Button::new("cancel-change")
-                                .label(tr("Отмена", "Cancel"))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.select_room_section(section, cx)
-                                })),
-                        )
+                        .child(Button::new("cancel-change").label(tr::cancel()).on_click(
+                            cx.listener(move |v, _, _, cx| v.select_room_section(section, cx)),
+                        ))
                         .child(
                             Button::new("confirm-change")
                                 .when(matches!(change, RemoveLocal { .. }), |b| b.danger())
@@ -461,18 +453,15 @@ impl Messenger {
                 })
         };
         let mut form = div().flex().flex_col();
-        let denied = tr(
-            "У вас нет прав на изменение.",
-            "You don’t have permission to change this.",
-        );
+        let denied = tr::you_don_t_have_permission_to_change();
         if settings.section == 1 {
             let mut local_group = form_group();
             let local = o.local.as_deref().unwrap_or_default();
             if local.is_empty() {
                 let message = if o.local.is_none() {
-                    tr("Список недоступен", "List unavailable")
+                    tr::list_unavailable()
                 } else {
-                    tr("Нет локальных адресов", "No local addresses")
+                    tr::no_local_addresses()
                 };
                 local_group =
                     local_group.child(form_row().child(form_label(message, o.server.clone())));
@@ -481,24 +470,24 @@ impl Messenger {
                 let published = o.main.as_ref() == Some(address) || o.public.contains(address);
                 let mut row = form_row().child(form_label(
                     address.clone(),
-                    format!("{} {}", tr("Сервер", "Server"), o.server),
+                    format!("{} {}", tr::server_label(), o.server),
                 ));
                 if published {
-                    row = row.child(tr("Опубликован", "Published"));
+                    row = row.child(tr::published());
                 } else if o.can_address {
                     row = row.child(menu(
                         ("local-actions", i).into(),
-                        tr("Действия", "Actions").into(),
+                        tr::actions().into(),
                         vec![
                             (
-                                tr("Опубликовать", "Publish").into(),
+                                tr::publish().into(),
                                 Publish {
                                     address: address.clone(),
                                 },
                                 false,
                             ),
                             (
-                                tr("Удалить…", "Remove…").into(),
+                                tr::remove_dialog().into(),
                                 RemoveLocal {
                                     address: address.clone(),
                                 },
@@ -514,16 +503,16 @@ impl Messenger {
                     .flex()
                     .items_end()
                     .justify_between()
-                    .child(heading(tr("Локальные адреса", "Local addresses")))
+                    .child(heading(tr::local_addresses()))
                     .when(o.can_address, |d| {
                         d.child(
                             Button::new("add-address")
                                 .compact()
                                 .ghost()
                                 .label(if settings.adding {
-                                    tr("Отмена", "Cancel")
+                                    tr::cancel()
                                 } else {
-                                    tr("Добавить…", "Add…")
+                                    tr::add()
                                 })
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|v, _, _, cx| {
@@ -544,44 +533,38 @@ impl Messenger {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(
-                            Input::new(&self.address)
-                                .aria_label(tr("Адрес комнаты", "Room address")),
-                        )
+                        .child(Input::new(&self.address).aria_label(tr::room_address()))
                         .child(
                             div().flex().flex_wrap().gap_2().children(
-                                [
-                                    tr("Добавить локальный", "Add local"),
-                                    tr("Опубликовать существующий", "Publish existing"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, label)| {
-                                    Button::new(("submit-alias", i))
-                                        .compact()
-                                        .label(label)
-                                        .disabled(self.busy || !ready)
-                                        .on_click(cx.listener(move |v, _, w, cx| {
-                                            let submitted = v.address.read(cx).value().to_string();
-                                            let address = submitted.trim().to_owned();
-                                            let change = if i == 0 {
-                                                AddLocal { address }
-                                            } else {
-                                                Publish { address }
-                                            };
-                                            v.change_room(Some(change), Some(submitted), w, cx)
-                                        }))
-                                }),
+                                [tr::add_local(), tr::publish_existing()]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, label)| {
+                                        Button::new(("submit-alias", i))
+                                            .compact()
+                                            .label(label)
+                                            .disabled(self.busy || !ready)
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                let submitted =
+                                                    v.address.read(cx).value().to_string();
+                                                let address = submitted.trim().to_owned();
+                                                let change = if i == 0 {
+                                                    AddLocal { address }
+                                                } else {
+                                                    Publish { address }
+                                                };
+                                                v.change_room(Some(change), Some(submitted), w, cx)
+                                            }))
+                                    }),
                             ),
                         ),
                 );
             }
             form = form.child(local_group);
-            let main = tr("Основной адрес", "Main address");
+            let main = tr::main_address();
             let mut publication = form_group();
             if o.main.is_none() {
-                publication =
-                    publication.child(form_row().child(form_label(main, tr("Не указан", "None"))));
+                publication = publication.child(form_row().child(form_label(main, tr::none())));
             }
             for (i, address) in o.main.iter().chain(&o.public).enumerate() {
                 let primary = o.main.as_ref() == Some(address);
@@ -589,20 +572,20 @@ impl Messenger {
                     if primary {
                         main
                     } else {
-                        tr("Опубликованный адрес", "Published address")
+                        tr::published_address()
                     },
                     address.clone(),
                 ));
                 if o.can_address {
                     row = row.child(menu(
                         ("public-actions", i).into(),
-                        tr("Действия", "Actions").into(),
+                        tr::actions().into(),
                         vec![
                             (
                                 (if primary {
-                                    tr("Снять основной", "Clear main")
+                                    tr::clear_main()
                                 } else {
-                                    tr("Сделать основным", "Set as main")
+                                    tr::set_as_main()
                                 })
                                 .into(),
                                 Main {
@@ -611,7 +594,7 @@ impl Messenger {
                                 false,
                             ),
                             (
-                                tr("Скрыть", "Unpublish").into(),
+                                tr::unpublish().into(),
                                 Unpublish {
                                     address: address.clone(),
                                 },
@@ -624,14 +607,13 @@ impl Messenger {
                     .when(!primary, |d| d.child(separator()))
                     .child(row);
             }
-            let directory = tr("Показывать в каталоге", "List in directory");
+            let directory = tr::list_in_directory();
             let detail = match o.listed {
-                None => tr("Каталог недоступен", "Directory unavailable"),
+                None => tr::directory_unavailable(),
                 Some(_) if !o.can_address => denied,
-                Some(false) if o.access != "public" => tr(
-                    "Для публикации откройте доступ всем.",
-                    "Allow anyone to join before listing the room.",
-                ),
+                Some(false) if o.access != "public" => {
+                    tr::allow_anyone_to_join_before_listing_the()
+                }
                 _ => &o.server,
             };
             publication = publication.child(separator()).child(
@@ -653,36 +635,31 @@ impl Messenger {
                         )
                     }),
             );
-            return form
-                .child(heading(tr("Публикация", "Publication")))
-                .child(publication);
+            return form.child(heading(tr::publication())).child(publication);
         }
-        let encryption = tr("Сквозное шифрование", "End-to-end encryption");
+        let encryption = tr::end_to_end_encryption();
         let mut encrypted = form_row();
         if o.encrypted {
             encrypted = encrypted
                 .child(form_label(
                     encryption,
-                    tr(
-                        "Отключить шифрование в этой комнате нельзя.",
-                        "Encryption cannot be turned off in this room.",
-                    ),
+                    tr::encryption_cannot_be_turned_off_in_this(),
                 ))
-                .child(tr("Включено", "On"));
+                .child(tr::on());
         } else if o.can_encrypt {
             encrypted = encrypted.child(encryption).child(
                 Button::new("enable-encryption")
                     .compact()
-                    .label(tr("Включить…", "Enable…"))
+                    .label(tr::enable())
                     .disabled(self.busy)
                     .on_click(cx.listener(|v, _, w, cx| v.request_change(EnableEncryption, w, cx))),
             );
         } else {
             encrypted = encrypted
                 .child(form_label(encryption, denied))
-                .child(tr("Выключено", "Off"));
+                .child(tr::off_status());
         }
-        let join = tr("Кто может вступить", "Who can join");
+        let join = tr::who_can_join();
         let mut summary = rule_label(&o.access).to_owned();
         if !o.allowed_spaces.is_empty() {
             summary.push_str(" · ");
@@ -705,9 +682,9 @@ impl Messenger {
             {
                 let allowed = !o.allowed_spaces.contains(&space.id);
                 let action = if allowed {
-                    tr("Разрешить", "Allow")
+                    tr::allow()
                 } else {
-                    tr("Убрать доступ", "Remove access")
+                    tr::remove_access()
                 };
                 choices.push((
                     format!("{action} · {}", space.title),
@@ -720,20 +697,17 @@ impl Messenger {
             }
             access = access.child(form_label(join, summary)).child(menu(
                 "room-access".into(),
-                tr("Изменить…", "Change…").into(),
+                tr::change().into(),
                 choices,
             ));
         } else {
             access = access.child(form_label(join, format!("{summary} · {denied}")));
         }
-        let history = tr("История для новых участников", "History for new members");
+        let history = tr::history_for_new_members();
         let mut history_row = form_row().child(form_label(
             history,
             if o.can_history {
-                tr(
-                    "Изменения затронут только новые сообщения.",
-                    "Changes apply only to new messages.",
-                )
+                tr::changes_apply_only_to_new_messages()
             } else {
                 denied
             },
@@ -763,15 +737,15 @@ impl Messenger {
         let editable = self.can_edit_group(chat);
         let mut allowed = vec![];
         if editable && rights.name {
-            allowed.push(tr("Название", "Name"));
+            allowed.push(tr::name());
         }
         if editable && rights.topic {
-            allowed.push(tr("Описание", "Description"));
+            allowed.push(tr::description());
         }
         if editable && rights.avatar {
-            allowed.push(tr("Фото", "Photo"));
+            allowed.push(tr::photo());
         }
-        form.child(heading(tr("Конфиденциальность", "Privacy")))
+        form.child(heading(tr::privacy()))
             .child(
                 form_group()
                     .child(encrypted)
@@ -780,17 +754,15 @@ impl Messenger {
                     .child(separator())
                     .child(history_row),
             )
-            .child(heading(tr("Права", "Permissions")))
+            .child(heading(tr::permissions()))
             .child(
-                form_group().child(
-                    form_row()
-                        .child(tr("Редактирование комнаты", "Edit room"))
-                        .child(if allowed.is_empty() {
-                            tr("Только просмотр", "View only").into()
-                        } else {
-                            allowed.join(", ")
-                        }),
-                ),
+                form_group().child(form_row().child(tr::edit_room()).child(
+                    if allowed.is_empty() {
+                        tr::view_only().into()
+                    } else {
+                        allowed.join(", ")
+                    },
+                )),
             )
     }
 
@@ -814,25 +786,22 @@ impl Messenger {
 
 fn rule_label(rule: &str) -> &str {
     match rule {
-        "invite" => tr("Только по приглашению", "Invite only"),
-        "public" => tr("Любой", "Anyone"),
-        "knock" => tr("По запросу", "By request"),
-        "restricted" => tr("Участники пространств", "Space members"),
-        "knock_restricted" => tr(
-            "По запросу или через пространства",
-            "By request or via spaces",
-        ),
-        "invited" => tr("С момента приглашения", "From invitation"),
-        "shared" => tr("Участники · полная история", "Members · full history"),
-        "joined" => tr("После вступления", "From joining"),
-        "world_readable" => tr("Все, включая гостей", "Anyone, including guests"),
+        "invite" => tr::invite_only(),
+        "public" => tr::anyone(),
+        "knock" => tr::by_request(),
+        "restricted" => tr::space_members(),
+        "knock_restricted" => tr::by_request_or_via_spaces(),
+        "invited" => tr::from_invitation(),
+        "shared" => tr::members_full_history(),
+        "joined" => tr::from_joining(),
+        "world_readable" => tr::anyone_including_guests(),
         other => other,
     }
 }
 
 fn confirmation(o: &RoomOptions, change: &RoomChange, title: &str) -> (&'static str, String) {
     use RoomChange::*;
-    let access = tr("Изменить доступ", "Change access");
+    let access = tr::change_access();
     let describe = |rule: &str, spaces: &[String]| {
         let label = rule_label(rule);
         if spaces.is_empty() {
@@ -844,43 +813,30 @@ fn confirmation(o: &RoomOptions, change: &RoomChange, title: &str) -> (&'static 
     let before = describe(&o.access, &o.allowed_spaces);
     match change {
         RemoveLocal { address } => (
-            tr("Удалить адрес", "Delete address"),
+            tr::delete_address(),
             format!(
                 "{address}\n«{title}»\n{}",
-                tr(
-                    "Комната останется, но ссылка перестанет открывать её.",
-                    "The room will remain, but the link will stop opening it."
-                )
+                tr::the_room_will_remain_but_the_link()
             ),
         ),
         EnableEncryption => (
-            tr("Включить шифрование", "Enable encryption"),
-            tr(
-                "После включения шифрование нельзя отключить. Продолжить?",
-                "Encryption cannot be turned off once enabled. Continue?",
-            )
-            .into(),
+            tr::enable_encryption(),
+            tr::encryption_cannot_be_turned_off_once_enabled().into(),
         ),
         History { visibility } => (
             access,
             format!(
                 "{}\n{} → {}\n{}",
-                tr("Кто может читать историю?", "Who can read history?"),
+                tr::who_can_read_history(),
                 rule_label(&o.history),
                 rule_label(visibility),
-                tr(
-                    "Изменения затронут только новые сообщения.",
-                    "Changes apply only to new messages."
-                )
+                tr::changes_apply_only_to_new_messages()
             ),
         ),
         Access { rule } => {
             let mut transition = format!("{before} → {}", rule_label(rule));
             if !o.allowed_spaces.is_empty() {
-                transition.push_str(tr(
-                    "\nСписок пространств будет удалён.",
-                    "\nThe space list will be removed.",
-                ));
+                transition.push_str(tr::space_list_removal_note());
             }
             (access, transition)
         }

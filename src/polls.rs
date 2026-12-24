@@ -218,8 +218,11 @@ impl Session {
                         .await
                 }
                 None if item.mine => {
-                    room.send(UnstablePollEndEventContent::new("Опрос завершён", target))
-                        .await
+                    room.send(UnstablePollEndEventContent::new(
+                        crate::tr::poll_closed(),
+                        target,
+                    ))
+                    .await
                 }
                 _ => return Err(ChatError::Poll),
             }

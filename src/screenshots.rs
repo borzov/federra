@@ -109,7 +109,9 @@ fn populate(view: &mut Messenger, cx: &mut App) {
 }
 
 pub(super) fn run() {
-    element_native::initialize_language("en".into());
+    element_native::initialize_language(
+        std::env::var("ELEMENT_LANGUAGE").unwrap_or_else(|_| "en".into()),
+    );
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         component::set_locale(element_native::desktop_language());

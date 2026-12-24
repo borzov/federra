@@ -113,7 +113,7 @@ fn draft_preview(draft: &Draft) -> Option<&str> {
         .as_ref()
         .is_some_and(|h| h.contains("data-mx-spoiler"))
     {
-        return Some(tr("Спойлер", "Spoiler"));
+        return Some(tr::spoiler());
     }
     draft
         .text
@@ -121,7 +121,7 @@ fn draft_preview(draft: &Draft) -> Option<&str> {
         .lines()
         .next()
         .map(str::trim_end)
-        .or_else(|| draft.reply.as_ref().map(|_| tr("Ответ", "Reply")))
+        .or_else(|| draft.reply.as_ref().map(|_| tr::reply_preview()))
 }
 
 fn grouped(a: &Post, b: &Post) -> bool {
@@ -157,7 +157,7 @@ pub(super) fn time(ms: u64, sidebar: bool) -> String {
                     if !sidebar || local.date() == jiff::ZonedDateTime::now().date() {
                         "%H:%M"
                     } else {
-                        "%d.%m"
+                        element_native::localize::date_formats().1
                     },
                 )
                 .to_string()
@@ -168,10 +168,13 @@ pub(super) fn time(ms: u64, sidebar: bool) -> String {
 impl Messenger {
     pub(super) fn error_banner(&self) -> Option<Div> {
         if self.error.is_none() && element_native::cleanup_pending() {
-            return Some(div().p_2().bg(tone(0xffede9)).text_color(tone(0xa93324)).child(tr(
-                "Не все локальные файлы удалены. Закройте проигрыватель и перезапустите Federra.",
-                "Some local files remain. Close your player and restart Federra."
-            )));
+            return Some(
+                div()
+                    .p_2()
+                    .bg(tone(0xffede9))
+                    .text_color(tone(0xa93324))
+                    .child(tr::some_local_files_remain_close_your_player()),
+            );
         }
         self.error.as_ref().map(|e| {
             div()
@@ -263,7 +266,7 @@ impl Messenger {
             .and_then(draft_preview)
             .filter(|_| !chat.invited);
         let subtitle = if chat.invited {
-            tr("Приглашение", "Invitation")
+            tr::invitation()
         } else if self.appearance.hide_preview {
             ""
         } else {
@@ -291,11 +294,7 @@ impl Messenger {
             .aria_selected(active)
             .w_full()
             .when(chat.unread > 0, |d| {
-                d.aria_description(crate::translated_format!(
-                    "Непрочитанных сообщений: {}",
-                    "Unread messages: {}",
-                    chat.unread
-                ))
+                d.aria_description(crate::tr::unread_messages(chat.unread))
             })
             .focus_visible(|s| s.border_2().border_color(tone(0x174c86)))
             .flex()
@@ -358,10 +357,7 @@ impl Messenger {
                                                     .id("room-muted")
                                                     .test_support()
                                                     .flex_none()
-                                                    .aria_label(tr(
-                                                        "Уведомления отключены",
-                                                        "Notifications muted",
-                                                    ))
+                                                    .aria_label(tr::notifications_muted())
                                                     .child(
                                                         svg()
                                                             .data(include_bytes!(
@@ -400,7 +396,7 @@ impl Messenger {
                                         } else {
                                             tone(0xc43749)
                                         })
-                                        .child(tr("Черновик", "Draft")),
+                                        .child(tr::draft()),
                                 )
                             })
                             .child(
@@ -418,7 +414,7 @@ impl Messenger {
                                         .id("unread-mention")
                                         .test_support()
                                         .self_end()
-                                        .aria_label(tr("Вас упомянули", "You were mentioned"))
+                                        .aria_label(tr::you_were_mentioned())
                                         .rounded_full()
                                         .size(line + px(4.))
                                         .flex_none()
@@ -533,13 +529,13 @@ impl Messenger {
                         .child(item(
                             "room-open",
                             include_bytes!("icons/message-circle.svg"),
-                            tr("Открыть чат", "Open chat"),
+                            tr::open_chat(),
                             Self::open,
                         ))
                         .child(item(
                             "room-info",
                             include_bytes!("icons/users.svg"),
-                            tr("Информация о чате", "Chat information"),
+                            tr::chat_information(),
                             |v, r, w, cx| {
                                 v.manage(Manage::Room { id: r.id }, String::new(), w, cx);
                             },
@@ -548,9 +544,9 @@ impl Messenger {
                             "room-star",
                             include_bytes!("icons/star.svg"),
                             if chat.favourite {
-                                tr("Убрать из избранного", "Remove from favorites")
+                                tr::remove_from_favorites()
                             } else {
-                                tr("В избранное", "Add to favorites")
+                                tr::add_to_favorites()
                             },
                             |v, r, w, cx| {
                                 if let Some(s) = v.session.clone() {
@@ -571,9 +567,9 @@ impl Messenger {
                                 include_bytes!("icons/bell-off.svg")
                             },
                             if muted {
-                                tr("Включить уведомления", "Unmute")
+                                tr::unmute()
                             } else {
-                                tr("Отключить уведомления", "Mute")
+                                tr::mute_chat_action()
                             },
                             |v, r, w, cx| {
                                 let mode = if r.alerts == Alerts::Silent {
@@ -596,7 +592,7 @@ impl Messenger {
                             d.child(item(
                                 "room-edit",
                                 include_bytes!("icons/pencil.svg"),
-                                tr("Редактировать…", "Edit…"),
+                                tr::edit_chat(),
                                 Self::edit_group,
                             ))
                         })
@@ -604,9 +600,9 @@ impl Messenger {
                             "room-archive",
                             include_bytes!("icons/archive.svg"),
                             if chat.archived {
-                                tr("Вернуть из архива", "Unarchive")
+                                tr::unarchive()
                             } else {
-                                tr("В архив", "Archive")
+                                tr::archive_chat()
                             },
                             |v, r, w, cx| {
                                 if let Some(s) = v.session.clone() {
@@ -631,7 +627,7 @@ impl Messenger {
                         .child(item(
                             "room-copy",
                             include_bytes!("icons/copy.svg"),
-                            tr("Скопировать ID чата", "Copy room ID"),
+                            tr::copy_room_id(),
                             |_, r, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(r.id));
                             },
@@ -680,17 +676,14 @@ impl Messenger {
         let empty = if !indices.is_empty() {
             None
         } else if !self.search.read(cx).value().trim().is_empty() {
-            Some(tr("Чаты не найдены", "No chats found"))
+            Some(tr::no_chats_found())
         } else if self.connection == Some(Connection::Online) {
             Some(match self.filter {
-                1 => tr("Пока нет личных чатов", "No direct chats yet"),
-                2 => tr("Пока нет групп", "No groups yet"),
-                3 => tr("Все сообщения прочитаны", "All caught up"),
-                4 => tr(
-                    "Выберите «В избранное» в меню чата",
-                    "Choose Add to favorites in the chat menu",
-                ),
-                _ => tr("Начните новый чат", "Start a new chat"),
+                1 => tr::no_direct_chats_yet(),
+                2 => tr::no_groups_yet(),
+                3 => tr::all_caught_up(),
+                4 => tr::choose_add_to_favorites_in_the_chat(),
+                _ => tr::start_a_new_chat(),
             })
         } else {
             None
@@ -722,7 +715,7 @@ impl Messenger {
                         toolbar_button(
                             "folders",
                             include_bytes!("icons/menu.svg"),
-                            tr("Папки и архив", "Folders and archive"),
+                            tr::folders_and_archive(),
                         )
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.manage(element_native::Manage::Home, String::new(), w, cx)
@@ -735,14 +728,14 @@ impl Messenger {
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(rems(14. / 13.))
-                            .child(tr("Чаты", "Chats")),
+                            .child(tr::chats()),
                     )
                     .when(self.connection == Some(Connection::Offline), |d| {
                         d.child(
                             toolbar_button(
                                 "refresh",
                                 include_bytes!("icons/refresh-cw.svg"),
-                                tr("Обновить", "Refresh"),
+                                tr::refresh(),
                             )
                             .on_click(cx.listener(|v, _, w, cx| {
                                 if let Some(session) = &v.session {
@@ -757,7 +750,7 @@ impl Messenger {
                             toolbar_button(
                                 "open-search",
                                 include_bytes!("icons/search.svg"),
-                                tr("Поиск чатов", "Search chats"),
+                                tr::search_chats(),
                             )
                             .on_click(cx.listener(|v, _, w, cx| v.focus_search(w, cx))),
                         )
@@ -766,7 +759,7 @@ impl Messenger {
                         toolbar_button(
                             "start",
                             include_bytes!("icons/square-pen.svg"),
-                            tr("Новый чат", "New chat"),
+                            tr::new_chat_title(),
                         )
                         .on_click(cx.listener(|v, _, w, cx| v.new_chat(w, cx))),
                     ),
@@ -803,10 +796,7 @@ impl Messenger {
                                 .text_size(rems(1.))
                                 .appearance(false)
                                 .flex_1()
-                                .aria_label(tr(
-                                    "Чаты, авторы и сообщения",
-                                    "Chats, authors and messages",
-                                )),
+                                .aria_label(tr::chats_authors_and_messages()),
                         )
                         .when(!self.search.read(cx).value().is_empty(), |d| {
                             d.child(
@@ -816,7 +806,7 @@ impl Messenger {
                                     .test_support()
                                     .role(Role::Button)
                                     .tab_index(0)
-                                    .aria_label(tr("Очистить поиск", "Clear search"))
+                                    .aria_label(tr::clear_search())
                                     .cursor_pointer()
                                     .flex_none()
                                     .size(px(22.))
@@ -856,11 +846,11 @@ impl Messenger {
                         sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
                             .children(
                                 [
-                                    tr("Все", "All"),
-                                    tr("Личные", "Direct"),
-                                    tr("Группы", "Groups"),
-                                    tr("Новые", "New"),
-                                    tr("Важные", "Favorites"),
+                                    tr::all_chats_tab(),
+                                    tr::direct(),
+                                    tr::groups(),
+                                    tr::new(),
+                                    tr::favorites(),
                                 ]
                                 .into_iter()
                                 .enumerate()
@@ -904,17 +894,17 @@ impl Messenger {
                             (
                                 "chats",
                                 include_bytes!("icons/messages-square.svg").as_slice(),
-                                tr("Чаты", "Chats"),
+                                tr::chats(),
                             ),
                             (
                                 "spaces",
                                 include_bytes!("icons/layers.svg").as_slice(),
-                                tr("Пространства", "Spaces"),
+                                tr::spaces(),
                             ),
                             (
                                 "account",
                                 include_bytes!("icons/settings.svg").as_slice(),
-                                tr("Настройки", "Settings"),
+                                tr::settings_title(),
                             ),
                         ]
                         .into_iter()
@@ -1060,7 +1050,7 @@ impl Messenger {
         let post = self.posts.iter().find(|p| p.id == target);
         let sender = post
             .map(|p| self.sender_name(&p.sender))
-            .unwrap_or_else(|| tr("Ответ на сообщение", "Reply to message").into());
+            .unwrap_or_else(|| tr::reply_to_message().into());
         let text = post
             .map(|p| {
                 let body = if p.media.is_some() {
@@ -1070,13 +1060,13 @@ impl Messenger {
                 };
                 p.protection.preview(&body)
             })
-            .unwrap_or_else(|| tr("К исходному сообщению", "Original message").into());
+            .unwrap_or_else(|| tr::original_message().into());
         let target = target.to_owned();
         div()
             .id(id)
             .role(Role::Button)
             .tab_index(0)
-            .aria_label(tr("К исходному сообщению", "Original message"))
+            .aria_label(tr::original_message())
             .cursor_pointer()
             .border_l(px(3.))
             .border_color(rgb(if blue { 0xe2f3ff } else { 0x2584d5 }))
@@ -1134,10 +1124,7 @@ impl Messenger {
             .iter()
             .any(|u| u == user)
             .then(|| {
-                let tip = tr(
-                    "У участника есть устройство без подписи владельца",
-                    "This member has a device without its owner's signature",
-                );
+                let tip = tr::this_member_has_a_device_without_its();
                 div()
                     .id(id)
                     .test_support()
@@ -1178,13 +1165,10 @@ impl Messenger {
         let (icon, status) = if seen {
             (
                 include_bytes!("icons/check-check.svg").as_slice(),
-                tr("Прочитано", "Read"),
+                tr::read(),
             )
         } else {
-            (
-                include_bytes!("icons/check.svg").as_slice(),
-                tr("Отправлено", "Sent"),
-            )
+            (include_bytes!("icons/check.svg").as_slice(), tr::sent())
         };
         div()
             .id(("delivery", i))
@@ -1330,9 +1314,9 @@ impl Messenger {
         let title = format!(
             "{} · {count}",
             if boundary {
-                tr("Дочитали до этого места", "Read up to here")
+                tr::read_up_to_here()
             } else {
-                tr("Прочитали", "Read by")
+                tr::read_by()
             }
         );
         let open = self.reader_list.as_ref() == Some(&id);
@@ -1540,7 +1524,7 @@ impl Messenger {
     }
 
     pub(super) fn message_preview(&self, cx: &Context<Self>) -> Div {
-        let name = tr("Анна", "Anna");
+        let name = tr::anna();
         let stack = || {
             let count = if self.appearance.readers == Readers::Boundary {
                 2
@@ -1587,16 +1571,8 @@ impl Messenger {
             .py(px(6.))
             .pb(px(14.))
             .child(self.appearance.wallpaper(size(px(1500.), px(504.))))
-            .child(sample(
-                false,
-                tr("Встретимся в десять?", "Meet at ten?"),
-                "09:41",
-            ))
-            .child(sample(
-                true,
-                tr("Да, у входа!", "Yes, by the entrance!"),
-                "09:42",
-            ))
+            .child(sample(false, tr::meet_at_ten(), "09:41"))
+            .child(sample(true, tr::yes_by_the_entrance(), "09:42"))
             .when(
                 matches!(self.appearance.readers, Readers::Below | Readers::Boundary),
                 |d| d.child(Self::below_readers().child(stack())),
@@ -1614,7 +1590,7 @@ impl Messenger {
                     div()
                         .py_1()
                         .text_xs()
-                        .child(crate::tr("Загружаем историю…", "Loading history…"))
+                        .child(crate::tr::loading_history())
                         .into_any_element()
                 } else {
                     div()
@@ -1633,9 +1609,9 @@ impl Messenger {
                         .hover(|d| d.bg(rgb(0x567d9d)))
                         .focus_visible(|d| d.bg(rgb(0x567d9d)))
                         .child(if self.auto_older && self.error.is_some() {
-                            crate::tr("Повторить загрузку", "Retry loading")
+                            crate::tr::retry_loading()
                         } else {
-                            crate::tr("Загрузить ранние сообщения", "Load earlier messages")
+                            crate::tr::load_earlier_messages()
                         })
                         .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx)))
                         .into_any_element()
@@ -1817,11 +1793,33 @@ impl Messenger {
                                         .data(include_bytes!("icons/lock-keyhole.svg").as_slice()),
                                 )
                                 .child(div().min_w_0().flex_1().child(post.body.clone()))
-                                .when(self.session.is_some() && self.panel==Panel::Chats && !self.busy,|d|d.child(
-                                    Button::new(("decrypt-devices",i)).compact().ghost().icon(component::Icon::default().data(include_bytes!("icons/monitor-smartphone.svg").as_slice()))
-                                    .accessibility_label(tr("Проверить мои устройства","Check my devices"))
-                                    .tooltip(tr("Для чтения может потребоваться ключ с другого устройства. Проверить мои устройства…","You may need a key from another device. Check my devices…"))
-                                    .on_click(cx.listener(|v,_,w,cx|v.list_devices(w,cx))))),
+                                .when(
+                                    self.session.is_some()
+                                        && self.panel == Panel::Chats
+                                        && !self.busy,
+                                    |d| {
+                                        d.child(
+                                            Button::new(("decrypt-devices", i))
+                                                .compact()
+                                                .ghost()
+                                                .icon(
+                                                    component::Icon::default().data(
+                                                        include_bytes!(
+                                                            "icons/monitor-smartphone.svg"
+                                                        )
+                                                        .as_slice(),
+                                                    ),
+                                                )
+                                                .accessibility_label(tr::check_my_devices())
+                                                .tooltip(tr::you_may_need_a_key_from_another())
+                                                .on_click(
+                                                    cx.listener(|v, _, w, cx| {
+                                                        v.list_devices(w, cx)
+                                                    }),
+                                                ),
+                                        )
+                                    },
+                                ),
                         )
                     })
                     .when(
@@ -1843,7 +1841,7 @@ impl Messenger {
                             div()
                                 .text_size(self.appearance.message_caption())
                                 .when(!outgoing, |d| d.text_color(tone(0x14689e)))
-                                .child(crate::tr("Закреплено", "Pinned")),
+                                .child(crate::tr::pinned()),
                         )
                     })
                     .child({
@@ -1853,7 +1851,7 @@ impl Messenger {
                                 d.child(self.reaction_button(post, i, outgoing, Some(&changes), cx))
                                     .child(div().flex_1())
                             })
-                            .when(post.edited, |d| d.child(tr("изм.", "edited")))
+                            .when(post.edited, |d| d.child(tr::edited_short()))
                             .when(post.mine && readers == Readers::Inline, |d| {
                                 d.children(self.reader_badge(i, None, w, cx))
                             })
@@ -1908,17 +1906,11 @@ impl Messenger {
                         .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
                 };
                 let (label, icon): (_, &[u8]) = if selected {
-                    (
-                        tr("Снять выделение", "Deselect"),
-                        include_bytes!("icons/circle-check.svg"),
-                    )
+                    (tr::deselect(), include_bytes!("icons/circle-check.svg"))
                 } else if toggle {
-                    (tr("Выбрать", "Select"), include_bytes!("icons/circle.svg"))
+                    (tr::select(), include_bytes!("icons/circle.svg"))
                 } else {
-                    (
-                        tr("Действия с сообщением", "Message actions"),
-                        include_bytes!("icons/ellipsis.svg"),
-                    )
+                    (tr::message_actions(), include_bytes!("icons/ellipsis.svg"))
                 };
                 let quick_reply = self.can_reply() && !post.undecrypted;
                 div()
@@ -1933,7 +1925,7 @@ impl Messenger {
                         d.child(
                             button(
                                 "quick-reply",
-                                tr("Ответить", "Reply"),
+                                tr::reply(),
                                 include_bytes!("icons/reply.svg"),
                             )
                             .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
@@ -1963,9 +1955,10 @@ impl Messenger {
                             .text_xs()
                             .text_color(rgb(0xffffff))
                             .child(if date == jiff::ZonedDateTime::now().date() {
-                                tr("Сегодня", "Today").to_owned()
+                                tr::today().to_owned()
                             } else {
-                                date.strftime("%d.%m.%Y").to_string()
+                                date.strftime(element_native::localize::date_formats().0)
+                                    .to_string()
                             }),
                     ),
                 )
@@ -1980,7 +1973,7 @@ impl Messenger {
                         .bg(tone(0xffffff))
                         .text_sm()
                         .text_color(tone(0x146fc8))
-                        .child(tr("Непрочитанные сообщения", "Unread messages")),
+                        .child(tr::unread_messages_title()),
                 )
             })
             .child(bubble)
@@ -2065,7 +2058,7 @@ impl Messenger {
                                 tool(
                                     "cancel-reply",
                                     include_bytes!("icons/x.svg"),
-                                    tr("Отменить ответ", "Cancel reply"),
+                                    tr::cancel_reply(),
                                 )
                                 .on_click(cx.listener(
                                     |v, _, w, cx| {
@@ -2268,10 +2261,9 @@ impl Render for Messenger {
             .when_some(
                 self.connection.and_then(|state| match state {
                     Connection::Online | Connection::Expired => None,
-                    Connection::Offline => Some(crate::tr(
-                        "Нет связи. Показываем сохранённые сообщения. Повторяем подключение…",
-                        "Offline. Showing saved messages and reconnecting…",
-                    )),
+                    Connection::Offline => {
+                        Some(crate::tr::offline_showing_saved_messages_and_reconnecting())
+                    }
                 }),
                 |d, text| d.child(div().p_2().bg(tone(0xffefd4)).child(text)),
             )
@@ -2279,7 +2271,7 @@ impl Render for Messenger {
             .when_some(self.transfer.clone(), |d, request| {
                 d.child(
                     Button::new("cancel-download")
-                        .label(crate::tr("Отменить загрузку", "Cancel download"))
+                        .label(crate::tr::cancel_download())
                         .on_click(cx.listener(move |_, _, _, _| request.cancel())),
                 )
             })
@@ -2338,10 +2330,7 @@ impl Render for Messenger {
             d.child(
                 Button::new("restore-history")
                     .ghost()
-                    .label(crate::tr(
-                        "Восстановить зашифрованную историю",
-                        "Restore encrypted history",
-                    ))
+                    .label(crate::tr::restore_encrypted_history())
                     .on_click(cx.listener(|v, _, w, cx| {
                         if !v.busy {
                             v.error = None;
@@ -2351,10 +2340,7 @@ impl Render for Messenger {
             )
         })
         .when_some(pending, |d, id| {
-            d.child(div().p_2().child(crate::translated_format!(
-                "Запрос проверки от устройства {id}. Откройте «Настройки → Устройства».",
-                "Verification request from device {id}. Open Settings → Devices."
-            )))
+            d.child(div().p_2().child(crate::tr::verification_notification(&id)))
         })
         .child(
             div()
@@ -2388,7 +2374,7 @@ impl Render for Messenger {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(crate::tr("Выберите чат", "Select a chat")),
+                            .child(crate::tr::select_a_chat()),
                     ),
                 }),
         )
@@ -2413,7 +2399,7 @@ impl Render for Messenger {
                                 .py_2()
                                 .bg(tone(0xffffff))
                                 .text_color(tone(0x187751))
-                                .child(tr("✓  Приглашение отправлено", "✓  Invitation sent")),
+                                .child(tr::invitation_sent()),
                         ),
                 )
             },
@@ -2459,7 +2445,7 @@ pub(crate) mod tests {
         draft.reply = Some("$reply".into());
         assert_eq!(
             super::draft_preview(&draft),
-            Some(crate::tr("Ответ", "Reply"))
+            Some(crate::tr::reply_preview())
         );
     }
 

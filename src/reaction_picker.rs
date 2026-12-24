@@ -33,7 +33,7 @@ impl Messenger {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let target = post.id.clone();
-        let label = tr("Реакция", "Reaction");
+        let label = tr::reaction();
         let button = if post.reactions.is_empty() {
             actions::menu_item(
                 ("reactions", index),
@@ -47,7 +47,7 @@ impl Messenger {
                 .px_0()
                 .min_w_0()
                 .flex_shrink_1()
-                .accessibility_label(tr("Выбрать реакцию", "Choose reaction"))
+                .accessibility_label(tr::choose_reaction())
                 // Show only whole chips in one row. The picker still lists every reaction.
                 .child(
                     div()
@@ -121,9 +121,9 @@ impl Messenger {
         let existing = post.reactions.iter().find(|r| r.key == key);
         let mine = existing.is_some_and(|r| r.mine);
         let label = if mine {
-            translated_format!("Убрать реакцию {key}", "Remove reaction {key}")
+            tr::remove_reaction_key(&key)
         } else {
-            translated_format!("Поставить реакцию {key}", "React with {key}")
+            tr::react_with_key(&key)
         };
         Button::new((if quick { "quick-reaction" } else { "react" }, index))
             .compact()
@@ -196,27 +196,27 @@ impl Messenger {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(crate::translated_format!(
-                                "Реакция на «{}»",
-                                "React to “{}”",
-                                post.body.chars().take(55).collect::<String>()
+                            .child(crate::tr::react_to(
+                                post.body.chars().take(55).collect::<String>(),
                             )),
                     )
                     .child(
                         Button::new("dismiss-reactions")
                             .ghost()
                             .compact()
-                            .label(crate::tr("Закрыть", "Close"))
+                            .label(crate::tr::close())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.reaction_target = None;
                                 cx.notify();
                             })),
                     ),
             )
-            .child(div().text_xs().text_color(tone(0x697383)).child(crate::tr(
-                "Сервер видит реакцию и ID сообщения. Повторный выбор снимает реакцию.",
-                "The server sees the reaction and message ID. Select it again to remove it.",
-            )))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tone(0x697383))
+                    .child(crate::tr::the_server_sees_the_reaction_and_message()),
+            )
             .child(
                 div()
                     .id(format!("reaction-grid-{}", post.id))

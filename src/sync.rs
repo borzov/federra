@@ -517,10 +517,7 @@ async fn listen(
     if !saved_revoked {
         eprintln!(
             "{}",
-            crate::tr(
-                "Не удалось сохранить статус завершённой сессии.",
-                "Could not save the session termination status."
-            )
+            crate::tr::could_not_save_the_session_termination_status()
         );
     }
     let _ = updates.send(Connection::Expired);

@@ -19,8 +19,7 @@ fn session_help(state: VerificationState, has_identity: Option<bool>) -> Option<
         return None;
     }
     Some(if has_identity == Some(false) {
-        tr("Нет данных о ключах аккаунта. Дождитесь синхронизации или настройте проверку устройств в Element.",
-           "No account identity available. Wait for sync or set up cross-signing in Element.").into()
+        tr::no_account_identity_available_wait_for_sync().into()
     } else {
         ChatError::VerifySession.to_string()
     })

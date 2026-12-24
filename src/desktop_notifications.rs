@@ -232,28 +232,20 @@ impl Messenger {
         });
         cx.spawn_in(w, async move |this, cx| {
             let warning = match task.await {
-                None => Some(tr(
-                    "Не удалось проверить разрешения macOS.",
-                    "Could not check macOS permissions.",
-                )),
-                Some(s) if s.authorization_status == AuthorizationStatus::Denied => Some(tr(
-                    "macOS не разрешает уведомления Federra.",
-                    "macOS blocks Federra notifications.",
-                )),
+                None => Some(tr::could_not_check_macos_permissions()),
+                Some(s) if s.authorization_status == AuthorizationStatus::Denied => {
+                    Some(tr::macos_blocks_federra_notifications())
+                }
                 Some(s) if s.authorization_status == AuthorizationStatus::NotDetermined => None,
                 Some(s)
                     if s.alert_setting == NotificationSetting::Disabled
                         || s.alert_style == AlertStyle::None =>
                 {
-                    Some(tr(
-                        "Баннеры Federra отключены в macOS.",
-                        "Federra banners are disabled in macOS.",
-                    ))
+                    Some(tr::federra_banners_are_disabled_in_macos())
                 }
-                Some(s) if s.badge_setting == NotificationSetting::Disabled => Some(tr(
-                    "Значок счётчика отключён в macOS.",
-                    "Dock badges are disabled in macOS.",
-                )),
+                Some(s) if s.badge_setting == NotificationSetting::Disabled => {
+                    Some(tr::dock_badges_are_disabled_in_macos())
+                }
                 _ => None,
             };
             let _ = this.update_in(cx, |v, _, cx| {
@@ -357,13 +349,13 @@ impl Messenger {
                 let actions = vec![
                     NotificationAction::new_text_input(
                         "reply",
-                        tr("Ответить", "Reply"),
+                        tr::reply(),
                         auth,
-                        tr("Отправить", "Send"),
-                        tr("Сообщение", "Message"),
+                        tr::send(),
+                        tr::message(),
                     ),
-                    NotificationAction::new("read", tr("Прочитано", "Mark as read"), auth),
-                    NotificationAction::new("mute", tr("Отключить уведомления", "Mute chat"), auth),
+                    NotificationAction::new("read", tr::mark_read_action(), auth),
+                    NotificationAction::new("mute", tr::mute_chat(), auth),
                 ];
                 let category = NotificationCategory::new(
                     "message",
@@ -760,20 +752,17 @@ impl Messenger {
                 .gap_2()
                 .items_center()
                 .p_2()
-                .child(crate::tr(
-                    "Завершите действие, чтобы перейти в чат",
-                    "Finish the current action to open the chat",
-                ))
+                .child(crate::tr::finish_the_current_action_to_open_the())
                 .child(
                     Button::new("notice-follow")
                         .compact()
-                        .label(crate::tr("Перейти", "Go to chat"))
+                        .label(crate::tr::go_to_chat())
                         .on_click(cx.listener(|v, _, w, cx| v.follow_notice(w, cx))),
                 )
                 .child(
                     Button::new("notice-dismiss")
                         .compact()
-                        .label(crate::tr("Закрыть", "Close"))
+                        .label(crate::tr::close())
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.desktop.pending = None;
                             cx.notify()
@@ -844,7 +833,7 @@ impl Messenger {
             drawer::form_group()
                 .child(toggle(
                     "delivery-enabled",
-                    tr("Разрешить уведомления", "Allow notifications"),
+                    tr::allow_notifications(),
                     enabled,
                     true,
                     Delivery::Hidden,
@@ -853,7 +842,7 @@ impl Messenger {
                 .child(drawer::separator())
                 .child(toggle(
                     "delivery-preview",
-                    tr("Показывать текст сообщений", "Show message previews"),
+                    tr::show_message_previews(),
                     selected == Delivery::Preview,
                     enabled,
                     Delivery::Preview,
@@ -863,9 +852,9 @@ impl Messenger {
         #[cfg(target_os = "macos")]
         let controls = controls.child(
             drawer::form_group().child(drawer::form_row()
-                .child(drawer::form_label(tr("Уведомления macOS","macOS notifications"),self.desktop.access_warning.unwrap_or_default()))
+                .child(drawer::form_label(tr::macos_notifications(),self.desktop.access_warning.unwrap_or_default()))
                 .child(Button::new("mac-notification-settings").compact()
-                    .label(tr("Настроить…", "Configure…"))
+                    .label(tr::configure())
                     .on_click(cx.listener(|v, _, _, cx| {
                         if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
                             v.error = Some(ChatError::Notifications);
@@ -873,29 +862,38 @@ impl Messenger {
                         }
                     }))))
         );
-        controls.child(drawer::heading(tr("На экране блокировки", "On the lock screen")))
+        controls
+            .child(drawer::heading(tr::on_the_lock_screen()))
             .child(match notice_example(selected) {
                 Some((title, body)) => drawer::settings_card(div())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().child(body)),
-                None => div().px_3().child(tr("Баннеры не появятся.", "No banners will appear.")),
+                None => div().px_3().child(tr::no_banners_will_appear()),
             })
-            .when(selected != Delivery::Off, |d| d.child(div().px_3().text_size(rems(12. / 13.)).text_color(tone(0x567085)).child(tr(
-                "После закрытия окна Federra продолжит получать уведомления. Для выхода выберите «Завершить Federra» в настройках.",
-                "Federra keeps receiving notifications when you close the window. To exit, choose Quit Federra in Settings.",
-            ))))
-            .child(div().px_3().text_size(rems(12. / 13.)).text_color(tone(0x567085)).child(tr(
-                "Настройки отдельных чатов доступны по значку колокольчика в чате.",
-                "Use the bell in a chat to change its notification rules.",
-            )))
+            .when(selected != Delivery::Off, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .text_size(rems(12. / 13.))
+                        .text_color(tone(0x567085))
+                        .child(tr::federra_keeps_receiving_notifications_when_you_close()),
+                )
+            })
+            .child(
+                div()
+                    .px_3()
+                    .text_size(rems(12. / 13.))
+                    .text_color(tone(0x567085))
+                    .child(tr::use_the_bell_in_a_chat_to()),
+            )
     }
 }
 
 fn notice_example(mode: Delivery) -> Option<(&'static str, &'static str)> {
     match mode {
         Delivery::Off => None,
-        Delivery::Hidden => Some(("Federra", tr("Новое сообщение", "New message"))),
-        Delivery::Preview => Some(("Anna Reed", tr("Встретимся в 10 утра?", "Meet at 10 am?"))),
+        Delivery::Hidden => Some(("Federra", tr::new_message())),
+        Delivery::Preview => Some(("Anna Reed", tr::meet_at_10_am())),
     }
 }
 
@@ -1106,7 +1104,7 @@ mod tests {
         assert_eq!(notice_example(Delivery::Off), None);
         assert_eq!(
             notice_example(Delivery::Hidden),
-            Some(("Federra", tr("Новое сообщение", "New message")))
+            Some(("Federra", tr::new_message()))
         );
         let (title, body) = notice_example(Delivery::Preview).unwrap();
         assert!(title.contains("Anna") && body.contains("10"));

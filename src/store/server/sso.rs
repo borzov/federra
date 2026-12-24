@@ -140,11 +140,7 @@ impl DesktopSso {
             .block_on(
                 LocalServerBuilder::new()
                     .response(LocalServerResponse::PlainText(
-                        crate::tr(
-                            "Вернитесь в Federra для завершения входа.",
-                            "Return to Federra to complete sign-in.",
-                        )
-                        .into(),
+                        crate::tr::return_to_federra_to_complete_sign_in().into(),
                     ))
                     .spawn(),
             )

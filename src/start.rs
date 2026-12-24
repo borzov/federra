@@ -48,20 +48,14 @@ fn members(
         rows.push(if id.is_empty() {
             Ok("")
         } else if id.starts_with(['#', '!']) {
-            Err(tr(
-                "Это комната. Нужен ID пользователя.",
-                "This is a room. Enter a user ID.",
-            ))
+            Err(tr::this_is_a_room_enter_a_user())
         } else if id.contains(',') || Target::parse(id) != Some(Target::Direct) {
-            Err(tr(
-                "Укажите один ID вида @имя:сервер.",
-                "Enter one ID in the form @user:server.",
-            ))
+            Err(tr::enter_one_id_in_the_form_user())
         } else if ids.iter().any(|other| other == id) {
-            Ok(tr("Уже в списке", "Already listed"))
+            Ok(tr::already_listed())
         } else {
             ids.push(id.to_owned());
-            Ok(tr("Готово к приглашению", "Ready to invite"))
+            Ok(tr::ready_to_invite())
         });
     }
     let invite = rows.iter().all(Result::is_ok).then(|| ids.join(","));
@@ -82,8 +76,7 @@ impl Messenger {
     }
 
     fn add_member(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let field =
-            cx.new(|cx| InputState::new(w, cx).placeholder(tr("@имя:сервер", "@user:server")));
+        let field = cx.new(|cx| InputState::new(w, cx).placeholder(tr::user_server()));
         Self::form_input(&field, w, cx);
         field.update(cx, |f, cx| f.focus(w, cx));
         self.group_members.push(field);
@@ -114,12 +107,12 @@ impl Messenger {
                 .child(
                     Button::new("join")
                         .primary()
-                        .label(tr("Принять", "Accept"))
+                        .label(tr::accept())
                         .on_click(cx.listener(|v, _, w, cx| v.start(false, w, cx))),
                 )
                 .child(
                     Button::new("decline")
-                        .label(tr("Отклонить", "Decline"))
+                        .label(tr::decline())
                         .on_click(cx.listener(|v, _, w, cx| v.start(true, w, cx))),
                 );
         }
@@ -127,18 +120,15 @@ impl Messenger {
             let (rows, invite) = self.invitees(cx);
             return card
                 .px_2()
-                .child(drawer::heading(tr("Название группы", "Group name")))
-                .child(Input::new(&self.group_name).aria_label(tr("Название группы", "Group name")))
-                .child(drawer::heading(tr("Участники", "Members")))
+                .child(drawer::heading(tr::group_name()))
+                .child(Input::new(&self.group_name).aria_label(tr::group_name()))
+                .child(drawer::heading(tr::members_title()))
                 .children(self.group_members.iter().zip(rows).map(|(field, status)| {
                     div()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(
-                            Input::new(field)
-                                .aria_label(tr("Matrix ID участника", "Member Matrix ID")),
-                        )
+                        .child(Input::new(field).aria_label(tr::member_matrix_id()))
                         .child(
                             div()
                                 .text_sm()
@@ -148,74 +138,55 @@ impl Messenger {
                 }))
                 .child(
                     Button::new("add-member")
-                        .label(tr("Добавить участника", "Add member"))
+                        .label(tr::add_member())
                         .on_click(cx.listener(|v, _, w, cx| v.add_member(w, cx))),
                 )
-                .child(div().text_sm().text_color(tone(0x718196)).child(tr(
-                    "Закрытая группа со сквозным шифрованием.",
-                    "Invite-only group with end-to-end encryption.",
-                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(tone(0x718196))
+                        .child(tr::invite_only_group_with_end_to_end()),
+                )
                 .child(
                     Button::new("group")
                         .primary()
                         .disabled(
                             invite.is_none() || self.group_name.read(cx).value().trim().is_empty(),
                         )
-                        .label(tr("Создать группу", "Create group"))
+                        .label(tr::create_group())
                         .on_click(cx.listener(|v, _, w, cx| v.start(true, w, cx))),
                 );
         }
         if let Some(room) = &self.room_review {
             return card
                 .px_2()
-                .child(drawer::heading(tr(
-                    "Проверьте адрес комнаты",
-                    "Check the room address",
-                )))
+                .child(drawer::heading(tr::check_the_room_address()))
                 .child(room.clone())
-                .child(tr(
-                    "После вступления участники увидят ваш Matrix ID.",
-                    "After joining, members will see your Matrix ID.",
-                ))
+                .child(tr::after_joining_members_will_see_your_matrix())
                 .child(
                     Button::new("join-room")
                         .primary()
-                        .label(tr("Вступить в комнату", "Join room"))
+                        .label(tr::join_room())
                         .on_click(cx.listener(|v, _, w, cx| v.submit(false, true, w, cx))),
                 )
                 .child(
                     Button::new("edit-room")
-                        .label(tr("Изменить адрес", "Edit address"))
+                        .label(tr::edit_address())
                         .on_click(cx.listener(|v, _, w, cx| v.escape(w, cx))),
                 );
         }
         let value = self.address.read(cx).value();
         let target = Target::parse(value.trim());
         let (label, hint) = match target {
-            Some(Target::Direct) => (
-                tr("Открыть диалог", "Open conversation"),
-                tr("Сообщение не отправится.", "No message will be sent."),
-            ),
+            Some(Target::Direct) => (tr::open_conversation(), tr::no_message_will_be_sent()),
             Some(Target::Room) => (
-                tr("Проверить комнату", "Review room"),
-                tr(
-                    "Вступление нужно будет подтвердить.",
-                    "You will be asked to confirm joining.",
-                ),
+                tr::review_room(),
+                tr::you_will_be_asked_to_confirm_joining(),
             ),
-            Some(Target::Link) => (
-                tr("Открыть ссылку", "Open link"),
-                tr(
-                    "Только для комнат, в которых вы состоите.",
-                    "Only for rooms you have joined.",
-                ),
-            ),
+            Some(Target::Link) => (tr::open_link_action(), tr::only_for_rooms_you_have_joined()),
             None => (
-                tr("Продолжить", "Continue"),
-                tr(
-                    "Введите @имя:сервер, адрес комнаты или ссылку Matrix.",
-                    "Enter @user:server, a room address or a Matrix link.",
-                ),
+                tr::continue_action(),
+                tr::enter_user_server_a_room_address_or(),
             ),
         };
         let recent = self
@@ -227,7 +198,7 @@ impl Messenger {
             drawer::row(
                 "new-group",
                 include_bytes!("icons/users.svg"),
-                tr("Создать группу", "Create group"),
+                tr::create_group(),
                 false,
             )
             .on_click(cx.listener(|v, _, w, cx| {
@@ -244,7 +215,7 @@ impl Messenger {
             drawer::row(
                 "directory",
                 include_bytes!("icons/globe.svg"),
-                tr("Найти комнату", "Find a room"),
+                tr::find_a_room(),
                 false,
             )
             .on_click(cx.listener(|v, _, w, cx| {
@@ -259,20 +230,14 @@ impl Messenger {
                 )
             })),
         )
-        .child(drawer::heading(tr(
-            "Пользователь или комната",
-            "User or room",
-        )))
+        .child(drawer::heading(tr::user_or_room()))
         .child(
             div()
                 .px_2()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(Input::new(&self.address).aria_label(tr(
-                    "Matrix ID или адрес комнаты",
-                    "Matrix ID or room address",
-                )))
+                .child(Input::new(&self.address).aria_label(tr::matrix_id_or_room_address()))
                 .child(
                     div()
                         .text_sm()
@@ -292,10 +257,7 @@ impl Messenger {
                 ),
         )
         .when(recent.clone().next().is_some(), |d| {
-            d.child(drawer::heading(tr(
-                "Недавние диалоги",
-                "Recent conversations",
-            )))
+            d.child(drawer::heading(tr::recent_conversations()))
         })
         .children(recent.map(|chat| {
             let room = chat.clone();

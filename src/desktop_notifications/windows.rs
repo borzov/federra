@@ -40,10 +40,10 @@ pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core
         <action content="{}" arguments="reply" hint-inputId="body"/>
         <action content="{}" arguments="read"/>
         <action content="{}" arguments="mute"/></actions></toast>"#,
-            tr("Сообщение", "Message"),
-            tr("Ответить", "Reply"),
-            tr("Прочитано", "Mark as read"),
-            tr("Отключить уведомления", "Mute chat")
+            tr::message(),
+            tr::reply(),
+            tr::mark_read_action(),
+            tr::mute_chat()
         )
         .into(),
     )?;

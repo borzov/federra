@@ -68,9 +68,9 @@ impl Messenger {
             multiple: !sticker,
             prompt: Some(
                 if sticker {
-                    crate::tr("Отправить стикер", "Send sticker")
+                    crate::tr::send_sticker()
                 } else {
-                    crate::tr("Выбрать файлы", "Choose files")
+                    crate::tr::choose_files()
                 }
                 .into(),
             ),

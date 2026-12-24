@@ -27,14 +27,14 @@ impl DevicePanel {
 }
 fn activity(last: Option<u64>, now: u64) -> String {
     let Some(last) = last else {
-        return crate::tr("Активность неизвестна", "Activity unknown").into();
+        return crate::tr::activity_unknown().into();
     };
     let minutes = now.saturating_sub(last) / 60_000;
     match minutes {
-        0 => crate::tr("Только что", "Just now").into(),
-        1..60 => crate::translated_format!("{minutes} мин. назад", "{minutes} min ago"),
-        60..1440 => crate::translated_format!("{} ч. назад", "{} hr ago", minutes / 60),
-        _ => crate::translated_format!("{} дн. назад", "{} d ago", minutes / 1440),
+        0 => crate::tr::just_now().into(),
+        1..60 => crate::tr::minutes_min_ago(&minutes),
+        60..1440 => crate::tr::hr_ago(minutes / 60),
+        _ => crate::tr::d_ago(minutes / 1440),
     }
 }
 
@@ -178,7 +178,7 @@ impl Messenger {
                     div()
                         .text_size(rems(14. / 13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::tr("Сведения об устройстве", "Device details")),
+                        .child(crate::tr::device_details()),
                 )
                 .child(device.name.clone())
                 .child(format!("ID · {}", device.id))
@@ -186,31 +186,18 @@ impl Messenger {
                 .when_some(device.ip.clone(), |d, ip| d.child(format!("IP · {ip}")));
             if device.current {
                 let trust = if device.verified {
-                    crate::tr("Это устройство проверено", "This device is verified")
+                    crate::tr::this_device_is_verified()
                 } else {
-                    crate::tr(
-                        "Проверка этого устройства не подтверждена",
-                        "Verification of this device is unconfirmed",
-                    )
+                    crate::tr::verification_of_this_device_is_unconfirmed()
                 };
                 let backup = match &self.backup_status {
-                    None => crate::tr("Проверяем резервную копию…", "Checking backup…"),
-                    Some(Ok(true)) => crate::tr(
-                        "Копия создана. Проверьте загрузку ключей в разделе «Резервная копия ключей».",
-                        "Backup created. Check the upload in Key backup.",
-                    ),
-                    Some(Ok(false)) => crate::tr(
-                        "На сервере нет резервной копии ключей.",
-                        "No key backup on the server.",
-                    ),
-                    Some(Err(ChatError::BackupPending)) => crate::tr(
-                        "Настройка копии не завершена. Введите сохранённый ключ в разделе «Резервная копия ключей».",
-                        "Setup incomplete. Enter your saved key in Key backup.",
-                    ),
-                    Some(Err(_)) => crate::tr(
-                        "Не удалось проверить копию. Проверьте соединение и откройте устройство снова.",
-                        "Could not check the backup. Check your connection and reopen this device.",
-                    ),
+                    None => crate::tr::checking_backup(),
+                    Some(Ok(true)) => crate::tr::backup_created_check_the_upload_in_key(),
+                    Some(Ok(false)) => crate::tr::no_key_backup_on_the_server(),
+                    Some(Err(ChatError::BackupPending)) => {
+                        crate::tr::setup_incomplete_enter_your_saved_key_in()
+                    }
+                    Some(Err(_)) => crate::tr::backup_check_reopen_device(),
                 };
                 return details
                     .child(
@@ -234,34 +221,54 @@ impl Messenger {
                 let yes = check.clone();
                 let no = check.clone();
                 let details = match state {
-                    CheckState::Waiting => details.child(
-                        crate::tr("На втором устройстве откройте «Аккаунт → Устройства» и примите запрос проверки.", "On your other device, open Account → Devices and accept the verification request."),
-                    ),
+                    CheckState::Waiting => {
+                        details.child(crate::tr::on_your_other_device_open_account_devices())
+                    }
                     CheckState::Qr { width, modules } => details
-                        .child(crate::tr("Отсканируйте код со своего телефона. Не пересылайте его.", "Scan the code with your phone. Do not share it."))
+                        .child(crate::tr::scan_the_code_with_your_phone_do())
                         .child(qr::qr_view(*width, modules.clone())),
                     CheckState::Scanned => details
-                        .child(crate::tr("Вы только что отсканировали код выбранным устройством?", "Did you just scan the code using the selected device?"))
-                        .child(Button::new("confirm-qr").label(crate::tr("Да, это я", "Yes, it was me")).on_click(move |_, _, _| {
-                            yes.answer(CheckAnswer::Match);
-                        }))
-                        .child(Button::new("reject-qr").label(crate::tr("Нет, отменить", "No, cancel")).on_click(move |_, _, _| {
-                            no.answer(CheckAnswer::Cancel);
-                        })),
-                    CheckState::Scan => details.child(crate::tr("Для сканирования используйте iPhone.", "Use an iPhone to scan.")),
+                        .child(crate::tr::did_you_just_scan_the_code_using())
+                        .child(
+                            Button::new("confirm-qr")
+                                .label(crate::tr::yes_it_was_me())
+                                .on_click(move |_, _, _| {
+                                    yes.answer(CheckAnswer::Match);
+                                }),
+                        )
+                        .child(
+                            Button::new("reject-qr")
+                                .label(crate::tr::no_cancel())
+                                .on_click(move |_, _, _| {
+                                    no.answer(CheckAnswer::Cancel);
+                                }),
+                        ),
+                    CheckState::Scan => details.child(crate::tr::use_an_iphone_to_scan()),
                     CheckState::Compare { symbols } => details
-                        .child(crate::tr("Сравните все семь эмодзи на обоих устройствах в том же порядке.", "Compare all seven emoji in order on both devices."))
+                        .child(crate::tr::compare_all_seven_emoji_in_order_on())
                         .child(div().text_2xl().child(symbols.join(" ")))
-                        .child(Button::new("match").label(crate::tr("Все совпадают", "They match")).on_click(move |_, _, _| {
-                            yes.answer(CheckAnswer::Match);
-                        }))
-                        .child(Button::new("mismatch").label(crate::tr("Не совпадают", "They do not match")).on_click(move |_, _, _| {
-                            no.answer(CheckAnswer::Mismatch);
-                        })),
-                    CheckState::Confirmed => details.child(crate::tr("Ждём подтверждения второго устройства…", "Waiting for the other device…")),
-                    CheckState::Done => details.child(crate::tr("Устройство проверено", "Device verified")),
-                    CheckState::Cancelled => details.child(crate::tr("Проверка отменена", "Verification canceled")),
-                    CheckState::Failed => details.child(crate::tr("Проверка не завершена. Начните заново.", "Verification incomplete. Start again.")),
+                        .child(
+                            Button::new("match")
+                                .label(crate::tr::they_match())
+                                .on_click(move |_, _, _| {
+                                    yes.answer(CheckAnswer::Match);
+                                }),
+                        )
+                        .child(
+                            Button::new("mismatch")
+                                .label(crate::tr::they_do_not_match())
+                                .on_click(move |_, _, _| {
+                                    no.answer(CheckAnswer::Mismatch);
+                                }),
+                        ),
+                    CheckState::Confirmed => {
+                        details.child(crate::tr::waiting_for_the_other_device())
+                    }
+                    CheckState::Done => details.child(crate::tr::device_verified()),
+                    CheckState::Cancelled => details.child(crate::tr::verification_canceled()),
+                    CheckState::Failed => {
+                        details.child(crate::tr::verification_incomplete_start_again())
+                    }
                 };
                 return details;
             }
@@ -272,14 +279,12 @@ impl Messenger {
                     .map(|s| s.sync_feed().check_modes(device.id.clone()));
                 let allows = |mode| modes.as_ref().is_none_or(|m| m.contains(&mode));
                 return details
-                    .when(device.verified, |d| {
-                        d.child(crate::tr("Устройство проверено", "Device verified"))
-                    })
+                    .when(device.verified, |d| d.child(crate::tr::device_verified()))
                     .when(allows(CheckMode::Emoji), |d| {
                         d.child(
                             Button::new("verify-device")
                                 .primary()
-                                .label(crate::tr("Проверить по эмодзи", "Verify with emoji"))
+                                .label(crate::tr::verify_with_emoji())
                                 .on_click(
                                     cx.listener(|v, _, w, cx| v.verify(CheckMode::Emoji, w, cx)),
                                 ),
@@ -288,7 +293,7 @@ impl Messenger {
                     .when(allows(CheckMode::ShowQr), |d| {
                         d.child(
                             Button::new("show-qr")
-                                .label(crate::tr("Показать QR-код", "Show QR code"))
+                                .label(crate::tr::show_qr_code())
                                 .on_click(
                                     cx.listener(|v, _, w, cx| v.verify(CheckMode::ShowQr, w, cx)),
                                 ),
@@ -296,16 +301,11 @@ impl Messenger {
                     })
                     .when(
                         !allows(CheckMode::Emoji) && !allows(CheckMode::ShowQr),
-                        |d| {
-                            d.child(crate::tr(
-                                "Для сканирования QR-кода нужен iPhone.",
-                                "Use an iPhone to scan the QR code.",
-                            ))
-                        },
+                        |d| d.child(crate::tr::use_an_iphone_to_scan_the_qr()),
                     )
                     .child(
                         Button::new("request-revoke")
-                            .label(crate::tr("Завершить сессию…", "End session…"))
+                            .label(crate::tr::end_session())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if !v.busy {
                                     v.devices.removal = Removal::Confirm;
@@ -316,26 +316,17 @@ impl Messenger {
             }
             let password = matches!(self.devices.removal, Removal::Password(_));
             return details
-                .child(crate::tr(
-                    "На выбранном устройстве потребуется повторный вход.",
-                    "You will need to sign in again on the selected device.",
-                ))
-                .child(crate::tr(
-                    "Убедитесь, что у вас останется доступ к ключам.",
-                    "Make sure you will still have access to your keys.",
-                ))
+                .child(crate::tr::you_will_need_to_sign_in_again())
+                .child(crate::tr::make_sure_you_will_still_have_access())
                 .when(password, |d| {
-                    d.child(
-                        Input::new(&self.password)
-                            .aria_label(crate::tr("Пароль Matrix", "Matrix password")),
-                    )
+                    d.child(Input::new(&self.password).aria_label(crate::tr::matrix_password()))
                 })
                 .child(
                     Button::new("revoke")
                         .label(if password {
-                            crate::tr("Подтвердить паролем", "Confirm with password")
+                            crate::tr::confirm_with_password()
                         } else {
-                            crate::tr("Подтвердить выход", "Confirm sign-out")
+                            crate::tr::confirm_sign_out()
                         })
                         .on_click(cx.listener(|v, _, w, cx| v.revoke(w, cx))),
                 );
@@ -369,14 +360,14 @@ impl Messenger {
                         .child(device.id.clone()),
                 )
                 .when(device.verified && !device.current, |d| {
-                    d.child(crate::tr("Проверено", "Verified"))
+                    d.child(crate::tr::verified())
                 })
                 .child(
                     div()
                         .text_size(rems(12. / 13.))
                         .text_color(tone(0x567085))
                         .child(if device.current {
-                            crate::tr("Это устройство", "This device").into()
+                            crate::tr::this_device().into()
                         } else {
                             activity(device.last_seen, now)
                         }),
@@ -394,13 +385,13 @@ impl Messenger {
         }))
         .when(
             self.devices.rows.len() == 1 && self.devices.rows[0].current,
-            |d| d.child(crate::tr("Других сессий нет", "No other sessions")),
+            |d| d.child(crate::tr::no_other_sessions()),
         )
         .child(
             div().flex().justify_end().child(
                 Button::new("refresh-devices")
                     .compact()
-                    .label(crate::tr("Обновить", "Refresh"))
+                    .label(crate::tr::refresh())
                     .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
             ),
         )
@@ -414,11 +405,14 @@ mod tests {
     #[test]
     fn activity_handles_clock_skew_and_missing_times() {
         let now = 86_400_000;
-        assert_eq!(activity(None, now), "Активность неизвестна");
-        assert_eq!(activity(Some(now + 1), now), "Только что");
-        assert_eq!(activity(Some(now - 60_000), now), "1 мин. назад");
-        assert_eq!(activity(Some(now - 3_600_000), now), "1 ч. назад");
-        assert_eq!(activity(Some(0), now), "1 дн. назад");
+        assert_eq!(activity(None, now), crate::tr::activity_unknown());
+        assert_eq!(activity(Some(now + 1), now), crate::tr::just_now());
+        assert_eq!(
+            activity(Some(now - 60_000), now),
+            crate::tr::minutes_min_ago(&1)
+        );
+        assert_eq!(activity(Some(now - 3_600_000), now), crate::tr::hr_ago(1));
+        assert_eq!(activity(Some(0), now), crate::tr::d_ago(1));
     }
 
     #[cfg(feature = "desktop-tests")]

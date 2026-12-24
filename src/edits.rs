@@ -51,20 +51,12 @@ impl MessageProtection {
     pub fn warning(self) -> Option<&'static str> {
         Some(match self {
             Self::Plain | Self::Verified | Self::Signed | Self::Undecrypted => return None,
-            Self::PlainInEncryptedRoom => {
-                tr("Отправлено без шифрования", "Sent without encryption")
-            }
-            Self::IdentityChanged => tr("Ключ отправителя изменился", "Sender’s identity changed"),
-            Self::Unsigned => tr(
-                "Устройство без подписи владельца",
-                "Device not signed by its owner",
-            ),
-            Self::UnknownDevice => tr("Неизвестное устройство", "Unknown device"),
-            Self::InsecureSource => tr("Источник ключа не подтверждён", "Unverified key source"),
-            Self::MismatchedSender => tr(
-                "Отправитель не совпадает с владельцем ключа",
-                "Sender does not match key owner",
-            ),
+            Self::PlainInEncryptedRoom => tr::sent_without_encryption(),
+            Self::IdentityChanged => tr::sender_s_identity_changed(),
+            Self::Unsigned => tr::device_not_signed_by_its_owner(),
+            Self::UnknownDevice => tr::unknown_device(),
+            Self::InsecureSource => tr::unverified_key_source(),
+            Self::MismatchedSender => tr::sender_does_not_match_key_owner(),
         })
     }
 

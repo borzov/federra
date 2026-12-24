@@ -213,8 +213,8 @@ impl Session {
         let text = input.trim();
         if let Direct { user } = action {
             let id = self.start_chat(user, None)?;
-            let mut page = Management::new(crate::tr("Диалог", "Direct chat"));
-            page.row(crate::tr("Открыть чат", "Open chat"), Open { id });
+            let mut page = Management::new(crate::tr::direct_chat_title());
+            page.row(crate::tr::open_chat(), Open { id });
             return Ok(page);
         }
         if matches!(
@@ -287,7 +287,7 @@ impl Session {
     async fn profile_page(&self) -> Result<Management, ChatError> {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
-        let mut page = Management::new(crate::tr("Мой профиль", "My profile"));
+        let mut page = Management::new(crate::tr::my_profile());
         page.row(me.to_string(), Info);
         let name = self
             .client
@@ -296,16 +296,13 @@ impl Session {
             .await
             .map_err(denied)?;
         page.row(
-            name.unwrap_or_else(|| crate::tr("Имя не задано", "No name set").into()),
+            name.unwrap_or_else(|| crate::tr::no_name_set().into()),
             Info,
         );
-        page.row(crate::tr("Изменить имя", "Edit name"), RenameProfile)
-            .ask(crate::tr("Новое имя", "New name"));
-        page.row(crate::tr("Выбрать фото", "Choose photo"), Avatar)
-            .confirm(crate::tr(
-                "Фото профиля будет общедоступным. Выберите изображение для публикации.",
-                "Your profile photo will be public. Choose an image to publish.",
-            ));
+        page.row(crate::tr::edit_name(), RenameProfile)
+            .ask(crate::tr::new_name());
+        page.row(crate::tr::choose_photo(), Avatar)
+            .confirm(crate::tr::your_profile_photo_will_be_public_choose());
         if self
             .client
             .account()
@@ -314,8 +311,8 @@ impl Session {
             .map_err(denied)?
             .is_some()
         {
-            page.row(crate::tr("Убрать фото", "Remove photo"), RemoveAvatar)
-                .confirm(crate::tr("Убрать фото профиля?", "Remove profile photo?"));
+            page.row(crate::tr::remove_photo(), RemoveAvatar)
+                .confirm(crate::tr::remove_profile_photo());
         }
         Ok(page)
     }
@@ -328,7 +325,7 @@ impl Session {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         let r = self.joined(&id)?;
-        let mut page = Management::new(crate::tr("Сообщение", "Message"));
+        let mut page = Management::new(crate::tr::message());
         page.row(
             user.clone(),
             Member {
@@ -337,33 +334,27 @@ impl Session {
             },
         );
         page.row(
-            crate::tr("Пожаловаться", "Report"),
+            crate::tr::report(),
             ReportMessage {
                 id: id.clone(),
                 event: event.clone(),
             },
         )
-        .ask(crate::tr("Причина", "Reason"))
-        .confirm(crate::tr(
-            "Отправить жалобу администратору сервера?",
-            "Send this report to the server administrator?",
-        ));
+        .ask(crate::tr::reason())
+        .confirm(crate::tr::send_this_report_to_the_server_administrator());
         if r.power_levels()
             .await
             .map_err(denied)?
             .user_can_redact_event_of_other(me)
         {
             page.row(
-                crate::tr("Удалить как модератор", "Delete as moderator"),
+                crate::tr::delete_as_moderator(),
                 Redact {
                     id,
                     event: event.clone(),
                 },
             )
-            .confirm(crate::translated_format!(
-                "Удалить сообщение {event} для всех?",
-                "Delete message {event} for everyone?"
-            ));
+            .confirm(crate::tr::delete_message_confirmation(&event));
         }
         Ok(page)
     }
@@ -388,33 +379,32 @@ impl Session {
             .public_rooms_filtered(req)
             .await
             .map_err(denied)?;
-        let mut page = Management::new(crate::tr("Каталог комнат", "Room directory"));
+        let mut page = Management::new(crate::tr::room_directory());
         page.row(
-            crate::tr("Поиск", "Search"),
+            crate::tr::search_title(),
             Directory {
                 query: String::new(),
                 next: None,
             },
         )
-        .ask(crate::tr("Название или тема", "Name or topic"));
+        .ask(crate::tr::name_or_topic());
         if res.chunk.is_empty() {
-            page.row(crate::tr("Комнаты не найдены", "No rooms found"), Info);
+            page.row(crate::tr::no_rooms_found(), Info);
         }
         for r in res.chunk {
             self.offer_room(
                 &mut page,
                 r.room_id.to_string(),
-                crate::translated_format!(
-                    "{} · {} участников",
-                    "{} · {} members",
+                format!(
+                    "{} · {}",
                     r.name.unwrap_or_default(),
-                    r.num_joined_members
+                    crate::localize::members(r.num_joined_members.into())
                 ),
             );
         }
         if res.next_batch.is_some() {
             page.row(
-                crate::tr("Далее", "Next"),
+                crate::tr::next(),
                 Directory {
                     query,
                     next: res.next_batch,
@@ -562,7 +552,7 @@ impl Session {
             }
             _ => return Err(ChatError::Address),
         }
-        Ok(Management::new(crate::tr("Готово", "Done")))
+        Ok(Management::new(crate::tr::done()))
     }
 }
 async fn tag(room: &Room, key: &str, add: bool) -> Result<(), ChatError> {
@@ -581,10 +571,7 @@ impl Session {
             p.row(label, Manage::Room { id });
         } else {
             p.row(label, Manage::Join { id: id.clone() })
-                .confirm(crate::translated_format!(
-                    "Вступить в {id}? Другие участники увидят ваш Matrix ID.",
-                    "Join {id}? Other members will see your Matrix ID."
-                ));
+                .confirm(crate::tr::join_room_confirmation(&id));
         }
     }
 
@@ -596,46 +583,40 @@ impl Session {
             .clone()
             .flat_map(|c| c.folders.iter())
             .collect::<BTreeSet<_>>();
-        let mut p = Management::new(crate::tr("Организация", "Organization"));
+        let mut p = Management::new(crate::tr::organization());
         match action {
             Home => {
-                p.row(crate::tr("Мой профиль", "My profile"), Profile);
+                p.row(crate::tr::my_profile(), Profile);
                 p.row(
-                    crate::tr("Каталог комнат", "Room directory"),
+                    crate::tr::room_directory(),
                     Directory {
                         query: String::new(),
                         next: None,
                     },
                 );
-                p.row(crate::tr("Пространства", "Spaces"), Spaces);
+                p.row(crate::tr::spaces(), Spaces);
                 p.row(
-                    crate::tr("Архив", "Archive"),
+                    crate::tr::archive(),
                     Folder {
                         name: String::new(),
                     },
                 );
                 for folder in folders {
                     p.row(
-                        crate::translated_format!("Папка · {folder}", "Folder · {folder}"),
+                        crate::tr::folder_action(&folder),
                         Folder {
                             name: folder.clone(),
                         },
                     );
                 }
-                p.row(
-                    crate::tr(
-                        "Выберите чат для настройки папок, участников и интеграций",
-                        "Select a chat to manage folders, members and integrations",
-                    ),
-                    Info,
-                );
+                p.row(crate::tr::select_a_chat_to_manage_folders_members(), Info);
                 for c in joined.filter(|c| !c.space && !c.archived) {
                     p.room(c);
                 }
             }
             Folder { name } => {
                 p.title = if name.is_empty() {
-                    crate::tr("Архив", "Archive").into()
+                    crate::tr::archive().into()
                 } else {
                     name.clone()
                 };
@@ -650,22 +631,19 @@ impl Session {
                 }
             }
             Spaces => {
-                p.title = crate::tr("Пространства", "Spaces").into();
+                p.title = crate::tr::spaces().into();
                 for public in [false, true] {
                     let row = p.row(
                         if public {
-                            crate::tr("Создать открытое", "Create public space")
+                            crate::tr::create_public_space()
                         } else {
-                            crate::tr("Создать закрытое", "Create private space")
+                            crate::tr::create_private_space()
                         },
                         CreateSpace { public },
                     );
-                    row.ask(crate::tr("Название пространства", "Space name"));
+                    row.ask(crate::tr::space_name_prompt());
                     if public {
-                        row.confirm(crate::tr(
-                            "Создать пространство с открытым вступлением?",
-                            "Create a space anyone can join?",
-                        ));
+                        row.confirm(crate::tr::create_a_space_anyone_can_join());
                     }
                 }
                 for c in joined.filter(|c| c.space) {
@@ -673,7 +651,7 @@ impl Session {
                 }
             }
             Candidates { id } => {
-                p.title = crate::tr("Добавить комнату", "Add room").into();
+                p.title = crate::tr::add_room().into();
                 for c in joined.filter(|c| !c.space && !c.direct) {
                     p.row(
                         c.title.clone(),
@@ -683,11 +661,7 @@ impl Session {
                             add: true,
                         },
                     )
-                    .confirm(crate::translated_format!(
-                        "Показать ID комнаты {} участникам пространства {id}?",
-                        "Show room ID {} to members of space {id}?",
-                        c.id
-                    ));
+                    .confirm(crate::tr::space_share_confirmation(&id, &c.id));
                 }
             }
             Room { id } => {
@@ -702,28 +676,22 @@ impl Session {
                 let me = self.client.user_id().ok_or(ChatError::Login)?;
                 if c.space {
                     p.row(
-                        crate::tr("Комнаты пространства", "Space rooms"),
+                        crate::tr::space_rooms(),
                         Children {
                             id: id.clone(),
                             next: None,
                         },
                     );
                     if pl.user_can_send_state(me, StateEventType::SpaceChild) {
-                        p.row(
-                            crate::tr("Добавить комнату", "Add room"),
-                            Candidates { id: id.clone() },
-                        );
+                        p.row(crate::tr::add_room(), Candidates { id: id.clone() });
                     }
                 } else {
-                    p.row(
-                        crate::tr("Открыть чат", "Open chat"),
-                        Open { id: id.clone() },
-                    );
+                    p.row(crate::tr::open_chat(), Open { id: id.clone() });
                     p.row(
                         if c.archived {
-                            crate::tr("Вернуть из архива", "Unarchive")
+                            crate::tr::unarchive()
                         } else {
-                            crate::tr("В архив", "Archive")
+                            crate::tr::archive_chat()
                         },
                         Archive {
                             id: id.clone(),
@@ -731,23 +699,23 @@ impl Session {
                         },
                     );
                     p.row(
-                        crate::tr("В новую папку", "Add to new folder"),
+                        crate::tr::add_to_new_folder(),
                         Tag {
                             id: id.clone(),
                             name: String::new(),
                             add: true,
                         },
                     )
-                    .ask(crate::tr("Название папки", "Folder name"));
+                    .ask(crate::tr::folder_name_prompt());
                     for f in folders {
                         let add = !c.folders.contains(f);
                         p.row(
                             format!(
                                 "{} {f}",
                                 if add {
-                                    crate::tr("Добавить в", "Add to")
+                                    crate::tr::add_to()
                                 } else {
-                                    crate::tr("Убрать из", "Remove from")
+                                    crate::tr::remove_from()
                                 }
                             ),
                             Tag {
@@ -758,40 +726,25 @@ impl Session {
                         );
                     }
                     p.row(
-                        crate::tr("Мосты и виджеты", "Bridges and widgets"),
+                        crate::tr::bridges_and_widgets(),
                         Integrations { id: id.clone() },
                     );
                 }
-                p.row(
-                    crate::tr("Участники и роли", "Members and roles"),
-                    Members { id: id.clone() },
-                );
+                p.row(crate::tr::members_and_roles(), Members { id: id.clone() });
                 if pl.user_can_send_state(me, StateEventType::RoomName) {
-                    p.row(
-                        crate::tr("Переименовать", "Rename"),
-                        Rename { id: id.clone() },
-                    )
-                    .ask(crate::tr("Название", "Name"));
+                    p.row(crate::tr::rename(), Rename { id: id.clone() })
+                        .ask(crate::tr::name());
                 }
-                p.row(
-                    crate::tr("Пожаловаться", "Report"),
-                    Report { id: id.clone() },
-                )
-                .ask(crate::tr("Причина", "Reason"))
-                .confirm(crate::tr(
-                    "Отправить жалобу администратору сервера?",
-                    "Send this report to the server administrator?",
-                ));
-                p.row(crate::tr("Покинуть", "Leave"), Leave { id: id.clone() })
-                    .confirm(crate::translated_format!(
-                        "Покинуть {id}? Для возврата может потребоваться приглашение.",
-                        "Leave {id}? You might need an invitation to return."
-                    ));
+                p.row(crate::tr::report(), Report { id: id.clone() })
+                    .ask(crate::tr::reason())
+                    .confirm(crate::tr::send_this_report_to_the_server_administrator());
+                p.row(crate::tr::leave(), Leave { id: id.clone() })
+                    .confirm(crate::tr::leave_room_confirmation(&id));
             }
             _ => return Err(ChatError::Address),
         }
         if p.rows.is_empty() {
-            p.row(crate::tr("Здесь пока пусто", "Nothing here yet"), Info);
+            p.row(crate::tr::nothing_here_yet(), Info);
         }
         Ok(p)
     }

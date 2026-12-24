@@ -50,15 +50,9 @@ impl DangerZoneSettings {
     pub fn notice(&self) -> Option<&'static str> {
         match (self.allow_unverified_devices, self.allow_insecure_http) {
             (false, false) => None,
-            (true, false) => Some(tr(
-                "Разрешена передача ключей неподписанным устройствам",
-                "Key sharing with unsigned devices allowed",
-            )),
-            (false, true) => Some(tr("Разрешён локальный HTTP", "Local HTTP allowed")),
-            (true, true) => Some(tr(
-                "Разрешены локальный HTTP и передача ключей неподписанным устройствам",
-                "Local HTTP and key sharing with unsigned devices allowed",
-            )),
+            (true, false) => Some(tr::key_sharing_with_unsigned_devices_allowed()),
+            (false, true) => Some(tr::local_http_allowed()),
+            (true, true) => Some(tr::local_http_and_key_sharing_with_unsigned()),
         }
     }
 
@@ -96,72 +90,24 @@ pub struct DangerWarning {
 pub fn danger_warning(option: DangerOption) -> DangerWarning {
     match option {
         DangerOption::AllowUnverifiedDevices => DangerWarning {
-            title: tr(
-                "Разрешить отправку ключей неверифицированным устройствам?",
-                "Allow sharing keys with unverified devices?",
-            )
-            .into(),
-            summary: tr(
-                "По умолчанию Federra использует строгий режим доверия (MSC4153): ключи шифрования отправляются только устройствам, подписанным кросс-подписью их владельца, а автоматическая пересылка исторических ключей отключена.",
-                "By default, Federra enforces strict device trust (MSC4153): room keys are only shared with devices cross-signed by their owner, and automatic historical key forwarding is disabled.",
-            )
-            .into(),
+            title: tr::allow_sharing_keys_with_unverified_devices().into(),
+            summary: tr::by_default_federra_enforces_strict_device_trust().into(),
             risks: vec![
-                tr(
-                    "Скомпрометированный или вредоносный сервер может незаметно подмешать чужое неподписанное устройство в список устройств собеседника и получить ключи новых сообщений.",
-                    "A compromised or malicious homeserver could silently inject an unsigned device into a contact's device list and receive keys for new messages.",
-                )
-                .into(),
-                tr(
-                    "Клиент начнёт расшифровывать сообщения от неподписанных устройств без криптографического подтверждения авторства.",
-                    "The client will decrypt messages from unsigned devices without cryptographic proof of device ownership.",
-                )
-                .into(),
-                tr(
-                    "Изменение вступит в силу при следующем входе или перезапуске Federra.",
-                    "This change takes effect on the next sign-in or restart of Federra.",
-                )
-                .into(),
+                tr::a_compromised_or_malicious_homeserver_could_silently().into(),
+                tr::the_client_will_decrypt_messages_from_unsigned().into(),
+                tr::this_change_takes_effect_on_the_next().into(),
             ],
-            confirm_label: tr(
-                "Понимаю риски, ослабить защиту E2EE",
-                "I understand the risks, relax E2EE trust",
-            )
-            .into(),
+            confirm_label: tr::i_understand_the_risks_relax_e2ee_trust().into(),
         },
         DangerOption::AllowInsecureHttp => DangerWarning {
-            title: tr(
-                "Разрешить незашифрованные HTTP-подключения?",
-                "Allow unencrypted HTTP connections?",
-            )
-            .into(),
-            summary: tr(
-                "HTTP доступен только для явно указанного локального сервера (localhost, 127.0.0.1 или [::1]). Автоматический поиск сервера всегда требует HTTPS.",
-                "HTTP is limited to explicit local servers (localhost, 127.0.0.1 or [::1]). Automatic discovery always requires HTTPS.",
-            )
-            .into(),
+            title: tr::allow_unencrypted_http_connections().into(),
+            summary: tr::http_is_limited_to_explicit_local_servers().into(),
             risks: vec![
-                tr(
-                    "Логин, пароль, токены доступа и метаданные комнат (кто с кем и когда общается) могут быть перехвачены в открытом виде в сети (MITM).",
-                    "Passwords, access tokens, and room metadata can be intercepted in plaintext on the network (MITM).",
-                )
-                .into(),
-                tr(
-                    "Активный злоумышленник в сети сможет подменить ответы сервера, списки ключей устройств и вложения в незашифрованных чатах.",
-                    "An active network attacker could tamper with server responses, device key lists, and unencrypted room attachments.",
-                )
-                .into(),
-                tr(
-                    "Не используйте этот режим для публичных серверов и реальных переписок.",
-                    "Never enable this mode for public servers or real conversations.",
-                )
-                .into(),
+                tr::passwords_access_tokens_and_room_metadata_can().into(),
+                tr::an_active_network_attacker_could_tamper_with().into(),
+                tr::never_enable_this_mode_for_public_servers().into(),
             ],
-            confirm_label: tr(
-                "Понимаю риски, разрешить HTTP",
-                "I understand the risks, allow HTTP",
-            )
-            .into(),
+            confirm_label: tr::i_understand_the_risks_allow_http().into(),
         },
     }
 }
@@ -298,10 +244,7 @@ impl RoomTrust {
             }
         }
         if !lines.is_empty() {
-            lines.push(tr(
-                "До отправки откройте профиль контакта в Element под тем же аккаунтом. Начните проверку и сверьте эмодзи лично или по знакомому каналу связи.",
-                "Before sending, open the contact’s profile in Element using the same account. Start verification and compare emoji in person or over a known channel."
-            ).into());
+            lines.push(tr::before_sending_open_the_contact_s_profile().into());
             self.detail = lines.join("\n");
         }
     }
@@ -348,42 +291,18 @@ pub(crate) fn classify_room_trust(
 pub(crate) fn trust_detail_with(shield: TrustShield, danger: DangerZoneSettings) -> String {
     match shield {
         TrustShield::Unencrypted => String::new(),
-        TrustShield::Verified => tr(
-            "Все собеседники и их устройства подтверждены",
-            "All participants and their devices are verified",
-        )
-        .into(),
-        TrustShield::CrossSigned => tr(
-            "Сквозное шифрование · устройства подписаны владельцами",
-            "End-to-end encrypted · devices are cross-signed by their owners",
-        )
-        .into(),
-        TrustShield::Incomplete => tr(
-            "Сквозное шифрование · проверка устройств неполная (часть данных недоступна или слишком большая комната)",
-            "End-to-end encrypted · device verification incomplete (unavailable data or large room)",
-        )
-        .into(),
+        TrustShield::Verified => tr::all_participants_and_their_devices_are_verified().into(),
+        TrustShield::CrossSigned => tr::end_to_end_encrypted_devices_are_cross().into(),
+        TrustShield::Incomplete => tr::end_to_end_encrypted_device_verification_incomplete().into(),
         TrustShield::UnverifiedDevices => {
             if danger.allow_unverified_devices {
-                tr(
-                    "Внимание: в чате есть неподписанные устройства, а в Опасной зоне разрешена отправка им ключей",
-                    "Warning: unsigned devices detected while Danger Zone allows sharing keys with them",
-                )
-                .into()
+                tr::warning_unsigned_devices_detected_while_danger_zone().into()
             } else {
-                tr(
-                    "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
-                    "Unsigned devices detected — keys are withheld in strict mode",
-                )
-                .into()
+                tr::unsigned_devices_detected_keys_are_withheld_in().into()
             }
         }
-        TrustShield::PinChanged => tr("Изменился запомненный ключ", "Remembered key changed").into(),
-        TrustShield::IdentityChanged => tr(
-            "Изменился ранее проверенный ключ",
-            "Previously verified key changed",
-        )
-        .into(),
+        TrustShield::PinChanged => tr::remembered_key_changed().into(),
+        TrustShield::IdentityChanged => tr::previously_verified_key_changed().into(),
     }
 }
 
@@ -550,13 +469,7 @@ pub fn inspect_link(url: &str) -> LinkInspection {
             safe: false,
             punycode_host: None,
             suspicious_homograph: false,
-            warning: Some(
-                tr(
-                    "Ссылка отклонена: небезопасная схема или символы.",
-                    "Link blocked: unsafe scheme or characters.",
-                )
-                .into(),
-            ),
+            warning: Some(tr::link_blocked_unsafe_scheme_or_characters().into()),
         };
     }
     let Ok(parsed) = url::Url::parse(url) else {
@@ -582,10 +495,7 @@ pub fn inspect_link(url: &str) -> LinkInspection {
         let puny = host.to_owned();
         let warning = format!(
             "{}\n{puny}",
-            tr(
-                "Внимание: домен использует интернациональные символы (IDN/Punycode) и может имитировать другой сайт. Реальный адрес:",
-                "Warning: this domain uses internationalized characters (IDN/Punycode) and may spoof another site. Actual host:",
-            )
+            tr::warning_this_domain_uses_internationalized_characters_idn()
         );
         return LinkInspection {
             safe: true,

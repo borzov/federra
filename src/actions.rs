@@ -109,7 +109,7 @@ impl Messenger {
     ) -> impl IntoElement {
         let sender = post.sender.clone();
         let input = self.composer().clone();
-        let label = tr("Упомянуть", "Mention");
+        let label = tr::mention();
         let button = if self.thread.is_some() {
             Button::new(("mention", index))
                 .compact()
@@ -185,18 +185,18 @@ impl Messenger {
             .bg(tone(0xffffff))
             .child(
                 Button::new("cancel-selection")
-                    .label(crate::tr("Отмена", "Cancel"))
+                    .label(crate::tr::cancel())
                     .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
             )
             .child(div().flex_1().child(format!(
                 "{} {}",
-                crate::tr("Выбрано", "Selected"),
+                crate::tr::selected(),
                 self.selected_posts.len()
             )))
             .child(
                 Button::new("copy-selection")
                     .primary()
-                    .label(crate::tr("Скопировать", "Copy"))
+                    .label(crate::tr::copy())
                     .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
             )
     }
@@ -246,7 +246,7 @@ impl Messenger {
                             format_ui::field(&self.draft, cx)
                                 .text_size(rems(1.))
                                 .appearance(false)
-                                .aria_label(crate::tr("Сообщение", "Message"))
+                                .aria_label(crate::tr::message())
                                 .w_full(),
                         ),
                 )
@@ -257,13 +257,13 @@ impl Messenger {
                             (
                                 "record",
                                 include_bytes!("icons/mic.svg"),
-                                tr("Записать голосовое", "Record voice message"),
+                                tr::record_voice_message(),
                             )
                         } else {
                             (
                                 "send",
                                 include_bytes!("icons/send-horizontal.svg"),
-                                tr("Отправить", "Send"),
+                                tr::send(),
                             )
                         };
                         Button::new(id)
@@ -291,12 +291,12 @@ impl Messenger {
         row.child(
             format_ui::field(input, cx)
                 .text_size(rems(1.))
-                .aria_label(crate::tr("Изменить сообщение", "Edit message"))
+                .aria_label(crate::tr::edit_message())
                 .flex_1(),
         )
         .child(
             Button::new("cancel-edit")
-                .label(crate::tr("Отмена", "Cancel"))
+                .label(crate::tr::cancel())
                 .on_click(cx.listener(|v, _, w, cx| {
                     if !v.busy {
                         v.editing = None;
@@ -308,7 +308,7 @@ impl Messenger {
         .child(
             Button::new("save-edit")
                 .primary()
-                .label(crate::tr("Сохранить", "Save"))
+                .label(crate::tr::save())
                 .on_click(cx.listener(|v, _, w, cx| {
                     v.save_edit(w, cx);
                 })),
@@ -482,12 +482,12 @@ impl Messenger {
                             .child(div().truncate().child(format!(
                                 "{} · {}{}",
                                 if item.failed {
-                                    crate::tr("Не отправлено", "Not sent")
+                                    crate::tr::not_sent()
                                 } else {
-                                    crate::tr("В очереди", "Queued")
+                                    crate::tr::queued()
                                 },
                                 if item.thread_root.is_some() {
-                                    crate::tr("Ветка · ", "Thread · ")
+                                    crate::tr::thread()
                                 } else {
                                     ""
                                 },
@@ -498,7 +498,7 @@ impl Messenger {
                         row.child(
                             Button::new(("retry-send", i))
                                 .compact()
-                                .label(crate::tr("Повторить", "Retry"))
+                                .label(crate::tr::retry())
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.change_pending(retry.clone(), QueueAction::Retry, w, cx)
                                 })),
@@ -507,7 +507,7 @@ impl Messenger {
                     .child(
                         Button::new(("cancel-send", i))
                             .compact()
-                            .label(crate::tr("Отменить", "Cancel"))
+                            .label(crate::tr::cancel_action())
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.change_pending(cancel.clone(), QueueAction::Cancel, w, cx)
                             })),
@@ -549,7 +549,7 @@ impl Messenger {
                 .child(
                     Button::new(("cancel-delete", index))
                         .compact()
-                        .label(crate::tr("Отмена", "Cancel"))
+                        .label(crate::tr::cancel())
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.pending_delete = None;
                             cx.notify();
@@ -558,7 +558,7 @@ impl Messenger {
                 .child(
                     Button::new(("confirm-delete", index))
                         .compact()
-                        .label(crate::tr("Удалить для всех", "Delete for everyone"))
+                        .label(crate::tr::delete_for_everyone())
                         .on_click(cx.listener(move |v, _, w, cx| {
                             if v.busy || v.pending_delete.as_ref() != Some(&id) {
                                 return;
@@ -596,7 +596,7 @@ impl Messenger {
                 menu_item(
                     ("reply", index),
                     include_bytes!("icons/reply.svg"),
-                    tr("Ответить", "Reply"),
+                    tr::reply(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
             )
@@ -608,7 +608,7 @@ impl Messenger {
                 menu_item(
                     ("copy", index),
                     include_bytes!("icons/copy.svg"),
-                    crate::tr("Скопировать", "Copy"),
+                    crate::tr::copy(),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -620,7 +620,7 @@ impl Messenger {
                 menu_item(
                     ("select", index),
                     include_bytes!("icons/circle-check.svg"),
-                    crate::tr("Выбрать", "Select"),
+                    crate::tr::select(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
             )
@@ -632,7 +632,7 @@ impl Messenger {
                     actions::menu_item(
                         ("forward", index),
                         include_bytes!("icons/forward.svg"),
-                        crate::tr("Переслать…", "Forward…"),
+                        crate::tr::forward(),
                     )
                     .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
                 )
@@ -646,7 +646,7 @@ impl Messenger {
                 actions::menu_item(
                     ("map", index),
                     include_bytes!("icons/map-pin.svg"),
-                    crate::translated_format!("Карта · {point}", "Map · {point}"),
+                    crate::tr::map_point(&point),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.action_menu = None;
@@ -668,7 +668,7 @@ impl Messenger {
                 actions::menu_item(
                     ("export", index),
                     include_bytes!("icons/download.svg"),
-                    crate::tr("Сохранить…", "Save as…"),
+                    crate::tr::save_as(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.action_menu = None;
@@ -684,7 +684,7 @@ impl Messenger {
                 menu_item(
                     ("message-info", index),
                     include_bytes!("icons/flag.svg"),
-                    tr("Ещё о сообщении", "Message details"),
+                    tr::message_details(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     if let Some(chat) = &v.current {
@@ -708,17 +708,13 @@ impl Messenger {
                 ("thread", index),
                 include_bytes!("icons/messages-square.svg"),
                 if post.thread_root.is_some() {
-                    crate::tr("К ветке", "Go to thread").to_owned()
+                    crate::tr::go_to_thread().to_owned()
                 } else if post.thread_unread > 0 {
-                    crate::translated_format!(
-                        "Ветка · новых {}",
-                        "Thread · {} new",
-                        post.thread_unread
-                    )
+                    crate::tr::thread_new(post.thread_unread)
                 } else if post.thread_replies > 0 {
-                    crate::translated_format!("Ветка · {}", "Thread · {}", post.thread_replies)
+                    crate::tr::thread_reply_count(post.thread_replies)
                 } else {
-                    crate::tr("Ветка", "Thread").to_owned()
+                    crate::tr::thread_title().to_owned()
                 },
             )
             .on_click(cx.listener(move |v, _, w, cx| {
@@ -736,7 +732,7 @@ impl Messenger {
                 actions::menu_item(
                     ("edit", index),
                     include_bytes!("icons/pencil.svg"),
-                    crate::tr("Изменить", "Edit"),
+                    crate::tr::edit(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.begin_edit(edit.clone(), text.clone(), w, cx);
@@ -748,7 +744,7 @@ impl Messenger {
                 actions::menu_item(
                     ("delete", index),
                     include_bytes!("icons/trash-2.svg"),
-                    crate::tr("Удалить…", "Delete…"),
+                    crate::tr::delete(),
                 )
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if !v.busy {

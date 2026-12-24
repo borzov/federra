@@ -45,7 +45,7 @@ impl Messenger {
             return;
         }
         let id = chat.id.clone();
-        let status = tr("Есть устройство без подписи", "Has an unsigned device");
+        let status = tr::has_an_unsigned_device();
         let mut rows: Vec<_> = self
             .people
             .trust
@@ -174,7 +174,7 @@ impl Messenger {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr("Выбрать фото группы", "Choose group photo").into()),
+            prompt: Some(tr::choose_group_photo().into()),
         });
         self.busy = true;
         cx.notify();
@@ -265,7 +265,7 @@ impl Messenger {
 
     pub(super) fn group_editor(&self, cx: &Context<Self>) -> Option<Div> {
         let editor = self.manager.editor.as_ref()?;
-        let description = tr("Описание группы", "Group description");
+        let description = tr::group_description();
         let body = div()
             .id("group-editor")
             .test_support()
@@ -285,7 +285,7 @@ impl Messenger {
                 div()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("Редактировать группу", "Edit group")),
+                    .child(tr::edit_group()),
             )
             .child(
                 div()
@@ -305,13 +305,13 @@ impl Messenger {
             .when(self.manager.rights.avatar, |d| {
                 d.child(
                     Button::new("group-photo")
-                        .label(tr("Выбрать фото", "Choose photo"))
+                        .label(tr::choose_photo())
                         .disabled(self.busy)
                         .on_click(cx.listener(|v, _, w, cx| v.pick_group_photo(w, cx))),
                 )
             })
             .when_some(editor.name.as_ref(), |d, input| {
-                let label = tr("Название группы", "Group name");
+                let label = tr::group_name();
                 d.child(label)
                     .child(Input::new(input).aria_label(label).disabled(self.busy))
             })
@@ -322,10 +322,12 @@ impl Messenger {
                         .disabled(self.busy),
                 )
             })
-            .child(div().text_sm().text_color(tone(0x567085)).child(tr(
-                "Данные группы не защищены сквозным шифрованием.",
-                "Group details are not end-to-end encrypted.",
-            )))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(tone(0x567085))
+                    .child(tr::group_details_are_not_end_to_end()),
+            )
             .children(self.error_banner())
             .child(
                 div()
@@ -334,7 +336,7 @@ impl Messenger {
                     .gap_2()
                     .child(
                         Button::new("cancel-group")
-                            .label(tr("Отмена", "Cancel"))
+                            .label(tr::cancel())
                             .disabled(self.busy)
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.cancel_group_edit(w, cx);
@@ -343,7 +345,7 @@ impl Messenger {
                     .child(
                         Button::new("save-group")
                             .primary()
-                            .label(tr("Сохранить", "Save"))
+                            .label(tr::save())
                             .disabled(self.busy)
                             .on_click(cx.listener(|v, _, w, cx| v.save_group(w, cx))),
                     ),
@@ -380,9 +382,7 @@ impl Messenger {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some(
-                    crate::tr("Опубликовать фото профиля", "Publish profile photo").into(),
-                ),
+                prompt: Some(crate::tr::publish_profile_photo().into()),
             });
             cx.spawn_in(w, async move |this, cx| {
                 let result = picker.await;
@@ -569,15 +569,15 @@ impl Messenger {
             self.manager.pending.as_ref().map(|(c, _)| &c.action),
             Some(Manage::Invite { .. })
         ) {
-            return tr("Добавить участника", "Add member");
+            return tr::add_member();
         }
         match self.manager.pages.last().map(|(route, _)| route) {
-            Some(Manage::Home) => tr("Организация", "Organization"),
-            Some(Manage::Room { .. }) => tr("Информация о чате", "Chat information"),
-            Some(Manage::Profile) => tr("Мой профиль", "My profile"),
-            Some(Manage::Member { .. }) => tr("Профиль участника", "Member profile"),
-            Some(Manage::Members { .. }) => tr("Участники и роли", "Members and roles"),
-            _ => tr("Управление", "Manage"),
+            Some(Manage::Home) => tr::organization(),
+            Some(Manage::Room { .. }) => tr::chat_information(),
+            Some(Manage::Profile) => tr::my_profile(),
+            Some(Manage::Member { .. }) => tr::member_profile(),
+            Some(Manage::Members { .. }) => tr::members_and_roles(),
+            _ => tr::manage(),
         }
     }
 
@@ -651,7 +651,7 @@ impl Messenger {
             .child(
                 Input::new(input)
                     .disabled(self.busy)
-                    .aria_label(tr("Найти участника", "Find a member")),
+                    .aria_label(tr::find_a_member()),
             )
             .child(
                 div()
@@ -660,26 +660,26 @@ impl Messenger {
                     .gap_2()
                     .child(
                         Button::new("invite-cancel")
-                            .label(tr("Отмена", "Cancel"))
+                            .label(tr::cancel())
                             .disabled(self.busy)
                             .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                     )
                     .child(
                         Button::new("invite-send")
                             .primary()
-                            .label(tr("Пригласить", "Invite"))
+                            .label(tr::invite())
                             .disabled(self.busy || !valid)
                             .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
                     ),
             )
             .child(drawer::heading(if self.manager.contacts.is_none() {
-                tr("Загрузка…", "Loading…")
+                tr::loading()
             } else if results.is_empty() {
-                tr("Введите полный Matrix ID", "Enter a full Matrix ID")
+                tr::enter_a_full_matrix_id()
             } else if query.is_empty() {
-                tr("Недавние собеседники", "Recent contacts")
+                tr::recent_contacts()
             } else {
-                tr("Знакомые участники", "Known contacts")
+                tr::known_contacts()
             }))
             .children(results.into_iter().map(|c| {
                 let id = c.id.clone();
@@ -779,7 +779,7 @@ impl Messenger {
                             div().flex().justify_end().pt_2().child(
                                 Button::new("profile-done")
                                     .disabled(self.busy)
-                                    .label(tr("Готово", "Done"))
+                                    .label(tr::done())
                                     .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                             ),
                         )
@@ -880,12 +880,9 @@ impl Messenger {
                             .when_some(room, |d, c| {
                                 d.child(div().text_sm().text_color(tone(0x567085)).child(
                                     if c.encrypted {
-                                        tr(
-                                            "Сквозное шифрование в Matrix",
-                                            "End-to-end encrypted in Matrix",
-                                        )
+                                        tr::end_to_end_encrypted_in_matrix()
                                     } else {
-                                        tr("Без шифрования", "Not encrypted")
+                                        tr::not_encrypted()
                                     },
                                 ))
                                 .children(
@@ -917,7 +914,7 @@ impl Messenger {
                             d.child(
                                 Button::new("profile-cancel")
                                     .disabled(self.busy)
-                                    .label(tr("Отмена", "Cancel"))
+                                    .label(tr::cancel())
                                     .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
                             )
                         })
@@ -926,10 +923,10 @@ impl Messenger {
                                 .disabled(self.busy)
                                 .primary()
                                 .label(match item.action {
-                                    RenameProfile => tr("Сохранить", "Save"),
-                                    Avatar => tr("Выбрать фото…", "Choose photo…"),
-                                    RemoveAvatar => tr("Убрать фото", "Remove photo"),
-                                    _ => tr("Подтвердить", "Confirm"),
+                                    RenameProfile => tr::save(),
+                                    Avatar => tr::choose_photo_dialog(),
+                                    RemoveAvatar => tr::remove_photo(),
+                                    _ => tr::confirm(),
                                 })
                                 .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
                         ),
@@ -948,7 +945,7 @@ impl Messenger {
                 drawer::row(
                     "room-options",
                     include_bytes!("icons/settings.svg"),
-                    tr("Настройки комнаты", "Room settings"),
+                    tr::room_settings(),
                     false,
                 )
                 .test_support()
@@ -960,7 +957,7 @@ impl Messenger {
                 drawer::row(
                     "room-media",
                     include_bytes!("icons/paperclip.svg"),
-                    tr("Медиа и файлы", "Media and files"),
+                    tr::media_and_files(),
                     false,
                 )
                 .on_click(cx.listener(|v, _, w, cx| {
@@ -1034,7 +1031,7 @@ impl Messenger {
                 drawer::row(
                     ("manage", i),
                     include_bytes!("icons/user.svg"),
-                    tr("Профиль автора", "Sender profile"),
+                    tr::sender_profile(),
                     false,
                 )
             } else if let Member { id, user } = &row.action {
@@ -1140,8 +1137,7 @@ impl Messenger {
                             let input = cx.new(|cx| {
                                 InputState::new(w, cx).placeholder(
                                     if matches!(item.action, Manage::Invite { .. }) {
-                                        tr("Имя или @имя:сервер", "Name or @user:server")
-                                            .to_string()
+                                        tr::name_or_user_server().to_string()
                                     } else {
                                         hint
                                     },
@@ -1151,7 +1147,7 @@ impl Messenger {
                                 if item.action == Manage::RenameProfile
                                     && let Some((_, page)) = v.manager.pages.last()
                                     && let Some(name) = page.rows.get(1)
-                                    && name.label != tr("Имя не задано", "No name set")
+                                    && name.label != tr::no_name_set()
                                 {
                                     field.set_value(name.label.clone(), w, cx);
                                 }

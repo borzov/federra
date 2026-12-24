@@ -194,14 +194,14 @@ impl Messenger {
             .size_full()
             .child(if self.global.is_some() {
                 Button::new("back-global")
-                    .label(tr("К результатам поиска", "Back to search results"))
+                    .label(tr::back_to_search_results())
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.return_to_reading(cx);
                         v.focus_search(w, cx)
                     }))
             } else {
                 Button::new("archive-back")
-                    .label(crate::tr("Вернуться в чат", "Return to chat"))
+                    .label(crate::tr::return_to_chat())
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.return_to_reading(cx);
                     }))
@@ -238,10 +238,7 @@ impl Messenger {
                                     Button::new(format!("archive-reply-{}", p.id))
                                         .compact()
                                         .ghost()
-                                        .label(crate::tr(
-                                            "К исходному сообщению",
-                                            "Original message",
-                                        ))
+                                        .label(crate::tr::original_message())
                                         .on_click(cx.listener(move |v, _, w, cx| {
                                             v.jump_to_event(event.clone(), w, cx)
                                         })),
@@ -283,11 +280,7 @@ impl Messenger {
     pub(super) fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rooms_only = false;
         if self.query.is_none() {
-            let fields = [
-                tr("Поиск в этом чате", "Search this chat"),
-                tr("Имя или Matrix ID", "Name or Matrix ID"),
-            ]
-            .map(|placeholder| {
+            let fields = [tr::search_this_chat(), tr::name_or_matrix_id()].map(|placeholder| {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
                 cx.subscribe_in(&input, window, |v, field, event: &InputEvent, w, cx| {
                     let Some(q) = &mut v.query else { return };
@@ -323,8 +316,10 @@ impl Messenger {
                 .detach();
                 input
             });
-            let date = cx
-                .new(|cx| DatePickerState::new(window, cx).date_format(tr("%d.%m.%Y", "%m/%d/%Y")));
+            let date = cx.new(|cx| {
+                DatePickerState::new(window, cx)
+                    .date_format(element_native::localize::date_formats().0)
+            });
             cx.subscribe_in(&date, window, |v, field, _: &DatePickerEvent, _, cx| {
                 if let Some(q) = &mut v.query
                     && q.date == *field
@@ -379,18 +374,14 @@ impl Messenger {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("Отметить прочитанным", "Mark as read")),
+                            .child(tr::mark_as_read()),
                     )
                     .child(
-                        view::tool(
-                            "cancel-read",
-                            include_bytes!("icons/x.svg"),
-                            tr("Закрыть", "Close"),
-                        )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.read_target = None;
-                            cx.notify();
-                        })),
+                        view::tool("cancel-read", include_bytes!("icons/x.svg"), tr::close())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.read_target = None;
+                                cx.notify();
+                            })),
                     ),
             )
             .children(
@@ -398,21 +389,15 @@ impl Messenger {
                     (
                         "private-read",
                         include_bytes!("icons/lock-keyhole.svg").as_slice(),
-                        tr("Только для меня", "Only for me"),
-                        tr(
-                            "Отметку видите вы и сервер",
-                            "Only you and the server see the receipt",
-                        ),
+                        tr::only_for_me(),
+                        tr::only_you_and_the_server_see_the(),
                         ReadVisibility::Private,
                     ),
                     (
                         "public-read",
                         include_bytes!("icons/users.svg").as_slice(),
-                        tr("Сообщить участникам", "Notify members"),
-                        tr(
-                            "Отметку увидят участники чата",
-                            "Chat members will see the receipt",
-                        ),
+                        tr::notify_members(),
+                        tr::chat_members_will_see_the_receipt(),
                         ReadVisibility::Public,
                     ),
                 ]
@@ -481,7 +466,7 @@ impl Messenger {
         view::tool(
             "latest",
             include_bytes!("icons/chevron-down.svg"),
-            tr("К последнему сообщению", "Latest message"),
+            tr::latest_message(),
         )
         .on_click(cx.listener(|v, _, _, cx| {
             v.close_search();
@@ -494,35 +479,35 @@ impl Messenger {
         use toolbar::Command::*;
         let mut items: Vec<toolbar::Item> = vec![
             Some((
-                tr("Информация о чате", "Chat information"),
+                tr::chat_information(),
                 include_bytes!("icons/users.svg"),
                 Info,
             )),
             Some((
                 if chat.favourite {
-                    tr("Убрать из избранного", "Remove from favorites")
+                    tr::remove_from_favorites()
                 } else {
-                    tr("В избранное", "Add to favorites")
+                    tr::add_to_favorites()
                 },
                 include_bytes!("icons/star.svg"),
                 Favourite(!chat.favourite),
             )),
             Some((
-                tr("Уведомления…", "Notifications…"),
+                tr::notifications(),
                 include_bytes!("icons/bell.svg"),
                 Alerts,
             )),
         ];
         if chat.unread > 0 && !self.posts.is_empty() {
             items.push(Some((
-                tr("Отметить чат прочитанным…", "Mark chat as read…"),
+                tr::mark_chat_as_read(),
                 include_bytes!("icons/check-check.svg"),
                 Read,
             )));
         }
         items.push(None);
         items.push(Some((
-            tr("Настройки комнаты", "Room settings"),
+            tr::room_settings(),
             include_bytes!("icons/settings.svg"),
             Settings,
         )));
@@ -530,7 +515,7 @@ impl Messenger {
             view::toolbar_button(
                 "room-settings",
                 include_bytes!("icons/ellipsis.svg"),
-                tr("Действия чата", "Chat actions"),
+                tr::chat_actions(),
             ),
             chat.id.clone(),
             Anchor::TopRight,
@@ -580,7 +565,7 @@ impl Messenger {
                             view::toolbar_button(
                                 "back-rooms",
                                 include_bytes!("icons/arrow-left.svg"),
-                                tr("К чатам", "Back to chats"),
+                                tr::back_to_chats(),
                             )
                             .on_click(cx.listener(|v, _, w, cx| v.show_rooms(w, cx))),
                         )
@@ -666,9 +651,9 @@ impl Messenger {
                                         } else if chat.direct || self.people.joined == 0 {
                                             chat.topic.clone().unwrap_or_else(|| {
                                                 if chat.direct {
-                                                    tr("Личный чат", "Direct chat")
+                                                    tr::direct_chat()
                                                 } else {
-                                                    tr("Групповой чат", "Group chat")
+                                                    tr::group_chat()
                                                 }
                                                 .to_owned()
                                             })
@@ -694,11 +679,7 @@ impl Messenger {
                             .as_ref()
                             .filter(|_| self.archive.is_none()),
                         |header, unread| {
-                            let label = translated_format!(
-                                "К первому непрочитанному. Непрочитанных сообщений: {}",
-                                "First unread message. Unread messages: {}",
-                                unread.count
-                            );
+                            let label = tr::first_unread_message_unread_messages(unread.count);
                             header.child(
                                 Button::new("first-unread")
                                     .compact()
@@ -736,9 +717,9 @@ impl Messenger {
                                         include_bytes!("icons/search.svg")
                                     },
                                     if self.query.is_some() {
-                                        tr("Закрыть поиск", "Close search")
+                                        tr::close_search()
                                     } else {
-                                        tr("Поиск в этом чате", "Search this chat")
+                                        tr::search_this_chat()
                                     },
                                 )
                                 .on_click(cx.listener(|v, _, w, cx| v.toggle_search(w, cx))),
@@ -775,7 +756,7 @@ impl Messenger {
                                     Button::new("unsigned-members")
                                         .ghost()
                                         .compact()
-                                        .label(tr("Показать участников", "Show members"))
+                                        .label(tr::show_members())
                                         .on_click(
                                             cx.listener(|v, _, w, cx| v.unsigned_members(w, cx)),
                                         ),
@@ -811,13 +792,13 @@ impl Messenger {
                         .child(
                             Button::new("verify-session")
                                 .compact()
-                                .label(tr("Устройства", "Devices"))
+                                .label(tr::devices())
                                 .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
                         )
                         .child(
                             Button::new("recover-session")
                                 .compact()
-                                .label(tr("Восстановить", "Restore"))
+                                .label(tr::restore())
                                 .on_click(cx.listener(|v, _, w, cx| v.offer_recovery(w, cx))),
                         ),
                 )
@@ -828,7 +809,7 @@ impl Messenger {
                     d.child(
                         Button::new("return-to-reading")
                             .ghost()
-                            .label(tr("Вернуться к месту чтения", "Back to reading"))
+                            .label(tr::back_to_reading())
                             .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
                     )
                 },
@@ -864,15 +845,13 @@ impl Messenger {
                             ))
                             .child(
                                 Input::new(query)
-                                    .aria_label(crate::tr("Поиск в этом чате", "Search this chat"))
+                                    .aria_label(crate::tr::search_this_chat())
                                     .flex_1(),
                             )
                             .when(self.archive_task.is_some(), |d| {
-                                d.child(crate::tr("Поиск…", "Search…"))
+                                d.child(crate::tr::search())
                             })
-                            .when(self.no_results, |d| {
-                                d.child(crate::tr("Не найдено", "No results"))
-                            })
+                            .when(self.no_results, |d| d.child(crate::tr::no_results()))
                             .child(
                                 Button::new("older-match")
                                     .ghost()
@@ -881,10 +860,7 @@ impl Messenger {
                                         component::Icon::default()
                                             .data(include_bytes!("icons/chevron-up.svg")),
                                     )
-                                    .accessibility_label(crate::tr(
-                                        "Предыдущее совпадение",
-                                        "Previous match",
-                                    ))
+                                    .accessibility_label(crate::tr::previous_match())
                                     .on_click(
                                         cx.listener(|v, _, w, cx| v.search_posts(true, w, cx)),
                                     ),
@@ -897,10 +873,7 @@ impl Messenger {
                                         component::Icon::default()
                                             .data(include_bytes!("icons/chevron-down.svg")),
                                     )
-                                    .accessibility_label(crate::tr(
-                                        "Следующее совпадение",
-                                        "Next match",
-                                    ))
+                                    .accessibility_label(crate::tr::next_match())
                                     .on_click(
                                         cx.listener(|v, _, w, cx| v.search_posts(false, w, cx)),
                                     ),
@@ -915,7 +888,7 @@ impl Messenger {
                             .bg(tone(0xffffff))
                             .child(
                                 Input::new(author)
-                                    .aria_label(tr("Matrix ID автора", "Sender Matrix ID"))
+                                    .aria_label(tr::sender_matrix_id())
                                     .cleanable(true)
                                     .flex_1()
                                     .min_w_0(),
@@ -930,11 +903,8 @@ impl Messenger {
                                     ))
                                     .child(
                                         DatePicker::new(date)
-                                            .placeholder(tr("Дата", "Date"))
-                                            .accessibility_label(tr(
-                                                "Дата сообщения",
-                                                "Message date",
-                                            ))
+                                            .placeholder(tr::date())
+                                            .accessibility_label(tr::message_date())
                                             .cleanable(true),
                                     ),
                             ),
@@ -968,13 +938,10 @@ impl Messenger {
                 d.child(
                     div().flex().flex_wrap().children(
                         [
-                            (Alerts::Default, crate::tr("По умолчанию", "Default")),
-                            (Alerts::All, crate::tr("Все сообщения", "All messages")),
-                            (
-                                Alerts::Mentions,
-                                crate::tr("Упоминания и ключевые слова", "Mentions and keywords"),
-                            ),
-                            (Alerts::Silent, crate::tr("Отключить", "Mute")),
+                            (Alerts::Default, crate::tr::default()),
+                            (Alerts::All, crate::tr::all_messages()),
+                            (Alerts::Mentions, crate::tr::mentions_and_keywords()),
+                            (Alerts::Silent, crate::tr::mute()),
                         ]
                         .into_iter()
                         .enumerate()
@@ -1010,22 +977,16 @@ impl Messenger {
 fn typing_label(users: &[String], direct: bool, names: &HashMap<String, String>) -> Option<String> {
     let id = users.first()?;
     if direct {
-        return Some(tr("печатает…", "typing…").into());
+        return Some(tr::typing().into());
     }
     if users.len() > 1 {
-        return Some(
-            tr(
-                "Несколько участников печатают…",
-                "Several people are typing…",
-            )
-            .into(),
-        );
+        return Some(tr::several_people_are_typing().into());
     }
     let name = names
         .get(id)
         .map(String::as_str)
         .unwrap_or_else(|| id.split(':').next().unwrap_or(id).trim_start_matches('@'));
-    Some(format!("{} {}", name, tr("печатает…", "is typing…")))
+    Some(tr::is_typing(&name))
 }
 
 #[cfg(test)]
@@ -1036,21 +997,15 @@ fn typing_label_distinguishes_direct_and_group() {
     assert_eq!(typing_label(&[], false, &names), None);
     assert_eq!(
         typing_label(&users, false, &names).unwrap(),
-        "Анна печатает…"
+        tr::is_typing(&"Анна")
     );
-    assert_eq!(typing_label(&users, true, &names).unwrap(), "печатает…");
+    assert_eq!(typing_label(&users, true, &names).unwrap(), tr::typing());
 }
 
 fn group_summary(n: u64, online: Option<u64>) -> String {
-    let noun = match (n % 100, n % 10) {
-        (11..=14, _) => tr("участников", "members"),
-        (_, 1) => tr("участник", if n == 1 { "member" } else { "members" }),
-        (_, 2..=4) => tr("участника", "members"),
-        _ => tr("участников", "members"),
-    };
-    let mut label = format!("{n} {noun}");
+    let mut label = element_native::localize::members(n);
     if let Some(count) = online {
-        label.push_str(&format!(", {count} {}", tr("в сети", "online")));
+        label.push_str(&format!(", {}", tr::online(&count)));
     }
     label
 }
@@ -1058,9 +1013,19 @@ fn group_summary(n: u64, online: Option<u64>) -> String {
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn group_counts_distinguish_missing_presence_from_zero() {
-    assert_eq!(group_summary(1, None), "1 участник");
-    assert_eq!(group_summary(22, Some(0)), "22 участника, 0 в сети");
-    assert_eq!(group_summary(111, Some(3)), "111 участников, 3 в сети");
+    assert_eq!(group_summary(1, None), tr::members_one(&1));
+    assert_eq!(
+        group_summary(22, Some(0)),
+        format!(
+            "{}, {}",
+            element_native::localize::members(22),
+            tr::online(&0)
+        )
+    );
+    assert_eq!(
+        group_summary(111, Some(3)),
+        format!("{}, {}", tr::members_other(&111), tr::online(&3))
+    );
 }
 
 #[cfg(test)]

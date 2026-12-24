@@ -213,7 +213,7 @@ fn encrypted_event_stays_visible_without_keys() {
             .undecrypted
     );
     assert_eq!(item.id, "$locked");
-    assert_eq!(item.body, "Не удалось расшифровать сообщение");
+    assert_eq!(item.body, crate::tr::could_not_decrypt_message());
 }
 
 #[test]

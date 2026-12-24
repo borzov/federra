@@ -45,7 +45,7 @@ impl Messenger {
         cx.spawn(async move |this, cx| {
             let name = request.await;
             let _ = this.update(cx, |v, cx| {
-                v.settings_name = name.filter(|n| n != tr("Имя не задано", "No name set"));
+                v.settings_name = name.filter(|n| n != tr::no_name_set());
                 cx.notify();
             });
         })
@@ -91,12 +91,12 @@ impl Messenger {
         let owner = cx.entity();
         let settings = window_size::Kind::Settings;
         let task = gpui_kit::open_window(settings.options(cx), cx, move |w, cx| {
-            w.set_window_title(tr("Настройки Federra", "Federra Settings"));
+            w.set_window_title(tr::federra_settings());
             cx.new(|cx| {
                 settings.observe(w, cx);
                 let mut v = Self::new(w, cx);
                 v.in_settings = true;
-                v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
+                v.search = Self::filter_input(w, cx, tr::search_settings());
                 v.panel = section;
                 v.restored = true;
                 let main = owner.read(cx);

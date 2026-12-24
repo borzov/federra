@@ -46,7 +46,7 @@ impl Messenger {
                 let input = cx.new(|cx| {
                     Self::message_input(w, cx)
                         .submit_on_enter(!v.appearance.modified_enter)
-                        .placeholder(crate::tr("Сообщение в ветке", "Message in thread"))
+                        .placeholder(crate::tr::message_in_thread())
                 });
                 let reply = reply.or_else(|| draft.as_ref().and_then(|d| d.reply.clone()));
                 let html = draft.as_ref().and_then(|d| d.html.clone());
@@ -240,14 +240,14 @@ impl Messenger {
                 d.child(
                     div()
                         .text_size(self.appearance.message_caption())
-                        .child(crate::tr("изменено", "edited")),
+                        .child(crate::tr::edited()),
                 )
             })
             .child(
                 Button::new(("thread-reply", i))
                     .compact()
                     .ghost()
-                    .label(crate::tr("Ответить", "Reply"))
+                    .label(crate::tr::reply())
                     .on_click(cx.listener(move |v, _, w, cx| {
                         if !v.busy
                             && let Some(t) = &mut v.thread
@@ -280,7 +280,7 @@ impl Messenger {
                     .bg(tone(0xffffff))
                     .child(
                         Button::new("thread-back")
-                            .label(crate::tr("Назад", "Back"))
+                            .label(crate::tr::back())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if !v.busy {
                                     v.thread = None;
@@ -288,10 +288,8 @@ impl Messenger {
                                 }
                             })),
                     )
-                    .child(crate::translated_format!(
-                        "Ветка · загружено ответов {}",
-                        "Thread · {} replies loaded",
-                        t.posts.len().saturating_sub(1)
+                    .child(crate::tr::thread_replies_loaded(
+                        t.posts.len().saturating_sub(1),
                     ))
                     .when(unread > 0, |d| {
                         let target = t.posts.last().unwrap().id.clone();
@@ -300,10 +298,7 @@ impl Messenger {
                         d.child(
                             Button::new("thread-read")
                                 .compact()
-                                .label(crate::translated_format!(
-                                    "Новых {unread} · Прочитать лично",
-                                    "{unread} new · Mark read privately"
-                                ))
+                                .label(crate::tr::unread_new_mark_read_privately(&unread))
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     let Some(s) = v.session.clone() else { return };
                                     let (room, root, target) =
@@ -322,9 +317,9 @@ impl Messenger {
                             Button::new("earlier-replies")
                                 .compact()
                                 .label(if t.loading {
-                                    crate::tr("Загрузка…", "Loading…")
+                                    crate::tr::loading()
                                 } else {
-                                    crate::tr("Загрузить ответы", "Load replies")
+                                    crate::tr::load_replies()
                                 })
                                 .on_click(cx.listener(|v, _, w, cx| v.older_replies(w, cx))),
                         )
@@ -351,7 +346,7 @@ impl Messenger {
                         .child(
                             Button::new("thread-cancel")
                                 .compact()
-                                .label(crate::tr("Отменить ответ", "Cancel reply"))
+                                .label(crate::tr::cancel_reply())
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     if let Some(t) = &mut v.thread {
                                         t.reply = None;
@@ -370,13 +365,13 @@ impl Messenger {
                     .child(
                         format_ui::field(&t.input, cx)
                             .text_size(rems(1.))
-                            .aria_label(crate::tr("Сообщение в ветке", "Message in thread"))
+                            .aria_label(crate::tr::message_in_thread())
                             .flex_1(),
                     )
                     .child(
                         Button::new("thread-send")
                             .primary()
-                            .label(crate::tr("Отправить", "Send"))
+                            .label(crate::tr::send())
                             .on_click(cx.listener(|v, _, w, cx| v.send_discussion(w, cx))),
                     ),
             )
@@ -388,5 +383,5 @@ fn quote(posts: &[Post], id: &str) -> String {
         .iter()
         .find(|p| p.id == id)
         .map(|p| format!("↪ {}", p.protection.preview(&p.body)))
-        .unwrap_or_else(|| crate::tr("↪ Недоступное сообщение", "↪ Message unavailable").into())
+        .unwrap_or_else(|| crate::tr::message_unavailable().into())
 }
