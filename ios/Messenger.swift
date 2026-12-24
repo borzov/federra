@@ -632,6 +632,8 @@ struct Conversation: View {
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var loadFailed = false
+    @State private var trust: RoomTrust?
+    @State private var showTrust = false
     @State private var pendingRefresh = false
 
     var body: some View {
@@ -807,6 +809,17 @@ struct Conversation: View {
             }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {
+                    if let trust {
+                        let plain = trust.shield == .unencrypted
+                        let warning = plain || trust.shield == .identityChanged || trust.shield == .pinChanged || trust.shield == .unverifiedDevices
+                        let detail = plain ? String(localized: "Чат без сквозного шифрования") : trust.detail
+                        Button { showTrust = true } label: {
+                            Label(detail, systemImage: warning ? "exclamationmark.triangle" : "lock")
+                                .font(.caption).lineLimit(2).padding(5)
+                                .foregroundStyle(warning ? Color.red : Color.secondary)
+                        }
+                        .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }
+                    }
                     if searching, let timeline {
                         MessageSearch(timeline: timeline, show: { hit in
                             found = hit.target
@@ -987,6 +1000,7 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let followLatest = posts.isEmpty || (!older && visibleBottom == posts.last?.id)
+            trust = page.people.trust
             pending = page.pending
             firstUnread = page.firstUnread
             posts = page.posts

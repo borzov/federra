@@ -1,7 +1,10 @@
 //! Security policy, Danger Zone risk confirmations, and Matrix E2EE trust shields.
 use crate::{ChatError, Session, tr};
+use futures_util::{StreamExt, stream};
 use matrix_sdk::{Room, RoomMemberships};
-use matrix_sdk_crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
+use matrix_sdk_crypto::{
+    CollectStrategy, DecryptionSettings, IdentityState, RoomIdentityProvider, TrustRequirement,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -232,12 +235,50 @@ pub enum TrustShield {
     UnverifiedDevices,
     /// At least one previously verified member changed their cryptographic identity.
     IdentityChanged,
+    /// A remembered, personally unverified master key changed.
+    PinChanged,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct RoomTrust {
     pub shield: TrustShield,
     pub detail: String,
+}
+
+impl RoomTrust {
+    fn apply_changes(&mut self, states: &[(String, IdentityState)]) {
+        let mut lines = Vec::new();
+        for (state, shield) in [
+            (
+                IdentityState::VerificationViolation,
+                TrustShield::IdentityChanged,
+            ),
+            (IdentityState::PinViolation, TrustShield::PinChanged),
+        ] {
+            let ids: Vec<_> = states
+                .iter()
+                .filter(|(_, s)| *s == state)
+                .map(|(id, _)| sanitize_display_text(id))
+                .collect();
+            if !ids.is_empty() {
+                if lines.is_empty() {
+                    self.shield = shield;
+                }
+                lines.push(format!(
+                    "{} · {}",
+                    trust_detail_with(shield, Default::default()),
+                    ids.join(", ")
+                ));
+            }
+        }
+        if !lines.is_empty() {
+            lines.push(tr(
+                "До отправки откройте профиль контакта в Element под тем же аккаунтом. Начните проверку и сверьте эмодзи лично или по знакомому каналу связи.",
+                "Before sending, open the contact’s profile in Element using the same account. Start verification and compare emoji in person or over a known channel."
+            ).into());
+            self.detail = lines.join("\n");
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,9 +352,10 @@ pub(crate) fn trust_detail_with(shield: TrustShield, danger: DangerZoneSettings)
                 .into()
             }
         }
+        TrustShield::PinChanged => tr("Изменился запомненный ключ", "Remembered key changed").into(),
         TrustShield::IdentityChanged => tr(
-            "Внимание: ключи безопасности одного из собеседников изменились",
-            "Warning: a participant's security identity has changed",
+            "Изменился ранее проверенный ключ",
+            "Previously verified key changed",
         )
         .into(),
     }
@@ -349,22 +391,45 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
     let mut incomplete = me.is_none()
         || (others.len() as u64) != expected_others
         || others.len() > MAX_INSPECTED_MEMBERS;
+    // Check every known identity locally. Only the more expensive device
+    // inspection is capped. Never cache evidence for a positive shield.
+    let identities: Vec<_> =
+        stream::iter(others.iter().enumerate().map(|(i, member)| async move {
+            let uid = member.user_id();
+            let lookup = session
+                .feed
+                .get()
+                .filter(|_| i >= MAX_INSPECTED_MEMBERS)
+                .map(|feed| {
+                    feed.room_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .identity_lookup(uid)
+                })
+                .unwrap_or_default();
+            let state = lookup
+                .get_or_init(|| async {
+                    room.user_identity(uid).await.map(|id| room.state_of(&id))
+                })
+                .await;
+            (uid.to_string(), state.clone())
+        }))
+        .buffered(8)
+        .collect()
+        .await;
     let encryption = client.encryption();
     let mut states = Vec::with_capacity(others.len().min(MAX_INSPECTED_MEMBERS));
     // Cap per-room inspection so large rooms never block the UI, marking status Incomplete instead of Verified.
-    for member in others.into_iter().take(MAX_INSPECTED_MEMBERS) {
+    for (member, (_, identity)) in others.iter().zip(&identities).take(MAX_INSPECTED_MEMBERS) {
         let uid = member.user_id();
-        let identity = match encryption.get_user_identity(uid).await {
-            Ok(id) => id,
-            Err(_) => {
-                incomplete = true;
-                continue;
-            }
-        };
-        let (has_identity, verified, violation) = match &identity {
-            Some(id) => (true, id.is_verified(), id.has_verification_violation()),
-            None => (false, false, false),
-        };
+        // RoomIdentityProvider folds store errors into missing identities.
+        if identity.is_none() && encryption.get_user_identity(uid).await.is_err() {
+            incomplete = true;
+            continue;
+        }
+        let has_identity = identity.is_some();
+        let verified = matches!(identity, Some(IdentityState::Verified));
+        let violation = matches!(identity, Some(IdentityState::VerificationViolation));
         let unsigned = encryption
             .get_user_devices(uid)
             .await
@@ -389,10 +454,16 @@ pub(crate) async fn inspect_room_trust(session: &Session, room: &Room) -> RoomTr
         });
     }
     let shield = classify_room_trust(true, &states, incomplete);
-    RoomTrust {
+    let mut trust = RoomTrust {
         shield,
         detail: trust_detail_with(shield, danger),
-    }
+    };
+    let known: Vec<_> = identities
+        .into_iter()
+        .filter_map(|(id, state)| Some((id, state?)))
+        .collect();
+    trust.apply_changes(&known);
+    trust
 }
 
 #[uniffi::export]
@@ -586,6 +657,31 @@ mod tests {
         assert_eq!(has_unsigned_device([true, true].into_iter()), Some(false));
         assert_eq!(has_unsigned_device([true, false].into_iter()), Some(true));
         assert_eq!(has_unsigned_device([false, true].into_iter()), Some(true));
+    }
+
+    #[test]
+    fn changed_keys_beyond_device_limit_identify_each_contact_and_prioritize_verified() {
+        let mut trust = RoomTrust {
+            shield: TrustShield::Incomplete,
+            ..Default::default()
+        };
+        let mut changes = Vec::new();
+        for i in 0..=MAX_INSPECTED_MEMBERS {
+            changes.push((format!("@user{i}:example.org"), IdentityState::Pinned));
+        }
+        changes.push(("@pinned:example.org".into(), IdentityState::PinViolation));
+        trust.apply_changes(&changes);
+        assert_eq!(trust.shield, TrustShield::PinChanged);
+        changes.push((
+            "@verified:example.org".into(),
+            IdentityState::VerificationViolation,
+        ));
+        trust.apply_changes(&changes);
+        assert_eq!(trust.shield, TrustShield::IdentityChanged);
+        assert!(trust.detail.contains("@pinned:example.org"));
+        assert!(trust.detail.contains("@verified:example.org"));
+        assert!(!trust.detail.contains("@user0:"));
+        assert!(trust.detail.contains("Element"));
     }
 
     #[test]

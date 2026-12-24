@@ -1,5 +1,6 @@
 //! One long-poll worker per device. Slow views only need the latest state.
 use super::*;
+use futures_util::StreamExt;
 use matrix_sdk::{encryption::verification::VerificationRequest, ruma::events::AnyToDeviceEvent};
 use tokio::{
     sync::{Mutex, Notify, watch},
@@ -29,13 +30,25 @@ pub(crate) struct CachedRoomMeta {
     pub(crate) latest: u64,
 }
 
+type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::IdentityState>>>;
+
 #[derive(Default)]
 pub(crate) struct RoomMetaCache {
+    identities: Option<std::collections::HashMap<String, IdentityLookup>>,
     entries: std::collections::HashMap<String, CachedRoomMeta>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
 impl RoomMetaCache {
+    // Only reuse large-room lookups while subscribed. Clearing the map also
+    // detaches any in-flight lookups made before the change.
+    pub(crate) fn identity_lookup(&mut self, user: &UserId) -> IdentityLookup {
+        self.identities
+            .as_mut()
+            .map(|cache| cache.entry(user.to_string()).or_default().clone())
+            .unwrap_or_default()
+    }
+
     fn record_typing(&mut self, room: &str, users: Vec<ruma::OwnedUserId>, me: &UserId) {
         let others: Vec<_> = users
             .into_iter()
@@ -274,6 +287,24 @@ async fn listen(
     let mut history = client
         .event_cache()
         .map(|cache| cache.subscribe_to_room_generic_updates());
+    let mut identities = client
+        .encryption()
+        .user_identities_stream()
+        .await
+        .ok()
+        .map(Box::pin);
+    let mut devices = client
+        .encryption()
+        .devices_stream()
+        .await
+        .ok()
+        .map(Box::pin);
+    if identities.is_some() {
+        room_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .identities = Some(Default::default());
+    }
     let mut history_dirty = false;
     let mut publish_at = tokio::time::Instant::now();
     let mut offline = false;
@@ -297,6 +328,15 @@ async fn listen(
                 }
                 Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
                 result = &mut request => break result,
+                update = async { identities.as_mut().unwrap().next().await }, if identities.is_some() => {
+                    if update.is_none() { identities = None; }
+                    room_cache.lock().unwrap_or_else(|e| e.into_inner()).identities = identities.as_ref().map(|_| Default::default());
+                    updates.send_modify(|_| {});
+                }
+                update = async { devices.as_mut().unwrap().next().await }, if devices.is_some() => {
+                    if update.is_none() { devices = None; }
+                    updates.send_modify(|_| {});
+                }
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
                     match change {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => history = None,

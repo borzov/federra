@@ -590,7 +590,8 @@ impl Messenger {
                                         let shield_color = match self.people.trust.shield {
                                             TrustShield::Verified => 0x1d8a4e,
                                             TrustShield::UnverifiedDevices => 0xc27803,
-                                            TrustShield::IdentityChanged => 0xa93324,
+                                            TrustShield::IdentityChanged
+                                            | TrustShield::PinChanged => 0xa93324,
                                             TrustShield::Incomplete
                                             | TrustShield::CrossSigned
                                             | TrustShield::Unencrypted => 0x718196,
@@ -716,14 +717,17 @@ impl Messenger {
                     && matches!(
                         self.people.trust.shield,
                         element_native::TrustShield::IdentityChanged
+                            | element_native::TrustShield::PinChanged
                             | element_native::TrustShield::UnverifiedDevices
                     ),
                 |d| {
                     let critical =
-                        self.people.trust.shield == element_native::TrustShield::IdentityChanged;
+                        self.people.trust.shield != element_native::TrustShield::UnverifiedDevices;
                     d.child(
                         div()
                             .id("room-trust-banner")
+                            .max_h(px(112.))
+                            .overflow_y_scroll()
                             .px_4()
                             .py_1()
                             .text_size(rems(12. / 13.))

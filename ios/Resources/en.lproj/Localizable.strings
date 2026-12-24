@@ -213,6 +213,9 @@
 "Предыдущее совпадение" = "Previous match";
 "Приглашение" = "Invitation";
 "Принять" = "Accept";
+"Не проверено" = "Not verified";
+"Чат без сквозного шифрования" = "Chat without end-to-end encryption";
+"Безопасность чата" = "Chat security";
 "Проверено" = "Verified";
 "Проверить загрузку ключей" = "Check key upload";
 "Проверить по эмодзи" = "Verify with emoji";

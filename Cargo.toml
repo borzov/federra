@@ -33,6 +33,7 @@ desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+futures-util = "0.3"
 argon2 = "0.6"
 getrandom = "0.3"
 pbkdf2 = { version = "0.13", features = ["sha2"] }
