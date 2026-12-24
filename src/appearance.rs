@@ -3,7 +3,7 @@ use component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum Readers {
     Inline,
     #[default]
@@ -68,8 +68,8 @@ enum SidebarWidth {
     Wide,
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Pattern {
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Pattern {
     Doodles,
     Dots,
     Grid,
@@ -204,6 +204,67 @@ pub(super) fn menu_choice(label: impl Into<SharedString>) -> component::menu::Po
         menu_label().min_w_0().truncate().child(text.clone())
     })
     .accessibility_label(label)
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) enum Preference {
+    Family(bool, String),
+    Size(bool, u8),
+    Wallpaper(Pattern),
+    Language(Option<String>),
+    Send(bool),
+    Receipts(Readers),
+    Motion(motion::Mode),
+}
+
+fn choice_button(
+    button: Button,
+    items: impl Fn(&App) -> Vec<(String, bool, Preference)> + 'static,
+) -> AnyElement {
+    use component::{menu::DropdownMenu, native_menu::NativeMenu};
+    if cfg!(all(target_os = "macos", not(test))) {
+        return button
+            .on_click(move |event, w, cx| {
+                let menu = items(cx).into_iter().fold(
+                    NativeMenu::new(),
+                    |menu, (label, checked, action)| {
+                        menu.menu_with_check(label, checked, Box::new(action))
+                    },
+                );
+                menu.show(event.position(), w, cx);
+            })
+            .into_any_element();
+    }
+    button
+        .dropdown_menu(move |menu, _, cx| {
+            items(cx).into_iter().fold(
+                menu.scrollable(true).max_h(px(260.)),
+                |menu, (label, checked, action)| {
+                    menu.item(menu_choice(label).checked(checked).action(Box::new(action)))
+                },
+            )
+        })
+        .into_any_element()
+}
+
+pub(super) fn preference_menu<const N: usize>(
+    id: &'static str,
+    choices: [(&'static str, Preference); N],
+    selected: usize,
+) -> AnyElement {
+    choice_button(
+        Button::new(id)
+            .compact()
+            .label(format!("{}  ▾", choices[selected].0)),
+        move |_| {
+            choices
+                .iter()
+                .enumerate()
+                .map(|(i, (label, action))| ((*label).to_owned(), i == selected, action.clone()))
+                .collect()
+        },
+    )
 }
 
 fn appearance_row() -> Div {
@@ -425,9 +486,35 @@ impl Messenger {
         cx.notify();
     }
 
-    fn font_row(&self, messages: bool, cx: &Context<Self>) -> Div {
-        use component::menu::DropdownMenu;
-        let owner = cx.weak_entity();
+    pub(super) fn pick_preference(
+        &mut self,
+        action: &Preference,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.privacy.locked
+            || self.group_editing()
+            || !matches!(
+                self.panel,
+                Panel::Appearance | Panel::General | Panel::Account
+            )
+        {
+            return;
+        }
+        let mut value = self.appearance.clone();
+        match action.clone() {
+            Preference::Family(m, family) => value.typeface_mut(m).family = family,
+            Preference::Size(m, points) => value.typeface_mut(m).points = points,
+            Preference::Wallpaper(pattern) => value.pattern = pattern,
+            Preference::Language(lang) => value.language = lang,
+            Preference::Send(modified) => value.modified_enter = modified,
+            Preference::Receipts(style) => value.readers = style,
+            Preference::Motion(mode) => value.motion = mode,
+        }
+        self.change_appearance(value, w, cx);
+    }
+
+    fn font_row(&self, messages: bool) -> Div {
         let style = self.appearance.typeface(messages);
         let family = style.family.clone();
         let points = style.points;
@@ -447,7 +534,6 @@ impl Messenger {
         } else {
             "font-choice"
         };
-        let family_owner = owner.clone();
         let family_button = Button::new((id, 0usize))
             .compact()
             .w(px(167.))
@@ -468,59 +554,43 @@ impl Messenger {
                             .text_color(tone(0x536980))
                             .flex_none(),
                     ),
-            )
-            .dropdown_menu(move |menu, _, cx| {
-                let mut menu = menu.scrollable(true).max_h(px(260.));
-                let names = cx.text_system().all_font_names();
-                for name in std::iter::once(String::new()).chain(
-                    names
+            );
+        let family_button = choice_button(family_button, move |cx| {
+            std::iter::once(String::new())
+                .chain(
+                    cx.text_system()
+                        .all_font_names()
                         .into_iter()
                         .filter(|n| !n.is_empty() && !n.starts_with('.')),
-                ) {
+                )
+                .map(|name| {
                     let title = if name.is_empty() {
                         system.to_owned()
                     } else {
                         name.clone()
                     };
-                    let target = family_owner.clone();
-                    menu = menu.item(
-                        appearance::menu_choice(title)
-                            .checked(name == family)
-                            .on_click(move |_, w, cx| {
-                                let _ = target.update(cx, |v, cx| {
-                                    let mut value = v.appearance.clone();
-                                    value.typeface_mut(messages).family = name.clone();
-                                    v.change_appearance(value, w, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
+                    (title, name == family, Preference::Family(messages, name))
+                })
+                .collect()
+        });
         let sizes = if messages { 11..=24 } else { 12..=17 };
         let size_button = Button::new((id, 1usize))
             .compact()
             .w(px(78.))
             .accessibility_label(format!("{label} · {points} pt"))
-            .label(format!("{points} pt ▾"))
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.scrollable(true).max_h(px(260.));
-                for n in sizes.clone() {
-                    let target = owner.clone();
-                    menu = menu.item(
-                        appearance::menu_choice(format!("{n} pt"))
-                            .checked(points == n)
-                            .on_click(move |_, w, cx| {
-                                let _ = target.update(cx, |v, cx| {
-                                    let mut value = v.appearance.clone();
-                                    value.typeface_mut(messages).points = n;
-                                    v.change_appearance(value, w, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
+            .label(format!("{points} pt ▾"));
+        let size_button = choice_button(size_button, move |_| {
+            sizes
+                .clone()
+                .map(|n| {
+                    (
+                        format!("{n} pt"),
+                        points == n,
+                        Preference::Size(messages, n),
+                    )
+                })
+                .collect()
+        });
         appearance_row().flex_wrap().child(label).child(
             div()
                 .id(id)
@@ -544,7 +614,6 @@ impl Messenger {
             (Pattern::Solid, tr("Без узора", "Solid")),
         ];
         let current = self.appearance.pattern;
-        let owner = cx.weak_entity();
         let palette = |ink: bool| {
             let (id, label, selected) = if ink {
                 (
@@ -623,36 +692,13 @@ impl Messenger {
         };
         drawer::form_group()
             .child(
-                appearance_row().child(tr("Узор", "Pattern")).child(
-                    Button::new("wallpaper-pattern")
-                        .compact()
-                        .label(format!(
-                            "{} ▾",
-                            patterns.iter().find(|(p, _)| *p == current).unwrap().1
-                        ))
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (pattern, name) in patterns {
-                                let owner = owner.clone();
-                                menu = menu.item(
-                                    appearance::menu_choice(name)
-                                        .checked(pattern == current)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = owner.update(cx, |v, cx| {
-                                                v.change_appearance(
-                                                    Appearance {
-                                                        pattern,
-                                                        ..v.appearance.clone()
-                                                    },
-                                                    w,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                ),
+                appearance_row()
+                    .child(tr("Узор", "Pattern"))
+                    .child(preference_menu(
+                        "wallpaper-pattern",
+                        patterns.map(|(p, name)| (name, Preference::Wallpaper(p))),
+                        patterns.iter().position(|(p, _)| *p == current).unwrap(),
+                    )),
             )
             .child(drawer::separator())
             .child(palette(false))
@@ -698,24 +744,27 @@ impl Messenger {
                     .child(
                         appearance_row()
                             .child(tr("Прочтение в группах", "Group read receipts"))
-                            .child(self.preference_menu(
+                            .child(preference_menu(
                                 "reader-style",
-                                &[
-                                    tr("Рядом со временем", "Beside time"),
-                                    tr("Под сообщением", "Below message"),
-                                    tr("Только галочки", "Checks only"),
-                                    tr("Граница прочтения", "Reading position"),
+                                [
+                                    (
+                                        tr("Рядом со временем", "Beside time"),
+                                        Preference::Receipts(Readers::Inline),
+                                    ),
+                                    (
+                                        tr("Под сообщением", "Below message"),
+                                        Preference::Receipts(Readers::Below),
+                                    ),
+                                    (
+                                        tr("Только галочки", "Checks only"),
+                                        Preference::Receipts(Readers::Checks),
+                                    ),
+                                    (
+                                        tr("Граница прочтения", "Reading position"),
+                                        Preference::Receipts(Readers::Boundary),
+                                    ),
                                 ],
                                 self.appearance.readers as usize,
-                                |v, i| {
-                                    v.readers = [
-                                        Readers::Inline,
-                                        Readers::Below,
-                                        Readers::Checks,
-                                        Readers::Boundary,
-                                    ][i]
-                                },
-                                cx,
                             )),
                     )
                     .child(drawer::separator())
@@ -785,9 +834,9 @@ impl Messenger {
             )
             .child(
                 drawer::form_group()
-                    .child(self.font_row(false, cx))
+                    .child(self.font_row(false))
                     .child(drawer::separator())
-                    .child(self.font_row(true, cx)),
+                    .child(self.font_row(true)),
             )
             .child(drawer::heading(tr("Обои чата", "Chat wallpaper")).pt(px(8.)))
             .child(self.wallpaper_controls(cx))
@@ -810,22 +859,23 @@ impl Messenger {
                     .child(
                         appearance_row()
                             .child(tr("Анимации интерфейса", "Interface animations"))
-                            .child(self.preference_menu(
+                            .child(preference_menu(
                                 "motion-mode",
-                                &[
-                                    tr("Как в системе", "System"),
-                                    tr("Выключены", "Off"),
-                                    tr("Выразительные", "Expressive"),
+                                [
+                                    (
+                                        tr("Как в системе", "System"),
+                                        Preference::Motion(motion::Mode::Soft),
+                                    ),
+                                    (
+                                        tr("Выключены", "Off"),
+                                        Preference::Motion(motion::Mode::Off),
+                                    ),
+                                    (
+                                        tr("Выразительные", "Expressive"),
+                                        Preference::Motion(motion::Mode::Expressive),
+                                    ),
                                 ],
                                 self.appearance.motion as usize,
-                                |v, i| {
-                                    v.motion = [
-                                        motion::Mode::Soft,
-                                        motion::Mode::Off,
-                                        motion::Mode::Expressive,
-                                    ][i]
-                                },
-                                cx,
                             )),
                     ),
             )

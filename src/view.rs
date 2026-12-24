@@ -2170,7 +2170,8 @@ impl Render for Messenger {
         self.update_motion(drawer, window, cx);
         let root = self
             .format_actions(div(), window, cx)
-            .on_action(cx.listener(Self::toolbar_action));
+            .on_action(cx.listener(Self::toolbar_action))
+            .on_action(cx.listener(Self::pick_preference));
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
         let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();

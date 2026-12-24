@@ -18,7 +18,7 @@ impl ChatQuery {
             .date_time()
             .format("%Y-%m-%d")
             .unwrap_or_default();
-        [term, author, date.into()]
+        [term, author, date]
     }
 }
 

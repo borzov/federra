@@ -37,7 +37,7 @@ pub(super) fn commands(
                     .fold(NativeMenu::new(), |menu, item| match item {
                         Some((label, icon, command)) => menu.menu_with_icon(
                             *label,
-                            component::Icon::default().data(*icon),
+                            component::Icon::default().data(icon),
                             Box::new(ToolbarAction(room.clone(), *command)),
                         ),
                         None => menu.separator(),
@@ -53,7 +53,7 @@ pub(super) fn commands(
                 .fold(menu.min_w(px(248.)), |menu, item| match item {
                     Some((label, icon, command)) => menu.item(
                         appearance::menu_choice(*label)
-                            .icon(component::Icon::default().data(*icon))
+                            .icon(component::Icon::default().data(icon))
                             .action(Box::new(ToolbarAction(room.clone(), *command))),
                     ),
                     None => menu.separator(),

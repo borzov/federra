@@ -895,32 +895,30 @@ impl Messenger {
         } else {
             "Ctrl + Enter"
         };
-        let language = self.preference_menu(
+        use appearance::{Preference, preference_menu};
+        let language = preference_menu(
             "language",
-            &[tr("Системный", "System"), "Русский", "English"],
+            [
+                (tr("Системный", "System"), Preference::Language(None)),
+                ("Русский", Preference::Language(Some("ru".into()))),
+                ("English", Preference::Language(Some("en".into()))),
+            ],
             lang,
-            |s, i| {
-                s.language = match i {
-                    1 => Some("ru".into()),
-                    2 => Some("en".into()),
-                    _ => None,
-                }
-            },
-            cx,
         );
-        let send = self.preference_menu(
+        let send = preference_menu(
             "send-with",
-            &[
-                if cfg!(target_os = "macos") {
-                    "Return"
-                } else {
-                    "Enter"
-                },
-                secondary,
+            [
+                (
+                    if cfg!(target_os = "macos") {
+                        "Return"
+                    } else {
+                        "Enter"
+                    },
+                    Preference::Send(false),
+                ),
+                (secondary, Preference::Send(true)),
             ],
             self.appearance.modified_enter as usize,
-            |s, i| s.modified_enter = i == 1,
-            cx,
         );
         let preview = Switch::new("chat-preview")
             .color(rgb(0x087aff))
@@ -1012,39 +1010,6 @@ impl Messenger {
                             .child(toolbar),
                     ),
             )
-    }
-
-    pub(super) fn preference_menu(
-        &self,
-        id: &'static str,
-        choices: &[&'static str],
-        selected: usize,
-        set: fn(&mut appearance::Appearance, usize),
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        use component::menu::DropdownMenu;
-        let owner = cx.weak_entity();
-        let choices = choices.to_vec();
-        Button::new(id)
-            .compact()
-            .label(format!("{}  ▾", choices[selected]))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (i, &label) in choices.iter().enumerate() {
-                    let owner = owner.clone();
-                    menu = menu.item(
-                        appearance::menu_choice(label)
-                            .checked(i == selected)
-                            .on_click(move |_, w, cx| {
-                                let _ = owner.update(cx, |v, cx| {
-                                    let mut value = v.appearance.clone();
-                                    set(&mut value, i);
-                                    v.change_appearance(value, w, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
     }
 
     fn settings_panel(&self, cx: &Context<Self>) -> Div {
