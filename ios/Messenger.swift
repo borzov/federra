@@ -588,6 +588,21 @@ private struct NoticeLookup: Equatable {
     let revision: Int
 }
 
+struct SessionHelp: View {
+    let session: Session
+    let text: String
+
+    var body: some View {
+        VStack {
+            Text(verbatim: text)
+            HStack {
+                NavigationLink("Устройства") { DevicesView(session: session) }
+                NavigationLink("Восстановить историю") { BackupView(session: session, restoring: true) }
+            }
+        }.font(.caption).padding(5)
+    }
+}
+
 struct Conversation: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -632,6 +647,7 @@ struct Conversation: View {
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var loadFailed = false
+    @State private var sendHelp: String?
     @State private var trust: RoomTrust?
     @State private var showTrust = false
     @State private var pendingRefresh = false
@@ -810,6 +826,7 @@ struct Conversation: View {
             }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {
+                    if let sendHelp { SessionHelp(session: session, text: sendHelp) }
                     if let trust {
                         let plain = trust.shield == .unencrypted
                         let warning = plain || trust.shield == .identityChanged || trust.shield == .pinChanged || trust.shield == .unverifiedDevices
@@ -858,7 +875,7 @@ struct Conversation: View {
         }
         .sheet(item: $discussion) { target in
             DiscussionView(session: session, room: room.id, target: target, revision: revision,
-                           pending: pending.filter { $0.threadRoot == target.id })
+                           sendHelp: sendHelp, pending: pending.filter { $0.threadRoot == target.id })
         }
         .sheet(item: $forwarding) { selection in
             ForwardView(session: session, source: room.id, post: selection.post, rooms: rooms)
@@ -920,7 +937,7 @@ struct Conversation: View {
                         LazyVStack {
                             ForEach(pending, id: \.id) { item in
                                 HStack {
-                                    Text(item.failed ? String(localized: "Не отправлено") : String(localized: "В очереди")).foregroundStyle(.secondary)
+                                    Text(item.reason ?? (item.failed ? String(localized: "Не отправлено") : String(localized: "В очереди"))).foregroundStyle(.secondary)
                                     Text(verbatim: (item.threadRoot == nil ? "" : String(localized: "Ветка · ")) + item.body).lineLimit(1)
                                     Spacer()
                                     if item.failed {
@@ -931,7 +948,7 @@ struct Conversation: View {
                             }
                         }
                     }
-                    .frame(height: min(CGFloat(pending.count) * 34, 136))
+                    .frame(height: min(CGFloat(pending.count) * 34 + (pending.contains { $0.reason != nil } ? 62 : 0), 136))
                     .disabled(sending)
                 }
                 if editing != nil {
@@ -1001,6 +1018,7 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let followLatest = posts.isEmpty || (!older && visibleBottom == posts.last?.id)
+            sendHelp = page.people.sendHelp
             trust = page.people.trust
             pending = page.pending
             firstUnread = page.firstUnread

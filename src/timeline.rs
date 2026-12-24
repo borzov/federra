@@ -17,6 +17,7 @@ pub struct RoomPeople {
     pub joined: u64,
     pub online: Option<u64>,
     pub trust: crate::security::RoomTrust,
+    pub send_help: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -239,7 +240,10 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
-        people.trust = crate::security::inspect_room_trust(&self.session, room).await;
+        (people.trust, people.send_help) = tokio::join!(
+            crate::security::inspect_room_trust(&self.session, room),
+            outbox::readiness(&self.session, room)
+        );
         let senders = posts.iter().map(|post| &post.sender);
         #[cfg(feature = "desktop")]
         let readers = people.readers.iter();

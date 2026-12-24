@@ -46,6 +46,7 @@ impl Messenger {
                 id,
                 body,
                 failed: false,
+                reason: None,
                 thread_root,
             });
         }
@@ -460,20 +461,28 @@ impl Messenger {
                                 .text_color(tone(0x146fc8)),
                         )
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(format!(
-                        "{} · {}{}",
-                        if item.failed {
-                            crate::tr("Не отправлено", "Not sent")
-                        } else {
-                            crate::tr("В очереди", "Queued")
-                        },
-                        if item.thread_root.is_some() {
-                            crate::tr("Ветка · ", "Thread · ")
-                        } else {
-                            ""
-                        },
-                        item.body
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when_some(item.reason.clone(), |d, reason| {
+                                d.child(div().text_sm().text_color(tone(0xa93324)).child(reason))
+                            })
+                            .child(div().truncate().child(format!(
+                                "{} · {}{}",
+                                if item.failed {
+                                    crate::tr("Не отправлено", "Not sent")
+                                } else {
+                                    crate::tr("В очереди", "Queued")
+                                },
+                                if item.thread_root.is_some() {
+                                    crate::tr("Ветка · ", "Thread · ")
+                                } else {
+                                    ""
+                                },
+                                item.body
+                            ))),
+                    )
                     .when(item.failed, |row| {
                         row.child(
                             Button::new(("retry-send", i))

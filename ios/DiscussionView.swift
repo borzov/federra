@@ -10,6 +10,7 @@ struct DiscussionView: View {
     let room: String
     let target: DiscussionSelection
     let revision: Int
+    let sendHelp: String?
     let pending: [PendingMessage]
     @Environment(\.dismiss) private var dismiss
     @State private var posts: [Post] = []
@@ -93,7 +94,9 @@ struct DiscussionView: View {
                     markRead(last.id)
                 }.disabled(marking).font(.callout)
             }
+            if let sendHelp { SessionHelp(session: session, text: sendHelp) }
             if let last = pending.last {
+                if let reason = last.reason { Text(verbatim: reason).font(.caption).foregroundStyle(.red) }
                 Text(verbatim: (last.failed ? String(localized: "Ошибка отправки · ") : String(localized: "В очереди · ")) + last.body)
                     .font(.caption).lineLimit(1)
             }

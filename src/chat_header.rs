@@ -739,6 +739,29 @@ impl Messenger {
                     )
                 },
             )
+            .when_some(self.people.send_help.clone(), |d, help| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .px_4()
+                        .py_1()
+                        .child(div().flex_1().min_w_0().text_sm().child(help))
+                        .child(
+                            Button::new("verify-session")
+                                .compact()
+                                .label(tr("Устройства", "Devices"))
+                                .on_click(cx.listener(|v, _, w, cx| v.list_devices(w, cx))),
+                        )
+                        .child(
+                            Button::new("recover-session")
+                                .compact()
+                                .label(tr("Восстановить", "Restore"))
+                                .on_click(cx.listener(|v, _, w, cx| v.offer_recovery(w, cx))),
+                        ),
+                )
+            })
             .when(
                 self.return_to.is_some() && self.query.is_none() && self.archive.is_none(),
                 |d| {

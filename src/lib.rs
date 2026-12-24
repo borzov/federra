@@ -557,6 +557,30 @@ pub enum ChatError {
     #[error(
         "{}",
         crate::tr(
+            "Для отправки подтвердите это устройство или восстановите ключи.",
+            "Verify this device or restore keys to send."
+        )
+    )]
+    VerifySession,
+    #[error(
+        "{}",
+        crate::tr(
+            "Ключ собеседника изменился. Повторите проверку в Element.",
+            "Recipient identity changed. Verify again in Element."
+        )
+    )]
+    VerifyRecipient,
+    #[error(
+        "{}",
+        crate::tr(
+            "Попросите собеседника подтвердить свои устройства.",
+            "Ask the recipient to verify their devices."
+        )
+    )]
+    RecipientDevices,
+    #[error(
+        "{}",
+        crate::tr(
             "Не удалось удалить сообщение. Проверьте соединение и права в комнате.",
             "Could not delete message. Check your connection and room permissions."
         )
@@ -948,7 +972,7 @@ impl Session {
             self.room(&id)?
                 .send(content)
                 .await
-                .map_err(|_| ChatError::Send)?;
+                .map_err(|error| outbox::send_error(&matrix_sdk::QueueWedgeError::from(&error)))?;
             Ok(())
         })
     }
