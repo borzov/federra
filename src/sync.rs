@@ -331,11 +331,11 @@ async fn listen(
                 update = async { identities.as_mut().unwrap().next().await }, if identities.is_some() => {
                     if update.is_none() { identities = None; }
                     room_cache.lock().unwrap_or_else(|e| e.into_inner()).identities = identities.as_ref().map(|_| Default::default());
-                    updates.send_modify(|_| {});
+                    if !initial { updates.send_modify(|_| {}); }
                 }
                 update = async { devices.as_mut().unwrap().next().await }, if devices.is_some() => {
                     if update.is_none() { devices = None; }
-                    updates.send_modify(|_| {});
+                    if !initial { updates.send_modify(|_| {}); }
                 }
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
                     match change {
