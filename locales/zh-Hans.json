@@ -1052,6 +1052,7 @@
   "when_idle": "闲置时",
   "who_can_join": "谁可以加入",
   "who_can_read_history": "谁可以阅读历史记录？",
+  "widget_link_warning": "此链接不会加密，房间成员和服务器均可查看。请勿分享含有机密信息的链接。",
   "wide": "宽",
   "window": "窗口",
   "write_down_the_entire_key_and_keep": "请完整记下密钥，并将其与此设备分开保管。",

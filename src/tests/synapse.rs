@@ -623,7 +623,7 @@ fn synapse_encrypted_round_trip() {
     alice
         .enqueue_sticker(id.clone(), png.to_str().unwrap().into())
         .unwrap();
-    let sticker = receive(&bob, &id, "Стикер");
+    let sticker = receive(&bob, &id, crate::tr::sticker());
     assert_eq!(sticker.media, Some(MediaKind::Sticker));
     assert_eq!(bob.download_file(id.clone(), sticker.id).unwrap(), preview);
     alice

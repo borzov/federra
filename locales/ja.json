@@ -1052,6 +1052,7 @@
   "when_idle": "操作がないとき",
   "who_can_join": "参加できる人",
   "who_can_read_history": "履歴を読める人は誰ですか？",
+  "widget_link_warning": "このリンクは暗号化されず、ルームのメンバーとサーバーから見える状態になります。機密情報を含むリンクは共有しないでください。",
   "wide": "広い",
   "window": "ウインドウ",
   "write_down_the_entire_key_and_keep": "キーをすべて書き留め、この端末とは別の場所に保管してください。",

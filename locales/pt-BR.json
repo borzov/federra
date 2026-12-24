@@ -1052,6 +1052,7 @@
   "when_idle": "Quando inativo",
   "who_can_join": "Quem pode entrar",
   "who_can_read_history": "Quem pode ler o histórico?",
+  "widget_link_warning": "Os membros da sala e o servidor poderão ver este link sem criptografia. Não compartilhe links que contenham informações confidenciais.",
   "wide": "Larga",
   "window": "Janela",
   "write_down_the_entire_key_and_keep": "Anote a chave inteira e guarde-a separada deste dispositivo.",

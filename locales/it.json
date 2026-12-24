@@ -1052,6 +1052,7 @@
   "when_idle": "In caso di inattività",
   "who_can_join": "Chi può entrare",
   "who_can_read_history": "Chi può leggere la cronologia?",
+  "widget_link_warning": "I membri della stanza e il server potranno vedere il link in chiaro. Non condividere link che contengono informazioni riservate.",
   "wide": "Ampio",
   "window": "Finestra",
   "write_down_the_entire_key_and_keep": "Trascrivi l’intera chiave e conservala separatamente da questo dispositivo.",

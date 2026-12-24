@@ -166,7 +166,9 @@ impl Session {
         let mut p = Management::new(crate::tr::bridges_and_widgets());
         let edit = pl.user_can_send_state(me, StateEventType::from(WIDGET));
         if edit {
-            p.row(crate::tr::add_widget(),AddWidget{id:id.clone()}).ask("https://…").confirm("Ссылка будет видна участникам и серверу без шифрования. Не публикуйте секретные ссылки.");
+            p.row(crate::tr::add_widget(), AddWidget { id: id.clone() })
+                .ask("https://…")
+                .confirm(crate::tr::widget_link_warning());
         }
         if pl.user_can_invite(me) {
             p.row(crate::tr::invite_bridge_bot(), Invite { id: id.clone() })

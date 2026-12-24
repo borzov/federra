@@ -1052,6 +1052,7 @@
   "when_idle": "Bei Inaktivität",
   "who_can_join": "Wer darf beitreten?",
   "who_can_read_history": "Wer darf den Verlauf lesen?",
+  "widget_link_warning": "Die Raummitglieder und der Server können diesen Link unverschlüsselt lesen. Teile keine Links mit vertraulichen Angaben.",
   "wide": "Breit",
   "window": "Fenster",
   "write_down_the_entire_key_and_keep": "Schreibe den vollständigen Schlüssel auf und bewahre ihn getrennt von diesem Gerät auf.",

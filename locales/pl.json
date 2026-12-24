@@ -1052,6 +1052,7 @@
   "when_idle": "Przy braku aktywności",
   "who_can_join": "Kto może dołączyć",
   "who_can_read_history": "Kto może czytać historię?",
+  "widget_link_warning": "Uczestnicy pokoju i serwer zobaczą ten link w postaci niezaszyfrowanej. Nie udostępniaj linków zawierających poufne dane.",
   "wide": "Szeroka",
   "window": "Okno",
   "write_down_the_entire_key_and_keep": "Zapisz cały klucz i przechowuj go osobno od tego urządzenia.",

@@ -1052,6 +1052,7 @@
   "when_idle": "When idle",
   "who_can_join": "Who can join",
   "who_can_read_history": "Who can read history?",
+  "widget_link_warning": "Room members and the server can see this link without encryption. Do not share links that contain secrets.",
   "wide": "Wide",
   "window": "Window",
   "write_down_the_entire_key_and_keep": "Write down the entire key and keep it separate from this device.",

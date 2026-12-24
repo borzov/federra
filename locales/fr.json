@@ -1052,6 +1052,7 @@
   "when_idle": "En cas d’inactivité",
   "who_can_join": "Qui peut rejoindre le salon",
   "who_can_read_history": "Qui peut lire l’historique ?",
+  "widget_link_warning": "Les membres du salon et le serveur pourront voir ce lien en clair. Ne partagez pas de liens contenant des informations confidentielles.",
   "wide": "Large",
   "window": "Fenêtre",
   "write_down_the_entire_key_and_keep": "Notez la clé en entier et conservez-la séparément de cet appareil.",
