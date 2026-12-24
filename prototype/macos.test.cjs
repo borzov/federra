@@ -1,0 +1,63 @@
+// NODE_PATH must include @playwright/test. Run with node prototype/macos.test.cjs.
+const { chromium } = require('@playwright/test')
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const path = require('node:path')
+
+async function test() {
+  const browser = await chromium.launch({channel:'chrome'})
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(3000)
+    const errors = []
+    page.on('pageerror', e => errors.push(e.message))
+    page.on('request', r => { if (/^https?:/.test(r.url())) errors.push(r.url()) })
+    for (const width of [1280, 900, 390]) {
+      await page.setViewportSize({width,height:800})
+      await page.goto(pathToFileURL(path.resolve(__dirname,process.argv[2] || 'macos.html')).href)
+      const click = (key, root='') => page.click(root+' [data-go="'+key+'"]')
+      if (width > 740) {
+        await page.locator('#rooms .room').nth(1).click({button:'right'})
+        await click('star1','#popup')
+        assert.match(await page.textContent('.title'),/Альпах/)
+      }
+      await page.fill('#draft','Текст')
+      await click('menu','nav')
+      await page.keyboard.press('ArrowDown')
+      assert.equal(await page.evaluate(()=>document.activeElement.dataset.go),'star')
+      await page.keyboard.press('Escape')
+      await click('info','.bar')
+      await click('members','#panel')
+      await click('invite','#panel')
+      await page.fill('#person','Нора')
+      await click('person0')
+      await click('close','dialog')
+      assert.equal(await page.inputValue('#person'),'Нора')
+      await click('person0')
+      await click('confirm','dialog')
+      assert.match(await page.textContent('#panel'),/Приглашение отправлено/)
+      await click('chat','#panel')
+      await click('room','nav')
+      await click('edit')
+      await page.fill('#name','Поездка')
+      await click('save')
+      await click('close','dialog')
+      assert.match(await page.textContent('.title'),/Поездка/)
+      await click('search','nav')
+      await page.fill('#query','озера')
+      assert.equal(await page.locator('.message').count(),1)
+      await click('chat','nav')
+      assert.equal(await page.inputValue('#draft'),'Текст')
+      await click('settings','nav')
+      await page.selectOption('[data-pref=theme]','Тёмная')
+      assert(await page.locator('html.dark').count())
+      await page.keyboard.press('Escape')
+      await page.locator('#history .bubble').last().click({button:'right'})
+      await click('react1','#popup')
+      assert.match(await page.locator('#history .bubble').last().textContent(),/❤️/)
+      assert(await page.evaluate(()=>document.body.scrollWidth <= innerWidth))
+    }
+    assert.deepEqual(errors,[])
+  } finally { await browser.close() }
+}
+test().catch(error=>{console.error(error);process.exitCode=1})
