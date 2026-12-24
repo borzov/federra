@@ -11,6 +11,7 @@ case "${1:-}" in
     identity=${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}
     if [[ $1 == --distribution ]]; then
         : "${MACOS_NOTARY_PROFILE:?Set a notarytool keychain profile}"
+        : "${BUILD_NUMBER:?Set a new build number for distribution}"
     fi
     [[ "$identity" != "-" ]] || exit 2 ;;
   *) echo "Usage: $0 [--release|--signed-local|--distribution]" >&2; exit 2 ;;
