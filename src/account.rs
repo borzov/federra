@@ -3,30 +3,50 @@ use super::*;
 
 mod login;
 
-fn copy_concealed_secret(secret: &str, cx: &mut Context<Messenger>) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::NSPasteboard;
-        use objc2_foundation::{NSData, NSString};
-        let board = NSPasteboard::generalPasteboard();
-        board.clearContents();
-        let text = NSString::from_str(secret);
-        let string_type = NSString::from_str("public.utf8-plain-text");
-        board.setString_forType(&text, &string_type);
-        let empty = NSData::new();
-        for marker in [
-            "org.nspasteboard.ConcealedType",
-            "org.nspasteboard.TransientType",
-        ] {
-            let marker_type = NSString::from_str(marker);
-            board.setData_forType(Some(&empty), &marker_type);
+#[cfg(target_os = "macos")]
+fn write_secret(board: &objc2_app_kit::NSPasteboard, secret: &str) -> bool {
+    use objc2_app_kit::NSPasteboardContentsOptions;
+    use objc2_foundation::{NSData, NSString};
+    board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    let empty = NSData::new();
+    for marker in [
+        "org.nspasteboard.ConcealedType",
+        "org.nspasteboard.TransientType",
+    ] {
+        if !board.setData_forType(Some(&empty), &NSString::from_str(marker)) {
+            return false;
         }
-        let _ = cx;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
+    board.setString_forType(
+        &NSString::from_str(secret),
+        &NSString::from_str("public.utf8-plain-text"),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn copy_concealed_secret(secret: &str) -> bool {
+    write_secret(&objc2_app_kit::NSPasteboard::generalPasteboard(), secret)
+}
+
+#[cfg(target_os = "windows")]
+fn copy_concealed_secret(secret: &str) -> bool {
+    use windows::ApplicationModel::DataTransfer::{
+        Clipboard, ClipboardContentOptions, DataPackage,
+    };
+    fn copy(secret: &str) -> windows::core::Result<bool> {
+        let options = ClipboardContentOptions::new()?;
+        options.SetIsAllowedInHistory(false)?;
+        options.SetIsRoamable(false)?;
+        let content = DataPackage::new()?;
+        content.SetText(&windows::core::HSTRING::from(secret))?;
+        Clipboard::SetContentWithOptions(&content, &options)
     }
+    copy(secret).unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn copy_concealed_secret(_: &str) -> bool {
+    false
 }
 
 pub(super) struct BrowserAttempt {
@@ -621,16 +641,17 @@ impl Messenger {
                         Button::new("copy-recovery-key")
                             .compact()
                             .self_start()
-                            .label(crate::tr(
-                                "Скопировать ключ (очистится через 60 с)",
-                                "Copy key (clears in 60s)",
-                            ))
+                            .label(crate::tr("Скопировать ключ на 60 с", "Copy key for 60s"))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 let Some(draft) = &v.backup_draft else {
                                     return;
                                 };
                                 let key = draft.key();
-                                copy_concealed_secret(&key, cx);
+                                if !copy_concealed_secret(&key) {
+                                    v.error = Some(ChatError::Clipboard);
+                                    cx.notify();
+                                    return;
+                                }
                                 cx.spawn(async move |_, cx| {
                                     cx.background_executor()
                                         .timer(std::time::Duration::from_secs(60))
@@ -1009,6 +1030,28 @@ impl Messenger {
 mod tests {
     use super::{Connection, Messenger, Panel};
     use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recovery_pasteboard_marks_text_transient_and_concealed() {
+        use objc2_foundation::NSString;
+        let board = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+        assert!(super::write_secret(&board, "fixture"));
+        for marker in [
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+        ] {
+            assert!(board.dataForType(&NSString::from_str(marker)).is_some());
+        }
+        assert_eq!(
+            board
+                .stringForType(&NSString::from_str("public.utf8-plain-text"))
+                .unwrap()
+                .to_string(),
+            "fixture"
+        );
+        board.clearContents();
+    }
 
     #[test]
     fn login_requires_server_check_before_password_entry() {

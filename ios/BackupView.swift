@@ -18,7 +18,7 @@ struct BackupView: View {
                     Text("Запишите ключ целиком и храните отдельно от устройства. Не отправляйте его в чат.")
                     if phase == .active {
                         Text(verbatim: draft.key()).font(.body.monospaced())
-                            .textSelection(.enabled).privacySensitive()
+                            .privacySensitive()
                         Button("Скопировать ключ (очистится через 60 с)", systemImage: "doc.on.doc") {
                             UIPasteboard.general.setItems(
                                 [[UIPasteboard.typeAutomatic: draft.key()]],

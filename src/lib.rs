@@ -565,6 +565,14 @@ pub enum ChatError {
     #[error(
         "{}",
         crate::tr(
+            "Не удалось безопасно скопировать ключ. Запишите его вручную.",
+            "Could not copy the key securely. Write it down manually."
+        )
+    )]
+    Clipboard,
+    #[error(
+        "{}",
+        crate::tr(
             "Ключ собеседника изменился. Повторите проверку в Element.",
             "Recipient identity changed. Verify again in Element."
         )
