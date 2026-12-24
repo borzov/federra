@@ -1,4 +1,26 @@
 use super::*;
+use component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
+
+#[derive(Clone)]
+pub(super) struct ChatQuery {
+    pub(super) fields: [Entity<InputState>; 2],
+    pub(super) date: Entity<DatePickerState>,
+    pub(super) authors: Vec<(String, String)>,
+    pub(super) selected: usize,
+}
+
+impl ChatQuery {
+    fn values(&self, cx: &App) -> [SharedString; 3] {
+        let [term, author] = self.fields.each_ref().map(|field| field.read(cx).value());
+        let date = self
+            .date
+            .read(cx)
+            .date_time()
+            .format("%Y-%m-%d")
+            .unwrap_or_default();
+        [term, author, date.into()]
+    }
+}
 
 pub(super) struct HistoryFilter {
     author: String,
@@ -121,7 +143,7 @@ impl Messenger {
         let (Some(input), Some(timeline)) = (self.query.clone(), self.timeline.clone()) else {
             return;
         };
-        let values = input.each_ref().map(|field| field.read(cx).value());
+        let values = input.values(cx);
         if values.iter().all(|value| value.trim().is_empty()) {
             return;
         }
@@ -144,8 +166,8 @@ impl Messenger {
             let result = task.await;
             let _ = this.update_in(cx, |v, _, cx| {
                 v.archive_task = None;
-                if v.query.as_ref() != Some(&input)
-                    || input.each_ref().map(|field| field.read(cx).value()) != values
+                if v.query.as_ref().is_none_or(|q| q.fields != input.fields)
+                    || input.values(cx) != values
                 {
                     return;
                 }
@@ -239,34 +261,88 @@ impl Messenger {
         cx.notify();
     }
 
+    fn reset_matches(&mut self, cx: &mut Context<Self>) {
+        self.archive_task = None;
+        self.archive = None;
+        self.found = None;
+        self.no_results = false;
+        cx.notify();
+    }
+
+    pub(super) fn select_author(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(q) = &mut self.query else { return };
+        let Some((_, id)) = q.authors.get(index).cloned() else {
+            return;
+        };
+        q.authors.clear();
+        q.fields[1].update(cx, |field, cx| field.set_value(id, w, cx));
+        q.fields[0].update(cx, |field, cx| field.focus(w, cx));
+        self.reset_matches(cx);
+    }
+
     pub(super) fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rooms_only = false;
         if self.query.is_none() {
             let fields = [
                 tr("Поиск в этом чате", "Search this chat"),
-                tr("Автор · @имя:сервер", "Sender · @user:server"),
-                tr("ГГГГ-ММ-ДД", "YYYY-MM-DD"),
+                tr("Имя или Matrix ID", "Name or Matrix ID"),
             ]
             .map(|placeholder| {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-                cx.subscribe_in(&input, window, |v, _, event: &InputEvent, w, cx| {
+                cx.subscribe_in(&input, window, |v, field, event: &InputEvent, w, cx| {
+                    let Some(q) = &mut v.query else { return };
+                    if !q.fields.contains(field) {
+                        return;
+                    }
                     if let InputEvent::PressEnter { shift, .. } = event {
                         v.search_posts(!shift, w, cx);
                     } else if matches!(event, InputEvent::Change) {
-                        v.archive_task = None;
-                        v.archive = None;
-                        v.found = None;
-                        v.no_results = false;
-                        cx.notify();
+                        q.authors.clear();
+                        q.selected = 0;
+                        let term = field.read(cx).value().trim().to_lowercase();
+                        if *field == q.fields[1]
+                            && !term.is_empty()
+                            && !v.people.names.contains_key(term.as_str())
+                        {
+                            q.authors = v
+                                .people
+                                .names
+                                .iter()
+                                .filter(|(id, name)| {
+                                    name.to_lowercase().contains(&term)
+                                        || id.to_lowercase().contains(&term)
+                                })
+                                .map(|(id, name)| (name.clone(), id.clone()))
+                                .collect();
+                            q.authors.sort();
+                            q.authors.truncate(5);
+                        }
+                        v.reset_matches(cx);
                     }
                 })
                 .detach();
                 input
             });
-            self.query = Some(fields);
+            let date = cx
+                .new(|cx| DatePickerState::new(window, cx).date_format(tr("%d.%m.%Y", "%m/%d/%Y")));
+            cx.subscribe_in(&date, window, |v, field, _: &DatePickerEvent, _, cx| {
+                if let Some(q) = &mut v.query
+                    && q.date == *field
+                {
+                    q.authors.clear();
+                    v.reset_matches(cx);
+                }
+            })
+            .detach();
+            self.query = Some(ChatQuery {
+                fields,
+                date,
+                authors: vec![],
+                selected: 0,
+            });
         }
-        if let Some([input, _, _]) = &self.query {
-            input.update(cx, |f, cx| f.focus(window, cx));
+        if let Some(q) = &self.query {
+            q.fields[0].update(cx, |f, cx| f.focus(window, cx));
         }
         cx.notify();
     }
@@ -743,94 +819,127 @@ impl Messenger {
                     )
                 },
             )
-            .when_some(self.query.as_ref(), |d, [query, author, date]| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .bg(tone(0xffffff))
-                        .gap_2()
-                        .px_4()
-                        .py_2()
-                        .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
-                            v.search_posts(true, w, cx);
-                            cx.stop_propagation();
-                        }))
-                        .capture_action(cx.listener(|v, _: &component::input::MoveDown, w, cx| {
-                            v.search_posts(false, w, cx);
-                            cx.stop_propagation();
-                        }))
-                        .child(
-                            Input::new(query)
-                                .aria_label(crate::tr("Поиск в этом чате", "Search this chat"))
-                                .flex_1(),
+            .when_some(
+                self.query.as_ref(),
+                |d,
+                 ChatQuery {
+                     fields: [query, author],
+                     date,
+                     authors,
+                     selected,
+                 }| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .bg(tone(0xffffff))
+                            .gap_2()
+                            .px_4()
+                            .py_2()
+                            .capture_action(cx.listener(
+                                |v, _: &component::input::MoveUp, w, cx| {
+                                    v.search_posts(true, w, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
+                            .capture_action(cx.listener(
+                                |v, _: &component::input::MoveDown, w, cx| {
+                                    v.search_posts(false, w, cx);
+                                    cx.stop_propagation();
+                                },
+                            ))
+                            .child(
+                                Input::new(query)
+                                    .aria_label(crate::tr("Поиск в этом чате", "Search this chat"))
+                                    .flex_1(),
+                            )
+                            .when(self.archive_task.is_some(), |d| {
+                                d.child(crate::tr("Поиск…", "Search…"))
+                            })
+                            .when(self.no_results, |d| {
+                                d.child(crate::tr("Не найдено", "No results"))
+                            })
+                            .child(
+                                Button::new("older-match")
+                                    .ghost()
+                                    .compact()
+                                    .icon(
+                                        component::Icon::default()
+                                            .data(include_bytes!("icons/chevron-up.svg")),
+                                    )
+                                    .accessibility_label(crate::tr(
+                                        "Предыдущее совпадение",
+                                        "Previous match",
+                                    ))
+                                    .on_click(
+                                        cx.listener(|v, _, w, cx| v.search_posts(true, w, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("newer-match")
+                                    .ghost()
+                                    .compact()
+                                    .icon(
+                                        component::Icon::default()
+                                            .data(include_bytes!("icons/chevron-down.svg")),
+                                    )
+                                    .accessibility_label(crate::tr(
+                                        "Следующее совпадение",
+                                        "Next match",
+                                    ))
+                                    .on_click(
+                                        cx.listener(|v, _, w, cx| v.search_posts(false, w, cx)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .px_4()
+                            .pb_2()
+                            .bg(tone(0xffffff))
+                            .child(
+                                Input::new(author)
+                                    .aria_label(tr("Matrix ID автора", "Sender Matrix ID"))
+                                    .cleanable(true)
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(
+                                div().w(px(150.)).child(
+                                    DatePicker::new(date)
+                                        .placeholder(tr("Дата", "Date"))
+                                        .accessibility_label(tr("Дата сообщения", "Message date"))
+                                        .cleanable(true),
+                                ),
+                            ),
+                    )
+                    .when(!authors.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("author-options")
+                                .bg(tone(0xffffff))
+                                .max_h(px(120.))
+                                .overflow_y_scroll()
+                                .px_4()
+                                .children(authors.iter().enumerate().map(|(i, (name, id))| {
+                                    div().child(
+                                        Button::new(("choose-author", i))
+                                            .ghost()
+                                            .compact()
+                                            .w_full()
+                                            .when(i == *selected, |b| b.primary())
+                                            .label(format!("{name} · {id}"))
+                                            .on_click(cx.listener(move |v, _, w, cx| {
+                                                v.select_author(i, w, cx)
+                                            })),
+                                    )
+                                })),
                         )
-                        .when(self.archive_task.is_some(), |d| {
-                            d.child(crate::tr("Поиск…", "Search…"))
-                        })
-                        .when(self.no_results, |d| {
-                            d.child(crate::tr("Не найдено", "No results"))
-                        })
-                        .child(
-                            Button::new("older-match")
-                                .ghost()
-                                .compact()
-                                .icon(
-                                    component::Icon::default()
-                                        .data(include_bytes!("icons/chevron-up.svg")),
-                                )
-                                .accessibility_label(crate::tr(
-                                    "Предыдущее совпадение",
-                                    "Previous match",
-                                ))
-                                .on_click(cx.listener(|v, _, w, cx| v.search_posts(true, w, cx))),
-                        )
-                        .child(
-                            Button::new("newer-match")
-                                .ghost()
-                                .compact()
-                                .icon(
-                                    component::Icon::default()
-                                        .data(include_bytes!("icons/chevron-down.svg")),
-                                )
-                                .accessibility_label(crate::tr(
-                                    "Следующее совпадение",
-                                    "Next match",
-                                ))
-                                .on_click(cx.listener(|v, _, w, cx| v.search_posts(false, w, cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .px_4()
-                        .pb_2()
-                        .bg(tone(0xffffff))
-                        .child(
-                            Input::new(author)
-                                .aria_label(tr("Matrix ID автора", "Sender Matrix ID"))
-                                .cleanable(true)
-                                .flex_1()
-                                .min_w_0(),
-                        )
-                        .child(
-                            Input::new(date)
-                                .aria_label(tr("Дата сообщения", "Message date"))
-                                .cleanable(true)
-                                .w(px(150.)),
-                        ),
-                )
-                .when(
-                    HistoryFilter::new("", &date.read(cx).value()).is_err(),
-                    |d| {
-                        d.child(div().px_4().text_sm().text_color(tone(0xa93324)).child(tr(
-                            "Укажите дату в формате ГГГГ-ММ-ДД",
-                            "Enter a date as YYYY-MM-DD",
-                        )))
-                    },
-                )
-            })
+                    })
+                },
+            )
             .when(self.show_alerts, |d| {
                 d.child(
                     div().flex().flex_wrap().children(

@@ -123,7 +123,7 @@ struct Messenger {
     filter: usize,
     show_alerts: bool,
     archive_task: Option<Task<()>>,
-    query: Option<[Entity<InputState>; 3]>,
+    query: Option<chat_header::ChatQuery>,
     found: Option<String>,
     return_to: Option<chat_header::ReadingPosition>,
     no_results: bool,

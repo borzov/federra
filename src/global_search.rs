@@ -117,7 +117,7 @@ pub(super) struct Global {
     date: Entity<DatePickerState>,
     filters: bool,
     scope: Scope,
-    choosing: bool,
+    pub(super) choosing: bool,
     browsing: Option<BTreeSet<String>>,
     kind: Option<MediaKind>,
     index: Option<SearchIndex>,
@@ -203,7 +203,7 @@ impl Messenger {
         }
     }
     fn begin_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let date = cx.new(|cx| DatePickerState::new(w, cx));
+        let date = cx.new(|cx| DatePickerState::new(w, cx).date_format(tr("%d.%m.%Y", "%m/%d/%Y")));
         cx.subscribe_in(&date, w, |v, input, _: &DatePickerEvent, w, cx| {
             if v.global.as_ref().is_some_and(|g| g.date == *input) {
                 v.run_global(false, w, cx);
@@ -527,7 +527,11 @@ impl Messenger {
             .max_h(px(180.))
             .overflow_y_scroll()
             .children(choices.enumerate().map(|(i, scope)| {
-                let label = scope.label();
+                let label = if self.global.as_ref().is_some_and(|g| g.scope == scope) {
+                    format!("✓ {}", scope.label())
+                } else {
+                    scope.label()
+                };
                 let tooltip = match &scope {
                     Scope::Space(id, _) => id.clone(),
                     _ => label.clone(),

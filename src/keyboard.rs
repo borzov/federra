@@ -165,6 +165,26 @@ impl Messenger {
             w.prevent_default();
             return;
         }
+        if event.keystroke.modifiers == Modifiers::default()
+            && self.panel == Panel::Chats
+            && !self.has_modal_overlay()
+            && let Some(q) = &mut self.query
+            && !q.authors.is_empty()
+            && q.fields[1].read(cx).focus_handle(cx).is_focused(w)
+            && matches!(event.keystroke.key.as_str(), "enter" | "down" | "up")
+        {
+            let n = q.authors.len();
+            let i = q.selected;
+            match event.keystroke.key.as_str() {
+                "enter" => self.select_author(i, w, cx),
+                "down" => q.selected = (i + 1) % n,
+                _ => q.selected = (i + n - 1) % n,
+            }
+            cx.notify();
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.format_key(event, w, cx) || self.composer_key(event, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
@@ -206,8 +226,8 @@ impl Messenger {
             && matches!(key.key.as_str(), "up" | "down")
             && self.panel == Panel::Chats
             && !self.has_modal_overlay()
-            && self.query.as_ref().is_some_and(|fields| {
-                fields
+            && self.query.as_ref().is_some_and(|q| {
+                q.fields
                     .iter()
                     .any(|q| q.read(cx).focus_handle(cx).is_focused(w))
             })
@@ -335,6 +355,20 @@ impl Messenger {
                     }
                     if !self.selected_posts.is_empty() {
                         return self.end_selection(w, cx);
+                    }
+                    if let Some(q) = &mut self.query
+                        && !q.authors.is_empty()
+                    {
+                        q.authors.clear();
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(g) = &mut self.global
+                        && g.choosing
+                    {
+                        g.choosing = false;
+                        cx.notify();
+                        return;
                     }
                     if self.search.read(cx).focus_handle(cx).is_focused(w) {
                         self.clear_sidebar_search(w, cx);
@@ -583,19 +617,31 @@ mod tests {
             view.update(cx, |v, cx| v.find_messages(w, cx));
             w.render_frame(cx);
         });
-        let [_, author, date] = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
-        for (field, value) in [(author, "@bob:localhost"), (date, "2026-12-20")] {
-            cx.update(|w, cx| {
-                view.update(cx, |v, _| v.found = Some("$old".into()));
-                field.update(cx, |f, cx| f.focus(w, cx));
-                w.render_frame(cx);
-                w.input(value, cx);
+        let search = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
+        cx.update(|w, cx| {
+            view.update(cx, |v, _| {
+                v.found = Some("$old".into());
+                v.people
+                    .names
+                    .insert("@bob:localhost".into(), "Борис".into());
             });
-            cx.update(|_, cx| {
-                assert_eq!(field.read(cx).value().as_ref(), value);
-                assert!(view.read(cx).found.is_none());
+            search.fields[1].update(cx, |f, cx| f.focus(w, cx));
+            w.render_frame(cx);
+            w.input("Бор", cx);
+        });
+        cx.update(|w, cx| {
+            assert!(view.read(cx).found.is_none());
+            w.render_frame(cx);
+            w.press("enter", cx);
+            assert_eq!(search.fields[1].read(cx).value().as_ref(), "@bob:localhost");
+            search.date.update(cx, |f, cx| {
+                f.set_date("2026-12-20".parse::<jiff::civil::Date>().unwrap(), w, cx)
             });
-        }
+            assert_eq!(
+                search.date.read(cx).date_time().format("%Y-%m-%d").unwrap(),
+                "2026-12-20"
+            );
+        });
         cx.update(|w, cx| {
             w.press("escape", cx);
             w.render_frame(cx);
