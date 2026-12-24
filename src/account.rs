@@ -1,6 +1,7 @@
 //! Account, recovery and destructive action confirmation panels.
 use super::*;
 
+mod deletion;
 mod login;
 
 #[cfg(target_os = "macos")]
@@ -424,7 +425,15 @@ impl Messenger {
         self.backup_note = None;
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
-        self.panel = if matches!(self.panel, Panel::Backup | Panel::Logout) {
+        if self.panel == Panel::DeleteAccount {
+            self.deletion = None;
+            self.password
+                .update(cx, |field, cx| field.set_value("", w, cx));
+        }
+        self.panel = if matches!(
+            self.panel,
+            Panel::Backup | Panel::Logout | Panel::DeleteAccount
+        ) {
             Panel::Account
         } else {
             Panel::Chats
@@ -470,6 +479,9 @@ impl Messenger {
             .on_click(cx.listener(|v, _, w, cx| {
                 v.account_back(w, cx);
             }));
+        if self.panel == Panel::DeleteAccount {
+            return card.child(self.deletion_form(cx));
+        }
         if self.panel == Panel::Forget || self.panel == Panel::Logout {
             let local = self.panel == Panel::Forget;
             let expired = self.connection == Some(Connection::Expired);

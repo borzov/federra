@@ -1049,6 +1049,21 @@ impl Messenger {
                             cx.notify();
                         })),
                 )
+                .child(
+                    Button::new("delete-account")
+                        .compact()
+                        .danger()
+                        .label(tr::delete_account())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if v.in_settings {
+                                cx.emit(settings::Change::OpenDeletion);
+                            } else if !v.busy {
+                                v.error = None;
+                                v.panel = Panel::DeleteAccount;
+                                cx.notify();
+                            }
+                        })),
+                )
                 .when(self.desktop.keep_running(), |d| {
                     d.child(
                         Button::new("quit")

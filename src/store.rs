@@ -4,7 +4,9 @@ pub(crate) use accounts::erase_local_profiles;
 #[cfg(all(feature = "desktop", test))]
 pub(crate) use accounts::erase_profiles;
 mod accounts;
+mod deactivation;
 pub use accounts::{LocalAccount, saved_accounts, select_account};
+pub use deactivation::DeletionChallenge;
 mod refresh;
 mod registration;
 mod server;
@@ -340,8 +342,15 @@ impl Store {
     }
 
     pub(crate) fn forget(&self) -> Result<(), ChatError> {
+        self.forget_profile(None)
+    }
+
+    fn forget_profile(&self, expected: Option<Uuid>) -> Result<(), ChatError> {
         let entry = self.entry.lock().map_err(|_| ChatError::Storage)?;
         let saved = read(&entry).ok().flatten();
+        if expected.is_some() && saved.as_ref().map(|s| s.folder) != expected {
+            return Err(ChatError::Storage);
+        }
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {
                 if let Some(saved) = saved {

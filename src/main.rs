@@ -41,6 +41,7 @@ enum Panel {
     Start,
     Manage,
     Logout,
+    DeleteAccount,
     Forget,
 }
 
@@ -80,6 +81,7 @@ struct Messenger {
     show_recovery: bool,
     trusted_device: bool,
     password: Entity<InputState>,
+    deletion: Option<Arc<element_native::DeletionChallenge>>,
     formatting: composing::Editors,
     revealed_spoilers: std::collections::HashSet<String>,
     draft: Entity<TextareaState>,
@@ -358,6 +360,7 @@ impl Messenger {
             trusted_device: false,
             server: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org")),
+            deletion: None,
             password: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder(crate::tr::password())
@@ -571,6 +574,8 @@ impl Messenger {
         self.room_settings = None;
         self.manager = Default::default();
         self.devices = Default::default();
+        self.deletion = None;
+        self.password.update(cx, |f, cx| f.set_value("", w, cx));
         self.global = None;
         self.revision += 1;
         self.rooms_loading = None;
@@ -647,7 +652,6 @@ impl Messenger {
             .update(cx, |field, cx| field.set_value("", w, cx));
         for input in [
             &self.search,
-            &self.password,
             &self.account,
             &self.server,
             &self.address,

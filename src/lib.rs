@@ -68,7 +68,7 @@ mod timeline;
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
 pub use store::{
-    LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
+    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
     resume_session, saved_accounts, select_account,
 };
 pub use timeline::{History, RoomPeople, Timeline};
@@ -428,6 +428,10 @@ pub enum ChatError {
     Revoke,
     #[error("{}", crate::tr::this_server_requires_a_verification_method_that())]
     UnsupportedAuth,
+    #[error("{}", crate::tr::deletion_unconfirmed())]
+    Deactivation,
+    #[error("{}", crate::tr::deletion_cleanup_failed())]
+    DeactivationCleanup,
     #[error("{}", crate::tr::the_server_rejected_the_password_check_it())]
     DevicePassword,
     #[error("{}", crate::tr::could_not_start_verification_make_sure_both())]

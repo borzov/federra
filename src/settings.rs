@@ -10,6 +10,7 @@ pub(super) enum Change {
     ConfigureLock(Option<element_native::screen_lock::Options>, String),
     DangerZone(element_native::DangerZoneSettings),
     SignOut(bool),
+    OpenDeletion,
 }
 impl EventEmitter<Change> for Messenger {}
 
@@ -213,7 +214,7 @@ impl Messenger {
                             v.recovery_pending = false;
                             v.refresh(w, cx);
                         }
-                        Change::SignOut(pause) => {
+                        Change::SignOut(_) | Change::OpenDeletion => {
                             if v.busy {
                                 source.update(cx, |child, cx| {
                                     child.error = Some(ChatError::InUse);
@@ -223,7 +224,12 @@ impl Messenger {
                             }
                             let _ = window.update(cx, |_, w, _| w.remove_window());
                             w.activate_window();
-                            v.sign_out(*pause, w, cx);
+                            if let Change::SignOut(pause) = change {
+                                v.sign_out(*pause, w, cx);
+                            } else {
+                                v.panel = Panel::DeleteAccount;
+                                v.error = None;
+                            }
                         }
                     }
                     cx.notify();

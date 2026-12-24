@@ -199,9 +199,19 @@ struct Inbox: View {
                             }.disabled(busy)
                             Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
                             logoutButton(session)
+                            NavigationLink("Удалить аккаунт") {
+                                AccountDeletion(session: session, busy: $busy) { error in
+                                    guard self.session === session else { return }
+                                    clearAccount()
+                                    if let error {
+                                        checked = false
+                                        failure = errorMessage(error: error)
+                                    }
+                                }
+                            }.disabled(busy)
                         }
                         .navigationTitle("Аккаунт")
-                        .toolbar { Button("Готово") { showAccount = false } }
+                        .toolbar { Button("Готово") { showAccount = false }.disabled(busy) }
                     }
                 }
                 .refreshable { session.syncFeed().retry(); await refresh(session) }
@@ -581,24 +591,28 @@ struct Inbox: View {
                 try await Task.detached {
                     if pause { try client.pauseAccount() } else { try client.logout() }
                 }.value
-                organization = nil
-                notifications.reset()
-                showAccount = false
-                selected = nil
-                invitation = nil
-                drafts.removeAll()
-                account = ""
-                filter = 0
-                pendingDevice = nil
-                connection = nil
-                showRecovery = false
-                session = nil
-                revision += 1
-                rooms = []
-                search = ""
-                failure = nil
+                clearAccount()
             } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
         }
+    }
+
+    private func clearAccount() {
+        organization = nil
+        notifications.reset()
+        showAccount = false
+        selected = nil
+        invitation = nil
+        drafts.removeAll()
+        account = ""
+        filter = 0
+        pendingDevice = nil
+        connection = nil
+        showRecovery = false
+        session = nil
+        revision += 1
+        rooms = []
+        search = ""
+        failure = nil
     }
 }
 

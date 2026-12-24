@@ -332,6 +332,7 @@ fn desktop_sso_accepts_loopback_and_cancel_stops_waiting() {
 
 mod rotation;
 
+mod deactivation;
 mod registration;
 
 #[cfg(feature = "desktop")]

@@ -7,7 +7,7 @@ final class LocalizationTests: XCTestCase {
         for language in languages {
             let url = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"))
             let bundle = try XCTUnwrap(Bundle(url: url))
-            for key in ["Войти", "Убрать реакцию %@", "Ветка · новых %llu"] {
+            for key in ["Войти", "Удалить аккаунт", "Удалить навсегда", "Убрать реакцию %@", "Ветка · новых %llu"] {
                 XCTAssertNotEqual(bundle.localizedString(forKey: key, value: "MISSING", table: nil), "MISSING")
             }
             let title = "Иван 100% {name}"
