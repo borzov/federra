@@ -1,0 +1,85 @@
+#!/bin/bash
+# Exercise the release script without signing, submitting or mounting a real image.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/scripts" "$tmp/target/release" "$tmp/prototype" "$tmp/bin"
+cp "$(dirname "$0")/package-macos.sh" "$tmp/scripts/"
+cp "$(dirname "$0")/localize.py" "$tmp/scripts/"
+mkdir "$tmp/ios" "$tmp/packaging"
+cp "$(dirname "$0")/../packaging/PrivacyInfo.xcprivacy" "$tmp/packaging/"
+cp "$(dirname "$0")/../ios/localization.json" "$tmp/ios/"
+cp -R "$(dirname "$0")/../locales" "$tmp/"
+cd "$tmp"
+echo original >target/release/federra
+touch prototype/LUCIDE-LICENSE
+for cmd in codesign sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"; done
+cat >bin/xcrun <<'EOF'
+#!/bin/bash
+case $1 in
+    dwarfdump) echo 'UUID: 1234 (arm64) federra' ;;
+    strip) [[ $2 == -x ]] && echo stripped >"$3" ;;
+esac
+EOF
+printf '#!/bin/sh\necho fixture#0.1.9\n' >bin/cargo
+cat >bin/hdiutil <<'EOF'
+#!/bin/bash
+case $1 in
+    create) [[ $* == *"-format ULFO "* ]] && touch "${!#}" ;;
+    attach) mkdir -p "$3/Federra.app"; touch attached ;;
+    detach) touch detached ;;
+esac
+EOF
+cat >bin/spctl <<'EOF'
+#!/bin/bash
+echo "${!#}" >> assessed
+exit "$ASSESS_STATUS"
+EOF
+chmod +x bin/{cargo,hdiutil,spctl,xcrun}
+export PATH="$tmp/bin:$PATH" MACOS_SIGN_IDENTITY=test MACOS_NOTARY_PROFILE=test
+unset CARGO_TARGET_DIR BUILD_NUMBER
+if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
+    echo 'Distribution reused the default build number' >&2
+    exit 1
+fi
+export BUILD_NUMBER=29
+if ASSESS_STATUS=3 bash scripts/package-macos.sh --distribution; then
+    echo 'Gatekeeper rejection did not stop distribution' >&2
+    exit 1
+fi
+[[ -f attached && -f detached && ! -d target/release/Federra.app ]]
+[[ $(cat assessed) == */mounted/Federra.app ]]
+if compgen -G 'target/dist/*.dmg' >/dev/null; then exit 1; fi
+ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution
+compgen -G 'target/dist/*.dmg' >/dev/null
+[[ $(cat target/release/federra) == original ]]
+[[ $(cat target/symbols/federra-1234) == original ]]
+[[ $(cat target/release/Federra.app/Contents/MacOS/federra) == stripped ]]
+cmp packaging/PrivacyInfo.xcprivacy target/release/Federra.app/Contents/Resources/PrivacyInfo.xcprivacy
+for catalog in locales/*.json; do
+    lang=$(basename "$catalog" .json)
+    test -s "target/release/Federra.app/Contents/Resources/$lang.lproj/InfoPlist.strings"
+done
+mkdir target/debug
+cp target/release/federra target/debug/
+bash scripts/package-macos.sh
+cmp target/debug/federra target/debug/Federra.app/Contents/MacOS/federra
+ASSESS_STATUS=3 bash scripts/package-macos.sh --signed-local
+[[ $(wc -l <assessed) -eq 2 ]]
+mkdir -p target/sandbox/release
+cp target/release/federra target/sandbox/release/
+touch target/sandbox/GPUI-LICENSE.txt
+for cmd in build-sandbox-macos sign-sandbox-macos check-appkit; do
+    ln -s /usr/bin/true "scripts/$cmd.sh"
+done
+echo keep >target/release/Federra.app/marker
+BUILD_NUMBER=123 bash scripts/package-macos.sh --sandbox
+[[ -f target/sandbox/Federra.app/Contents/Resources/GPUI-LICENSE.txt ]]
+[[ -f target/release/Federra.app/marker ]]
+if compgen -G 'target/dist/*-123-*.dmg' >/dev/null; then exit 1; fi
+echo different >target/release/federra
+if bash scripts/package-macos.sh --release; then
+    echo 'Reused a UUID with different symbols' >&2
+    exit 1
+fi
+[[ $(cat target/symbols/federra-1234) == original ]]

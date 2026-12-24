@@ -199,12 +199,9 @@ impl Messenger {
 
     pub(super) fn voice_action(&self, event: &str) -> (&'static [u8], &'static str) {
         match self.player.as_ref().filter(|p| p.event == event) {
-            Some(p) if p.paused => (include_bytes!("icons/play.svg"), tr("Продолжить", "Resume")),
-            Some(_) => (include_bytes!("icons/pause.svg"), tr("Пауза", "Pause")),
-            None => (
-                include_bytes!("icons/play.svg"),
-                tr("Воспроизвести", "Play"),
-            ),
+            Some(p) if p.paused => (include_bytes!("icons/play.svg"), tr::resume()),
+            Some(_) => (include_bytes!("icons/pause.svg"), tr::pause()),
+            None => (include_bytes!("icons/play.svg"), tr::play()),
         }
     }
 
@@ -292,15 +289,12 @@ impl Messenger {
                         })),
                 )
                 .child(
-                    view::tool(
-                        "stop-voice",
-                        include_bytes!("icons/x.svg"),
-                        tr("Остановить", "Stop"),
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.player = None;
-                        cx.notify();
-                    })),
+                    view::tool("stop-voice", include_bytes!("icons/x.svg"), tr::stop()).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.player = None;
+                            cx.notify();
+                        }),
+                    ),
                 ),
         )
     }

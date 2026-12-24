@@ -4,7 +4,15 @@ fn picker_keys(reactions: &[element_native::Reaction]) -> Vec<String> {
     let mut keys: Vec<_> = reactions.iter().map(|r| r.key.clone()).collect();
     for key in element_native::reaction_choices().into_iter().chain(
         [
-            "👏", "🙏", "🎉", "😍", "🤔", "💯", "👌", "🤝", "👀", "😅", "🚀", "👎",
+            "👏", "🙏", "🎉", "😍", "🤔", "💯", "👌", "🤝", "👀", "😅", "🚀", "👎", "😀", "😃",
+            "😄", "😁", "😆", "🤣", "😊", "🙂", "🙃", "😉", "😇", "🥰", "😘", "😋", "😜", "🤪",
+            "🥳", "🤩", "😎", "🥹", "🥲", "😏", "😌", "🤗", "🤭", "🫣", "🤫", "🫡", "🧐", "🙄",
+            "😬", "😐", "😴", "🤯", "😱", "😳", "🥺", "😭", "😞", "😤", "😡", "🤬", "🤦", "🤷",
+            "🤒", "🤢", "🥶", "🥵", "👋", "✋", "✌️", "🤞", "🤟", "🤘", "💪", "🙌", "🫶", "👊",
+            "✊", "🫰", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💖", "💋", "💘",
+            "🐱", "🐶", "🦊", "🐻", "🐼", "🐸", "🙈", "🦄", "🐝", "🌹", "🌻", "🍀", "☀️", "🌙",
+            "⭐", "✨", "🌈", "⚡", "💥", "❄️", "🍕", "☕", "🍻", "🎂", "🎁", "🎈", "🏆", "🎯",
+            "💡", "💎", "✅", "❌", "❓", "❗", "⚠️", "🆗",
         ]
         .map(String::from),
     ) {
@@ -25,7 +33,7 @@ impl Messenger {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let target = post.id.clone();
-        let label = tr("Реакция", "Reaction");
+        let label = tr::reaction();
         let button = if post.reactions.is_empty() {
             actions::menu_item(
                 ("reactions", index),
@@ -39,7 +47,7 @@ impl Messenger {
                 .px_0()
                 .min_w_0()
                 .flex_shrink_1()
-                .accessibility_label(tr("Выбрать реакцию", "Choose reaction"))
+                .accessibility_label(tr::choose_reaction())
                 // Show only whole chips in one row. The picker still lists every reaction.
                 .child(
                     div()
@@ -60,7 +68,7 @@ impl Messenger {
                                 .px_2()
                                 .py_1()
                                 .text_xs()
-                                .bg(tone(if r.mine { 0x2479cc } else { 0xe7f1fa }))
+                                .bg(tone(if r.mine { 0x0057ad } else { 0xe7f1fa }))
                                 .text_color(if r.mine {
                                     rgb(0xffffff)
                                 } else {
@@ -95,7 +103,7 @@ impl Messenger {
         div().flex().justify_between().children(
             element_native::reaction_choices()
                 .into_iter()
-                .take(4)
+                .take(6)
                 .enumerate()
                 .map(|(i, key)| self.reaction_option(post, i, key, true, cx)),
         )
@@ -113,16 +121,34 @@ impl Messenger {
         let existing = post.reactions.iter().find(|r| r.key == key);
         let mine = existing.is_some_and(|r| r.mine);
         let label = if mine {
-            translated_format!("Убрать реакцию {key}", "Remove reaction {key}")
+            tr::remove_reaction_key(&key)
         } else {
-            translated_format!("Поставить реакцию {key}", "React with {key}")
+            tr::react_with_key(&key)
         };
         Button::new((if quick { "quick-reaction" } else { "react" }, index))
             .compact()
-            .label(match existing {
-                Some(r) if !quick => format!("{key} · {}", r.count),
-                _ => key.clone(),
-            })
+            .when(quick, |b| b.min_w_0().w(px(34.)).px_0())
+            .when(!quick, |b| b.min_w(px(34.)).h(px(34.)).px_1())
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(px(if quick { 16. } else { 21. }))
+                            .max_w(px(64.))
+                            .truncate()
+                            .child(key.clone()),
+                    )
+                    .when_some(existing.filter(|_| !quick), |d, r| {
+                        d.child(div().text_xs().child(if mine {
+                            format!("✓ {}", r.count)
+                        } else {
+                            r.count.to_string()
+                        }))
+                    }),
+            )
             .accessibility_label(label.clone())
             .tooltip(label)
             .map(|b| if mine { b.primary() } else { b.ghost() })
@@ -154,38 +180,54 @@ impl Messenger {
         let keys = picker_keys(&post.reactions);
         div()
             .id("reactions")
+            .flex()
+            .flex_col()
             .p_2()
-            .bg(tone(0xffffff))
+            .gap_1()
+            .bg(tone(0xf7f7f8))
             .max_h(px(210.))
-            .overflow_y_scroll()
-            .child(div().truncate().child(crate::translated_format!(
-                "Реакция на «{}»",
-                "React to “{}”",
-                post.body.chars().take(55).collect::<String>()
-            )))
-            .child(div().text_xs().child(crate::tr(
-                "Сервер видит реакцию и ID сообщения. Повторный выбор снимает реакцию.",
-                "The server sees the reaction and message ID. Select it again to remove it.",
-            )))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .mt_2()
-                    .children(
-                        keys.into_iter()
-                            .enumerate()
-                            .map(|(i, key)| self.reaction_option(post, i, key, false, cx)),
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        appearance::menu_label()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(crate::tr::react_to(
+                                post.body.chars().take(55).collect::<String>(),
+                            )),
                     )
                     .child(
                         Button::new("dismiss-reactions")
+                            .ghost()
                             .compact()
-                            .label(crate::tr("Закрыть", "Close"))
+                            .label(crate::tr::close())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.reaction_target = None;
                                 cx.notify();
                             })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tone(0x697383))
+                    .child(crate::tr::the_server_sees_the_reaction_and_message()),
+            )
+            .child(
+                div()
+                    .id(format!("reaction-grid-{}", post.id))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            keys.into_iter()
+                                .enumerate()
+                                .map(|(i, key)| self.reaction_option(post, i, key, false, cx)),
+                        ),
                     ),
             )
     }
@@ -204,5 +246,10 @@ mod tests {
         assert_eq!(&keys[..2], ["🎉", "👍"]);
         assert_eq!(keys.iter().filter(|k| *k == "👍").count(), 1);
         assert!(keys.contains(&"👏".to_owned()));
+        assert!(keys.len() >= 120);
+        assert_eq!(
+            keys.iter().collect::<std::collections::HashSet<_>>().len(),
+            keys.len()
+        );
     }
 }

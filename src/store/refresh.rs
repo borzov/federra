@@ -63,11 +63,5 @@ async fn retry_save(entry: Weak<Mutex<Entry>>, folder: Uuid, client: matrix_sdk:
             return;
         }
     }
-    eprintln!(
-        "{}",
-        crate::tr(
-            "Не удалось сохранить обновлённую сессию. После перезапуска может потребоваться вход.",
-            "Could not save your updated session. Sign-in may be required after restarting."
-        )
-    );
+    eprintln!("{}", crate::tr::could_not_save_your_updated_session_sign());
 }

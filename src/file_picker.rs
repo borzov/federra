@@ -68,9 +68,9 @@ impl Messenger {
             multiple: !sticker,
             prompt: Some(
                 if sticker {
-                    crate::tr("Отправить стикер", "Send sticker")
+                    crate::tr::send_sticker()
                 } else {
-                    crate::tr("Выбрать файлы", "Choose files")
+                    crate::tr::choose_files()
                 }
                 .into(),
             ),
@@ -86,7 +86,7 @@ impl Messenger {
                 }
                 let paths = match path {
                     Ok(Ok(Some(paths))) => paths,
-                    Ok(Ok(None)) => return,
+                    Ok(Ok(None)) => return v.focus_composer(w, cx),
                     _ => {
                         v.error = Some(ChatError::Attachment);
                         cx.notify();

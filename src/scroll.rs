@@ -61,6 +61,7 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
         .map(|n| Post {
             id: format!("${n}"),
             body: "same".into(),
+            protection: element_native::MessageProtection::Plain,
             undecrypted: false,
             sender: "@a:example.org".into(),
             timestamp: 123,
@@ -491,6 +492,13 @@ pub(crate) mod tests {
             assert!(delivery.right() < w.find(("bubble", 99usize)).bounds().right());
             w.click(("reactions", 99usize), cx);
             assert_eq!(view.read(cx).reaction_target.as_deref(), Some("$99"));
+            w.render_frame(cx);
+            let first = w.find(("react", 0usize)).bounds();
+            let close = w.find("dismiss-reactions").bounds();
+            assert!(first.top() >= close.bottom());
+            assert!(first.bottom() <= px(480.));
+            w.click("dismiss-reactions", cx);
+            assert!(view.read(cx).reaction_target.is_none());
         });
     }
 
@@ -515,8 +523,19 @@ pub(crate) mod tests {
             w.right_click(("bubble", 0usize), cx);
             w.render_frame(cx);
             let menu = w.find("message-actions").bounds();
+            assert!(w.find(("quick-reaction", 5usize)).bounds().right() <= menu.right());
+            w.press("down", cx);
+            assert!(view.read(cx).menu_focus.contains_focused(w, cx));
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).action_menu.is_none());
+            w.right_click(("bubble", 0usize), cx);
+            w.render_frame(cx);
             let delete = w.find(("delete", 0usize)).bounds();
-            assert!(delete.bottom() <= menu.bottom() - px(4.));
+            assert!(
+                delete.bottom() <= menu.bottom() - px(4.),
+                "{menu:?} {delete:?}"
+            );
             assert!(menu.origin.y >= px(0.));
             assert!(menu.bottom() <= w.viewport_size().height);
             w.click(("delete", 0usize), cx);

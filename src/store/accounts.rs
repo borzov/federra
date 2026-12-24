@@ -12,11 +12,86 @@ const LEGACY: &str = "org.element-native.matrix";
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "ios")]
+mod ios_keychain {
+    use keyring::credential::CredentialApi;
+    use security_framework::{
+        access_control::{ProtectionMode, SecAccessControl},
+        passwords::{
+            PasswordOptions, delete_generic_password, get_generic_password,
+            set_generic_password_options,
+        },
+    };
+
+    #[derive(Debug)]
+    struct ThisDeviceOnlyCredential {
+        service: String,
+        account: String,
+    }
+
+    impl CredentialApi for ThisDeviceOnlyCredential {
+        fn set_password(&self, password: &str) -> keyring::Result<()> {
+            self.set_secret(password.as_bytes())
+        }
+
+        fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+            let mut opts = PasswordOptions::new_generic_password(&self.service, &self.account);
+            let ac = SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+                0,
+            )
+            .map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))?;
+            opts.set_access_control(ac);
+            set_generic_password_options(secret, opts)
+                .map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))
+        }
+
+        fn get_password(&self) -> keyring::Result<String> {
+            let bytes = self.get_secret()?;
+            String::from_utf8(bytes).map_err(|e| keyring::Error::BadEncoding(e.into_bytes()))
+        }
+
+        fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+            match get_generic_password(&self.service, &self.account) {
+                Ok(bytes) => Ok(bytes),
+                Err(e) if e.code() == -25300 => Err(keyring::Error::NoEntry),
+                Err(e) => Err(keyring::Error::PlatformFailure(Box::new(e))),
+            }
+        }
+
+        fn delete_credential(&self) -> keyring::Result<()> {
+            match delete_generic_password(&self.service, &self.account) {
+                Ok(()) => Ok(()),
+                Err(e) if e.code() == -25300 => Err(keyring::Error::NoEntry),
+                Err(e) => Err(keyring::Error::PlatformFailure(Box::new(e))),
+            }
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Debug::fmt(self, f)
+        }
+    }
+
+    pub(super) fn entry(service: &str, name: &str) -> keyring::Entry {
+        keyring::Entry::new_with_credential(Box::new(ThisDeviceOnlyCredential {
+            service: service.to_owned(),
+            account: name.to_owned(),
+        }))
+    }
+}
+
 fn entry(name: &str) -> Result<Entry, ChatError> {
     #[cfg(target_os = "macos")]
     let service = macos::service(name)?;
     #[cfg(not(target_os = "macos"))]
     let service = LEGACY;
+    #[cfg(target_os = "ios")]
+    return Ok(ios_keychain::entry(service, name));
+    #[cfg(not(target_os = "ios"))]
     Entry::new(service, name).map_err(|_| ChatError::Storage)
 }
 
@@ -136,11 +211,17 @@ impl LockedDevice {
 #[cfg(feature = "desktop")]
 impl Session {
     pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
-        if self
-            .runtime
-            .block_on(self.client.state_store().get_custom_value(sync::REVOKED))
-            .map_err(|_| ChatError::Storage)?
-            .is_none()
+        let marked = self
+            .store
+            .revocation_marker
+            .get()
+            .ok_or(ChatError::Storage)?
+            .try_exists()
+            .map_err(|_| ChatError::Storage)?;
+        if !marked
+            && !self
+                .runtime
+                .block_on(self.records().read_flag(sync::REVOKED))?
         {
             return Err(ChatError::Storage);
         }
@@ -158,12 +239,14 @@ impl Session {
                 continue;
             }
             let store = Store {
+                danger: self.store.danger,
                 root: self.store.root.clone(),
                 slot,
                 entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
                 record_lock: Default::default(),
                 cipher: Default::default(),
                 retired: Default::default(),
+                revocation_marker: Default::default(),
                 _lock: self
                     .store
                     ._lock
@@ -269,7 +352,7 @@ mod tests {
             session: client.matrix_auth().session().unwrap(),
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
-            passphrase: Uuid::new_v4().to_string(),
+            passphrase: generate_db_passphrase().unwrap(),
         };
         saved.save(&current).unwrap();
         saved.save(&target).unwrap();
@@ -330,22 +413,32 @@ mod tests {
 #[cfg(feature = "desktop")]
 pub(crate) fn erase_local_profiles() -> Result<(), ChatError> {
     let store = Store::open()?;
-    let index = index()?;
-    let slots = Slots::read(&index)?;
+    erase_profiles(&store.root, &index()?, device)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn erase_profiles<E: std::borrow::Borrow<Entry>>(
+    root: &std::path::Path,
+    index: &Entry,
+    device: impl Fn(Uuid) -> Result<E, ChatError>,
+) -> Result<(), ChatError> {
+    let slots = Slots::read(index)?;
     let entries = std::iter::once(slots.current)
         .chain(slots.parked)
         .map(device)
         .collect::<Result<Vec<_>, _>>()?;
     // Remove data first so each remaining credential is a retry manifest.
     for entry in entries {
-        if let Some(saved) = read(&entry)? {
-            remove_local_folder(&store.root, saved.folder)?;
+        let entry = entry.borrow();
+        if let Some(saved) = read(entry)? {
+            remove_local_folder(root, saved.folder)?;
             entry.delete_credential().map_err(|_| ChatError::Storage)?;
         }
     }
     if cleanup_pending() {
         return Err(ChatError::Storage);
     }
+    crate::security::reset_danger_zone(root)?;
     match index.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         _ => Err(ChatError::Storage),

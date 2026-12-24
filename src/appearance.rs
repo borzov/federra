@@ -3,7 +3,7 @@ use component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum Readers {
     Inline,
     #[default]
@@ -24,6 +24,7 @@ enum Mode {
 pub(super) struct Appearance {
     pub(super) motion: motion::Mode,
     mode: Mode,
+    high_contrast: bool,
     pub(super) readers: Readers,
     pub(super) hide_preview: bool,
     pub(super) modified_enter: bool,
@@ -67,20 +68,19 @@ enum SidebarWidth {
     Wide,
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Pattern {
-    #[default]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Pattern {
     Doodles,
     Dots,
     Grid,
     Waves,
     Stars,
+    #[default]
     Solid,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 enum Palette {
-    #[default]
     Sky,
     Mint,
     Sage,
@@ -88,6 +88,7 @@ enum Palette {
     Peach,
     Rose,
     Lilac,
+    #[default]
     Gray,
 }
 
@@ -101,7 +102,7 @@ impl Palette {
             Self::Peach => (0xffe6d9, 0x2d1f17, 0xf2bb98, 0x79492f),
             Self::Rose => (0xfae3eb, 0x2d1823, 0xeba9c0, 0x763852),
             Self::Lilac => (0xeee7fa, 0x231e32, 0xcbb4ea, 0x594675),
-            Self::Gray => (0xf1f2f3, 0x202124, 0xc2c5ca, 0x50535a),
+            Self::Gray => (0xf6f7fa, 0x17181b, 0xc2c5ca, 0x50535a),
         };
         rgb(match (dark(), ink) {
             (false, false) => light,
@@ -113,10 +114,44 @@ impl Palette {
 }
 
 // GPUI uses one application theme, including callbacks that draw outside Render.
-thread_local! { static DARK:Cell<bool>=const {Cell::new(false)}; }
+thread_local! {
+    static DARK:Cell<bool>=const {Cell::new(false)};
+    static CONTRAST:Cell<bool>=const {Cell::new(false)};
+    static OPAQUE:Cell<bool>=const {Cell::new(false)};
+}
+
+pub(super) fn scrim() -> Rgba {
+    if OPAQUE.get() {
+        tone(0xf7f7f8)
+    } else {
+        rgba(0x0b1c3640)
+    }
+}
+
+fn color(light: u32, night: bool, contrast: bool) -> u32 {
+    if contrast {
+        match light {
+            0x718196 | 0x567085 | 0x536980 | 0x8496ab | 0x56728c | 0x6184a0 | 0x697383
+            | 0x62758c => return if night { 0xffffff } else { 0x22262e },
+            0xe6ecf2 | 0xe4e9ef => return if night { 0x949ba8 } else { 0x767b84 },
+            0x0064ce | 0x1976d2 => return 0x004998,
+            _ => {}
+        }
+    }
+    if night {
+        return dark_color(light);
+    }
+    match light {
+        0x718196 | 0x567085 | 0x536980 | 0x8496ab | 0x56728c | 0x6184a0 | 0x697383 | 0x62758c => {
+            0x535f70
+        }
+        0x2484e8 | 0x146fc8 | 0x2479b3 | 0x1976d2 => 0x005dbd,
+        _ => light,
+    }
+}
 
 pub(super) fn tone(light: u32) -> Rgba {
-    rgb(if dark() { dark_color(light) } else { light })
+    rgb(color(light, dark(), CONTRAST.get()))
 }
 
 fn dark_color(light: u32) -> u32 {
@@ -128,11 +163,14 @@ fn dark_color(light: u32) -> u32 {
         0x697383 => 0xb8bec9,
         0xececf0 => 0x304152,
         0x1976d2 => 0x285a87,
-        0xffffff => 0x202e3d,
+        0xffffff => 0x292a30,
         0xdeecf6 | 0xe4eff8 | 0xf1f5fa | 0xf5f5f7 => 0x101a24,
-        0xcaf5d9 => 0x164f47,
+        0x0064ce => 0x0759b6,
         0x000000 => 0xffffff,
-        0x276049 => 0xd4f8e9,
+        0xfff8e6 => 0x44351e,
+        0x8a5300 => 0xffdc90,
+        0xfff0ee => 0x49232c,
+        0x62758c => 0xb8bec9,
         0xb7dcff => 0x1d527e,
         0xe6ecf2 | 0xe4e9ef => 0x35485d,
         0xeff4f9 | 0xeef5fa | 0xf4f8fc | 0xeff6ff | 0xe7f1fa => 0x2b4056,
@@ -149,6 +187,101 @@ fn dark_color(light: u32) -> u32 {
 
 pub(super) fn dark() -> bool {
     DARK.get()
+}
+
+pub(super) fn menu_label() -> Div {
+    div()
+        .font_family(".SystemUIFont")
+        .font_weight(FontWeight::NORMAL)
+        .text_size(rems(1.))
+        .line_height(rems(1.35))
+}
+
+pub(super) fn menu_choice(label: impl Into<SharedString>) -> component::menu::PopupMenuItem {
+    let label = label.into();
+    let text = label.clone();
+    component::menu::PopupMenuItem::element(move |_, _| {
+        menu_label().min_w_0().truncate().child(text.clone())
+    })
+    .accessibility_label(label)
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) enum Preference {
+    Family(bool, String),
+    Size(bool, u8),
+    Wallpaper(Pattern),
+    Language(Option<String>),
+    Send(bool),
+    Receipts(Readers),
+    Motion(motion::Mode),
+}
+
+fn choice_button(
+    button: Button,
+    items: impl Fn(&App) -> Vec<(String, bool, Preference)> + 'static,
+) -> AnyElement {
+    use component::{menu::DropdownMenu, native_menu::NativeMenu};
+    if cfg!(all(target_os = "macos", not(test))) {
+        return button
+            .on_click(move |event, w, cx| {
+                let menu = items(cx).into_iter().fold(
+                    NativeMenu::new(),
+                    |menu, (label, checked, action)| {
+                        menu.menu_with_check(label, checked, Box::new(action))
+                    },
+                );
+                menu.show(event.position(), w, cx);
+            })
+            .into_any_element();
+    }
+    button
+        .dropdown_menu(move |menu, _, cx| {
+            items(cx).into_iter().fold(
+                menu.scrollable(true).max_h(px(260.)),
+                |menu, (label, checked, action)| {
+                    menu.item(menu_choice(label).checked(checked).action(Box::new(action)))
+                },
+            )
+        })
+        .into_any_element()
+}
+
+pub(super) fn languages() -> [(Option<&'static str>, &'static str); 12] {
+    [
+        (None, tr::system()),
+        (Some("ru"), "Русский"),
+        (Some("en"), "English"),
+        (Some("de"), "Deutsch"),
+        (Some("fr"), "Français"),
+        (Some("es"), "Español"),
+        (Some("pt-BR"), "Português (Brasil)"),
+        (Some("it"), "Italiano"),
+        (Some("pl"), "Polski"),
+        (Some("nl"), "Nederlands"),
+        (Some("ja"), "日本語"),
+        (Some("zh-Hans"), "简体中文"),
+    ]
+}
+
+pub(super) fn preference_menu<const N: usize>(
+    id: &'static str,
+    choices: [(&'static str, Preference); N],
+    selected: usize,
+) -> AnyElement {
+    choice_button(
+        Button::new(id)
+            .compact()
+            .label(format!("{}  ▾", choices[selected].0)),
+        move |_| {
+            choices
+                .iter()
+                .enumerate()
+                .map(|(i, (label, action))| ((*label).to_owned(), i == selected, action.clone()))
+                .collect()
+        },
+    )
 }
 
 fn appearance_row() -> Div {
@@ -215,6 +348,12 @@ impl Appearance {
         }
         appearance.interface.points = appearance.interface.points.clamp(12, 17);
         appearance.messages.points = appearance.messages.points.clamp(11, 24);
+        if !languages()
+            .iter()
+            .any(|(code, _)| *code == appearance.language.as_deref())
+        {
+            appearance.language = None;
+        }
         Some(appearance)
     }
     fn typeface(&self, messages: bool) -> &Typeface {
@@ -280,7 +419,20 @@ impl Appearance {
         self.apply(w, cx);
     }
 
+    pub(super) fn display_options(&self) {
+        let contrast = self.high_contrast;
+        #[cfg(target_os = "macos")]
+        {
+            let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+            CONTRAST.set(contrast || workspace.accessibilityDisplayShouldIncreaseContrast());
+            OPAQUE.set(workspace.accessibilityDisplayShouldReduceTransparency());
+        }
+        #[cfg(not(target_os = "macos"))]
+        CONTRAST.set(contrast);
+    }
+
     fn apply(&self, w: &mut Window, cx: &mut App) {
+        self.display_options();
         let mode = match self.mode {
             Mode::Light => ThemeMode::Light,
             Mode::Dark => ThemeMode::Dark,
@@ -292,7 +444,9 @@ impl Appearance {
             theme.font_size = self.font();
             theme.font_family = self.interface.name();
             let colors = &mut theme.colors;
-            colors.button_primary = rgb(0x1976d2).into();
+            colors.popover_foreground = tone(0x18191c).into();
+            colors.popover = tone(0xf7f7f8).into();
+            colors.button_primary = tone(0x0064ce).into();
             colors.button_primary_hover = rgb(0x146fc8).into();
             colors.button_primary_active = rgb(0x125faa).into();
             colors.button_primary_foreground = rgb(0xffffff).into();
@@ -355,18 +509,44 @@ impl Messenger {
         cx.notify();
     }
 
-    fn font_row(&self, messages: bool, cx: &Context<Self>) -> Div {
-        use component::menu::{DropdownMenu, PopupMenuItem};
-        let owner = cx.weak_entity();
+    pub(super) fn pick_preference(
+        &mut self,
+        action: &Preference,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.privacy.locked
+            || self.group_editing()
+            || !matches!(
+                self.panel,
+                Panel::Appearance | Panel::General | Panel::Account
+            )
+        {
+            return;
+        }
+        let mut value = self.appearance.clone();
+        match action.clone() {
+            Preference::Family(m, family) => value.typeface_mut(m).family = family,
+            Preference::Size(m, points) => value.typeface_mut(m).points = points,
+            Preference::Wallpaper(pattern) => value.pattern = pattern,
+            Preference::Language(lang) => value.language = lang,
+            Preference::Send(modified) => value.modified_enter = modified,
+            Preference::Receipts(style) => value.readers = style,
+            Preference::Motion(mode) => value.motion = mode,
+        }
+        self.change_appearance(value, w, cx);
+    }
+
+    fn font_row(&self, messages: bool) -> Div {
         let style = self.appearance.typeface(messages);
         let family = style.family.clone();
         let points = style.points;
         let label = if messages {
-            tr("Сообщения", "Messages")
+            tr::messages()
         } else {
-            tr("Интерфейс", "Interface")
+            tr::interface()
         };
-        let system = tr("Системный", "System");
+        let system = tr::system();
         let caption = if family.is_empty() {
             system.to_owned()
         } else {
@@ -377,7 +557,6 @@ impl Messenger {
         } else {
             "font-choice"
         };
-        let family_owner = owner.clone();
         let family_button = Button::new((id, 0usize))
             .compact()
             .w(px(167.))
@@ -398,57 +577,43 @@ impl Messenger {
                             .text_color(tone(0x536980))
                             .flex_none(),
                     ),
-            )
-            .dropdown_menu(move |menu, _, cx| {
-                let mut menu = menu.scrollable(true).max_h(px(260.));
-                let names = cx.text_system().all_font_names();
-                for name in std::iter::once(String::new()).chain(
-                    names
+            );
+        let family_button = choice_button(family_button, move |cx| {
+            std::iter::once(String::new())
+                .chain(
+                    cx.text_system()
+                        .all_font_names()
                         .into_iter()
                         .filter(|n| !n.is_empty() && !n.starts_with('.')),
-                ) {
+                )
+                .map(|name| {
                     let title = if name.is_empty() {
                         system.to_owned()
                     } else {
                         name.clone()
                     };
-                    let target = family_owner.clone();
-                    menu = menu.item(PopupMenuItem::new(title).checked(name == family).on_click(
-                        move |_, w, cx| {
-                            let _ = target.update(cx, |v, cx| {
-                                let mut value = v.appearance.clone();
-                                value.typeface_mut(messages).family = name.clone();
-                                v.change_appearance(value, w, cx);
-                            });
-                        },
-                    ));
-                }
-                menu
-            });
+                    (title, name == family, Preference::Family(messages, name))
+                })
+                .collect()
+        });
         let sizes = if messages { 11..=24 } else { 12..=17 };
         let size_button = Button::new((id, 1usize))
             .compact()
             .w(px(78.))
             .accessibility_label(format!("{label} · {points} pt"))
-            .label(format!("{points} pt ▾"))
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.scrollable(true).max_h(px(260.));
-                for n in sizes.clone() {
-                    let target = owner.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{n} pt"))
-                            .checked(points == n)
-                            .on_click(move |_, w, cx| {
-                                let _ = target.update(cx, |v, cx| {
-                                    let mut value = v.appearance.clone();
-                                    value.typeface_mut(messages).points = n;
-                                    v.change_appearance(value, w, cx);
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
+            .label(format!("{points} pt ▾"));
+        let size_button = choice_button(size_button, move |_| {
+            sizes
+                .clone()
+                .map(|n| {
+                    (
+                        format!("{n} pt"),
+                        points == n,
+                        Preference::Size(messages, n),
+                    )
+                })
+                .collect()
+        });
         appearance_row().flex_wrap().child(label).child(
             div()
                 .id(id)
@@ -464,38 +629,33 @@ impl Messenger {
     fn wallpaper_controls(&self, cx: &Context<Self>) -> Div {
         use component::menu::{DropdownMenu, PopupMenuItem};
         let patterns = [
-            (Pattern::Doodles, tr("Рисунки", "Doodles")),
-            (Pattern::Dots, tr("Точки", "Dots")),
-            (Pattern::Grid, tr("Клетка", "Grid")),
-            (Pattern::Waves, tr("Волны", "Waves")),
-            (Pattern::Stars, tr("Звёзды", "Stars")),
-            (Pattern::Solid, tr("Без узора", "Solid")),
+            (Pattern::Doodles, tr::doodles()),
+            (Pattern::Dots, tr::dots()),
+            (Pattern::Grid, tr::grid()),
+            (Pattern::Waves, tr::waves()),
+            (Pattern::Stars, tr::stars()),
+            (Pattern::Solid, tr::solid()),
         ];
         let current = self.appearance.pattern;
-        let owner = cx.weak_entity();
         let palette = |ink: bool| {
             let (id, label, selected) = if ink {
-                (
-                    "wallpaper-ink",
-                    tr("Цвет узора", "Pattern color"),
-                    self.appearance.ink,
-                )
+                ("wallpaper-ink", tr::pattern_color(), self.appearance.ink)
             } else {
                 (
                     "wallpaper-bg",
-                    tr("Цвет фона", "Background color"),
+                    tr::background_color(),
                     self.appearance.background,
                 )
             };
             let colors = [
-                (Palette::Sky, tr("Голубой", "Sky")),
-                (Palette::Mint, tr("Мятный", "Mint")),
-                (Palette::Sage, tr("Шалфей", "Sage")),
-                (Palette::Sand, tr("Песочный", "Sand")),
-                (Palette::Peach, tr("Персиковый", "Peach")),
-                (Palette::Rose, tr("Розовый", "Rose")),
-                (Palette::Lilac, tr("Сиреневый", "Lilac")),
-                (Palette::Gray, tr("Серый", "Gray")),
+                (Palette::Sky, tr::sky()),
+                (Palette::Mint, tr::mint()),
+                (Palette::Sage, tr::sage()),
+                (Palette::Sand, tr::sand()),
+                (Palette::Peach, tr::peach()),
+                (Palette::Rose, tr::rose()),
+                (Palette::Lilac, tr::lilac()),
+                (Palette::Gray, tr::gray()),
             ];
             let owner = cx.weak_entity();
             let swatch = move |color: Palette, name: &'static str| {
@@ -550,38 +710,11 @@ impl Messenger {
             )
         };
         drawer::form_group()
-            .child(
-                appearance_row().child(tr("Узор", "Pattern")).child(
-                    Button::new("wallpaper-pattern")
-                        .compact()
-                        .label(format!(
-                            "{} ▾",
-                            patterns.iter().find(|(p, _)| *p == current).unwrap().1
-                        ))
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for (pattern, name) in patterns {
-                                let owner = owner.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(name)
-                                        .checked(pattern == current)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = owner.update(cx, |v, cx| {
-                                                v.change_appearance(
-                                                    Appearance {
-                                                        pattern,
-                                                        ..v.appearance.clone()
-                                                    },
-                                                    w,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        }),
-                ),
-            )
+            .child(appearance_row().child(tr::pattern()).child(preference_menu(
+                "wallpaper-pattern",
+                patterns.map(|(p, name)| (name, Preference::Wallpaper(p))),
+                patterns.iter().position(|(p, _)| *p == current).unwrap(),
+            )))
             .child(drawer::separator())
             .child(palette(false))
             .when(current != Pattern::Solid, |d| {
@@ -591,6 +724,7 @@ impl Messenger {
 
     pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
         let current = &self.appearance;
+        let contrast = tr::increase_contrast();
         use component::tab::{Tab, TabBar};
         let group =
             |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
@@ -624,35 +758,30 @@ impl Messenger {
                     .mt(px(6.))
                     .child(
                         appearance_row()
-                            .child(tr("Прочтение в группах", "Group read receipts"))
-                            .child(self.preference_menu(
+                            .flex_wrap()
+                            .child(tr::group_read_receipts())
+                            .child(preference_menu(
                                 "reader-style",
-                                &[
-                                    tr("Рядом со временем", "Beside time"),
-                                    tr("Под сообщением", "Below message"),
-                                    tr("Только галочки", "Checks only"),
-                                    tr("Граница прочтения", "Reading position"),
+                                [
+                                    (tr::beside_time(), Preference::Receipts(Readers::Inline)),
+                                    (tr::below_message(), Preference::Receipts(Readers::Below)),
+                                    (tr::checks_only(), Preference::Receipts(Readers::Checks)),
+                                    (
+                                        tr::reading_position(),
+                                        Preference::Receipts(Readers::Boundary),
+                                    ),
                                 ],
                                 self.appearance.readers as usize,
-                                |v, i| {
-                                    v.readers = [
-                                        Readers::Inline,
-                                        Readers::Below,
-                                        Readers::Checks,
-                                        Readers::Boundary,
-                                    ][i]
-                                },
-                                cx,
                             )),
                     )
                     .child(drawer::separator())
                     .child(group(
                         "theme-choice",
-                        tr("Тема", "Theme"),
+                        tr::theme(),
                         [
-                            (tr("Светлая", "Light"), Mode::Light),
-                            (tr("Тёмная", "Dark"), Mode::Dark),
-                            (tr("Система", "System"), Mode::System),
+                            (tr::light(), Mode::Light),
+                            (tr::dark(), Mode::Dark),
+                            (tr::system_mode(), Mode::System),
                         ]
                         .map(|(label, mode)| {
                             (
@@ -667,11 +796,11 @@ impl Messenger {
                     .child(drawer::separator())
                     .child(group(
                         "width-choice",
-                        tr("Ширина списка", "Chat list width"),
+                        tr::chat_list_width(),
                         [
-                            (tr("Узкая", "Narrow"), SidebarWidth::Narrow),
-                            (tr("Авто", "Auto"), SidebarWidth::Automatic),
-                            (tr("Широкая", "Wide"), SidebarWidth::Wide),
+                            (tr::narrow(), SidebarWidth::Narrow),
+                            (tr::auto(), SidebarWidth::Automatic),
+                            (tr::wide(), SidebarWidth::Wide),
                         ]
                         .map(|(label, sidebar)| {
                             (
@@ -691,12 +820,12 @@ impl Messenger {
                     .justify_between()
                     .mt(px(2.))
                     .mb(px(2.))
-                    .child(drawer::heading(tr("Текст", "Text")).py_0())
+                    .child(drawer::heading(tr::text()).py_0())
                     .child(
                         Button::new("reset-fonts")
                             .ghost()
                             .compact()
-                            .label(tr("Сбросить шрифты", "Reset fonts"))
+                            .label(tr::reset_fonts())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.change_appearance(
                                     Appearance {
@@ -712,34 +841,42 @@ impl Messenger {
             )
             .child(
                 drawer::form_group()
-                    .child(self.font_row(false, cx))
+                    .child(self.font_row(false))
                     .child(drawer::separator())
-                    .child(self.font_row(true, cx)),
+                    .child(self.font_row(true)),
             )
-            .child(drawer::heading(tr("Обои чата", "Chat wallpaper")).pt(px(8.)))
+            .child(drawer::heading(tr::chat_wallpaper()).pt(px(8.)))
             .child(self.wallpaper_controls(cx))
             .child(
-                drawer::form_group().mt(px(10.)).child(
-                    appearance_row()
-                        .child(tr("Анимации интерфейса", "Interface animations"))
-                        .child(self.preference_menu(
+                drawer::form_group()
+                    .mt(px(10.))
+                    .child(
+                        appearance_row().child(contrast).child(
+                            component::switch::Switch::new("high-contrast")
+                                .accessibility_label(contrast)
+                                .checked(current.high_contrast)
+                                .on_change(cx.listener(|v, on: &bool, w, cx| {
+                                    let mut value = v.appearance.clone();
+                                    value.high_contrast = *on;
+                                    v.change_appearance(value, w, cx);
+                                })),
+                        ),
+                    )
+                    .child(drawer::separator())
+                    .child(appearance_row().child(tr::interface_animations()).child(
+                        preference_menu(
                             "motion-mode",
-                            &[
-                                tr("Как в системе", "System"),
-                                tr("Выключены", "Off"),
-                                tr("Выразительные", "Expressive"),
+                            [
+                                (tr::follow_system(), Preference::Motion(motion::Mode::Soft)),
+                                (tr::off(), Preference::Motion(motion::Mode::Off)),
+                                (
+                                    tr::expressive(),
+                                    Preference::Motion(motion::Mode::Expressive),
+                                ),
                             ],
                             self.appearance.motion as usize,
-                            |v, i| {
-                                v.motion = [
-                                    motion::Mode::Soft,
-                                    motion::Mode::Off,
-                                    motion::Mode::Expressive,
-                                ][i]
-                            },
-                            cx,
-                        )),
-                ),
+                        ),
+                    )),
             )
     }
 }
@@ -761,6 +898,7 @@ mod tests {
             v.in_settings = true;
             v.preview = true;
             v.panel = Panel::Appearance;
+            v.appearance.pattern = super::Pattern::Doodles;
             v
         });
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(816.), gpui_kit::px(566.)));
@@ -799,8 +937,30 @@ mod tests {
     }
 
     #[test]
+    fn language_choices_survive_restart_and_unknown_codes_use_system() {
+        let mut choices: Vec<_> = super::languages()
+            .into_iter()
+            .filter_map(|(code, _)| code)
+            .collect();
+        choices.sort_unstable();
+        assert_eq!(choices, crate::tr::LANGUAGES);
+        for (code, _) in super::languages() {
+            let settings = Appearance {
+                language: code.map(str::to_owned),
+                ..Default::default()
+            };
+            let restored = Appearance::load(&serde_json::to_vec(&settings).unwrap()).unwrap();
+            assert_eq!(restored.language, settings.language);
+        }
+        let restored = Appearance::load(br#"{"language":"unknown","mode":"Dark"}"#).unwrap();
+        assert_eq!(restored.language, None);
+        assert!(restored.mode == Mode::Dark);
+    }
+
+    #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
+            high_contrast: true,
             motion: crate::motion::Mode::Expressive,
             readers: super::Readers::Boundary,
             format_toolbar: true,
@@ -836,12 +996,25 @@ mod tests {
             };
             0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
         }
-        for text in [0x000000, 0x276049, 0x14689e] {
-            assert!((luminance(0xcaf5d9) + 0.05) / (luminance(text) + 0.05) > 4.5);
+        assert!(Appearance::default().pattern == super::Pattern::Solid);
+        for night in [false, true] {
+            for contrast in [false, true] {
+                let rgb = |c| super::color(c, night, contrast);
+                for (text, bg) in [
+                    (0xffffff, 0x0064ce),
+                    (0xe7f4ff, 0x1976d2),
+                    (0x718196, 0xffffff),
+                    (0x2479b3, 0xffffff),
+                    (0xa93324, 0xfff0ee),
+                    (0x8a5300, 0xfff8e6),
+                ] {
+                    let a = luminance(if text == 0xffffff { text } else { rgb(text) }) + 0.05;
+                    let b = luminance(rgb(bg)) + 0.05;
+                    assert!(a.max(b) / a.min(b) >= 4.5, "{text:x} on {bg:x}");
+                }
+            }
         }
         for (text, bg) in [
-            (0x000000, 0xcaf5d9),
-            (0x276049, 0xcaf5d9),
             (0x172438, 0xffffff),
             (0xe7f4ff, 0x1976d2),
             (0x718196, 0xffffff),

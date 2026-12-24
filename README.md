@@ -23,6 +23,19 @@ Live calls are still in development.
 - **Choose what others see.** Mark a room read privately or share a receipt with its members. Choose how much message content appears in notifications.
 - **Manage encrypted conversations.** Verify devices with emoji or QR codes, review sessions and recover room keys from an existing backup. Encryption depends on the room's settings.
 
+## Security
+
+Federra is a native Matrix client without Electron, Chromium, a JavaScript runtime or embedded third-party widgets. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
+
+- **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR. To recheck a contact whose identity changed, use that contact’s profile in Element with the same Matrix account.
+- **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
+- **Security exceptions.** Desktop **Settings → Security → Danger Zone** can allow unsigned devices or HTTP for explicitly configured loopback servers. Both exceptions default to off, apply across accounts and take effect for newly opened clients. Automatic discovery still requires HTTPS. The SDK uses `rustls` with `aws-lc-rs`. Matrix password login requests do not follow redirects. Full local erasure resets the exceptions.
+- **Storage and session access.** New profiles use a random 256-bit secret for SDK storage. `Saved`, `Policy` and `BackupDraft` redact secrets in debug output. Federra encrypts private records including notification settings, backup setup and revocation state. If saving revocation fails, Federra tries to create an empty marker in that device’s directory to prevent offline reopening. Session credentials use the OS credential store. On iOS, existing device and index entries migrate in place to `AfterFirstUnlockThisDeviceOnly`.
+- **App Lock.** Desktop supports system authentication, a six-digit PIN or an 8–128 character passphrase. Both input formats count toward an enabled erasure limit. A successful legacy PIN unlock upgrades its verifier to Argon2id (`m=64 MiB, t=3, p=1`). Keep a verified device and recovery key available before upgrading. Version 0.1.8 may fail to read migrated records. iOS uses device authentication and a privacy cover.
+- **Recovery keys.** The Copy button requests a local-only pasteboard on Apple platforms and disables Windows clipboard history and roaming. iOS expires the item after 60 seconds. Keep the desktop app running for one minute so it can clear matching text. Other clipboard tools may retain copies.
+- **External content.** Federra strips directional controls from display names, mentions, device names, filenames and notifications. It checks link schemes and warns about internationalized domains. Photos, stickers and Opus voice clips play inside Federra. Packaged macOS builds also play MP4 videos. iOS uses QuickLook. Opening a downloaded file in an external desktop app requires confirmation.
+- **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --all-features check`. The optional macOS `--distribution` workflow requires notarization and Gatekeeper acceptance of the app mounted from the final DMG. Check the release notes for the signing status of each download.
+
 ## Screenshots
 
 These are native macOS windows rendered with a fictional account and local sample data. Select an image to see it at full resolution.
@@ -35,11 +48,13 @@ On desktop, drag over part of a message to copy the text. To copy several messag
 
 ## Getting started
 
-[Download Federra for Apple Silicon Macs](https://github.com/borzov/federra/releases/latest). The app is ad hoc signed and has not been notarized by Apple. macOS may block it from opening.
+[Download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
 
 ### Build from source
 
-The desktop interface uses [GPUI Kit](https://github.com/longbridge/gpui-kit), the iOS interface uses SwiftUI, and both use the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk) for sync, storage and encryption. English and Russian are available.
+The desktop interface uses [GPUI Kit](https://github.com/longbridge/gpui-kit), the iOS interface uses SwiftUI, and both use the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk) for sync, storage and encryption. Federra supports English, Russian, German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese and Simplified Chinese. On desktop, select a language in General settings and restart the app. iOS follows the system’s app language setting. English is the fallback.
+
+Translations live in [locales](locales). Keep the same keys and placeholders in each catalog. Cargo generates typed Rust functions at build time. For SwiftUI, [the resource map](ios/localization.json) links the same keys to native string identifiers. Run `ios/prepare.sh` after changing translations to regenerate the Xcode project and its resources. Apple packaging requires Python 3.
 
 | Target | Requirements | Build |
 | --- | --- | --- |
@@ -57,7 +72,11 @@ For desktop screen lock, use a packaged build. Both packaging scripts install th
 
 For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. To sign the app locally with Developer ID, set `MACOS_SIGN_IDENTITY` and run `bash scripts/package-macos.sh --signed-local`. This skips notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
 
-On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell to build a per-user installer.
+For a public macOS image, set `BUILD_NUMBER`, `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`, then run `bash scripts/package-macos.sh --distribution`.
+
+All macOS release modes save the original executable in `target/symbols/federra-<UUID>` before stripping local symbols from the bundled copy and compressing the DMG with LZFSE. Archive the matching executable privately before cleaning `target` so you can resolve addresses in crash reports.
+
+On Windows, install NSIS 3 and run `./scripts/package-windows.ps1` in PowerShell for an unsigned test installer. For a signed build, set `WINDOWS_CERT_THUMBPRINT` and `WINDOWS_TIMESTAMP_URL` and pass `-Sign` with SignTool on PATH.
 
 ### iOS simulator
 

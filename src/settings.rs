@@ -8,7 +8,9 @@ pub(super) enum Change {
     Recovered,
     Lock,
     ConfigureLock(Option<element_native::screen_lock::Options>, String),
+    DangerZone(element_native::DangerZoneSettings),
     SignOut(bool),
+    OpenDeletion,
 }
 impl EventEmitter<Change> for Messenger {}
 
@@ -44,7 +46,7 @@ impl Messenger {
         cx.spawn(async move |this, cx| {
             let name = request.await;
             let _ = this.update(cx, |v, cx| {
-                v.settings_name = name.filter(|n| n != tr("Имя не задано", "No name set"));
+                v.settings_name = name.filter(|n| n != tr::no_name_set());
                 cx.notify();
             });
         })
@@ -86,21 +88,23 @@ impl Messenger {
             return;
         }
         self.opening_settings = true;
+        self.privacy.danger = element_native::load_danger_zone();
         let owner = cx.entity();
         let settings = window_size::Kind::Settings;
         let task = gpui_kit::open_window(settings.options(cx), cx, move |w, cx| {
-            w.set_window_title(tr("Настройки Federra", "Federra Settings"));
+            w.set_window_title(tr::federra_settings());
             cx.new(|cx| {
                 settings.observe(w, cx);
                 let mut v = Self::new(w, cx);
                 v.in_settings = true;
-                v.search = Self::filter_input(w, cx, tr("Поиск настроек", "Search settings"));
+                v.search = Self::filter_input(w, cx, tr::search_settings());
                 v.panel = section;
                 v.restored = true;
                 let main = owner.read(cx);
                 v.session = main.session.clone();
                 v.privacy.options = main.privacy.options;
                 v.privacy.enabled = main.privacy.enabled;
+                v.privacy.danger = element_native::load_danger_zone();
                 v.privacy.activity = main.privacy.activity.clone();
                 v.privacy.locked = main.privacy.locked;
                 #[cfg(feature = "desktop-tests")]
@@ -139,6 +143,9 @@ impl Messenger {
                         child.desktop.settings.delivery = parent.desktop.settings.delivery;
                         child.desktop.settings.tag = parent.desktop.settings.tag.clone();
                     }
+                    if child.privacy.danger != parent.privacy.danger {
+                        child.privacy.danger = parent.privacy.danger;
+                    }
                     if child.privacy.options != parent.privacy.options
                         || child.privacy.enabled != parent.privacy.enabled
                     {
@@ -167,6 +174,21 @@ impl Messenger {
                 }
                 main.settings_window = Some(window);
                 main.settings_view = Some(child.downgrade());
+                cx.observe_release_in(&child, w, move |v, _, w, cx| {
+                    if v.settings_window == Some(window) {
+                        v.settings_window = None;
+                        v.settings_view = None;
+                        if v.panel == Panel::Chats
+                            && !v.privacy.locked
+                            && !v.has_modal_overlay()
+                            && v.query.is_none()
+                            && v.current.is_some()
+                        {
+                            v.focus_composer(w, cx);
+                        }
+                    }
+                })
+                .detach();
                 cx.subscribe_in(&child, w, move |v, source, change: &Change, w, cx| {
                     if !same_account(v, source.read(cx)) {
                         return;
@@ -185,11 +207,14 @@ impl Messenger {
                         Change::ConfigureLock(options, pin) => {
                             v.configure_lock(*options, pin.clone(), w, cx)
                         }
+                        Change::DangerZone(settings) => {
+                            v.privacy.danger = *settings;
+                        }
                         Change::Recovered => {
                             v.recovery_pending = false;
                             v.refresh(w, cx);
                         }
-                        Change::SignOut(pause) => {
+                        Change::SignOut(_) | Change::OpenDeletion => {
                             if v.busy {
                                 source.update(cx, |child, cx| {
                                     child.error = Some(ChatError::InUse);
@@ -199,7 +224,12 @@ impl Messenger {
                             }
                             let _ = window.update(cx, |_, w, _| w.remove_window());
                             w.activate_window();
-                            v.sign_out(*pause, w, cx);
+                            if let Change::SignOut(pause) = change {
+                                v.sign_out(*pause, w, cx);
+                            } else {
+                                v.panel = Panel::DeleteAccount;
+                                v.error = None;
+                            }
                         }
                     }
                     cx.notify();

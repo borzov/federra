@@ -21,9 +21,9 @@ impl Messenger {
             ("pin", index),
             include_bytes!("icons/pin.svg"),
             if enable {
-                crate::tr("Закрепить…", "Pin…")
+                crate::tr::pin()
             } else {
-                crate::tr("Открепить…", "Unpin…")
+                crate::tr::unpin()
             },
         )
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -41,14 +41,14 @@ impl Messenger {
         {
             return pane
                 .p_2()
-                .child(div().truncate().child(post.body.clone()))
+                .child(div().truncate().child(post.protection.preview(&post.body)))
                 .child(
                     Button::new("confirm-pin")
                         .primary()
                         .label(if enable {
-                            crate::tr("Закрепить для всех", "Pin for everyone")
+                            crate::tr::pin_for_everyone()
                         } else {
-                            crate::tr("Открепить для всех", "Unpin for everyone")
+                            crate::tr::unpin_for_everyone()
                         })
                         .on_click(cx.listener(move |v, _, w, cx| {
                             if v.busy {
@@ -69,7 +69,7 @@ impl Messenger {
                 )
                 .child(
                     Button::new("cancel-pin")
-                        .label(crate::tr("Отмена", "Cancel"))
+                        .label(crate::tr::cancel())
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.pins.confirm = None;
                             cx.notify();
@@ -89,11 +89,7 @@ impl Messenger {
         pane.child(
             Button::new("pins")
                 .compact()
-                .label(crate::translated_format!(
-                    "Закреплённые · {count} из {}",
-                    "Pinned · {count} of {}",
-                    self.pins.total
-                ))
+                .label(crate::tr::pinned_count_of(&count, self.pins.total))
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.pins.expanded = !v.pins.expanded;
                     cx.notify();
@@ -111,17 +107,11 @@ impl Messenger {
                             d.child(
                                 Button::new("earlier-pins")
                                     .compact()
-                                    .label(crate::tr(
-                                        "Загрузить ещё страницу истории",
-                                        "Load another page of history",
-                                    ))
+                                    .label(crate::tr::load_another_page_of_history())
                                     .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx))),
                             )
                         } else {
-                            d.child(crate::tr(
-                                "Часть закреплённых сообщений недоступна",
-                                "Some pinned messages are unavailable",
-                            ))
+                            d.child(crate::tr::some_pinned_messages_are_unavailable())
                         }
                     })
                     .children(pins.map(|(i, post)| {
@@ -129,7 +119,13 @@ impl Messenger {
                         div().child(
                             Button::new(("jump-pin", i))
                                 .ghost()
-                                .label(post.body.chars().take(50).collect::<String>())
+                                .label(
+                                    post.protection
+                                        .preview(&post.body)
+                                        .chars()
+                                        .take(50)
+                                        .collect::<String>(),
+                                )
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if let Some(index) =
                                         v.posts.iter().position(|p| p.id == target && p.pinned)

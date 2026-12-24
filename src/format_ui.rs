@@ -36,19 +36,12 @@ pub(super) fn commands() -> [Command; 13] {
         binding: _binding,
     };
     [
-        command(Bold, tr("Жирный", "Bold"), "B", "⌘B", "Ctrl+B", "cmd-b"),
-        command(Italic, tr("Курсив", "Italic"), "I", "⌘I", "Ctrl+I", "cmd-i"),
-        command(
-            Underline,
-            tr("Подчёркнутый", "Underline"),
-            "U",
-            "⌘U",
-            "Ctrl+U",
-            "cmd-u",
-        ),
+        command(Bold, tr::bold(), "B", "⌘B", "Ctrl+B", "cmd-b"),
+        command(Italic, tr::italic(), "I", "⌘I", "Ctrl+I", "cmd-i"),
+        command(Underline, tr::underline(), "U", "⌘U", "Ctrl+U", "cmd-u"),
         command(
             Strike,
-            tr("Зачёркнутый", "Strikethrough"),
+            tr::strikethrough(),
             "S",
             "⌘⇧X",
             "Ctrl+Shift+X",
@@ -56,7 +49,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Code,
-            tr("Моноширинный", "Monospace"),
+            tr::monospace(),
             "<>",
             "⌘⇧M",
             "Ctrl+Shift+M",
@@ -64,16 +57,16 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Spoiler,
-            tr("Спойлер", "Spoiler"),
+            tr::spoiler(),
             "░",
             "⌘⇧P",
             "Ctrl+Shift+P",
             "cmd-shift-p",
         ),
-        command(Link, tr("Ссылка…", "Link…"), "", "⌘K", "Ctrl+K", "cmd-k"),
+        command(Link, tr::link(), "", "⌘K", "Ctrl+K", "cmd-k"),
         command(
             Quote,
-            tr("Цитата", "Quote"),
+            tr::quote(),
             "❞",
             "⌘⇧.",
             "Ctrl+Shift+.",
@@ -81,7 +74,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Pre,
-            tr("Блок кода", "Code block"),
+            tr::code_block(),
             "{ }",
             "⌘⇧C",
             "Ctrl+Shift+C",
@@ -89,7 +82,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Ordered,
-            tr("Нумерованный список", "Numbered list"),
+            tr::numbered_list(),
             "1.",
             "⌘⇧7",
             "Ctrl+Shift+7",
@@ -97,7 +90,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Bullet,
-            tr("Маркированный список", "Bulleted list"),
+            tr::bulleted_list(),
             "•≡",
             "⌘⇧8",
             "Ctrl+Shift+8",
@@ -105,7 +98,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             Clear,
-            tr("Очистить форматирование", "Clear formatting"),
+            tr::clear_formatting(),
             "Tₓ",
             "⌘⇧N",
             "Ctrl+Shift+N",
@@ -113,7 +106,7 @@ pub(super) fn commands() -> [Command; 13] {
         ),
         command(
             PlainPaste,
-            tr("Вставить без форматирования", "Paste as plain text"),
+            tr::paste_as_plain_text(),
             "",
             "⌘⇧V",
             "Ctrl+Shift+V",
@@ -135,7 +128,7 @@ pub(super) fn menu(cx: &mut App) -> Menu {
             )
         }
     }));
-    Menu::new(tr("Формат", "Format")).items(commands().map(|cmd| {
+    Menu::new(tr::format()).items(commands().map(|cmd| {
         if cmd.action == Format::Link {
             MenuItem::action(cmd.label, EditLink)
         } else {
@@ -174,8 +167,7 @@ pub(super) fn field(input: &Entity<TextareaState>, cx: &Context<Messenger>) -> T
                 Box::new(ApplyFormat(cmd.action)),
             );
         }
-        menu.separator()
-            .submenu(tr("Форматирование", "Formatting"), formats)
+        menu.separator().submenu(tr::formatting(), formats)
     })
 }
 

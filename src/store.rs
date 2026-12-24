@@ -1,8 +1,12 @@
 //! One active device at a time. Only the OS credential store receives the serialized session.
 #[cfg(feature = "desktop")]
 pub(crate) use accounts::erase_local_profiles;
+#[cfg(all(feature = "desktop", test))]
+pub(crate) use accounts::erase_profiles;
 mod accounts;
+mod deactivation;
 pub use accounts::{LocalAccount, saved_accounts, select_account};
+pub use deactivation::DeletionChallenge;
 mod refresh;
 mod registration;
 mod server;
@@ -21,6 +25,18 @@ pub use server::{LoginTarget, discover_login};
 use std::fs::{self, File};
 use std::path::PathBuf;
 use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub(crate) fn generate_db_passphrase() -> Result<Zeroizing<String>, ChatError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ChatError::Storage)?;
+    let mut hex = Zeroizing::new(String::with_capacity(64));
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut *hex, "{b:02x}");
+    }
+    Ok(hex)
+}
 
 enum Credential<'a> {
     Password(&'a str),
@@ -35,14 +51,27 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth_client_id: Option<ClientId>,
     folder: Uuid,
-    passphrase: String,
+    passphrase: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Saved")
+            .field("homeserver", &self.homeserver)
+            .field("folder", &self.folder)
+            .field("passphrase", &"[REDACTED]")
+            .finish()
+    }
 }
 
 fn read(entry: &Entry) -> Result<Option<Saved>, ChatError> {
     match entry.get_password() {
-        Ok(value) => serde_json::from_str(&value)
-            .map(Some)
-            .map_err(|_| ChatError::Storage),
+        Ok(value) => {
+            let value = Zeroizing::new(value);
+            serde_json::from_str(&value)
+                .map(Some)
+                .map_err(|_| ChatError::Storage)
+        }
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(_) => Err(ChatError::Storage),
     }
@@ -50,12 +79,19 @@ fn read(entry: &Entry) -> Result<Option<Saved>, ChatError> {
 
 impl Saved {
     fn save(&self, entry: &Entry) -> Result<(), ChatError> {
-        let value = serde_json::to_string(self).map_err(|_| ChatError::Storage)?;
+        let value = Zeroizing::new(serde_json::to_string(self).map_err(|_| ChatError::Storage)?);
         entry.set_password(&value).map_err(|_| ChatError::Storage)
     }
 
     async fn restore(self, store: &Store) -> Result<Client, ChatError> {
         let path = store.root.join(self.folder.to_string());
+        if store
+            .bind_revocation_marker(self.folder)
+            .try_exists()
+            .map_err(|_| ChatError::Storage)?
+        {
+            return Err(ChatError::Revoked);
+        }
         // Never silently generate replacement keys for an existing Matrix device.
         for file in ["matrix-sdk-crypto.sqlite3", "matrix-sdk-state.sqlite3"] {
             if !fs::metadata(path.join(file)).is_ok_and(|f| f.is_file() && f.len() > 0) {
@@ -63,17 +99,17 @@ impl Saved {
             }
         }
         private_dir(&path).map_err(|_| ChatError::Storage)?;
-        let client = server::session_builder(&self.homeserver)?
+        let client = server::session_builder(&self.homeserver, store.danger)?
             .sqlite_store(path, Some(&self.passphrase))
             .build()
             .await
             .map_err(|_| ChatError::Storage)?;
-        if client
-            .state_store()
-            .get_custom_value(sync::REVOKED)
-            .await
-            .map_err(|_| ChatError::Storage)?
-            .is_some()
+        if (private::Records {
+            client: &client,
+            store,
+        })
+        .read_flag(sync::REVOKED)
+        .await?
         {
             return Err(ChatError::Revoked);
         }
@@ -98,11 +134,13 @@ impl Saved {
 
 /// Keep the exclusive lock until both client and runtime have shut down.
 pub(crate) struct Store {
+    pub(crate) danger: crate::security::DangerZoneSettings,
     root: PathBuf,
-    entry: Arc<std::sync::Mutex<Entry>>,
-    pub(crate) record_lock: Box<tokio::sync::Mutex<()>>,
-    pub(crate) cipher: tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>,
+    pub(crate) entry: Arc<std::sync::Mutex<Entry>>,
+    pub(crate) record_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) cipher: Arc<tokio::sync::OnceCell<matrix_sdk_store_encryption::StoreCipher>>,
     retired: std::sync::OnceLock<Uuid>,
+    pub(crate) revocation_marker: std::sync::OnceLock<PathBuf>,
     slot: Uuid,
     _lock: File,
 }
@@ -228,14 +266,23 @@ impl Drop for Store {
     }
 }
 
+pub(crate) fn record_password_from(
+    entry: &Arc<std::sync::Mutex<Entry>>,
+) -> Result<Zeroizing<String>, ChatError> {
+    let saved = {
+        let guard = entry.lock().map_err(|_| ChatError::Storage)?;
+        read(&guard)?
+    };
+    #[cfg(test)]
+    if saved.is_none() {
+        return Ok(Zeroizing::new("synthetic-session-only".into()));
+    }
+    Ok(saved.ok_or(ChatError::Storage)?.passphrase)
+}
+
 impl Store {
-    pub(crate) fn record_password(&self) -> Result<String, ChatError> {
-        let saved = self.saved()?;
-        #[cfg(test)]
-        if saved.is_none() {
-            return Ok("synthetic-session-only".into());
-        }
-        Ok(saved.ok_or(ChatError::Storage)?.passphrase)
+    pub(crate) fn record_password(&self) -> Result<Zeroizing<String>, ChatError> {
+        record_password_from(&self.entry)
     }
 
     fn open() -> Result<Self, ChatError> {
@@ -274,19 +321,36 @@ impl Store {
             .map_err(|_| ChatError::Storage)?;
         let (slot, entry) = current()?;
         Ok(Self {
+            // Keep the policy snapshot with the client, including background accounts.
+            danger: crate::security::load_danger_zone_from(
+                &root.join(crate::security::CONFIG_FILE),
+            ),
             root,
             entry: Arc::new(std::sync::Mutex::new(entry)),
             record_lock: Default::default(),
             cipher: Default::default(),
             retired: Default::default(),
+            revocation_marker: Default::default(),
             slot,
             _lock: lock,
         })
     }
 
+    fn bind_revocation_marker(&self, folder: Uuid) -> &std::path::Path {
+        self.revocation_marker
+            .get_or_init(|| self.root.join(folder.to_string()).join("revoked"))
+    }
+
     pub(crate) fn forget(&self) -> Result<(), ChatError> {
+        self.forget_profile(None)
+    }
+
+    fn forget_profile(&self, expected: Option<Uuid>) -> Result<(), ChatError> {
         let entry = self.entry.lock().map_err(|_| ChatError::Storage)?;
         let saved = read(&entry).ok().flatten();
+        if expected.is_some() && saved.as_ref().map(|s| s.folder) != expected {
+            return Err(ChatError::Storage);
+        }
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {
                 if let Some(saved) = saved {
@@ -317,9 +381,9 @@ impl Store {
         fs::create_dir(&path).map_err(|_| ChatError::Storage)?;
         let cleanup = UnclaimedFolder(Some(path.clone()));
         private_dir(&path).map_err(|_| ChatError::Storage)?;
-        let passphrase = Uuid::new_v4().to_string();
-        let client = server::session_builder(&target.server())?
-            .sqlite_store(path, Some(&passphrase))
+        let passphrase = generate_db_passphrase()?;
+        let client = server::session_builder(&target.server(), self.danger)?
+            .sqlite_store(path, Some(passphrase.as_str()))
             .build()
             .await
             .map_err(|_| ChatError::Network)?;
@@ -346,7 +410,7 @@ impl Drop for UnclaimedFolder {
 struct PendingDevice {
     client: Client,
     folder: Uuid,
-    passphrase: String,
+    passphrase: Zeroizing<String>,
     cleanup: UnclaimedFolder,
 }
 
@@ -379,6 +443,7 @@ impl PendingDevice {
             client.logout().await.map_err(|_| ChatError::Orphaned)?;
             return Err(error);
         }
+        store.bind_revocation_marker(self.folder);
         self.cleanup.0 = None;
         Ok(client)
     }
@@ -501,7 +566,7 @@ mod tests {
             oauth_client_id: None,
             homeserver: server.uri(),
             folder: Uuid::new_v4(),
-            passphrase: Uuid::new_v4().to_string(),
+            passphrase: generate_db_passphrase().unwrap(),
         }
         .save(&entry)
         .unwrap();
@@ -534,6 +599,29 @@ mod tests {
     }
 
     #[test]
+    fn security_changes_apply_only_to_new_clients() {
+        use crate::security::{DangerOption, update_danger_zone_at};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("security.json");
+        let open = || {
+            let entry =
+                Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+            Store::lock(dir.path().into(), entry).unwrap()
+        };
+        let strict = open();
+        let relaxed =
+            update_danger_zone_at(&path, DangerOption::AllowUnverifiedDevices, true).unwrap();
+        assert!(!strict.danger.allow_unverified_devices);
+        drop(strict);
+        let active = open();
+        assert_eq!(active.danger, relaxed);
+        update_danger_zone_at(&path, DangerOption::AllowUnverifiedDevices, false).unwrap();
+        assert!(active.danger.allow_unverified_devices);
+        drop(active);
+        assert!(!open().danger.allow_unverified_devices);
+    }
+
+    #[test]
     fn restart_reuses_device_and_rooms() {
         let runtime = shared_runtime().unwrap();
         let (dir, folder, store) = runtime.block_on(async {
@@ -542,12 +630,15 @@ mod tests {
             server.mock_login().ok().expect(1).mount().await;
             let dir = tempfile::tempdir().unwrap();
             let folder = Uuid::new_v4();
-            let passphrase = Uuid::new_v4().to_string();
+            let passphrase = generate_db_passphrase().unwrap();
             let entry =
                 Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
             let client = backup::client_builder()
                 .homeserver_url(server.uri())
-                .sqlite_store(dir.path().join(folder.to_string()), Some(&passphrase))
+                .sqlite_store(
+                    dir.path().join(folder.to_string()),
+                    Some(passphrase.as_str()),
+                )
                 .build()
                 .await
                 .unwrap();
@@ -606,6 +697,7 @@ mod tests {
                 .save_composer_draft(draft, None)
                 .await
                 .unwrap();
+            client.pause().await.unwrap();
             drop(client);
             drop(server);
             let restored = read(&entry).unwrap().expect("missing saved device");
@@ -629,22 +721,38 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(history.posts.last().unwrap().body, "Офлайн");
+            let records = private::Records {
+                client: &reopened,
+                store: &store,
+            };
+            // Legacy plaintext REVOKED flag migrates seamlessly into encrypted Records.
             reopened
                 .state_store()
                 .set_custom_value(sync::REVOKED, vec![1])
                 .await
                 .unwrap();
-            let records = private::Records {
-                client: &reopened,
-                store: &store,
-            };
+            assert!(records.read_flag(sync::REVOKED).await.unwrap());
+            let raw_revoked = reopened
+                .state_store()
+                .get_custom_value(sync::REVOKED)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(raw_revoked.starts_with(b"FDR1:"));
+            records.write_flag(sync::REVOKED).await.unwrap();
+            assert!(records.read_flag(sync::REVOKED).await.unwrap());
             let marker = b"synthetic-private-record-018";
             records.write(b"synthetic", marker).await.unwrap();
             assert_eq!(records.read(b"synthetic").await.unwrap().unwrap(), marker);
+            // Wait for SQLite to release byte-range locks before reading files on Windows.
+            reopened.pause().await.unwrap();
+            drop(reopened);
             for item in fs::read_dir(dir.path().join(folder.to_string())).unwrap() {
                 let item = item.unwrap();
                 if item.file_type().unwrap().is_file() {
-                    let bytes = fs::read(item.path()).unwrap();
+                    let Some(bytes) = crate::tests::read_profile_file(&item.path()) else {
+                        continue;
+                    };
                     for sample in [
                         marker.as_slice(),
                         "Офлайн".as_bytes(),
@@ -657,7 +765,6 @@ mod tests {
                     }
                 }
             }
-            drop(reopened);
             assert!(matches!(
                 saved.restore(&store).await,
                 Err(ChatError::Revoked)
@@ -730,4 +837,34 @@ fn cleanup_only_owned_files() {
             0o700
         );
     }
+}
+
+#[test]
+fn db_passphrase_uses_256_bit_csprng_and_saved_debug_redacts_secrets() {
+    let a = generate_db_passphrase().unwrap();
+    let b = generate_db_passphrase().unwrap();
+    assert_eq!(a.len(), 64);
+    assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(a.as_str(), b.as_str());
+    let saved = Saved {
+        homeserver: "https://matrix.example.org".into(),
+        session: MatrixSession {
+            meta: matrix_sdk::SessionMeta {
+                user_id: UserId::parse("@alice:example.org").unwrap(),
+                device_id: "DEVICEID".into(),
+            },
+            tokens: matrix_sdk::SessionTokens {
+                access_token: "syt_super_secret_token".into(),
+                refresh_token: Some("syr_super_secret_refresh".into()),
+            },
+        },
+        oauth_client_id: None,
+        folder: Uuid::new_v4(),
+        passphrase: a.clone(),
+    };
+    let debug = format!("{saved:?}");
+    assert!(!debug.contains(a.as_str()));
+    assert!(!debug.contains("syt_super_secret_token"));
+    assert!(!debug.contains("syr_super_secret_refresh"));
+    assert!(debug.contains("[REDACTED]"));
 }

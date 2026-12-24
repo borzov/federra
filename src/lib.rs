@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod language;
+pub mod localize;
 pub use language::{desktop_language, initialize_language, tr};
 mod verification;
 pub use verification::{CheckAnswer, CheckMode, CheckState, DeviceCheck};
@@ -9,8 +10,9 @@ mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
+pub use edits::{MessageProtection, message_warning};
 mod mentions;
-pub use mentions::{MentionOption, complete_mention, mention_query};
+pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
 pub use search_index::{SearchHit, SearchIndex, ServerPage};
@@ -45,7 +47,15 @@ pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
 mod notifications;
 pub mod screen_lock;
+pub mod security;
+pub use security::{
+    DangerOption, DangerWarning, DangerZoneSettings, LinkInspection, RoomTrust, TrustShield,
+    danger_warning, inspect_link, load_danger_zone, sanitize_display_text, save_danger_zone,
+    update_danger_zone,
+};
 mod store;
+#[cfg(target_os = "macos")]
+pub const SANDBOX_PREVIEW: bool = option_env!("FEDERRA_SANDBOX_PREVIEW").is_some();
 pub use store::{cleanup_pending, private_dir};
 mod private;
 pub use notifications::{
@@ -57,12 +67,12 @@ pub use sync::{Connection, SyncFeed};
 mod text;
 mod threads;
 mod timeline;
+pub use store::{
+    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device,
+    login, resume_session, saved_accounts, select_account,
+};
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
-pub use store::{
-    LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device, login,
-    resume_session, saved_accounts, select_account,
-};
 pub use timeline::{History, RoomPeople, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -106,6 +116,7 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
+    pub mentioned: bool,
     pub invited: bool,
     pub encrypted: bool,
     pub direct: bool,
@@ -122,6 +133,7 @@ pub struct Chat {
 /// Plain content for display without executing event HTML.
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct Post {
+    pub protection: MessageProtection,
     pub undecrypted: bool,
     pub id: String,
     pub sender: String,
@@ -179,7 +191,8 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                 .as_ref()
                 .is_some_and(|m| m.user_ids.contains(me));
             spans = formatting::spans(&original.content.msgtype);
-            filename = files::filename(&original.content.msgtype);
+            filename = files::filename(&original.content.msgtype)
+                .map(|name| security::sanitize_display_text(&name));
             media = media::kind(&original.content.msgtype);
             use ruma::events::room::message::MessageType;
             duration_ms = match &original.content.msgtype {
@@ -205,15 +218,20 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
             media = Some(MediaKind::Sticker);
             &sticker.content.body
         }
-        AnySyncMessageLikeEvent::RoomEncrypted(_) if !msg.is_redacted() => crate::tr(
-            "Не удалось расшифровать сообщение",
-            "Could not decrypt message",
-        ),
+        AnySyncMessageLikeEvent::RoomEncrypted(_) if !msg.is_redacted() => {
+            crate::tr::could_not_decrypt_message()
+        }
         _ if poll.is_some() => &poll.as_ref()?.question,
         _ => return None,
     };
+    let undecrypted = matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
     Some(Post {
-        undecrypted: matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_)),
+        protection: if undecrypted {
+            MessageProtection::Undecrypted
+        } else {
+            MessageProtection::Plain
+        },
+        undecrypted,
         id: msg.event_id().to_string(),
         sender: msg.sender().to_string(),
         body: if spans.iter().any(|span| span.spoiler) {
@@ -245,6 +263,41 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     })
 }
 
+// Matrix plain-text replies prepend a quoted fallback for older clients.
+fn preview_body(body: &str, reply: bool) -> &str {
+    if reply && body.starts_with("> <@") {
+        let mut rest = body;
+        while rest.starts_with('>') {
+            let Some((_, next)) = rest.split_once('\n') else {
+                return body;
+            };
+            rest = next;
+        }
+        if let Some(answer) = rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+            && !answer.trim().is_empty()
+        {
+            return answer;
+        }
+    }
+    body
+}
+
+#[test]
+fn preview_skips_only_matrix_reply_quotes_before_truncation() {
+    let quoted = format!(
+        "> <@alice:example.org> {}\n> second\n\nОтвет",
+        "a".repeat(200)
+    );
+    assert_eq!(preview_body(&quoted, true), "Ответ");
+    assert_eq!(preview_body(&quoted, false), quoted);
+    assert_eq!(preview_body("> <@a:test> x\r\n\r\nYes", true), "Yes");
+    for plain in ["> quote\n\ntext", "> <@a:test> line", "2 > 1"] {
+        assert_eq!(preview_body(plain, true), plain);
+    }
+}
+
 /// Insert a standalone Matrix ID without trimming whitespace from the draft.
 #[uniffi::export]
 pub fn append_mention(mut text: String, sender: String) -> String {
@@ -259,392 +312,131 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
-    #[error(
-        "{}",
-        crate::tr(
-            "Сообщение недоступно в локальном архиве.",
-            "Message unavailable in local history."
-        )
-    )]
+    #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось выполнить действие с опросом. Проверьте варианты ответа и состояние опроса.",
-            "Could not update the poll. Check the choices and poll status."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_update_the_poll_check_the())]
     Poll,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось открыть хранилище сессии. Проверьте доступ к системной связке ключей и базе.",
-            "Could not open session storage. Check access to the system keychain and database."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_open_session_storage_check_access())]
     Storage,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сессия завершена. Забудьте локальную сессию, чтобы войти заново.",
-            "Session ended. Forget this local session to sign in again."
-        )
-    )]
+    #[error("{}", crate::tr::session_ended_forget_this_local_session_to())]
     Revoked,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сессия уже используется в другом окне или процессе",
-            "This session is open in another window or process"
-        )
-    )]
+    #[error("{}", crate::tr::this_session_is_open_in_another_window())]
     InUse,
-    #[error(
-        "{}",
-        crate::tr(
-            "Уже есть сохранённая сессия. Сначала восстановите её.",
-            "A saved session already exists. Restore it first."
-        )
-    )]
+    #[error("{}", crate::tr::a_saved_session_already_exists_restore_it())]
     Existing,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сессию не удалось сохранить и отозвать. Завершите её с другого устройства.",
-            "Could not save or revoke this session. End it from another device."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_save_or_revoke_this_session())]
     Orphaned,
-    #[error(
-        "{}",
-        crate::tr(
-            "Проверьте данные для входа. Пример Matrix ID — @user:example.org",
-            "Check your sign-in details. A Matrix ID looks like @user:example.org"
-        )
-    )]
+    #[error("{}", crate::tr::check_your_sign_in_details_a_matrix())]
     Credentials,
-    #[error(
-        "{}",
-        crate::tr(
-            "Укажите домен или HTTPS-адрес сервера без логина, параметров и фрагмента.",
-            "Enter a domain or HTTPS server URL without credentials, query or fragment."
-        )
-    )]
+    #[error("{}", crate::tr::enter_a_domain_or_https_server_url())]
     ServerAddress,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось проверить сервер Matrix. Проверьте адрес и соединение.",
-            "Could not verify the Matrix server. Check the address and connection."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_verify_the_matrix_server_check())]
     Discovery,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер не предлагает вход по паролю.",
-            "This server does not support password sign-in."
-        )
-    )]
+    #[error("{}", crate::tr::this_server_does_not_support_password_sign())]
     PasswordUnsupported,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось завершить вход через браузер. Начните вход заново.",
-            "Browser sign-in failed. Start again."
-        )
-    )]
+    #[error("{}", crate::tr::browser_sign_in_failed_start_again())]
     Sso,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер вернул другой Matrix ID. Сессия закрыта.",
-            "The server returned a different Matrix ID. Session closed."
-        )
-    )]
+    #[error("{}", crate::tr::the_server_returned_a_different_matrix_id())]
     AccountMismatch,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось войти. Проверьте пароль и поддержку входа по паролю",
-            "Sign-in failed. Check your password and server support for password sign-in."
-        )
-    )]
+    #[error("{}", crate::tr::sign_in_failed_check_your_password_and())]
     Login,
-    #[error(
-        "{}",
-        crate::tr(
-            "Такой Matrix ID уже занят. Выберите другое имя или войдите.",
-            "This Matrix ID is taken. Choose another or sign in."
-        )
-    )]
+    #[error("{}", crate::tr::this_matrix_id_is_taken_choose_another())]
     NameTaken,
-    #[error(
-        "{}",
-        crate::tr(
-            "Проверьте имя пользователя и требования сервера к паролю.",
-            "Check the username and the server password requirements."
-        )
-    )]
+    #[error("{}", crate::tr::check_the_username_and_the_server_password())]
     RegistrationInput,
     #[error(
         "{}",
-        crate::tr(
-            "Регистрация закрыта или требует неподдерживаемого подтверждения.",
-            "Registration is closed or requires unsupported verification."
-        )
+        crate::tr::registration_is_closed_or_requires_unsupported_verification()
     )]
     RegistrationUnsupported,
-    #[error(
-        "{}",
-        crate::tr(
-            "Проверьте код приглашения на сервер.",
-            "Check the server invitation code."
-        )
-    )]
+    #[error("{}", crate::tr::check_the_server_invitation_code())]
     RegistrationToken,
     #[error(
         "{}",
-        crate::tr(
-            "Регистрация не подтверждена. Попробуйте войти, прежде чем создавать аккаунт повторно.",
-            "Registration unconfirmed. Try signing in before creating another account."
-        )
+        crate::tr::registration_unconfirmed_try_signing_in_before_creating()
     )]
     Registration,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер недоступен. Повторите попытку",
-            "Server unavailable. Try again."
-        )
-    )]
+    #[error("{}", crate::tr::server_unavailable_try_again())]
     Network,
-    #[error(
-        "{}",
-        crate::tr(
-            "Введите Matrix ID пользователя, адрес комнаты или название группы с ID участников",
-            "Enter a Matrix user ID, room address or group name with member IDs."
-        )
-    )]
+    #[error("{}", crate::tr::enter_a_matrix_user_id_room_address())]
     Address,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось выполнить действие. Проверьте адрес и права доступа к комнате.",
-            "Action failed. Check the address and room permissions."
-        )
-    )]
+    #[error("{}", crate::tr::action_failed_check_the_address_and_room())]
     Membership,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер отклонил вход в комнату. Уточните у администратора, нужно ли приглашение.",
-            "The server denied access to the room. Ask the administrator if you need an invitation."
-        )
-    )]
+    #[error("{}", crate::tr::the_server_denied_access_to_the_room())]
     JoinForbidden,
-    #[error("{}", crate::tr("Комната недоступна", "Room unavailable"))]
+    #[error("{}", crate::tr::room_unavailable())]
     MissingRoom,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось восстановить ключи. Проверьте ключ восстановления и соединение.",
-            "Could not recover keys. Check your recovery key and connection."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_recover_keys_check_your_recovery())]
     Recovery,
-    #[error(
-        "{}",
-        crate::tr(
-            "Резервная копия или хранилище ключей уже существует. Введите прежний ключ восстановления.",
-            "A backup or key store already exists. Enter the previous recovery key."
-        )
-    )]
+    #[error("{}", crate::tr::a_backup_or_key_store_already_exists())]
     BackupExists,
-    #[error(
-        "{}",
-        crate::tr(
-            "Настройка не завершена. Введите сохранённый ключ, чтобы продолжить.",
-            "Setup incomplete. Enter your saved key to resume."
-        )
-    )]
+    #[error("{}", crate::tr::setup_incomplete_enter_your_saved_key_to())]
     BackupPending,
-    #[error(
-        "{}",
-        crate::tr(
-            "Введите ключ восстановления. Если резервной копии ещё нет, создайте её.",
-            "Enter your recovery key. If you have no backup yet, create one."
-        )
-    )]
+    #[error("{}", crate::tr::enter_your_recovery_key_if_you_have())]
     BackupInactive,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось подтвердить создание копии. Сохраните ключ и проверьте подключение.",
-            "Could not confirm backup creation. Keep your key and check the connection."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_confirm_backup_creation_keep_your())]
     BackupSetup,
-    #[error(
-        "{}",
-        crate::tr(
-            "Загрузка ключей не подтверждена. Не выходите из аккаунта. Повторите проверку загрузки.",
-            "Key upload unconfirmed. Stay signed in and check the upload again."
-        )
-    )]
+    #[error("{}", crate::tr::key_upload_unconfirmed_stay_signed_in_and())]
     BackupUpload,
-    #[error("{}", crate::tr("Введите сообщение", "Enter a message"))]
+    #[error("{}", crate::tr::enter_a_message())]
     Empty,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось отправить. Проверьте связь и доступ к комнате",
-            "Could not send. Check your connection and room access."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_send_check_your_connection_and())]
     Send,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось удалить сообщение. Проверьте соединение и права в комнате.",
-            "Could not delete message. Check your connection and room permissions."
-        )
-    )]
+    #[error("{}", crate::tr::verify_this_device_or_restore_keys_to())]
+    VerifySession,
+    #[error("{}", crate::tr::could_not_copy_the_key_securely_write())]
+    Clipboard,
+    #[error("{}", crate::tr::recipient_identity_changed_verify_again_in_element())]
+    VerifyRecipient,
+    #[error("{}", crate::tr::ask_the_recipient_to_verify_their_devices())]
+    RecipientDevices,
+    #[error("{}", crate::tr::could_not_delete_message_check_your_connection())]
     Delete,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось изменить сообщение. Проверьте авторство и доступ к комнате.",
-            "Could not edit message. Check authorship and room access."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_edit_message_check_authorship_and())]
     Edit,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось изменить реакцию. Проверьте соединение и доступность сообщения.",
-            "Could not update reaction. Check your connection and message availability."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_update_reaction_check_your_connection())]
     Reaction,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось отметить чат прочитанным. Проверьте соединение и последнее сообщение.",
-            "Could not mark chat as read. Check your connection and the latest message."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_mark_chat_as_read_check())]
     Receipt,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось изменить закреплённые сообщения. Проверьте права в чате и соединение.",
-            "Could not update pins. Check room permissions and your connection."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_update_pins_check_room_permissions())]
     Pin,
-    #[error(
-        "{}",
-        crate::tr(
-            "Ветка недоступна. Проверьте исходное сообщение и доступ к комнате.",
-            "Thread unavailable. Check the original message and room access."
-        )
-    )]
+    #[error("{}", crate::tr::thread_unavailable_check_the_original_message_and())]
     Thread,
-    #[error(
-        "{}",
-        crate::tr(
-            "Проверьте исходное сообщение и чат назначения перед повторной пересылкой.",
-            "Check the original message and destination before forwarding again."
-        )
-    )]
+    #[error("{}", crate::tr::check_the_original_message_and_destination_before())]
     Forward,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось открыть файл или сохранить вложение.",
-            "Could not open the file or save the attachment."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_open_the_file_or_save())]
     Attachment,
-    #[error(
-        "{}",
-        crate::tr("Вложение превышает 25 МиБ.", "Attachment exceeds 25 MiB.")
-    )]
+    #[error("{}", crate::tr::attachment_exceeds_25_mib())]
     AttachmentSize,
-    #[error(
-        "{}",
-        crate::tr(
-            "Выберите до 10 файлов общим размером до 100 МиБ.",
-            "Select up to 10 files totaling at most 100 MiB."
-        )
-    )]
+    #[error("{}", crate::tr::select_up_to_10_files_totaling_at())]
     AttachmentBatch,
-    #[error(
-        "{}",
-        crate::tr(
-            "Укажите широту от −90 до 90 и долготу от −180 до 180 через запятую.",
-            "Enter latitude from −90 to 90 and longitude from −180 to 180, separated by a comma."
-        )
-    )]
+    #[error("{}", crate::tr::enter_latitude_from_90_to_90_and())]
     Coordinates,
-    #[error(
-        "{}",
-        crate::tr(
-            "Проверьте доступ к микрофону и повторите запись.",
-            "Check microphone access and record again."
-        )
-    )]
+    #[error("{}", crate::tr::check_microphone_access_and_record_again())]
     Microphone,
-    #[error("{}", crate::tr("Загрузка отменена.", "Download canceled."))]
+    #[error("{}", crate::tr::download_canceled())]
     Cancelled,
     #[error(
         "{}",
-        crate::tr(
-            "Не удалось включить уведомления. Проверьте разрешения и настройки системы.",
-            "Could not enable notifications. Check system settings and permissions."
-        )
+        crate::tr::could_not_enable_notifications_check_system_settings()
     )]
     Notifications,
-    #[error(
-        "{}",
-        crate::tr(
-            "Для выхода с этого устройства используйте «Выйти» в разделе «Аккаунт».",
-            "To sign out here, choose Sign out under Account."
-        )
-    )]
+    #[error("{}", crate::tr::to_sign_out_here_choose_sign_out())]
     CurrentDevice,
     #[error(
         "{}",
-        crate::tr(
-            "Завершение сессии не подтверждено. Обновите список устройств.",
-            "Session termination unconfirmed. Refresh the device list."
-        )
+        crate::tr::session_termination_unconfirmed_refresh_the_device_list()
     )]
     Revoke,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер требует другой способ подтверждения. Он пока не поддерживается.",
-            "This server requires a verification method that is not supported yet."
-        )
-    )]
+    #[error("{}", crate::tr::this_server_requires_a_verification_method_that())]
     UnsupportedAuth,
-    #[error(
-        "{}",
-        crate::tr(
-            "Сервер не подтвердил пароль. Проверьте пароль или начните заново.",
-            "The server rejected the password. Check it or start again."
-        )
-    )]
+    #[error("{}", crate::tr::deletion_unconfirmed())]
+    Deactivation,
+    #[error("{}", crate::tr::deletion_cleanup_failed())]
+    DeactivationCleanup,
+    #[error("{}", crate::tr::the_server_rejected_the_password_check_it())]
     DevicePassword,
-    #[error(
-        "{}",
-        crate::tr(
-            "Не удалось начать проверку. Убедитесь, что оба устройства в сети и синхронизированы.",
-            "Could not start verification. Make sure both devices are online and in sync."
-        )
-    )]
+    #[error("{}", crate::tr::could_not_start_verification_make_sure_both())]
     Verification,
 }
 
@@ -697,6 +489,7 @@ impl Session {
             rooms.extend(self.client.invited_rooms());
             let me = self.client.user_id().ok_or(ChatError::Login)?;
             let feed = self.feed.get().cloned();
+            let blocked = organize::blocked_users(&self.client);
             let mut result = Vec::with_capacity(rooms.len());
             let mut to_load = Vec::new();
             let mut live_ids = feed
@@ -723,6 +516,8 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
+                        mentioned: room.num_unread_mentions() > 0
+                            || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
                         invited,
                         direct: room.direct_targets_length() > 0,
@@ -741,19 +536,27 @@ impl Session {
                 let load = async |room: &Room| {
                     let id = room.room_id().to_string();
                     let invited = room.state() == matrix_sdk::RoomState::Invited;
-                    let title = room
-                        .display_name()
-                        .await
-                        .map(|name| name.to_string())
-                        .unwrap_or_else(|_| id.clone());
+                    let title = security::sanitize_display_text(
+                        &room
+                            .display_name()
+                            .await
+                            .map(|name| name.to_string())
+                            .unwrap_or_else(|_| id.clone()),
+                    );
                     let preview = if room.state() == matrix_sdk::RoomState::Joined
                         && let Some(cache) = self.client.event_cache()
                         && let Ok((events, _)) = cache.room(room.room_id()).await
                     {
-                        let mut edits = edits::Edits::default();
+                        let mut edits = edits::Edits::new(&blocked);
                         events
                             .rfind_map_event_in_memory_by(|event| {
-                                edits.project(event.raw().deserialize().ok()?, me)
+                                edits.cached(
+                                    edits::CachedEvent::read(
+                                        event,
+                                        room.encryption_state().is_encrypted(),
+                                    )?,
+                                    me,
+                                )
                             })
                             .await
                             .ok()
@@ -778,8 +581,13 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
-                    let preview_text: Option<String> =
-                        preview.map(|p| p.body.chars().take(140).collect());
+                    let preview_text: Option<String> = preview.map(|p| {
+                        p.protection
+                            .preview(preview_body(&p.body, p.reply_to.is_some()))
+                            .chars()
+                            .take(140)
+                            .collect()
+                    });
                     let meta = sync::CachedRoomMeta {
                         invited,
                         title: title.clone(),
@@ -796,6 +604,8 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
+                        mentioned: room.num_unread_mentions() > 0
+                            || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
                         invited,
                         direct: room.direct_targets_length() > 0,
@@ -819,6 +629,10 @@ impl Session {
                 }
                 if let Some(feed) = &feed {
                     let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                    // A concurrent sync may already have invalidated these previews.
+                    if blocked != organize::blocked_users(&self.client) {
+                        return Err(ChatError::Cancelled);
+                    }
                     for (chat, meta) in loaded {
                         cache.insert(chat.id.clone(), meta);
                         result.push(chat);
@@ -880,7 +694,7 @@ impl Session {
             self.room(&id)?
                 .send(content)
                 .await
-                .map_err(|_| ChatError::Send)?;
+                .map_err(|error| outbox::send_error(&matrix_sdk::QueueWedgeError::from(&error)))?;
             Ok(())
         })
     }

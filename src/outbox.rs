@@ -1,12 +1,54 @@
 //! The SDK stores the transaction ID and encrypts the event when sending.
 use super::*;
-use matrix_sdk::{ruma::events::AnyMessageLikeEventContent, send_queue::LocalEchoContent};
+use matrix_sdk::{
+    QueueWedgeError, encryption::VerificationState, ruma::events::AnyMessageLikeEventContent,
+    send_queue::LocalEchoContent,
+};
+
+pub(super) fn send_error(error: &QueueWedgeError) -> ChatError {
+    match error {
+        QueueWedgeError::CrossVerificationRequired => ChatError::VerifySession,
+        QueueWedgeError::IdentityViolations { .. } => ChatError::VerifyRecipient,
+        QueueWedgeError::InsecureDevices { .. } => ChatError::RecipientDevices,
+        _ => ChatError::Send,
+    }
+}
+
+fn session_help(state: VerificationState, has_identity: Option<bool>) -> Option<String> {
+    if state != VerificationState::Unverified {
+        return None;
+    }
+    Some(if has_identity == Some(false) {
+        tr::no_account_identity_available_wait_for_sync().into()
+    } else {
+        ChatError::VerifySession.to_string()
+    })
+}
+
+pub(super) async fn readiness(session: &Session, room: &Room) -> Option<String> {
+    if !room.encryption_state().is_encrypted()
+        || session.active_security_settings().allow_unverified_devices
+    {
+        return None;
+    }
+    let encryption = session.client.encryption();
+    let state = encryption.verification_state().get();
+    if state != VerificationState::Unverified {
+        return None;
+    }
+    let own = encryption
+        .get_user_identity(session.client.user_id()?)
+        .await
+        .ok();
+    session_help(state, own.map(|id| id.is_some()))
+}
 
 #[derive(Clone, uniffi::Record)]
 pub struct PendingMessage {
     pub id: String,
     pub body: String,
     pub failed: bool,
+    pub reason: Option<String>,
     pub thread_root: Option<String>,
 }
 
@@ -92,6 +134,11 @@ pub(super) async fn pending(room: &Room) -> Result<Vec<PendingMessage>, ChatErro
                 id: echo.transaction_id.to_string(),
                 body,
                 thread_root,
+                reason: send_error
+                    .as_ref()
+                    .map(self::send_error)
+                    .filter(|error| !matches!(error, ChatError::Send))
+                    .map(|error| error.to_string()),
                 failed: send_error.is_some() || !queue.is_enabled(),
             });
         }
@@ -170,6 +217,35 @@ impl Session {
 mod tests {
     use super::*;
     use matrix_sdk::{ruma::event_id, test_utils::mocks::MatrixMockServer};
+
+    #[test]
+    fn security_failures_are_actionable_and_distinct_from_network_errors() {
+        use matrix_sdk::{QueueWedgeError as W, encryption::VerificationState as V};
+        assert!(matches!(
+            send_error(&W::CrossVerificationRequired),
+            ChatError::VerifySession
+        ));
+        assert!(matches!(
+            send_error(&W::IdentityViolations { users: Vec::new() }),
+            ChatError::VerifyRecipient
+        ));
+        assert!(matches!(
+            send_error(&W::InsecureDevices {
+                user_device_map: Default::default()
+            }),
+            ChatError::RecipientDevices
+        ));
+        let network = W::GenericApiError {
+            msg: "private details".into(),
+        };
+        assert!(matches!(send_error(&network), ChatError::Send));
+        assert!(!send_error(&network).to_string().contains("private details"));
+        assert!(session_help(V::Verified, Some(true)).is_none());
+        assert!(session_help(V::Unknown, None).is_none());
+        let missing = session_help(V::Unverified, Some(false)).unwrap();
+        let verify = session_help(V::Unverified, Some(true)).unwrap();
+        assert_ne!(missing, verify);
+    }
 
     #[test]
     fn failed_send_reuses_the_transaction_when_retried() {
@@ -278,10 +354,14 @@ mod tests {
             client.media_store().lock().await.unwrap()
                 .add_media_content(&file, attachment.to_vec(), IgnoreMediaRetentionPolicy::No)
                 .await.unwrap();
+            // Wait for SQLite to release byte-range locks before reading files on Windows.
+            client.pause().await.unwrap();
+            drop(room);
+            drop(client);
             for entry in std::fs::read_dir(dir.path()).unwrap() {
                 let path = entry.unwrap().path();
                 if !path.is_file() { continue; }
-                let bytes = std::fs::read(path).unwrap();
+                let Some(bytes) = crate::tests::read_profile_file(&path) else { continue; };
                 for (category, sample) in [
                     ("queue", "первое".as_bytes()), ("reply", b"$source"),
                     ("filename", b"fixture-018.pdf"), ("attachment", attachment),
@@ -289,8 +369,6 @@ mod tests {
                     assert!(!bytes.windows(sample.len()).any(|s| s == sample), "plaintext {category}");
                 }
             }
-            drop(room);
-            drop(client);
             let restored = open().await.unwrap();
             restored.send_queue().set_enabled(false).await;
             restored.restore_session(saved).await.unwrap();

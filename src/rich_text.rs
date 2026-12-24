@@ -192,6 +192,11 @@ pub(super) fn body_on(
     let event_id = post.id.clone();
     let mirror = StyledText::new(text.clone()).with_highlights(highlights.clone());
     let layout = mirror.layout().clone();
+    // Let GPUI paint per-line hand cursors. The parent checks selection and click type.
+    let mirror = InteractiveText::new("link-cursors", mirror).on_click(
+        targets.iter().map(|(range, _)| range.clone()).collect(),
+        |_, _, _| {},
+    );
     div().child(
         container
             .id(format!("links-{}", post.id))
@@ -208,23 +213,35 @@ pub(super) fn body_on(
                     return;
                 };
                 cx.stop_propagation();
-                if let Link::External(url) = target {
-                    cx.open_url(url);
-                } else if let Link::Confirm(url) = target {
-                    let answer = w.prompt(
-                        PromptLevel::Warning,
-                        tr("Открыть ссылку?", "Open link?"),
-                        Some(url),
-                        &[tr("Отмена", "Cancel"), tr("Открыть", "Open")],
-                        cx,
-                    );
-                    let url = url.clone();
-                    cx.spawn(async move |cx| {
-                        if matches!(answer.await, Ok(1)) {
-                            cx.update(|cx| cx.open_url(&url));
-                        }
-                    })
-                    .detach();
+                if let Link::External(url) | Link::Confirm(url) = target {
+                    let check = element_native::inspect_link(url);
+                    if !check.safe {
+                        return;
+                    }
+                    let must_confirm =
+                        matches!(target, Link::Confirm(_)) || check.suspicious_homograph;
+                    if !must_confirm {
+                        cx.open_url(url);
+                    } else {
+                        let detail = match check.warning {
+                            Some(warning) => format!("{warning}\n\n{url}"),
+                            None => url.clone(),
+                        };
+                        let answer = w.prompt(
+                            PromptLevel::Warning,
+                            tr::open_link(),
+                            Some(&detail),
+                            &[tr::cancel(), tr::open()],
+                            cx,
+                        );
+                        let url = url.clone();
+                        cx.spawn(async move |cx| {
+                            if matches!(answer.await, Ok(1)) {
+                                cx.update(|cx| cx.open_url(&url));
+                            }
+                        })
+                        .detach();
+                    }
                 } else if let Some(view) = &messenger {
                     let _ = view.update(cx, |v, cx| {
                         if *target == Link::Reveal {
@@ -312,7 +329,7 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(cx.opened_url(), None);
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer(super::tr("Открыть", "Open"));
+        cx.simulate_prompt_answer(super::tr::open());
         cx.run_until_parked();
         assert_eq!(cx.opened_url().as_deref(), Some("https://actual.org/"));
     }

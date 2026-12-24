@@ -22,7 +22,7 @@ impl SsoLogin {
         let state = Uuid::new_v4().to_string();
         let mut callback = redirect.clone();
         callback.query_pairs_mut().append_pair("state", &state);
-        let client = session_builder(target.url.as_str())?
+        let client = session_builder(target.url.as_str(), crate::security::load_danger_zone())?
             .build()
             .await
             .map_err(|_| ChatError::Discovery)?;
@@ -140,11 +140,7 @@ impl DesktopSso {
             .block_on(
                 LocalServerBuilder::new()
                     .response(LocalServerResponse::PlainText(
-                        crate::tr(
-                            "Вернитесь в Federra для завершения входа.",
-                            "Return to Federra to complete sign-in.",
-                        )
-                        .into(),
+                        crate::tr::return_to_federra_to_complete_sign_in().into(),
                     ))
                     .spawn(),
             )

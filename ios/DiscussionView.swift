@@ -10,6 +10,7 @@ struct DiscussionView: View {
     let room: String
     let target: DiscussionSelection
     let revision: Int
+    let sendHelp: String?
     let pending: [PendingMessage]
     @Environment(\.dismiss) private var dismiss
     @State private var posts: [Post] = []
@@ -39,14 +40,12 @@ struct DiscussionView: View {
                     ForEach(posts, id: \.id) { post in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
-                            if post.mentionsMe {
-                                Label("Вас упомянули", systemImage: "at").font(.caption.bold()).foregroundStyle(.blue)
-                            }
                             if let id = post.replyTo {
                                 Button { bottom = id } label: { quote(id) }
                                     .disabled(!posts.contains { $0.id == id })
                             }
                             RichText(post: post)
+                            post.protectionNotice
                             if post.edited { Text("изменено").font(.caption).foregroundStyle(.secondary) }
                             if !post.mine {
                                 Button("Упомянуть") {
@@ -69,7 +68,7 @@ struct DiscussionView: View {
             }
             .scrollPosition(id: $bottom, anchor: .bottom)
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(String(localized: "Ветка · загружено ответов ") + String(max(0, posts.count - 1)))
+            .navigationTitle(String(localized: "Ветка · загружено ответов \(max(0, posts.count - 1))"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
             .interactiveDismissDisabled(sending)
@@ -79,7 +78,7 @@ struct DiscussionView: View {
     }
 
     private func quote(_ id: String) -> some View {
-        Text(verbatim: "↪ " + (posts.first { $0.id == id }?.body ?? String(localized: "Недоступное сообщение")))
+        Text(verbatim: "↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Недоступное сообщение")))
             .font(.caption).lineLimit(2).foregroundStyle(.secondary)
     }
 
@@ -91,11 +90,13 @@ struct DiscussionView: View {
                     Text("Не удалось отметить ветку прочитанной. Проверьте последний ответ и соединение.")
                         .font(.caption).foregroundStyle(.red)
                 }
-                Button(String(localized: "Новых ") + String(unread) + String(localized: " · Прочитать лично")) {
+                Button(String(localized: "Новых \(unread) · Прочитать лично")) {
                     markRead(last.id)
                 }.disabled(marking).font(.callout)
             }
+            if let sendHelp { SessionHelp(session: session, text: sendHelp) }
             if let last = pending.last {
+                if let reason = last.reason { Text(verbatim: reason).font(.caption).foregroundStyle(.red) }
                 Text(verbatim: (last.failed ? String(localized: "Ошибка отправки · ") : String(localized: "В очереди · ")) + last.body)
                     .font(.caption).lineLimit(1)
             }

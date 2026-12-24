@@ -19,4 +19,5 @@ cargo run --locked --features bindings --bin bindgen -- generate --metadata-no-d
 version=$(cargo pkgid --locked)
 version=${version##*#}
 printf 'MARKETING_VERSION = %s\n' "${version##*@}" >target/ios/Version.xcconfig
+python3 scripts/localize.py ios target/ios/Localized
 xcodegen generate --spec ios/project.yml

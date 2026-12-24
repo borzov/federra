@@ -31,6 +31,7 @@ struct ArchiveView: View {
                                 }
                             }.buttonStyle(.borderless)
                         }
+                        post.protectionNotice
                         RichText(post: post)
                         if post.edited { Text("изменено").font(.caption) }
                     }

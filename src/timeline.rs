@@ -16,6 +16,8 @@ pub struct RoomPeople {
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
     pub online: Option<u64>,
+    pub trust: crate::security::RoomTrust,
+    pub send_help: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -144,7 +146,8 @@ async fn snapshot(
         .into_iter()
         .collect();
     let mut posts = Vec::new();
-    let mut edits = edits::Edits::default();
+    let blocked = organize::blocked_users(&room.client());
+    let mut edits = edits::Edits::new(&blocked);
     let mut own = Vec::new();
     for thread in [
         ruma::events::receipt::ReceiptThread::Unthreaded,
@@ -166,18 +169,22 @@ async fn snapshot(
                 newer = Some(posts.len());
             }
             receipts.record(id, posts.len());
-            let event = event.raw().deserialize().ok()?;
+            let edits::CachedEvent { event, protection } =
+                edits::CachedEvent::read(event, room.encryption_state().is_encrypted())?;
             if matches!(
                 event,
                 AnySyncTimelineEvent::State(ruma::events::AnySyncStateEvent::RoomCreate(_))
             ) {
                 return Some(false);
             }
+            if edits.blocked(event.sender()) {
+                return None;
+            }
             reactions.collect(&event);
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
             let transaction = event.transaction_id().map(ToString::to_string);
-            let mut item = edits.project(event, me)?;
+            let mut item = edits.apply(event, me, protection)?;
             polls.apply(&mut item, me);
             item.pinned = is_pinned;
             item.reactions = reactions.take(&item.id, me);
@@ -237,6 +244,10 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
+        (people.trust, people.send_help) = tokio::join!(
+            crate::security::inspect_room_trust(&self.session, room),
+            outbox::readiness(&self.session, room)
+        );
         let senders = posts.iter().map(|post| &post.sender);
         #[cfg(feature = "desktop")]
         let readers = people.readers.iter();
@@ -251,7 +262,9 @@ impl Timeline {
             };
             let name = match room.get_member_no_sync(user).await {
                 Ok(Some(m)) if m.name_ambiguous() => id.clone(),
-                Ok(Some(m)) if !m.name().trim().is_empty() => m.name().to_owned(),
+                Ok(Some(m)) if !m.name().trim().is_empty() => {
+                    crate::security::sanitize_display_text(m.name())
+                }
                 _ => user.localpart().to_owned(),
             };
             people.names.insert(id.clone(), name);

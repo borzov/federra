@@ -304,6 +304,7 @@ impl Messenger {
                         view.replace_rooms(rooms);
                         view.follow_notice(w, cx);
                     }
+                    Err(ChatError::Cancelled) => return view.refresh_rooms(w, cx),
                     Err(error) => view.error = Some(error),
                 }
                 if revision != view.revision {
@@ -320,6 +321,7 @@ impl Messenger {
             return;
         }
         self.revision += 1;
+        self.refresh_search_blocks(window, cx);
         self.refresh_rooms(window, cx);
         self.refresh_history(None, window, cx);
     }

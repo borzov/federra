@@ -7,10 +7,19 @@ use matrix_sdk::ruma::{
 };
 use matrix_sdk_crypto::secret_storage::SecretStorageKey;
 
+#[cfg(test)]
 pub(super) fn client_builder() -> matrix_sdk::ClientBuilder {
+    client_builder_with(crate::security::DangerZoneSettings::default())
+}
+
+pub(super) fn client_builder_with(
+    danger: crate::security::DangerZoneSettings,
+) -> matrix_sdk::ClientBuilder {
     // An invitation alone does not grant consent to share encrypted history.
     Client::builder()
         .with_enable_share_history_on_invite(false)
+        .with_room_key_recipient_strategy(danger.collect_strategy())
+        .with_decryption_settings(danger.decryption_settings())
         .with_encryption_settings(EncryptionSettings {
             auto_enable_cross_signing: true,
             backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
@@ -22,6 +31,14 @@ pub(super) fn client_builder() -> matrix_sdk::ClientBuilder {
 pub struct BackupDraft {
     session: Arc<Session>,
     key: SecretStorageKey,
+}
+
+impl std::fmt::Debug for BackupDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupDraft")
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 const PENDING: &[u8] = b"org.element-native.backup-setup.v1";
@@ -45,23 +62,39 @@ impl Pending {
         })
     }
 
-    async fn read(client: &Client) -> Result<Option<Self>, ChatError> {
-        client
-            .state_store()
-            .get_custom_value(PENDING)
-            .await
-            .map_err(|_| ChatError::Storage)?
+    async fn read(
+        client: &Client,
+        records: Option<&private::Records<'_>>,
+    ) -> Result<Option<Self>, ChatError> {
+        let bytes = match records {
+            Some(records) => records.read(PENDING).await?,
+            None => client
+                .state_store()
+                .get_custom_value(PENDING)
+                .await
+                .map_err(|_| ChatError::Storage)?,
+        };
+        bytes
             .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage))
             .transpose()
     }
 
-    pub(super) async fn save(&self, client: &Client) -> Result<(), ChatError> {
+    pub(super) async fn save(
+        &self,
+        client: &Client,
+        records: Option<&private::Records<'_>>,
+    ) -> Result<(), ChatError> {
         let bytes = serde_json::to_vec(self).map_err(|_| ChatError::Storage)?;
-        client
-            .state_store()
-            .set_custom_value(PENDING, bytes)
-            .await
-            .map_err(|_| ChatError::Storage)?;
+        match records {
+            Some(records) => records.write(PENDING, &bytes).await?,
+            None => {
+                client
+                    .state_store()
+                    .set_custom_value(PENDING, bytes)
+                    .await
+                    .map_err(|_| ChatError::Storage)?;
+            }
+        }
         Ok(())
     }
 
@@ -76,7 +109,11 @@ impl Pending {
         SecretStorageKey::from_account_data(input, content).map_err(|_| ChatError::Recovery)
     }
 
-    async fn connect(&mut self, client: &Client) -> Result<(), ChatError> {
+    async fn connect(
+        &mut self,
+        client: &Client,
+        records: Option<&private::Records<'_>>,
+    ) -> Result<(), ChatError> {
         let encryption = client.encryption();
         let current = version(client).await?;
         if self.version.is_some() && self.version != current {
@@ -99,12 +136,17 @@ impl Pending {
                     .map_err(|_| ChatError::BackupSetup)?;
             }
             self.version = Some(version(client).await?.ok_or(ChatError::BackupSetup)?);
-            self.save(client).await?;
+            self.save(client, records).await?;
         }
         Ok(())
     }
 
-    async fn finish(&self, client: &Client, key: &SecretStorageKey) -> Result<(), ChatError> {
+    async fn finish(
+        &self,
+        client: &Client,
+        records: Option<&private::Records<'_>>,
+        key: &SecretStorageKey,
+    ) -> Result<(), ChatError> {
         let encryption = client.encryption();
         match default_key(client).await? {
             Some(id) if id != self.id => return Err(ChatError::BackupExists),
@@ -125,15 +167,23 @@ impl Pending {
                     .map_err(|_| ChatError::BackupSetup)?;
             }
         }
-        Self::clear(client).await
+        Self::clear(client, records).await
     }
 
-    async fn clear(client: &Client) -> Result<(), ChatError> {
-        client
-            .state_store()
-            .remove_custom_value(PENDING)
-            .await
-            .map_err(|_| ChatError::Storage)?;
+    async fn clear(
+        client: &Client,
+        records: Option<&private::Records<'_>>,
+    ) -> Result<(), ChatError> {
+        match records {
+            Some(records) => records.remove(PENDING).await?,
+            None => {
+                client
+                    .state_store()
+                    .remove_custom_value(PENDING)
+                    .await
+                    .map_err(|_| ChatError::Storage)?;
+            }
+        }
         Ok(())
     }
 }
@@ -175,7 +225,10 @@ async fn check_empty(client: &Client) -> Result<(), ChatError> {
 impl Session {
     pub fn prepare_backup(self: Arc<Self>) -> Result<Arc<BackupDraft>, ChatError> {
         self.runtime.block_on(async {
-            if Pending::read(&self.client).await?.is_some() {
+            if Pending::read(&self.client, Some(&self.records()))
+                .await?
+                .is_some()
+            {
                 return Err(ChatError::BackupPending);
             }
             check_empty(&self.client).await
@@ -189,7 +242,10 @@ impl Session {
     /// Only offer an existing recovery key. Never create or reset a backup here.
     pub fn needs_recovery(&self) -> Result<bool, ChatError> {
         self.runtime.block_on(async {
-            if Pending::read(&self.client).await?.is_some() {
+            if Pending::read(&self.client, Some(&self.records()))
+                .await?
+                .is_some()
+            {
                 return Ok(true);
             }
             let encryption = self.client.encryption();
@@ -208,13 +264,14 @@ impl Session {
         }
         let _guard = SETUP.try_lock().map_err(|_| ChatError::InUse)?;
         self.runtime.block_on(async {
-            let pending = Pending::read(&self.client).await?;
+            let records = self.records();
+            let pending = Pending::read(&self.client, Some(&records)).await?;
             if let Some(mut pending) = pending
                 && default_key(&self.client).await?.is_none()
             {
                 let key = pending.key(key)?;
-                pending.connect(&self.client).await?;
-                pending.finish(&self.client, &key).await?;
+                pending.connect(&self.client, Some(&records)).await?;
+                pending.finish(&self.client, Some(&records), &key).await?;
                 return self.upload().await;
             }
             // A published key can also belong to a newer setup on another device.
@@ -225,13 +282,16 @@ impl Session {
                 .recover(key)
                 .await
                 .map_err(|_| ChatError::Recovery)?;
-            Pending::clear(&self.client).await
+            Pending::clear(&self.client, Some(&records)).await
         })
     }
 
     pub fn wait_for_backup(&self) -> Result<(), ChatError> {
         self.runtime.block_on(async {
-            if Pending::read(&self.client).await?.is_some() {
+            if Pending::read(&self.client, Some(&self.records()))
+                .await?
+                .is_some()
+            {
                 return Err(ChatError::BackupPending);
             }
             self.upload().await
@@ -242,7 +302,10 @@ impl Session {
 impl Session {
     pub fn backup_exists(&self) -> Result<bool, ChatError> {
         self.runtime.block_on(async {
-            if Pending::read(&self.client).await?.is_some() {
+            if Pending::read(&self.client, Some(&self.records()))
+                .await?
+                .is_some()
+            {
                 return Err(ChatError::BackupPending);
             }
             Ok(version(&self.client).await?.is_some())
@@ -264,7 +327,8 @@ impl Session {
 impl BackupDraft {
     pub(super) async fn start(&self) -> Result<Pending, ChatError> {
         let client = &self.session.client;
-        let mut pending = if let Some(pending) = Pending::read(client).await? {
+        let records = self.session.records();
+        let mut pending = if let Some(pending) = Pending::read(client, Some(&records)).await? {
             if pending.id != self.key.key_id() {
                 return Err(ChatError::BackupExists);
             }
@@ -272,10 +336,10 @@ impl BackupDraft {
         } else {
             check_empty(client).await?;
             let pending = Pending::new(&self.key)?;
-            pending.save(client).await?;
+            pending.save(client, Some(&records)).await?;
             pending
         };
-        pending.connect(client).await?;
+        pending.connect(client, Some(&records)).await?;
         Ok(pending)
     }
 }
@@ -290,9 +354,10 @@ impl BackupDraft {
     pub fn enable(&self) -> Result<(), ChatError> {
         let _guard = SETUP.try_lock().map_err(|_| ChatError::InUse)?;
         self.session.runtime.block_on(async {
+            let records = self.session.records();
             self.start()
                 .await?
-                .finish(&self.session.client, &self.key)
+                .finish(&self.session.client, Some(&records), &self.key)
                 .await
         })
     }
@@ -315,7 +380,7 @@ mod tests {
             let key = SecretStorageKey::new();
             let mut pending = Pending::new(&key).unwrap();
             pending.version = Some("older".to_owned());
-            pending.save(&client).await.unwrap();
+            pending.save(&client, None).await.unwrap();
             let stored = client
                 .state_store()
                 .get_custom_value(PENDING)
@@ -329,7 +394,7 @@ mod tests {
                 "version":"older"
             });
             assert!(json == expected);
-            let mut pending = Pending::read(&client).await.unwrap().unwrap();
+            let mut pending = Pending::read(&client, None).await.unwrap().unwrap();
             assert!(pending.key(&key.to_base58()).is_ok());
             assert!(pending.key(&SecretStorageKey::new().to_base58()).is_err());
             server
@@ -345,7 +410,7 @@ mod tests {
                 .mount()
                 .await;
             assert!(matches!(
-                pending.connect(&client).await,
+                pending.connect(&client, None).await,
                 Err(ChatError::BackupExists)
             ));
             server.verify_and_reset().await;

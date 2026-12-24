@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 use element_native::{
     Chat, ChatError, Connection, History, LoginTarget, Post, Session, Timeline, discover_login,
-    forget_local_device, tr, translated_format,
+    forget_local_device, tr,
 };
 use gpui_kit::{
     component::{
@@ -41,6 +41,7 @@ enum Panel {
     Start,
     Manage,
     Logout,
+    DeleteAccount,
     Forget,
 }
 
@@ -56,6 +57,8 @@ struct Messenger {
     privacy: privacy::Privacy,
     focus: FocusHandle,
     drawer_focus: FocusHandle,
+    menu_focus: FocusHandle,
+    menu_return: Option<FocusHandle>,
     settings_window: Option<AnyWindowHandle>,
     settings_view: Option<WeakEntity<Self>>,
     settings_name: Option<String>,
@@ -78,6 +81,7 @@ struct Messenger {
     show_recovery: bool,
     trusted_device: bool,
     password: Entity<InputState>,
+    deletion: Option<Arc<element_native::DeletionChallenge>>,
     formatting: composing::Editors,
     revealed_spoilers: std::collections::HashSet<String>,
     draft: Entity<TextareaState>,
@@ -121,7 +125,7 @@ struct Messenger {
     filter: usize,
     show_alerts: bool,
     archive_task: Option<Task<()>>,
-    query: Option<[Entity<InputState>; 3]>,
+    query: Option<chat_header::ChatQuery>,
     found: Option<String>,
     return_to: Option<chat_header::ReadingPosition>,
     no_results: bool,
@@ -175,9 +179,9 @@ impl Messenger {
     ) -> Entity<InputState> {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if only_rooms {
-                tr("По названию чата", "Filter by chat name")
+                tr::filter_by_chat_name()
             } else {
-                tr("Поиск", "Search")
+                tr::search_title()
             })
         });
         cx.subscribe_in(&search, window, |v, input, event: &InputEvent, w, cx| {
@@ -222,9 +226,7 @@ impl Messenger {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = Self::room_search(false, window, cx);
-        let draft = cx.new(|cx| {
-            Self::message_input(window, cx).placeholder(crate::tr("Сообщение", "Message"))
-        });
+        let draft = cx.new(|cx| Self::message_input(window, cx).placeholder(crate::tr::message()));
         Self::watch_format(&draft, cx);
         cx.subscribe_in(&draft, window, |view, _, event: &InputEvent, window, cx| {
             if view.appearance.sends(event)
@@ -242,7 +244,7 @@ impl Messenger {
         let pin = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(tr("PIN · 6 цифр", "6-digit PIN"))
+                .placeholder(tr::pin_or_passphrase_hint())
         });
         cx.subscribe_in(&pin, window, |v, _, event: &InputEvent, w, cx| {
             if v.privacy.locked && matches!(event, InputEvent::PressEnter { shift: false, .. }) {
@@ -255,7 +257,7 @@ impl Messenger {
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder(tr("Повторите PIN", "Repeat PIN"))
+                    .placeholder(tr::repeat_pin_or_passphrase())
             }),
             formatting: Default::default(),
             revealed_spoilers: Default::default(),
@@ -271,20 +273,18 @@ impl Messenger {
             opening_settings: false,
             in_settings: false,
             drawer_focus: cx.focus_handle(),
+            menu_focus: cx.focus_handle(),
+            menu_return: None,
             images: Default::default(),
             restored: false,
             manager: Default::default(),
             accounts: None,
             desktop: Default::default(),
             address: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr(
-                    "@имя:сервер или #комната:сервер",
-                    "@user:server or #room:server",
-                ))
+                InputState::new(window, cx).placeholder(crate::tr::user_server_or_room_server())
             }),
-            group_name: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(crate::tr("Название группы", "Group name"))
-            }),
+            group_name: cx
+                .new(|cx| InputState::new(window, cx).placeholder(crate::tr::group_name())),
             creating_group: false,
             room_review: None,
             group_members: vec![],
@@ -343,7 +343,7 @@ impl Messenger {
             backup_note: None,
             recovery: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(crate::tr("Ключ восстановления", "Recovery key"))
+                    .placeholder(crate::tr::recovery_key())
                     .masked(true)
             }),
             account: cx.new(|cx| InputState::new(window, cx).placeholder("@user:example.org")),
@@ -360,9 +360,10 @@ impl Messenger {
             trusted_device: false,
             server: cx
                 .new(|cx| InputState::new(window, cx).placeholder("https://matrix.example.org")),
+            deletion: None,
             password: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(crate::tr("Пароль", "Password"))
+                    .placeholder(crate::tr::password())
                     .masked(true)
             }),
             draft,
@@ -523,10 +524,7 @@ impl Messenger {
                 } else if v.panel == Panel::Backup {
                     v.check_backup_status(w, cx);
                 }
-                v.backup_note = Some(crate::tr(
-                    "Ключ принят. Расшифровка истории может занять время.",
-                    "Key accepted. Decrypting history may take time.",
-                ));
+                v.backup_note = Some(crate::tr::key_accepted_decrypting_history_may_take_time());
                 v.refresh(w, cx);
             },
         );
@@ -576,6 +574,8 @@ impl Messenger {
         self.room_settings = None;
         self.manager = Default::default();
         self.devices = Default::default();
+        self.deletion = None;
+        self.password.update(cx, |f, cx| f.set_value("", w, cx));
         self.global = None;
         self.revision += 1;
         self.rooms_loading = None;
@@ -652,7 +652,6 @@ impl Messenger {
             .update(cx, |field, cx| field.set_value("", w, cx));
         for input in [
             &self.search,
-            &self.password,
             &self.account,
             &self.server,
             &self.address,
@@ -744,6 +743,7 @@ impl Messenger {
         });
         if self.first_unread.as_ref().map(|u| u.index) != unread.as_ref().map(|u| u.index)
             || self.people.names != page.people.names
+            || self.people.trust.unsigned_users != page.people.trust.unsigned_users
         {
             self.scroll.remeasure();
         }
@@ -983,6 +983,7 @@ mod scroll;
 mod settings;
 mod start;
 mod thread_panel;
+mod toolbar;
 mod updates;
 mod view;
 mod voice;
@@ -991,7 +992,42 @@ mod window_size;
 #[cfg(feature = "desktop-tests")]
 mod screenshots;
 
+#[cfg(target_os = "macos")]
+fn sandbox_smoke() {
+    let dir = dirs::data_local_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = tempfile::NamedTempFile::new_in(dir).unwrap();
+    std::fs::write(file.path(), b"test").unwrap();
+    assert_eq!(std::fs::read(file.path()).unwrap(), b"test");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let entry = keyring::Entry::new(
+        "org.federra.sandbox-preview.matrix",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+    entry.set_password("test").unwrap();
+    let result = entry.get_password();
+    entry.delete_credential().unwrap();
+    assert_eq!(result.unwrap(), "test");
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    let smoke = std::env::args().nth(1).as_deref() == Some("--sandbox-smoke");
+    #[cfg(target_os = "macos")]
+    if element_native::SANDBOX_PREVIEW {
+        let home = dirs::home_dir().expect("Sandbox home unavailable");
+        assert!(
+            home.ends_with("Library/Containers/org.federra.sandbox-preview/Data"),
+            "Refusing to start outside the preview container"
+        );
+        if smoke {
+            sandbox_smoke();
+        }
+    } else if smoke {
+        std::process::exit(2);
+    }
     #[cfg(feature = "desktop-tests")]
     if matches!(
         std::env::args().nth(1).as_deref(),
@@ -1000,8 +1036,8 @@ fn main() {
         return screenshots::run();
     }
     let preferences = appearance::Appearance::restore();
-    if let Some(lang @ ("ru" | "en")) = preferences.language.as_deref() {
-        element_native::initialize_language(lang.to_string());
+    if let Some(lang) = &preferences.language {
+        element_native::initialize_language(lang.clone());
     }
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     #[cfg(target_os = "windows")]
@@ -1035,7 +1071,10 @@ fn main() {
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);
-        gpui_kit::component::set_locale(element_native::desktop_language());
+        gpui_kit::component::set_locale(match element_native::desktop_language() {
+            "zh-Hans" => "zh-CN",
+            language => language,
+        });
         if let Some(dir) = dirs::config_dir() {
             cx.set_global(window_size::WindowDirectory(dir.join("ElementNative")));
         }
@@ -1046,6 +1085,14 @@ fn main() {
                 let mut view = Messenger::new(window, cx);
                 view.start_language = preferences.language.clone();
                 view.init_appearance(preferences, window, cx);
+                #[cfg(target_os = "macos")]
+                if smoke {
+                    window.on_next_frame(|_, cx| {
+                        println!("Sandbox window ready");
+                        cx.quit();
+                    });
+                    return view;
+                }
                 view.init_privacy(window, cx);
                 view.init_notices(tx, rx, window, cx);
                 if !view.privacy.deferred {

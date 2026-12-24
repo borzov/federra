@@ -107,9 +107,9 @@ impl Messenger {
                         Button::new(if p.zoomed { "zoom-reset" } else { "zoom-in" })
                             .compact()
                             .label(if p.zoomed {
-                                tr("Вписать", "Fit")
+                                tr::fit()
                             } else {
-                                tr("Увеличить ×2", "Zoom ×2")
+                                tr::double_zoom()
                             })
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(panel) = &mut v.media {
@@ -121,7 +121,7 @@ impl Messenger {
                     .child(
                         Button::new("save-photo")
                             .compact()
-                            .label(tr("Сохранить…", "Save as…"))
+                            .label(tr::save_as())
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.export_file(target.clone(), &name, w, cx)
                             })),
@@ -130,16 +130,16 @@ impl Messenger {
                         Button::new("fullscreen-photo")
                             .compact()
                             .label(if fullscreen {
-                                tr("В окне", "Exit full screen")
+                                tr::exit_full_screen()
                             } else {
-                                tr("На весь экран", "Full screen")
+                                tr::full_screen()
                             })
                             .on_click(cx.listener(|v, _, w, cx| v.toggle_photo_fullscreen(w, cx))),
                     )
                     .child(
                         Button::new("close-media")
                             .compact()
-                            .label(tr("Закрыть", "Close"))
+                            .label(tr::close())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.busy {
                                     v.leave_viewer(w, cx)
@@ -161,7 +161,7 @@ impl Messenger {
                                 component::Icon::default()
                                     .data(include_bytes!("../icons/arrow-left.svg")),
                             )
-                            .accessibility_label(tr("Предыдущее фото", "Previous photo"))
+                            .accessibility_label(tr::previous_photo())
                             .disabled(!index.is_some_and(|i| i > 0))
                             .on_click(cx.listener(|v, _, w, cx| v.step_photo(false, w, cx))),
                     )
@@ -185,7 +185,7 @@ impl Messenger {
                                 component::Icon::default()
                                     .data(include_bytes!("../icons/arrow-right.svg")),
                             )
-                            .accessibility_label(tr("Следующее фото", "Next photo"))
+                            .accessibility_label(tr::next_photo())
                             .disabled(!index.is_some_and(|i| i + 1 < photos.len()))
                             .on_click(cx.listener(|v, _, w, cx| v.step_photo(true, w, cx))),
                     ),
@@ -208,7 +208,7 @@ impl Messenger {
                 div().flex().justify_center().p_3().child(
                     Button::new("return-gallery")
                         .compact()
-                        .label(tr("К галерее", "Back to gallery"))
+                        .label(tr::back_to_gallery())
                         .on_click(cx.listener(|v, _, w, cx| {
                             if v.busy {
                                 return;

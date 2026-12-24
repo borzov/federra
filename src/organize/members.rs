@@ -13,7 +13,7 @@ fn allowed(
     }
     if *state == MembershipState::Ban {
         if pl.user_can_unban_user(me, user) {
-            actions.push((Unban, crate::tr("Снять блокировку", "Unban")));
+            actions.push((Unban, crate::tr::unban()));
         }
         return actions;
     }
@@ -21,10 +21,10 @@ fn allowed(
         return actions;
     }
     if pl.user_can_kick_user(me, user) {
-        actions.push((Kick, crate::tr("Исключить", "Kick")));
+        actions.push((Kick, crate::tr::kick()));
     }
     if pl.user_can_ban_user(me, user) {
-        actions.push((Ban, crate::tr("Заблокировать", "Ban")));
+        actions.push((Ban, crate::tr::ban()));
     }
     let current = pl.for_user(user);
     if *state == MembershipState::Join
@@ -32,12 +32,9 @@ fn allowed(
         && pl.user_can_change_user_power_level(me, user)
     {
         for (op, label) in [
-            (Participant, crate::tr("Участник", "Member")),
-            (Moderator, crate::tr("Модератор · 50", "Moderator · 50")),
-            (
-                Administrator,
-                crate::tr("Администратор · 100", "Administrator · 100"),
-            ),
+            (Participant, crate::tr::member()),
+            (Moderator, crate::tr::moderator_50()),
+            (Administrator, crate::tr::administrator_100()),
         ] {
             let target = level(pl, op);
             if current != target && pl.for_user(me) >= target {
@@ -85,21 +82,13 @@ impl Session {
                 Info,
             );
             if me != uid {
-                page.row(
-                    crate::tr("Личное сообщение", "Direct message"),
-                    Direct { user: user.clone() },
-                )
-                .confirm(crate::translated_format!(
-                    "Открыть личный чат с {user}?",
-                    "Open a direct chat with {user}?"
-                ));
+                page.row(crate::tr::direct_message(), Direct { user: user.clone() })
+                    .confirm(crate::tr::open_a_direct_chat_with_user(&user));
             }
+            page.user_actions(&self.client, &uid);
             for (operation, label) in allowed(&pl, me, &uid, m.membership()) {
                 let warning = if operation == Administrator {
-                    crate::tr(
-                        " Пользователь получит полные права. Отменить это повышение может быть невозможно.",
-                        " This user will have full access. You may not be able to undo this promotion.",
-                    )
+                    crate::tr::this_user_will_have_full_access_you()
                 } else {
                     ""
                 };
@@ -111,19 +100,15 @@ impl Session {
                         operation,
                     },
                 )
-                .confirm(crate::translated_format!(
-                    "{label} · {user} в {id}?{warning}",
-                    "{label} · {user} in {id}?{warning}"
+                .confirm(crate::tr::role_change_confirmation(
+                    &label, &user, &id, &warning,
                 ));
             }
             return Ok(page);
         }
-        let mut page = Management::new(crate::tr("Участники и роли", "Members and roles"));
-        page.row(
-            crate::tr("Найти участника", "Find a member"),
-            Members { id: id.clone() },
-        )
-        .ask(crate::tr("Имя или Matrix ID", "Name or Matrix ID"));
+        let mut page = Management::new(crate::tr::members_and_roles());
+        page.row(crate::tr::find_a_member(), Members { id: id.clone() })
+            .ask(crate::tr::name_or_matrix_id());
         let q = query.to_lowercase();
         let mut members = room
             .members(RoomMemberships::JOIN | RoomMemberships::BAN | RoomMemberships::INVITE)
@@ -134,16 +119,10 @@ impl Session {
         });
         members.sort_by_key(|m| m.name().to_lowercase());
         if members.is_empty() {
-            page.row(crate::tr("Нет совпадений", "No matches"), Info);
+            page.row(crate::tr::no_search_matches(), Info);
         }
         if members.len() > 100 {
-            page.row(
-                crate::tr(
-                    "Показаны первые 100. Уточните поиск.",
-                    "Showing the first 100. Refine your search.",
-                ),
-                Info,
-            );
+            page.row(crate::tr::showing_the_first_100_refine_your_search(), Info);
         }
         for m in members.into_iter().take(100) {
             let label = format!(
@@ -160,6 +139,11 @@ impl Session {
                     user: m.user_id().to_string(),
                 },
             );
+        }
+        if pl.user_can_invite(me) {
+            page.row(crate::tr::invite_someone(), Invite { id })
+                .ask(crate::tr::user_server())
+                .confirm(crate::tr::send_invitation());
         }
         Ok(page)
     }
@@ -199,24 +183,24 @@ impl Session {
 }
 fn membership(state: &MembershipState) -> &'static str {
     match state {
-        MembershipState::Ban => crate::tr("Заблокирован", "Banned"),
-        MembershipState::Invite => crate::tr("Приглашён", "Invited"),
-        MembershipState::Join => crate::tr("В комнате", "Joined"),
-        _ => crate::tr("Вышел", "Left"),
+        MembershipState::Ban => crate::tr::banned(),
+        MembershipState::Invite => crate::tr::invited(),
+        MembershipState::Join => crate::tr::joined(),
+        _ => crate::tr::left(),
     }
 }
 fn role(level: UserPowerLevel) -> String {
     match level {
-        UserPowerLevel::Infinite => crate::tr("Создатель", "Creator").into(),
+        UserPowerLevel::Infinite => crate::tr::creator().into(),
         UserPowerLevel::Int(n) => format!(
             "{} · {n}",
             match i64::from(n) {
-                100 => crate::tr("Администратор", "Administrator"),
-                50 => crate::tr("Модератор", "Moderator"),
-                _ => crate::tr("Участник", "Member"),
+                100 => crate::tr::administrator(),
+                50 => crate::tr::moderator(),
+                _ => crate::tr::member(),
             }
         ),
-        _ => crate::tr("Уровень не определён", "Unknown level").into(),
+        _ => crate::tr::unknown_level().into(),
     }
 }
 
@@ -249,7 +233,7 @@ fn permissions_use_real_thresholds_and_protect_peers_and_creators() {
     assert!(allowed(&pl, me, me, &MembershipState::Join).is_empty());
     assert_eq!(
         allowed(&pl, me, target, &MembershipState::Ban),
-        [(Unban, crate::tr("Снять блокировку", "Unban"))]
+        [(Unban, crate::tr::unban())]
     );
     pl.users_default = 12.into();
     assert_eq!(level(&pl, Participant), ruma::Int::from(12));

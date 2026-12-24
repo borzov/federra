@@ -6,12 +6,12 @@ use voice::Recording;
 
 pub(super) fn label(post: &Post) -> String {
     let title = match post.media {
-        Some(MediaKind::Photo) => crate::tr("Фото", "Photo"),
-        Some(MediaKind::Video) => crate::tr("Видео", "Video"),
-        Some(MediaKind::Voice) => crate::tr("Голосовое", "Voice message"),
-        Some(MediaKind::Audio) => crate::tr("Аудио", "Audio"),
-        Some(MediaKind::Sticker) => crate::tr("Стикер", "Sticker"),
-        _ => crate::tr("Файл", "File"),
+        Some(MediaKind::Photo) => crate::tr::photo(),
+        Some(MediaKind::Video) => crate::tr::video(),
+        Some(MediaKind::Voice) => crate::tr::voice_message_short(),
+        Some(MediaKind::Audio) => crate::tr::audio(),
+        Some(MediaKind::Sticker) => crate::tr::sticker(),
+        _ => crate::tr::file(),
     };
     let duration = post
         .duration_ms
@@ -24,7 +24,7 @@ pub(super) fn label(post: &Post) -> String {
 }
 
 pub(super) struct Panel {
-    point: Entity<InputState>,
+    pub(super) point: Entity<InputState>,
     items: Vec<Post>,
     pub(super) recording: Option<Recording>,
     timer: Option<Task<()>>,
@@ -69,10 +69,7 @@ impl Messenger {
     fn media_panel(w: &mut Window, cx: &mut Context<Self>) -> Panel {
         Panel {
             point: cx.new(|cx| {
-                InputState::new(w, cx).placeholder(crate::tr(
-                    "Широта, долгота · 55.75, 37.61",
-                    "Latitude, longitude · 55.75, 37.61",
-                ))
+                InputState::new(w, cx).placeholder(crate::tr::latitude_longitude_55_75_37_61())
             }),
             items: vec![],
             recording: None,
@@ -88,69 +85,49 @@ impl Messenger {
         }
     }
 
-    pub(super) fn attachment_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        use component::menu::{DropdownMenu, PopupMenuItem};
-
-        let owner = cx.weak_entity();
-        view::toolbar_button(
-            "pick-file",
-            include_bytes!("icons/paperclip.svg"),
-            tr("Вложения", "Attachments"),
-        )
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-            let item =
-                |label: &'static str,
-                 icon: &'static [u8],
-                 action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                    let owner = owner.clone();
-                    PopupMenuItem::new(label)
-                        .icon(component::Icon::default().data(icon))
-                        .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |v, cx| {
-                                if !v.busy && v.connection != Some(Connection::Expired) {
-                                    action(v, w, cx);
-                                }
-                            });
-                        })
-                };
-            menu.min_w(px(248.))
-                .item(item(
-                    tr("Фото, видео или файл…", "Photo, video or file…"),
+    pub(super) fn attachment_menu(&self) -> AnyElement {
+        use toolbar::Command::*;
+        toolbar::commands(
+            view::toolbar_button(
+                "pick-file",
+                include_bytes!("icons/paperclip.svg"),
+                tr::attachments_title(),
+            ),
+            self.current
+                .as_ref()
+                .map(|r| r.id.clone())
+                .unwrap_or_default(),
+            Anchor::BottomLeft,
+            vec![
+                Some((
+                    tr::photo_video_or_file(),
                     include_bytes!("icons/paperclip.svg"),
-                    |v, w, cx| v.pick_file(false, w, cx),
-                ))
-                .item(item(
-                    tr("Стикер из файла…", "Sticker from file…"),
+                    File,
+                )),
+                Some((
+                    tr::sticker_from_file(),
                     include_bytes!("icons/smile.svg"),
-                    |v, w, cx| v.pick_file(true, w, cx),
-                ))
-                .item(item(
-                    tr("Опрос", "Poll"),
-                    include_bytes!("icons/chart-column.svg"),
-                    Self::new_poll,
-                ))
-                .item(item(
-                    tr("Геопозиция", "Location"),
+                    Sticker,
+                )),
+                Some((tr::poll(), include_bytes!("icons/chart-column.svg"), Poll)),
+                Some((
+                    tr::location(),
                     include_bytes!("icons/map-pin.svg"),
-                    |v, w, cx| {
-                        v.show_media(w, cx);
-                        if let Some(panel) = &v.media {
-                            panel.point.update(cx, |input, cx| input.focus(w, cx));
-                        }
-                    },
-                ))
-                .item(item(
-                    tr("Записать голосовое", "Record voice message"),
+                    Location,
+                )),
+                Some((
+                    tr::record_voice_message(),
                     include_bytes!("icons/mic.svg"),
-                    Self::record,
-                ))
-                .separator()
-                .item(item(
-                    tr("Медиа и файлы", "Media and files"),
+                    Voice,
+                )),
+                None,
+                Some((
+                    tr::media_and_files(),
                     include_bytes!("icons/layers.svg"),
-                    Self::show_media,
-                ))
-        })
+                    Media,
+                )),
+            ],
+        )
     }
 
     pub(super) fn show_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -173,16 +150,13 @@ impl Messenger {
             move |v, items, _, _| {
                 if let Some(panel) = &mut v.media {
                     if items.is_empty() && older {
-                        panel.status = crate::tr("Начало истории", "Start of history");
+                        panel.status = crate::tr::start_of_history();
                         return;
                     }
 
                     panel.items = items;
                     panel.status = if panel.items.is_empty() {
-                        crate::tr(
-                            "В локальной истории нет вложений",
-                            "No attachments in local history",
-                        )
+                        crate::tr::no_attachments_in_local_history()
                     } else {
                         ""
                     };
@@ -297,14 +271,11 @@ impl Messenger {
         let (icon, label) = if kind == MediaKind::Voice {
             self.voice_action(&event)
         } else if image {
-            (
-                include_bytes!("icons/eye.svg").as_slice(),
-                tr("Открыть", "Open"),
-            )
+            (include_bytes!("icons/eye.svg").as_slice(), tr::open())
         } else {
             (
                 include_bytes!("icons/play.svg").as_slice(),
-                tr("В плеере", "Open in player"),
+                tr::open_in_player(),
             )
         };
         actions::menu_item(("preview", index), icon, label)
@@ -397,10 +368,7 @@ impl Messenger {
                             Ok(mut child) => {
                                 p.video = child.stdin.take();
                                 p.playing = None;
-                                p.status = tr(
-                                    "Видео открыто в окне Federra",
-                                    "Video opened in a Federra window",
-                                );
+                                p.status = tr::video_opened_in_a_federra_window();
                                 std::thread::spawn(move || {
                                     let _ = child.wait();
                                     drop(file);
@@ -411,16 +379,38 @@ impl Messenger {
                         return;
                     }
                 }
-                p.playing = file;
-                if let Some(file) = &p.playing {
-                    if open::that_detached(file.path()).is_err() {
-                        v.error = Some(ChatError::Attachment)
-                    } else {
-                        p.status = crate::tr(
-                            "Временный файл удалится при закрытии панели",
-                            "The temporary file will be deleted when you close this panel",
-                        )
-                    }
+                if let Some(file) = file {
+                    let ext = file
+                        .path()
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("file");
+                    let detail = crate::tr::external_viewer_warning(&ext);
+                    let answer = w.prompt(
+                        PromptLevel::Warning,
+                        tr::open_in_external_application(),
+                        Some(&detail),
+                        &[tr::cancel(), tr::open()],
+                        cx,
+                    );
+                    cx.spawn_in(w, async move |this, cx| {
+                        if matches!(answer.await, Ok(1)) {
+                            let _ = this.update_in(cx, |v, _, cx| {
+                                let Some(p) = &mut v.media else { return };
+                                p.playing = Some(file);
+                                if let Some(playing) = &p.playing {
+                                    if open::that_detached(playing.path()).is_err() {
+                                        v.error = Some(ChatError::Attachment);
+                                    } else {
+                                        p.status =
+                                            crate::tr::the_temporary_file_will_be_deleted_when();
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
                 }
             },
         );
@@ -460,7 +450,7 @@ impl Messenger {
                         view::tool(
                             "close-media",
                             include_bytes!("icons/arrow-left.svg"),
-                            tr("Назад", "Back"),
+                            tr::back(),
                         )
                         .on_click(cx.listener(|v, _, w, cx| {
                             if !v.busy {
@@ -473,10 +463,7 @@ impl Messenger {
                             .truncate()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(crate::translated_format!(
-                                "Вложения · {room}",
-                                "Attachments · {room}"
-                            )),
+                            .child(crate::tr::attachments_room(&room)),
                     ),
             );
         let root = root.children(self.voice_bar(cx));
@@ -488,9 +475,9 @@ impl Messenger {
                 .child(format!(
                     "{} · {}:{:02} / {}:{:02}",
                     if !mic.active() {
-                        crate::tr("Запись завершена", "Recording complete")
+                        crate::tr::recording_complete()
                     } else {
-                        crate::tr("Идёт запись", "Recording")
+                        crate::tr::recording()
                     },
                     elapsed / 60,
                     elapsed % 60,
@@ -501,9 +488,9 @@ impl Messenger {
                     d.child(
                         Button::new("review-voice")
                             .label(if mic.active() {
-                                tr("Остановить и прослушать", "Stop and listen")
+                                tr::stop_and_listen()
                             } else {
-                                tr("Прослушать", "Listen")
+                                tr::listen()
                             })
                             .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
                     )
@@ -511,12 +498,12 @@ impl Messenger {
                 .child(
                     Button::new("send-voice")
                         .primary()
-                        .label(crate::tr("Отправить голосовое", "Send voice message"))
+                        .label(crate::tr::send_voice_message())
                         .on_click(cx.listener(|v, _, w, cx| v.send_voice(w, cx))),
                 )
                 .child(
                     Button::new("cancel-voice")
-                        .label(crate::tr("Отменить запись", "Cancel recording"))
+                        .label(crate::tr::cancel_recording())
                         .on_click(cx.listener(|v, _, w, cx| {
                             if !v.busy {
                                 v.leave_viewer(w, cx);
@@ -535,19 +522,19 @@ impl Messenger {
                         .icon(
                             component::Icon::default().data(include_bytes!("icons/paperclip.svg")),
                         )
-                        .label(crate::tr("Фото, видео или файл…", "Photo, video or file…"))
+                        .label(crate::tr::photo_video_or_file())
                         .on_click(cx.listener(|v, _, w, cx| v.pick_file(false, w, cx))),
                 )
                 .child(
                     Button::new("sticker")
                         .icon(component::Icon::default().data(include_bytes!("icons/smile.svg")))
-                        .label(crate::tr("Стикер из файла…", "Sticker from file…"))
+                        .label(crate::tr::sticker_from_file())
                         .on_click(cx.listener(|v, _, w, cx| v.pick_file(true, w, cx))),
                 )
                 .child(
                     Button::new("record")
                         .icon(component::Icon::default().data(include_bytes!("icons/mic.svg")))
-                        .label(crate::tr("Записать голосовое", "Record voice message"))
+                        .label(crate::tr::record_voice_message())
                         .on_click(cx.listener(|v, _, w, cx| v.record(w, cx))),
                 ),
         )
@@ -557,13 +544,13 @@ impl Messenger {
                 .gap_2()
                 .child(
                     Input::new(&p.point)
-                        .aria_label(crate::tr("Широта, долгота", "Latitude, longitude"))
+                        .aria_label(crate::tr::latitude_longitude())
                         .flex_1(),
                 )
                 .child(
                     Button::new("location")
                         .icon(component::Icon::default().data(include_bytes!("icons/map-pin.svg")))
-                        .label(crate::tr("Отправить геопозицию", "Send location"))
+                        .label(crate::tr::send_location())
                         .on_click(cx.listener(|v, _, w, cx| {
                             let (Some(s), Some(room), Some(p)) =
                                 (v.session.clone(), v.current.clone(), &v.media)
@@ -592,13 +579,13 @@ impl Messenger {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::tr("Медиа и файлы", "Media and files")),
+                        .child(crate::tr::media_and_files()),
                 )
                 .child(
                     Button::new("latest-media")
                         .ghost()
                         .compact()
-                        .label(crate::tr("К последним", "Latest"))
+                        .label(crate::tr::latest())
                         .on_click(cx.listener(|v, _, w, cx| v.gallery_page(None, w, cx))),
                 )
                 .when(p.items.len() == 50, |d| {
@@ -606,7 +593,7 @@ impl Messenger {
                         Button::new("older-media")
                             .ghost()
                             .compact()
-                            .label(crate::tr("Раньше", "Earlier"))
+                            .label(crate::tr::earlier())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let before = v
                                     .media
@@ -621,7 +608,7 @@ impl Messenger {
                     Button::new("clear-media")
                         .ghost()
                         .compact()
-                        .label(crate::tr("Очистить кэш", "Clear cache"))
+                        .label(crate::tr::clear_cache())
                         .on_click(cx.listener(|v, _, w, cx| {
                             let Some(s) = v.session.clone() else { return };
                             v.run(
@@ -638,10 +625,7 @@ impl Messenger {
                                             p.video = None;
                                         }
                                         p.playing = None;
-                                        p.status = crate::tr(
-                                            "Кэш вложений очищен",
-                                            "Attachment cache cleared",
-                                        )
+                                        p.status = crate::tr::attachment_cache_cleared()
                                     }
                                 },
                             );
@@ -699,7 +683,7 @@ impl Messenger {
                                             view::tool(
                                                 ("save-media", index),
                                                 include_bytes!("icons/download.svg"),
-                                                tr("Сохранить…", "Save as…"),
+                                                tr::save_as(),
                                             )
                                             .on_click(
                                                 cx.listener(move |v, _, w, cx| {
@@ -750,9 +734,12 @@ mod tests {
                 w.press("down", cx);
             }
             w.press("enter", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
             w.render_frame(cx);
             assert!(view.read(cx).poll_draft.is_some());
-            assert_eq!(draft.read(cx).value().as_ref(), "draft");
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
         });
     }
 

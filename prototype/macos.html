@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Federra · Макеты macOS</title>
+<link rel="stylesheet" href="macos.css">
+<header>
+  <strong>Federra <small>macOS</small></strong>
+  <nav aria-label="Сценарии макета"></nav>
+  <button id="theme" aria-label="Сменить тему"></button>
+</header>
+<main>
+  <aside>
+    <div class="bar"><span class="lights" aria-hidden="true"></span><b>Чаты</b><button data-go="new" title="Новый чат"><i data-icon="square-pen"></i></button></div>
+    <label class="field"><i data-icon="search"></i><input id="filter" type="search" placeholder="Поиск чатов" aria-label="Поиск чатов"></label>
+    <div class="segment" id="tabs"></div>
+    <div id="rooms"></div>
+    <button class="account" data-go="settings"><img src="img/12.jpg" alt=""><b>Саша Ким</b><i data-icon="settings"></i></button>
+  </aside>
+  <article>
+    <div class="bar">
+      <button id="back" title="К чатам"><i data-icon="arrow-left"></i></button>
+      <button class="title" data-go="info"><img src="img/peak.jpg" alt=""><span><b></b><small></small></span></button>
+      <div class="tools"><button data-go="search" title="Поиск в этом чате"><i data-icon="search"></i></button><button data-go="menu" title="Действия чата"><i data-icon="ellipsis"></i></button></div>
+    </div>
+    <div id="search" hidden>
+      <label class="field"><i data-icon="search"></i><input id="query" type="search" placeholder="Поиск в этом чате" aria-label="Поиск в этом чате"></label>
+      <select aria-label="Автор" id="sender"><option>Все авторы</option><option>Анна</option><option>Вы</option></select>
+      <input type="date" id="date" aria-label="Дата">
+      <button data-go="chat">Готово</button>
+    </div>
+    <div id="history"></div>
+    <form id="composer"><button type="button" data-go="attach" title="Вложения"><i data-icon="paperclip"></i></button><input id="draft" placeholder="Сообщение" aria-label="Сообщение" autocomplete="off"><button type="button" data-go="emoji" title="Эмодзи"><i data-icon="smile"></i></button><button class="primary" title="Отправить"><i data-icon="send-horizontal"></i></button></form>
+  </article>
+  <section id="panel" hidden></section>
+  <div id="popup" hidden></div>
+  <div id="notice" role="status" hidden></div>
+  <dialog></dialog>
+</main>
+<footer><b></b><span></span><a href="macos-review.md">Обзор HIG ↗</a></footer>
+<script src="icons.js"></script>
+<script src="macos.js"></script>
+</html>

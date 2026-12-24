@@ -17,7 +17,7 @@ impl Session {
             }
             if enabled {
                 let (event, _) = self.cached_events(&room, &target).await?;
-                post(event, me).ok_or(ChatError::Pin)?;
+                post(event.event, me).ok_or(ChatError::Pin)?;
             }
             // Matrix replaces the entire list. Another device may have updated it since /sync.
             let mut pins = room

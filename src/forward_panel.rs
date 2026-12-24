@@ -4,6 +4,7 @@ pub(super) struct Forward {
     source: String,
     event: String,
     body: String,
+    warning: Option<&'static str>,
     attachment: bool,
     caption: Option<String>,
     include_caption: bool,
@@ -87,6 +88,7 @@ impl Messenger {
             source: source.id.clone(),
             event: post.id.clone(),
             body: post.filename.clone().unwrap_or_else(|| post.body.clone()),
+            warning: post.protection.warning(),
             attachment: post.filename.is_some(),
             caption: post
                 .filename
@@ -119,10 +121,13 @@ impl Messenger {
             .p_5()
             .gap_3()
             .child(div().text_xl().child(if forward.attachment {
-                crate::tr("Переслать файл", "Forward file")
+                crate::tr::forward_file()
             } else {
-                crate::tr("Переслать текст", "Forward text")
+                crate::tr::forward_text()
             }))
+            .when_some(forward.warning, |d, warning| {
+                d.child(format!("⚠ {warning}"))
+            })
             .child(
                 div()
                     .id("quoted")
@@ -145,9 +150,9 @@ impl Messenger {
                         .ghost()
                         .compact()
                         .label(if forward.include_caption {
-                            tr("Убрать подпись", "Remove caption")
+                            tr::remove_caption()
                         } else {
-                            tr("Вернуть подпись", "Restore caption")
+                            tr::restore_caption()
                         })
                         .on_click(cx.listener(|v, _, _, cx| {
                             if !v.busy
@@ -159,34 +164,29 @@ impl Messenger {
                         })),
                 )
             })
-            .child(crate::tr(
-                "От вашего имени, без ссылки на исходный чат",
-                "Sent by you, without a link to the original chat",
-            ));
+            .child(crate::tr::sent_by_you_without_a_link_to());
         let choices = self.destinations(forward, cx);
         let card = if let Some(chat) = &forward.recipient {
             card.child(self.avatar(chat, 56., cx))
                 .child(chat.title.clone())
                 .child(div().text_xs().child(chat.id.clone()))
                 .when(!chat.encrypted, |d| {
-                    d.child(div().text_color(tone(0xa93324)).child(crate::tr(
-                        "Шифрование не подтверждено. Содержимое может быть видно серверу.",
-                        "Encryption is unconfirmed. The server may see the content.",
-                    )))
+                    d.child(
+                        div()
+                            .text_color(tone(0xa93324))
+                            .child(crate::tr::encryption_is_unconfirmed_the_server_may_see()),
+                    )
                 })
                 .child(
                     Button::new("confirm-forward")
                         .primary()
-                        .label(crate::tr("Переслать", "Forward"))
+                        .label(crate::tr::forward_action())
                         .on_click(cx.listener(|v, _, w, cx| v.confirm_forward(w, cx))),
                 )
         } else {
             card.child(
                 Input::new(&forward.search)
-                    .aria_label(crate::tr(
-                        "Поиск чата назначения",
-                        "Search destination chats",
-                    ))
+                    .aria_label(crate::tr::search_destination_chats())
                     .cleanable(true),
             )
             .child(
@@ -195,7 +195,7 @@ impl Messenger {
                     .overflow_y_scroll()
                     .min_h_0()
                     .when(choices.clone().next().is_none(), |d| {
-                        d.child(crate::tr("Нет других чатов", "No other chats"))
+                        d.child(crate::tr::no_other_chats())
                     })
                     .children(choices.enumerate().map(|(i, c)| {
                         let chat = c.clone();
@@ -241,13 +241,13 @@ impl Messenger {
             d.child(
                 Button::new("change-recipient")
                     .ghost()
-                    .label(tr("Выбрать другой чат", "Change destination"))
+                    .label(tr::change_destination())
                     .on_click(cx.listener(|v, _, w, cx| v.forward_back(w, cx))),
             )
         })
         .child(
             Button::new("cancel-forward")
-                .label(crate::tr("Отмена", "Cancel"))
+                .label(crate::tr::cancel())
                 .on_click(cx.listener(|v, _, w, cx| {
                     if !v.busy {
                         v.cancel_forward(w, cx);
@@ -308,6 +308,7 @@ mod tests {
                 id: format!("!{id}:localhost"),
                 title: "Тест".into(),
                 unread: 0,
+                mentioned: false,
                 invited,
                 encrypted: true,
                 direct: false,
@@ -335,6 +336,7 @@ mod tests {
                 source: "!origin:localhost".into(),
                 event: "$original".into(),
                 body: "notes.txt".into(),
+                warning: None,
                 attachment: true,
                 caption: Some("Заметки".into()),
                 include_caption: true,

@@ -1,11 +1,42 @@
 import AuthenticationServices
 import UniformTypeIdentifiers
 import SwiftUI
+import Security
+
+// Older credentials keep their accessibility when only the password is updated.
+// Migrate attributes in place before Rust opens the index or any parked device.
+func protectSessionItems(service: String = "org.element-native.matrix") throws {
+    let scope: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
+    let protection = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+    var query = scope
+    query[kSecMatchLimit] = kSecMatchLimitAll
+    query[kSecReturnAttributes] = true
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return }
+    guard status == errSecSuccess, let items = result as? [[CFString: Any]] else { throw ChatError.Storage }
+    for item in items {
+        guard let account = item[kSecAttrAccount] as? String,
+              account == "active-device" || account == "device-index-v1" || UUID(uuidString: account) != nil,
+              item[kSecAttrAccessible] as? String != protection else { continue }
+        var target = scope
+        target[kSecAttrAccount] = account
+        let update = [kSecAttrAccessible: protection]
+        guard SecItemUpdate(target as CFDictionary, update as CFDictionary) == errSecSuccess else {
+            throw ChatError.Storage
+        }
+        target[kSecReturnAttributes] = true
+        var check: CFTypeRef?
+        guard SecItemCopyMatching(target as CFDictionary, &check) == errSecSuccess,
+              let verified = check as? [CFString: Any],
+              verified[kSecAttrAccessible] as? String == protection else { throw ChatError.Storage }
+    }
+}
 
 @main
 struct Messenger: App {
     init() {
-        initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "ru")
+        initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "en")
     }
     @StateObject private var playback = VoicePlayback()
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
@@ -33,6 +64,7 @@ struct Inbox: View {
     @State private var invitation: Chat?
     @State private var selected: Chat?
     @State private var showAccount = false
+    @State private var showBlockedUsers = false
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
 
@@ -163,14 +195,29 @@ struct Inbox: View {
                             }
                             Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
                             NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
+                            Button("Заблокированные пользователи") { showBlockedUsers = true }
+                                .disabled(busy)
+                                .sheet(isPresented: $showBlockedUsers) {
+                                    OrganizationView(session: session, start: .blockedUsers) { _ in }
+                                }
                             NavigationLink("Резервная копия ключей") {
                                 BackupView(session: session)
                             }.disabled(busy)
                             Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
                             logoutButton(session)
+                            NavigationLink("Удалить аккаунт") {
+                                AccountDeletion(session: session, busy: $busy) { error in
+                                    guard self.session === session else { return }
+                                    clearAccount()
+                                    if let error {
+                                        checked = false
+                                        failure = errorMessage(error: error)
+                                    }
+                                }
+                            }.disabled(busy)
                         }
                         .navigationTitle("Аккаунт")
-                        .toolbar { Button("Готово") { showAccount = false } }
+                        .toolbar { Button("Готово") { showAccount = false }.disabled(busy) }
                     }
                 }
                 .refreshable { session.syncFeed().retry(); await refresh(session) }
@@ -320,6 +367,7 @@ struct Inbox: View {
         defer { busy = false }
         do {
             let (client, cached, saved) = try await Task.detached {
+                try protectSessionItems()
                 if let slot { try selectAccount(slot: slot) }
                 if forget { try forgetLocalDevice() }
                 let client = try resumeSession()
@@ -413,6 +461,10 @@ struct Inbox: View {
             VStack(alignment: .leading) {
                 HStack {
                     Text(room.title).font(.headline).lineLimit(large ? nil : 1)
+                    if room.alerts == .silent && !room.invited && !room.space {
+                        Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Уведомления отключены")
+                    }
                     if room.favourite {
                         Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
                             .accessibilityLabel("Избранное")
@@ -428,11 +480,15 @@ struct Inbox: View {
                     }
                 }.lineLimit(large ? 3 : 1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if room.latest > 0 || room.unread > 0 {
+            if room.latest > 0 || room.unread > 0 || room.mentioned {
                 HStack {
                     if room.latest > 0 {
                         Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
                             .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if room.mentioned && !room.invited {
+                        Image(systemName: "at.circle.fill").foregroundStyle(.blue)
+                            .accessibilityLabel("Вас упомянули")
                     }
                     if room.unread > 0 {
                         Text(String(room.unread)).font(.caption.bold())
@@ -522,6 +578,9 @@ struct Inbox: View {
             }
             revision += 1
             followNotice(afterOnlineRefresh: online)
+        } catch ChatError.Cancelled {
+            // A newer sync invalidated these previews.
+            return
         } catch { failure = String(localized: "Не удалось прочитать список чатов") }
     }
 
@@ -541,24 +600,29 @@ struct Inbox: View {
                 try await Task.detached {
                     if pause { try client.pauseAccount() } else { try client.logout() }
                 }.value
-                organization = nil
-                notifications.reset()
-                showAccount = false
-                selected = nil
-                invitation = nil
-                drafts.removeAll()
-                account = ""
-                filter = 0
-                pendingDevice = nil
-                connection = nil
-                showRecovery = false
-                session = nil
-                revision += 1
-                rooms = []
-                search = ""
-                failure = nil
+                clearAccount()
             } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
         }
+    }
+
+    private func clearAccount() {
+        showBlockedUsers = false
+        organization = nil
+        notifications.reset()
+        showAccount = false
+        selected = nil
+        invitation = nil
+        drafts.removeAll()
+        account = ""
+        filter = 0
+        pendingDevice = nil
+        connection = nil
+        showRecovery = false
+        session = nil
+        revision += 1
+        rooms = []
+        search = ""
+        failure = nil
     }
 }
 
@@ -580,10 +644,26 @@ private struct NoticeLookup: Equatable {
     let revision: Int
 }
 
+struct SessionHelp: View {
+    let session: Session
+    let text: String
+
+    var body: some View {
+        VStack {
+            Text(verbatim: text)
+            HStack {
+                NavigationLink("Устройства") { DevicesView(session: session) }
+                NavigationLink("Восстановить историю") { BackupView(session: session, restoring: true) }
+            }
+        }.font(.caption).padding(5)
+    }
+}
+
 struct Conversation: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var archive: ArchiveHit?
+    @State private var blockedUsers = [String]()
     @State private var searching = false
     @State private var found: String?
     @State private var transfer: Transfer?
@@ -624,6 +704,9 @@ struct Conversation: View {
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var loadFailed = false
+    @State private var sendHelp: String?
+    @State private var trust: RoomTrust?
+    @State private var showTrust = false
     @State private var pendingRefresh = false
 
     var body: some View {
@@ -641,6 +724,7 @@ struct Conversation: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                         }
                         VStack(alignment: .leading, spacing: 3) {
+                            post.protectionNotice
                             if !post.mine {
                                 Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
                             }
@@ -649,13 +733,10 @@ struct Conversation: View {
                                     discussion = DiscussionSelection(id: root, reply: nil)
                                 }.font(.caption).disabled(sending)
                             } else if post.threadReplies > 0 {
-                                let label = post.threadUnread > 0 ? String(localized: "Ветка · новых ") + String(post.threadUnread) : String(localized: "Ветка · ") + String(post.threadReplies)
+                                let label = post.threadUnread > 0 ? String(localized: "Ветка · новых \(post.threadUnread)") : String(localized: "Ветка · ") + String(post.threadReplies)
                                 Button(label, systemImage: "bubble.left.and.bubble.right") {
                                     discussion = DiscussionSelection(id: post.id, reply: nil)
                                 }.font(.caption).disabled(sending)
-                            }
-                            if post.mentionsMe {
-                                Label("Вас упомянули", systemImage: "at").font(.caption.bold()).foregroundStyle(.blue)
                             }
                             if let id = post.replyTo {
                                 Button {
@@ -672,7 +753,7 @@ struct Conversation: View {
                                         }
                                     }
                                 } label: {
-                                    Text("↪ " + (posts.first { $0.id == id }?.body ?? String(localized: "Ответ на сообщение")))
+                                    Text("↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Ответ на сообщение")))
                                         .font(.caption).lineLimit(2)
                                 }
                             }
@@ -802,6 +883,18 @@ struct Conversation: View {
             }
             .safeAreaInset(edge: .top) {
                 VStack(spacing: 0) {
+                    if let sendHelp { SessionHelp(session: session, text: sendHelp) }
+                    if let trust {
+                        let plain = trust.shield == .unencrypted
+                        let warning = plain || trust.shield == .identityChanged || trust.shield == .pinChanged || trust.shield == .unverifiedDevices
+                        let detail = plain ? String(localized: "Чат без сквозного шифрования") : trust.detail
+                        Button { showTrust = true } label: {
+                            Label(detail, systemImage: warning ? "exclamationmark.triangle" : "lock")
+                                .font(.caption).lineLimit(2).padding(5)
+                                .foregroundStyle(warning ? Color.red : Color.secondary)
+                        }
+                        .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }
+                    }
                     if searching, let timeline {
                         MessageSearch(timeline: timeline, show: { hit in
                             found = hit.target
@@ -839,7 +932,7 @@ struct Conversation: View {
         }
         .sheet(item: $discussion) { target in
             DiscussionView(session: session, room: room.id, target: target, revision: revision,
-                           pending: pending.filter { $0.threadRoot == target.id })
+                           sendHelp: sendHelp, pending: pending.filter { $0.threadRoot == target.id })
         }
         .sheet(item: $forwarding) { selection in
             ForwardView(session: session, source: room.id, post: selection.post, rooms: rooms)
@@ -850,7 +943,7 @@ struct Conversation: View {
                 confirmUpload = true
             } catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
         }
-        .confirmationDialog(String(localized: "Отправить файл в «") + room.title + "»?", isPresented: $confirmUpload,
+        .confirmationDialog(String(localized: "Отправить файл в «\(room.title)»?"), isPresented: $confirmUpload,
                             titleVisibility: .visible, presenting: selection) { url in
             Button("Отправить") { upload(url) }
             Button("Отмена", role: .cancel) { selection = nil }
@@ -878,7 +971,7 @@ struct Conversation: View {
             ForEach(quick + post.reactions.map(\.key).filter { !quick.contains($0) }, id: \.self) { key in
                 let mine = post.reactions.contains { $0.key == key && $0.mine }
                 Button { react(post.id, key: key, enabled: !mine) } label: {
-                    Text(verbatim: mine ? String(localized: "Снять ") + key : key)
+                    Text(verbatim: mine ? String(localized: "Убрать реакцию \(key)") : key)
                 }
             }
         } message: { _ in
@@ -901,7 +994,7 @@ struct Conversation: View {
                         LazyVStack {
                             ForEach(pending, id: \.id) { item in
                                 HStack {
-                                    Text(item.failed ? String(localized: "Не отправлено") : String(localized: "В очереди")).foregroundStyle(.secondary)
+                                    Text(item.reason ?? (item.failed ? String(localized: "Не отправлено") : String(localized: "В очереди"))).foregroundStyle(.secondary)
                                     Text(verbatim: (item.threadRoot == nil ? "" : String(localized: "Ветка · ")) + item.body).lineLimit(1)
                                     Spacer()
                                     if item.failed {
@@ -912,7 +1005,7 @@ struct Conversation: View {
                             }
                         }
                     }
-                    .frame(height: min(CGFloat(pending.count) * 34, 136))
+                    .frame(height: min(CGFloat(pending.count) * 34 + (pending.contains { $0.reason != nil } ? 62 : 0), 136))
                     .disabled(sending)
                 }
                 if editing != nil {
@@ -923,7 +1016,7 @@ struct Conversation: View {
                     }
                 } else if let reply = draft.reply {
                     HStack {
-                        Text("↪ " + (posts.first { $0.id == reply }?.body ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
+                        Text("↪ " + (posts.first { $0.id == reply }?.protectedPreview ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
                         Spacer()
                         Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
                     }
@@ -954,6 +1047,13 @@ struct Conversation: View {
             }.padding().background(.bar)
         }
         .task(id: revision) {
+            let blocked = session.blockedUserIds()
+            if blockedUsers != blocked {
+                blockedUsers = blocked
+                archive = nil
+                searching = false
+                found = nil
+            }
             if timeline == nil { timeline = Timeline(session: session, room: room.id) }
             await load(older: false)
         }
@@ -982,6 +1082,8 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let followLatest = posts.isEmpty || (!older && visibleBottom == posts.last?.id)
+            sendHelp = page.people.sendHelp
+            trust = page.people.trust
             pending = page.pending
             firstUnread = page.firstUnread
             posts = page.posts
@@ -1010,7 +1112,7 @@ struct Conversation: View {
                 }
                 ForEach(pins, id: \.id) { post in
                     Button { reader.scrollTo(post.id, anchor: .center) } label: {
-                        Text(verbatim: String(post.body.prefix(60)))
+                        Text(verbatim: String(post.protectedPreview.prefix(60)))
                     }
                 }
             } label: {

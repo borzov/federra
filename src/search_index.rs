@@ -36,7 +36,7 @@ impl Entry {
         {
             text = format!("{name} · {text}");
         }
-        let preview = text.chars().take(180).collect();
+        let preview = post.protection.preview(&text).chars().take(180).collect();
         Self {
             hit: SearchHit {
                 room: room.into(),
@@ -63,6 +63,7 @@ pub struct SearchIndex {
     owner: Weak<Session>,
     updates: Option<Receiver<RoomEventCacheGenericUpdate>>,
     rooms: HashMap<String, Vec<Entry>>,
+    blocked: std::collections::BTreeSet<ruma::OwnedUserId>,
 }
 
 impl SearchIndex {
@@ -74,6 +75,7 @@ impl SearchIndex {
                 .event_cache()
                 .map(|cache| cache.subscribe_to_room_generic_updates()),
             rooms: HashMap::new(),
+            blocked: Default::default(),
         }
     }
 
@@ -114,6 +116,11 @@ impl SearchIndex {
             return Err(ChatError::Login);
         }
         self.invalidate();
+        let blocked = organize::blocked_users(&session.client);
+        if self.blocked != blocked {
+            self.rooms.clear();
+            self.blocked = blocked;
+        }
         let mut budget = (32usize * 1024 * 1024)
             .saturating_sub(self.rooms.values().flatten().map(Entry::bytes).sum());
         let term = query.trim().to_lowercase();
@@ -254,12 +261,13 @@ impl Session {
         let results = response.search_categories.room_events;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         let mut hits = Vec::new();
+        let blocked = organize::blocked_users(&self.client);
         for row in results.results {
             let Some(event) = row.result.and_then(|raw| raw.deserialize().ok()) else {
                 continue;
             };
             let id = event.room_id().to_owned();
-            if !allowed.contains(&id) {
+            if !allowed.contains(&id) || blocked.contains(event.sender()) {
                 continue;
             }
             let mut edits = edits::Edits::default();
@@ -269,7 +277,7 @@ impl Session {
                 .into_iter()
                 .rev()
                 .filter_map(|raw| raw.deserialize().ok())
-                .filter(|e| e.room_id() == id)
+                .filter(|e| e.room_id() == id && !blocked.contains(e.sender()))
                 .filter_map(|e| edits.project(e.into(), me))
                 .collect();
             posts.reverse();

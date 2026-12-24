@@ -1,6 +1,6 @@
 [package]
 name = "federra"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 license = "MIT"
 
@@ -28,16 +28,20 @@ required-features = ["desktop"]
 test = false
 
 [features]
-desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:chrono", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
+desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:jiff", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+futures-util = "0.3"
+argon2 = "0.6"
+getrandom = "0.3"
 pbkdf2 = { version = "0.13", features = ["sha2"] }
 subtle = "2.6"
+zeroize = { version = "1", features = ["derive", "serde"] }
 unicode-normalization = "0.1"
 matrix-sdk-store-encryption = "0.21"
-chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+jiff = { version = "1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 open = { version = "5", optional = true }
 cpal = { version = "0.16", optional = true }
@@ -47,7 +51,7 @@ hound = "3.5"
 tempfile = { version = "3", optional = true }
 ruma = { version = "0.18", features = ["markdown", "html-matrix", "unstable-msc3381", "compat-encrypted-stickers", "unstable-msc3245-v1-compat"] }
 gpui-kit = { version = "1.1", optional = true }
-matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "automatic-room-key-forwarding", "rustls-aws-lc-rs"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "rustls-aws-lc-rs"] }
 matrix-sdk-crypto = { version = "0.21", default-features = false }
 dirs = "6"
 mime_guess = "2"
@@ -61,10 +65,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uniffi = "0.31"
 url = "2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3.7"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility"], optional = true }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString", "NSUserDefaults"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility", "NSSpellChecker"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"], optional = true }
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -80,3 +86,6 @@ proptest = "1"
 
 [profile.dev]
 debug = 0
+
+[build-dependencies]
+serde_json = "1"

@@ -184,10 +184,48 @@ fn synapse_encrypted_round_trip() {
         Err(ChatError::MissingRoom)
     ));
     assert!(bob.set_favourite(id.clone(), true).is_err());
+    // No other joined member yet. The shield must not assert device trust.
+    assert_eq!(
+        alice.room_trust(id.clone()).unwrap().shield,
+        crate::security::TrustShield::Incomplete
+    );
+    let pending = alice_dir.join("security.json");
+    crate::security::update_danger_zone_at(
+        &pending,
+        crate::security::DangerOption::AllowUnverifiedDevices,
+        true,
+    )
+    .unwrap();
+    assert!(!alice.active_security_settings().allow_unverified_devices);
+    std::fs::remove_file(pending).unwrap();
     bob.respond_to_invite(id.clone(), true).unwrap();
     bob.enqueue_message(id.clone(), "Привет".into(), None)
         .unwrap();
     let msg = receive(&alice, &id, "Привет");
+    assert!(matches!(
+        msg.protection,
+        MessageProtection::Signed | MessageProtection::Verified
+    ));
+    let bob_room = bob.room(&id).unwrap();
+    for typing in [true, false] {
+        bob.runtime
+            .block_on(bob_room.typing_notice(typing))
+            .unwrap();
+        alice.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while alice.typing_users(&id).is_empty() == typing {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("typing change visible to the other account");
+        });
+        if typing {
+            assert_eq!(alice.typing_users(&id), ["@bob:localhost"]);
+        }
+        assert!(bob.typing_users(&id).is_empty());
+    }
+    drop(bob_room);
     let room_link = format!("https://matrix.to/#/{id}");
     assert_eq!(alice.start_chat(room_link, None).unwrap(), id);
     assert!(matches!(
@@ -231,6 +269,29 @@ fn synapse_encrypted_round_trip() {
         .apply_notice(&saved_tag, id.clone(), msg.id.clone(), reply())
         .unwrap();
     assert_eq!(receive(&bob, &id, "Ответ").reply_to, Some(msg.id.clone()));
+    // Bob signed his device, but Alice has not verified Bob's identity.
+    let devices = alice
+        .runtime
+        .block_on(
+            alice
+                .client
+                .encryption()
+                .get_user_devices(bob.client.user_id().unwrap()),
+        )
+        .unwrap();
+    assert!(
+        devices
+            .devices()
+            .any(|d| d.is_cross_signed_by_owner() && !d.is_verified())
+    );
+    // Synapse can omit the joined count for a named room. Keep the shield
+    // inconclusive in that case, without reporting unsigned devices.
+    let expected = if alice.room(&id).unwrap().joined_members_count() == 2 {
+        crate::security::TrustShield::CrossSigned
+    } else {
+        crate::security::TrustShield::Incomplete
+    };
+    assert_eq!(alice.room_trust(id.clone()).unwrap().shield, expected);
     let previous = alice.client.session_tokens().unwrap();
     assert!(previous.refresh_token.is_some());
     alice
@@ -562,7 +623,7 @@ fn synapse_encrypted_round_trip() {
     alice
         .enqueue_sticker(id.clone(), png.to_str().unwrap().into())
         .unwrap();
-    let sticker = receive(&bob, &id, "Стикер");
+    let sticker = receive(&bob, &id, crate::tr::sticker());
     assert_eq!(sticker.media, Some(MediaKind::Sticker));
     assert_eq!(bob.download_file(id.clone(), sticker.id).unwrap(), preview);
     alice
@@ -798,7 +859,9 @@ fn synapse_encrypted_round_trip() {
     bob.wait_for_backup().unwrap();
     assert_eq!(backup_version(&bob), version);
     // Model a crash after the server committed the default key, before local cleanup.
-    bob.runtime.block_on(pending.save(&bob.client)).unwrap();
+    bob.runtime
+        .block_on(pending.save(&bob.client, Some(&bob.records())))
+        .unwrap();
     bob.recover_keys(recovery.clone()).unwrap();
     bob.wait_for_backup().unwrap();
     assert_eq!(backup_version(&bob), version);

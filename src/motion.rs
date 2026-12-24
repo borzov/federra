@@ -3,7 +3,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Mode {
     #[default]
     Soft,

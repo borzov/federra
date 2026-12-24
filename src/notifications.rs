@@ -67,7 +67,7 @@ impl Session {
                     .runtime
                     .block_on(self.cached_events(&joined, &target))?;
                 let me = self.client.user_id().ok_or(ChatError::Login)?;
-                if post(original, me).is_none_or(|p| p.mine || p.undecrypted) {
+                if post(original.event, me).is_none_or(|p| p.mine || p.undecrypted) {
                     return Err(ChatError::Send);
                 }
                 self.enqueue_message(room, text, Some(event))?;
@@ -82,29 +82,30 @@ impl Session {
 #[derive(Default)]
 pub(super) struct Inbox {
     seen: VecDeque<String>,
-    pending: VecDeque<Notice>,
+    pending: VecDeque<(ruma::OwnedUserId, Notice)>,
+    blocked: std::collections::BTreeSet<ruma::OwnedUserId>,
 }
 
 fn line(s: &str) -> String {
-    s.chars()
+    crate::security::sanitize_display_text(s)
+        .chars()
         .take(140)
-        .map(|c| {
-            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
-                ' '
-            } else {
-                c
-            }
-        })
         .collect()
 }
 
 impl Inbox {
+    pub(super) fn set_blocked(&mut self, blocked: std::collections::BTreeSet<ruma::OwnedUserId>) {
+        self.pending.retain(|(sender, _)| !blocked.contains(sender));
+        self.blocked = blocked;
+    }
+
     pub(super) fn collect(
         &mut self,
         me: &UserId,
         room: &str,
         items: &[Notification],
         initial: bool,
+        encrypted: Option<&[matrix_sdk::deserialized_responses::TimelineEvent]>,
     ) {
         for notification in items {
             let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &notification.event else {
@@ -123,34 +124,53 @@ impl Inbox {
             self.seen.push_back(id);
             if initial
                 || event.sender() == me
+                || self.blocked.contains(event.sender())
                 || !notification.actions.iter().any(|a| a.should_notify())
             {
                 continue;
             }
+            let sender = event.sender().to_owned();
             let Some(post) = post(event, me) else {
                 continue;
             };
-            self.pending.retain(|n| n.room != room);
+            self.pending.retain(|(_, n)| n.room != room);
             if self.pending.len() >= 32 {
                 self.pending.pop_front();
             }
-            self.pending.push_back(Notice {
-                event: post.id,
-                room: room.to_owned(),
-                title: line(&post.sender),
-                body: line(&post.body),
-            });
+            // Raw notifications omit encryption metadata. Never show a body
+            // from an encrypted room without its matching timeline event.
+            let body = if let Some(events) = encrypted {
+                events
+                    .iter()
+                    .find(|e| e.event_id().is_some_and(|id| id.as_str() == post.id))
+                    .and_then(|event| edits::CachedEvent::read(event, true))
+                    .and_then(|event| edits::Edits::default().cached(event, me))
+                    .map(|item| item.protection.preview(&item.body))
+                    .unwrap_or_else(|| tr::new_message().into())
+            } else {
+                post.body
+            };
+            self.pending.push_back((
+                sender,
+                Notice {
+                    event: post.id,
+                    room: room.to_owned(),
+                    title: line(&post.sender),
+                    body: line(&body),
+                },
+            ));
         }
     }
 
     pub(super) fn take(&mut self, delivery: Delivery, active: Option<&str>) -> Vec<Notice> {
         self.pending
             .drain(..)
+            .map(|(_, notice)| notice)
             .filter(|n| delivery != Delivery::Off && Some(n.room.as_str()) != active)
             .map(|mut n| {
                 if delivery == Delivery::Hidden {
                     n.title = "Federra".into();
-                    n.body = crate::tr("Новое сообщение", "New message").into();
+                    n.body = crate::tr::new_message().into();
                 }
                 n
             })
@@ -302,7 +322,7 @@ async fn register(
         serde_json::json!({
             "element_device": tag,
             "aps": {
-                "alert": {"title": "Federra", "body": crate::tr("Новое сообщение", "New message")},
+                "alert": {"title": "Federra", "body": crate::tr::new_message()},
                 "sound": "default"
             }
         }),
@@ -316,7 +336,7 @@ async fn register(
         app_display_name: "Federra".into(),
         device_display_name: "iOS".into(),
         profile_tag: None,
-        lang: "ru".into(),
+        lang: crate::desktop_language().into(),
     };
     client
         .client
@@ -398,6 +418,30 @@ mod tests {
     }
 
     #[test]
+    fn blocking_drops_pending_and_future_notices() {
+        let mut inbox = Inbox::default();
+        let me = user_id!("@me:host");
+        let sender = user_id!("@other:host");
+        let send = |inbox: &mut Inbox, id| {
+            inbox.collect(
+                me,
+                "!room:host",
+                &[message(id, sender.as_str())],
+                false,
+                None,
+            );
+        };
+        send(&mut inbox, "$pending");
+        inbox.set_blocked([sender.to_owned()].into());
+        assert!(inbox.take(Delivery::Hidden, None).is_empty());
+        send(&mut inbox, "$blocked");
+        assert!(inbox.take(Delivery::Preview, None).is_empty());
+        inbox.set_blocked(Default::default());
+        send(&mut inbox, "$visible");
+        assert_eq!(inbox.take(Delivery::Preview, None)[0].event, "$visible");
+    }
+
+    #[test]
     fn suppresses_initial_sync_duplicates_own_messages_and_muted_events() {
         let mut inbox = Inbox::default();
         let me = user_id!("@me:host");
@@ -405,12 +449,13 @@ mod tests {
         let other = "@other:host";
         let mut muted = message("$silent", other);
         muted.actions.clear();
-        inbox.collect(me, room, &[message("$old", other)], true);
+        inbox.collect(me, room, &[message("$old", other)], true, None);
         inbox.collect(
             me,
             room,
             &[message("$old", other), message("$mine", me.as_str()), muted],
             false,
+            None,
         );
         assert!(inbox.take(Delivery::Preview, None).is_empty());
         inbox.collect(
@@ -418,23 +463,29 @@ mod tests {
             room,
             &[message("$a", other), message("$b", other)],
             false,
+            None,
         );
         let batch = inbox.take(Delivery::Hidden, None);
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].body, "Новое сообщение");
+        assert_eq!(batch[0].body, crate::tr::new_message());
         assert_eq!(batch[0].title, "Federra");
         assert_eq!(batch[0].room, room);
         assert_eq!(batch[0].event, "$b");
-        inbox.collect(me, room, &[message("$b", other)], false);
+        inbox.collect(me, room, &[message("$b", other)], false, None);
         assert!(inbox.take(Delivery::Preview, None).is_empty());
-        inbox.collect(me, room, &[message("$c", other)], false);
+        inbox.collect(me, room, &[message("$c", other)], false, None);
         assert!(inbox.take(Delivery::Preview, Some(room)).is_empty());
-        inbox.collect(me, room, &[message("$d", other)], false);
+        inbox.collect(me, room, &[message("$d", other)], false, None);
         assert!(inbox.take(Delivery::Off, None).is_empty());
         assert!(inbox.take(Delivery::Preview, None).is_empty());
-        inbox.collect(me, room, &[message("$e", other)], false);
+        inbox.collect(me, room, &[message("$e", other)], false, None);
         let preview = inbox.take(Delivery::Preview, None);
         assert_eq!(preview[0].body, "private text");
+        inbox.collect(me, room, &[message("$missing", other)], false, Some(&[]));
+        assert_eq!(
+            inbox.take(Delivery::Preview, None)[0].body,
+            crate::tr::new_message()
+        );
         assert_eq!(preview[0].title, other);
     }
 
@@ -533,11 +584,12 @@ mod tests {
                     .mock_set_pusher()
                     .body_matches_partial_json(json!({
                         "kind": "http", "app_id": app, "pushkey": token,
+                        "lang": crate::desktop_language(),
                         "data": {
                             "url": gateway, "format": "event_id_only",
                             "default_payload": {
                                 "element_device": config.tag,
-                                "aps": {"alert":{"body":"Новое сообщение"}}
+                                "aps": {"alert":{"body":crate::tr::new_message()}}
                             }
                         }
                     }))

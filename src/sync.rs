@@ -1,5 +1,6 @@
 //! One long-poll worker per device. Slow views only need the latest state.
 use super::*;
+use futures_util::StreamExt;
 use matrix_sdk::{encryption::verification::VerificationRequest, ruma::events::AnyToDeviceEvent};
 use tokio::{
     sync::{Mutex, Notify, watch},
@@ -29,12 +30,43 @@ pub(crate) struct CachedRoomMeta {
     pub(crate) latest: u64,
 }
 
+type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::IdentityState>>>;
+
 #[derive(Default)]
 pub(crate) struct RoomMetaCache {
+    identities: Option<std::collections::HashMap<String, IdentityLookup>>,
     entries: std::collections::HashMap<String, CachedRoomMeta>,
+    typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
 impl RoomMetaCache {
+    // Only reuse large-room lookups while subscribed. Clearing the map also
+    // detaches any in-flight lookups made before the change.
+    pub(crate) fn identity_lookup(&mut self, user: &UserId) -> IdentityLookup {
+        self.identities
+            .as_mut()
+            .map(|cache| cache.entry(user.to_string()).or_default().clone())
+            .unwrap_or_default()
+    }
+
+    fn record_typing(&mut self, room: &str, users: Vec<ruma::OwnedUserId>, me: &UserId) {
+        let others: Vec<_> = users
+            .into_iter()
+            .filter(|u| u != me)
+            .map(|u| u.to_string())
+            .collect();
+        if others.is_empty() {
+            self.typing.remove(room);
+        } else {
+            let until = tokio::time::Instant::now() + Duration::from_secs(30);
+            self.typing.insert(room.to_owned(), (until, others));
+        }
+    }
+
+    fn expire_typing(&mut self, now: tokio::time::Instant) {
+        self.typing.retain(|_, (until, _)| *until > now);
+    }
+
     pub(crate) fn get(&self, id: &str, invited: bool) -> Option<&CachedRoomMeta> {
         self.entries.get(id).filter(|meta| meta.invited == invited)
     }
@@ -44,6 +76,7 @@ impl RoomMetaCache {
     }
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
+        self.typing.retain(|id, _| live.contains(id));
         self.entries.retain(|id, _| live.contains(id));
     }
 
@@ -54,6 +87,36 @@ impl RoomMetaCache {
     pub(crate) fn invalidate_all(&mut self) {
         self.entries.clear();
     }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn typing_users(&self, room_id: &str) -> Vec<String> {
+        let Some(feed) = self.feed.get() else {
+            return Vec::new();
+        };
+        let cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .typing
+            .get(room_id)
+            .filter(|(until, _)| *until > tokio::time::Instant::now())
+            .map(|(_, users)| users.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn typing_is_room_scoped_and_expires_without_a_stop_event() {
+    let mut cache = RoomMetaCache::default();
+    let me = ruma::user_id!("@me:test");
+    let other = ruma::user_id!("@other:test");
+    cache.record_typing("one", vec![me.into(), other.into()], me);
+    cache.record_typing("two", vec![other.into()], me);
+    assert_eq!(cache.typing["one"].1, ["@other:test"]);
+    cache.record_typing("two", vec![me.into()], me);
+    assert!(!cache.typing.contains_key("two"));
+    cache.expire_typing(cache.typing["one"].0);
+    assert!(cache.typing.is_empty());
 }
 
 #[derive(uniffi::Object)]
@@ -68,7 +131,15 @@ pub struct SyncFeed {
 }
 
 impl SyncFeed {
+    #[cfg(test)]
     pub(super) fn start(client: Client) -> Self {
+        Self::start_with_records(client, None)
+    }
+
+    pub(super) fn start_with_records(
+        client: Client,
+        records: Option<private::OwnedRecords>,
+    ) -> Self {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
         let (requests, pending) = watch::channel(None);
@@ -79,6 +150,7 @@ impl SyncFeed {
             presence.clone(),
             room_cache.clone(),
             client,
+            records,
             sender,
             wake.clone(),
             requests,
@@ -173,7 +245,10 @@ impl Session {
         self.feed
             .get_or_init(|| {
                 let _guard = self.runtime.enter();
-                Arc::new(SyncFeed::start(self.client.clone()))
+                Arc::new(SyncFeed::start_with_records(
+                    self.client.clone(),
+                    Some(self.owned_records()),
+                ))
             })
             .clone()
     }
@@ -192,10 +267,12 @@ pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn listen(
     presence: Presence,
     room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     client: Client,
+    records: Option<private::OwnedRecords>,
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
     requests: watch::Sender<Option<VerificationRequest>>,
@@ -210,6 +287,24 @@ async fn listen(
     let mut history = client
         .event_cache()
         .map(|cache| cache.subscribe_to_room_generic_updates());
+    let mut identities = client
+        .encryption()
+        .user_identities_stream()
+        .await
+        .ok()
+        .map(Box::pin);
+    let mut devices = client
+        .encryption()
+        .devices_stream()
+        .await
+        .ok()
+        .map(Box::pin);
+    if identities.is_some() {
+        room_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .identities = Some(Default::default());
+    }
     let mut history_dirty = false;
     let mut publish_at = tokio::time::Instant::now();
     let mut offline = false;
@@ -219,9 +314,29 @@ async fn listen(
         let request = client.sync_once(SyncSettings::new().timeout(wait));
         tokio::pin!(request);
         let result = loop {
+            let expiry = room_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .typing
+                .values()
+                .map(|(until, _)| *until)
+                .min();
             tokio::select! {
+                _ = tokio::time::sleep_until(expiry.unwrap_or(publish_at)), if expiry.is_some() => {
+                    room_cache.lock().unwrap_or_else(|e| e.into_inner()).expire_typing(tokio::time::Instant::now());
+                    updates.send_modify(|_| {});
+                }
                 Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
                 result = &mut request => break result,
+                update = async { identities.as_mut().unwrap().next().await }, if identities.is_some() => {
+                    if update.is_none() { identities = None; }
+                    room_cache.lock().unwrap_or_else(|e| e.into_inner()).identities = identities.as_ref().map(|_| Default::default());
+                    if !initial { updates.send_modify(|_| {}); }
+                }
+                update = async { devices.as_mut().unwrap().next().await }, if devices.is_some() => {
+                    if update.is_none() { devices = None; }
+                    if !initial { updates.send_modify(|_| {}); }
+                }
                 change = async { history.as_mut().unwrap().recv().await }, if history.is_some() => {
                     match change {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => history = None,
@@ -301,13 +416,38 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
+                    {
+                        let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        for (id, room) in &response.rooms.joined {
+                            for raw in &room.ephemeral {
+                                if let Ok(ruma::events::AnySyncEphemeralRoomEvent::Typing(event)) =
+                                    raw.deserialize()
+                                {
+                                    cache.record_typing(id.as_str(), event.content.user_ids, me);
+                                }
+                            }
+                        }
+                        for id in response.rooms.left.keys() {
+                            cache.typing.remove(id.as_str());
+                        }
+                    }
                     let mut inbox = notices.lock().unwrap_or_else(|e| e.into_inner());
+                    if initial || !response.account_data.is_empty() {
+                        inbox.set_blocked(organize::blocked_users(&client));
+                    }
                     for (id, items) in &response.notifications {
-                        if client
-                            .get_room(id)
-                            .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined)
+                        if let Some(room) = client.get_room(id)
+                            && room.state() == matrix_sdk::RoomState::Joined
                         {
-                            inbox.collect(me, id.as_str(), items, initial);
+                            let encrypted = room.encryption_state().is_encrypted().then(|| {
+                                response
+                                    .rooms
+                                    .joined
+                                    .get(id)
+                                    .map(|update| update.timeline.events.as_slice())
+                                    .unwrap_or_default()
+                            });
+                            inbox.collect(me, id.as_str(), items, initial, encrypted);
                         }
                     }
                 }
@@ -344,6 +484,11 @@ async fn listen(
             Err(matrix_sdk::Error::Http(e)) if rejected(&e) => break,
             Err(_) => {
                 presence.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                room_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .typing
+                    .clear();
                 resume = true;
                 wait = Duration::ZERO;
                 let pause = delay;
@@ -363,18 +508,19 @@ async fn listen(
     }
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
-    if client
-        .state_store()
-        .set_custom_value(REVOKED, vec![1])
-        .await
-        .is_err()
-    {
+    let saved_revoked = if let Some(records) = &records {
+        records.persist_revocation().await.is_ok()
+    } else {
+        client
+            .state_store()
+            .set_custom_value(REVOKED, vec![1])
+            .await
+            .is_ok()
+    };
+    if !saved_revoked {
         eprintln!(
             "{}",
-            crate::tr(
-                "Не удалось сохранить статус завершённой сессии.",
-                "Could not save the session termination status."
-            )
+            crate::tr::could_not_save_the_session_termination_status()
         );
     }
     let _ = updates.send(Connection::Expired);

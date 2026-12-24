@@ -4,6 +4,32 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-24
+
+### Added
+
+- See who is typing in the desktop chat header and spot unread mentions and muted chats in the chat list. Find messages by date or author and choose where to search.
+- Use Federra in German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese or Simplified Chinese. If no preferred language is supported, Federra now uses English.
+- Block users across chats and manage the synced list in account settings. Report a user, message or room after checking what the server administrators will receive.
+- Request permanent Matrix account deletion from account settings on desktop and iOS. Servers that require password confirmation are supported.
+
+### Changed
+
+- Refine desktop menus, keyboard navigation and room settings. On macOS, respect increased contrast and reduced transparency.
+- Reduce the macOS download size and the disk space used by the installed app.
+
+### Security
+
+- Show changed contact keys and affected Matrix IDs on desktop and iOS. Check remembered keys beyond the 64-member device inspection limit.
+- Preserve message protection in history, replies and previews. Only apply text edits with matching sender, original event and protection level.
+- Explain encrypted send failures and offer device verification or key recovery. Retrying uses the existing queue entry.
+- Restrict optional HTTP to explicit loopback servers. Clear security exceptions during full local erasure and retain a fallback revocation marker if encrypted storage fails.
+- Upgrade desktop PIN verification to Argon2id after successful unlock. Accept passphrases of 8–128 characters. Both valid input formats count toward an enabled erasure limit.
+- Migrate iOS session credentials in place, restrict recovery key copying and filter misleading display names and unsafe links.
+- Check desktop dependency policy in CI and stop public macOS packaging if Gatekeeper rejects the app on the final disk image.
+
+**Before upgrading from 0.1.8**, keep a verified device and your recovery key available. Older builds may be unable to read the upgraded lock verifier or encrypted backup setup records.
+
 ## [0.1.8] - 2026-12-23
 
 ### Added
@@ -153,7 +179,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/borzov/federra/compare/v0.1.5...v0.1.6

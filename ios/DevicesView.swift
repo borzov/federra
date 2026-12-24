@@ -21,7 +21,8 @@ struct DevicesView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: device.name).foregroundStyle(.primary)
-                        if device.verified && !device.current { Text("Проверено").font(.caption) }
+                        if device.verified { Text("Проверено").font(.caption) }
+                        else { Text("Не проверено").font(.caption).foregroundStyle(.orange) }
                         if device.current { Text("Это устройство").font(.caption) }
                         Text(verbatim: device.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                         if let time = device.lastSeen {

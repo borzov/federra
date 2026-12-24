@@ -72,12 +72,12 @@ impl Session {
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         self.runtime.block_on(async {
             let (event, related) = self.cached_events(&room, &target).await?;
-            post(event, me).ok_or(ChatError::Reaction)?;
+            post(event.event, me).ok_or(ChatError::Reaction)?;
             let annotation = Annotation::new(target, key);
             for event in related {
                 if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::Reaction(
                     SyncReactionEvent::Original(r),
-                )) = event
+                )) = event.event
                     && r.sender == me
                     && r.content.relates_to.event_id == annotation.event_id
                     && r.content.relates_to.key == annotation.key

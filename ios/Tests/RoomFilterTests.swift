@@ -5,7 +5,7 @@ final class RoomFilterTests: XCTestCase {
     @MainActor
     func testOrderedRoomIDs() {
         let rooms = ["A","B","C","D","E"].map { id in
-            Chat(id: id, title: "Чат", unread: id == "B" ? 1 : 0, invited: id == "E",
+            Chat(id: id, title: "Чат", unread: id == "B" ? 1 : 0, mentioned: false, invited: id == "E",
                  encrypted: true, direct: id == "A", favourite: ["B","C"].contains(id),
                  archived: id == "C", folders: [], space: ["D","E"].contains(id),
                  alerts: .default, topic: nil, preview: nil, latest: 0)

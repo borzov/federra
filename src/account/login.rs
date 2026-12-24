@@ -23,10 +23,7 @@ impl Messenger {
         } else {
             let token = cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder(crate::tr(
-                        "Код приглашения, если нужен",
-                        "Invitation code if required",
-                    ))
+                    .placeholder(crate::tr::invitation_code_if_required())
                     .masked(true)
             });
             Self::form_input(&token, w, cx);
@@ -46,30 +43,18 @@ impl Messenger {
             return card
                 .child(target.account())
                 .child(target.server())
-                .child(crate::tr(
-                    "Проверьте адрес сервера и задайте новый пароль.",
-                    "Check the server address and choose a new password.",
-                ))
-                .child(
-                    Input::new(&self.password)
-                        .aria_label(crate::tr("Новый пароль", "New password")),
-                )
-                .child(Input::new(token).aria_label(crate::tr(
-                    "Код приглашения на сервер",
-                    "Server invitation code",
-                )))
+                .child(crate::tr::check_the_server_address_and_choose_a())
+                .child(Input::new(&self.password).aria_label(crate::tr::new_password()))
+                .child(Input::new(token).aria_label(crate::tr::server_invitation_code()))
                 .child(
                     Button::new("register")
                         .primary()
-                        .label(crate::tr(
-                            "Создать аккаунт и войти",
-                            "Create account and sign in",
-                        ))
+                        .label(crate::tr::create_account_and_sign_in())
                         .on_click(cx.listener(|v, _, w, cx| v.sign_in(w, cx))),
                 )
                 .child(
                     Button::new("cancel-register")
-                        .label(crate::tr("Назад ко входу", "Back to sign-in"))
+                        .label(crate::tr::back_to_sign_in())
                         .on_click(cx.listener(|v, _, w, cx| v.switch_registration(w, cx))),
                 );
         }
@@ -79,45 +64,39 @@ impl Messenger {
             .when(target.oidc_available(), |card| {
                 card.child(
                     Button::new("oidc")
-                        .label(crate::tr("Войти через OIDC", "Sign in with OIDC"))
+                        .label(crate::tr::sign_in_with_oidc())
                         .on_click(cx.listener(|v, _, w, cx| v.browser_login(true, w, cx))),
                 )
             })
             .when(target.sso_available(), |card| {
                 card.child(
                     Button::new("sso")
-                        .label(crate::tr("Войти через браузер", "Sign in with a browser"))
+                        .label(crate::tr::sign_in_with_a_browser())
                         .on_click(cx.listener(|v, _, w, cx| v.browser_login(false, w, cx))),
                 )
             });
         let card = if target.password_available() {
-            card.child(crate::tr(
-                "Перед вводом пароля проверьте адрес сервера.",
-                "Check the server address before entering your password.",
-            ))
-            .child(Input::new(&self.password).aria_label(crate::tr("Пароль", "Password")))
-            .child(
-                Button::new("login")
-                    .primary()
-                    .label(crate::tr("Войти", "Sign in"))
-                    .on_click(cx.listener(|v, _, w, cx| v.sign_in(w, cx))),
-            )
-            .child(
-                Button::new("new-account")
-                    .label(crate::tr("Создать аккаунт…", "Create account…"))
-                    .on_click(cx.listener(|v, _, w, cx| v.switch_registration(w, cx))),
-            )
+            card.child(crate::tr::check_the_server_address_before_entering_your())
+                .child(Input::new(&self.password).aria_label(crate::tr::password()))
+                .child(
+                    Button::new("login")
+                        .primary()
+                        .label(crate::tr::sign_in())
+                        .on_click(cx.listener(|v, _, w, cx| v.sign_in(w, cx))),
+                )
+                .child(
+                    Button::new("new-account")
+                        .label(crate::tr::create_account())
+                        .on_click(cx.listener(|v, _, w, cx| v.switch_registration(w, cx))),
+                )
         } else if target.sso_available() || target.oidc_available() {
             card
         } else {
-            card.child(crate::tr(
-                "Сервер не предлагает поддерживаемых способов входа.",
-                "This server has no supported sign-in methods.",
-            ))
+            card.child(crate::tr::this_server_has_no_supported_sign_in())
         };
         card.child(
             Button::new("change-server")
-                .label(crate::tr("Изменить сервер", "Change server"))
+                .label(crate::tr::change_server())
                 .on_click(cx.listener(|v, _, w, cx| {
                     v.login_back(w, cx);
                 })),

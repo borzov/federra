@@ -64,13 +64,7 @@ impl Writer {
                             None => room.clear_composer_draft(root.as_deref()).await,
                         };
                         if result.is_err() {
-                            eprintln!(
-                                "{}",
-                                crate::tr(
-                                    "Не удалось сохранить черновик на устройстве.",
-                                    "Could not save your draft on this device."
-                                )
-                            );
+                            eprintln!("{}", crate::tr::could_not_save_your_draft_on_this());
                         }
                     }
                 }

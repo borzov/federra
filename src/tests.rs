@@ -3,6 +3,33 @@ use matrix_sdk::{ruma::event_id, test_utils::mocks::MatrixMockServer};
 use proptest::prelude::*;
 use serde_json::json;
 
+// SQLite can finish removing its temporary sidecars after Client::pause returns.
+pub(crate) fn read_profile_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => return Some(bytes),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && matches!(
+                        path.extension().and_then(|s| s.to_str()),
+                        Some("sqlite3-wal" | "sqlite3-shm")
+                    ) =>
+            {
+                return None;
+            }
+            Err(e)
+                if cfg!(windows)
+                    && e.raw_os_error() == Some(33)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("Cannot inspect {}: {e}", path.display()),
+        }
+    }
+}
+
 proptest! {
     #[test]
     fn preserves_every_nonblank_message(body in ".*\\S.*") {
@@ -213,7 +240,7 @@ fn encrypted_event_stays_visible_without_keys() {
             .undecrypted
     );
     assert_eq!(item.id, "$locked");
-    assert_eq!(item.body, "Не удалось расшифровать сообщение");
+    assert_eq!(item.body, crate::tr::could_not_decrypt_message());
 }
 
 #[test]

@@ -3,10 +3,7 @@ use super::*;
 fn period_enabled() -> bool {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        use objc2_foundation::{NSString, NSUserDefaults};
-        let settings = NSUserDefaults::standardUserDefaults();
-        let key = NSString::from_str("NSAutomaticPeriodSubstitutionEnabled");
-        settings.objectForKey(&key).is_none() || settings.boolForKey(&key)
+        objc2_app_kit::NSSpellChecker::isAutomaticPeriodSubstitutionEnabled()
     }
     #[cfg(any(not(target_os = "macos"), test))]
     true
@@ -141,6 +138,50 @@ impl Messenger {
             }
             return;
         }
+        if self.menu_focus.contains_focused(w, cx)
+            && (self.room_menu.is_some() || self.action_menu.is_some())
+        {
+            match event.keystroke.key.as_str() {
+                "escape" => self.escape(w, cx),
+                "down" | "up" | "tab" | "left" | "right" => {
+                    let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
+                        || event.keystroke.modifiers.shift;
+                    if reverse {
+                        w.focus_prev(cx);
+                    } else {
+                        w.focus_next(cx);
+                    }
+                    if !self.menu_focus.contains_focused(w, cx) {
+                        self.menu_focus.focus(w, cx);
+                        w.focus_next(cx);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if event.keystroke.modifiers == Modifiers::default()
+            && self.panel == Panel::Chats
+            && !self.has_modal_overlay()
+            && let Some(q) = &mut self.query
+            && !q.authors.is_empty()
+            && q.fields[1].read(cx).focus_handle(cx).is_focused(w)
+            && matches!(event.keystroke.key.as_str(), "enter" | "down" | "up")
+        {
+            let n = q.authors.len();
+            let i = q.selected;
+            match event.keystroke.key.as_str() {
+                "enter" => self.select_author(i, w, cx),
+                "down" => q.selected = (i + 1) % n,
+                _ => q.selected = (i + n - 1) % n,
+            }
+            cx.notify();
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.format_key(event, w, cx) || self.composer_key(event, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
@@ -156,6 +197,18 @@ impl Messenger {
         if cfg!(target_os = "windows") && primary && !m.alt && !m.shift && key.key == "q" {
             cx.quit();
         } else if key.key == "escape" && m == Modifiers::default() {
+            // Let the calendar handle Cancel first. A closed picker propagates it.
+            if self
+                .query
+                .as_ref()
+                .is_some_and(|q| q.date.read(cx).focus_handle(cx).contains_focused(w, cx))
+                || self
+                    .global
+                    .as_ref()
+                    .is_some_and(|g| g.date.read(cx).focus_handle(cx).contains_focused(w, cx))
+            {
+                return;
+            }
             if !event.is_held {
                 self.escape(w, cx);
             }
@@ -182,8 +235,8 @@ impl Messenger {
             && matches!(key.key.as_str(), "up" | "down")
             && self.panel == Panel::Chats
             && !self.has_modal_overlay()
-            && self.query.as_ref().is_some_and(|fields| {
-                fields
+            && self.query.as_ref().is_some_and(|q| {
+                q.fields
                     .iter()
                     .any(|q| q.read(cx).focus_handle(cx).is_focused(w))
             })
@@ -276,7 +329,7 @@ impl Messenger {
         } else {
             match self.panel {
                 Panel::General | Panel::Account if self.in_settings => return w.remove_window(),
-                Panel::Manage => self.management_back(cx),
+                Panel::Manage => return self.management_back(w, cx),
                 Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }
@@ -311,6 +364,20 @@ impl Messenger {
                     }
                     if !self.selected_posts.is_empty() {
                         return self.end_selection(w, cx);
+                    }
+                    if let Some(q) = &mut self.query
+                        && !q.authors.is_empty()
+                    {
+                        q.authors.clear();
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(g) = &mut self.global
+                        && g.choosing
+                    {
+                        g.choosing = false;
+                        cx.notify();
+                        return;
                     }
                     if self.search.read(cx).focus_handle(cx).is_focused(w) {
                         self.clear_sidebar_search(w, cx);
@@ -559,20 +626,38 @@ mod tests {
             view.update(cx, |v, cx| v.find_messages(w, cx));
             w.render_frame(cx);
         });
-        let [_, author, date] = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
-        for (field, value) in [(author, "@bob:localhost"), (date, "2026-12-20")] {
-            cx.update(|w, cx| {
-                view.update(cx, |v, _| v.found = Some("$old".into()));
-                field.update(cx, |f, cx| f.focus(w, cx));
-                w.render_frame(cx);
-                w.input(value, cx);
-            });
-            cx.update(|_, cx| {
-                assert_eq!(field.read(cx).value().as_ref(), value);
-                assert!(view.read(cx).found.is_none());
-            });
-        }
+        let search = cx.update(|_, cx| view.read(cx).query.clone().unwrap());
         cx.update(|w, cx| {
+            view.update(cx, |v, _| {
+                v.found = Some("$old".into());
+                v.people
+                    .names
+                    .insert("@bob:localhost".into(), "Борис".into());
+            });
+            search.fields[1].update(cx, |f, cx| f.focus(w, cx));
+            w.render_frame(cx);
+            w.input("Бор", cx);
+        });
+        cx.update(|w, cx| {
+            assert!(view.read(cx).found.is_none());
+            w.render_frame(cx);
+            w.press("enter", cx);
+            assert_eq!(search.fields[1].read(cx).value().as_ref(), "@bob:localhost");
+            search.date.update(cx, |f, cx| {
+                f.set_date("2026-12-20".parse::<jiff::civil::Date>().unwrap(), w, cx)
+            });
+            assert_eq!(
+                search.date.read(cx).date_time().format("%Y-%m-%d").unwrap(),
+                "2026-12-20"
+            );
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("local-date", cx);
+            w.render_frame(cx);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).query.is_some());
             w.press("escape", cx);
             w.render_frame(cx);
             w.input("!", cx);

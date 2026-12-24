@@ -36,6 +36,7 @@ struct ForwardView: View {
                         }
                     }
                     Section("От вашего имени, без ссылки на исходный чат") {
+                        post.protectionNotice
                         Text(verbatim: post.filename ?? post.body)
                     }
                     if failure { Text("Проверьте исходное сообщение и чат назначения.").foregroundStyle(.red) }

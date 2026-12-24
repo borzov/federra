@@ -196,7 +196,8 @@ impl Session {
                     .map_err(|_| ChatError::Attachment)?;
                 MediaSource::Plain(response.content_uri)
             };
-            let event = StickerEventContent::with_source("Стикер".into(), info, source.into());
+            let event =
+                StickerEventContent::with_source(crate::tr::sticker().into(), info, source.into());
             let handle = room
                 .send_queue()
                 .send(event.into())

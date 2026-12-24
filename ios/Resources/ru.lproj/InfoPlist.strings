@@ -1,4 +1,0 @@
-"NSCameraUsageDescription" = "Камера нужна для сканирования QR-кода на другом устройстве Matrix.";
-"NSMicrophoneUsageDescription" = "Микрофон нужен для записи голосовых сообщений.";
-"NSLocationWhenInUseUsageDescription" = "Координаты нужны для отправки выбранной геопозиции в чат.";
-"NSFaceIDUsageDescription" = "Face ID позволяет открывать Federra на этом устройстве.";

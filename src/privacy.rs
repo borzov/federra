@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 pub(super) struct Privacy {
     pub enabled: bool,
     pub locked: bool,
+    system_prompt_pending: bool,
     pub checking: bool,
     pub failed: bool,
     pub activity: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
     pub options: Options,
     pub deferred: bool,
+    pub danger: element_native::DangerZoneSettings,
+    pending_danger: Option<element_native::DangerOption>,
     editing: Options,
     confirmed: bool,
     invalid: bool,
@@ -59,8 +62,13 @@ impl Messenger {
                 self.privacy.enabled = true;
             }
         }
+        self.privacy.danger = element_native::load_danger_zone();
         self.privacy.deferred = self.privacy.enabled;
         self.privacy.locked = self.privacy.enabled;
+        self.privacy.system_prompt_pending = self.privacy.locked;
+        cx.observe_window_activation(w, |v, w, cx| v.prompt_if_active(w, cx))
+            .detach();
+        self.prompt_after_frame(w, cx);
         let owner = cx.weak_entity();
         let handle = w.window_handle();
         cx.on_system_sleep(move |cx| {
@@ -85,6 +93,19 @@ impl Messenger {
             }
         })
         .detach();
+    }
+
+    fn prompt_after_frame(&self, w: &mut Window, cx: &Context<Self>) {
+        let view = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = view.update(cx, |v, cx| v.prompt_if_active(w, cx));
+        });
+    }
+
+    fn prompt_if_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.privacy.take_system_prompt(w.is_window_active()) {
+            self.unlock(w, cx);
+        }
     }
 
     pub(super) fn check_timeout(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -117,6 +138,7 @@ impl Messenger {
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.privacy.locked = true;
+        self.privacy.system_prompt_pending = true;
         self.privacy.failed = false;
         self.player = None;
         self.media = None;
@@ -129,6 +151,7 @@ impl Messenger {
         }
         base::TextSelection::clear(w, cx);
         self.focus.focus(w, cx);
+        self.prompt_after_frame(w, cx);
         cx.notify();
     }
 
@@ -137,8 +160,54 @@ impl Messenger {
         self.pin_confirm
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.privacy.editing = self.privacy.options;
+        self.privacy.pending_danger = None;
         self.privacy.confirmed = false;
         self.privacy.invalid = false;
+    }
+
+    fn apply_danger_update(
+        &mut self,
+        option: element_native::DangerOption,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match element_native::update_danger_zone(option, enabled) {
+            Ok(next) => {
+                self.privacy.danger = next;
+                self.privacy.failed = false;
+                if self.in_settings {
+                    cx.emit(settings::Change::DangerZone(next));
+                }
+            }
+            Err(_) => {
+                self.privacy.failed = true;
+            }
+        }
+        cx.notify();
+    }
+
+    fn request_danger_toggle(
+        &mut self,
+        option: element_native::DangerOption,
+        enable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if enable {
+            if !self.privacy.danger.is_enabled(option) {
+                self.privacy.pending_danger = Some(option);
+                cx.notify();
+            }
+            return;
+        }
+        self.privacy.pending_danger = None;
+        self.apply_danger_update(option, false, cx);
+    }
+
+    fn confirm_danger_toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(option) = self.privacy.pending_danger.take() else {
+            return;
+        };
+        self.apply_danger_update(option, true, cx);
     }
 
     pub(super) fn configure_lock(
@@ -155,10 +224,7 @@ impl Messenger {
         self.privacy.failed = false;
         let generation = self.privacy.generation;
         let task = cx.background_spawn(async move {
-            if !authenticate(tr(
-                "Изменить блокировку Federra",
-                "Change Federra screen lock",
-            )) {
+            if !authenticate(tr::change_federra_screen_lock()) {
                 return Err(ChatError::Storage);
             }
             screen_lock::prepare(next, &pin)
@@ -188,6 +254,15 @@ impl Messenger {
     }
 
     pub(super) fn unlock(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.unlock_with(w, cx, screen_lock::verify);
+    }
+
+    fn unlock_with(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        verify: fn(&str) -> Result<Attempt, ChatError>,
+    ) {
         if !self.privacy.locked || self.privacy.checking || self.privacy.until.is_some() {
             return;
         }
@@ -197,11 +272,12 @@ impl Messenger {
         }
         let pin_mode = self.privacy.options.pin;
         let pin = self.pin.read(cx).value().to_string();
-        if pin_mode && !screen_lock::valid_pin(&pin) {
+        if pin_mode && !screen_lock::valid_secret(&pin) {
             self.privacy.invalid = true;
             cx.notify();
             return;
         }
+        self.privacy.system_prompt_pending = false;
         self.privacy.invalid = false;
         self.privacy.checking = true;
         self.privacy.failed = false;
@@ -209,8 +285,8 @@ impl Messenger {
         self.pin.update(cx, |field, cx| field.set_value("", w, cx));
         let task = cx.background_spawn(async move {
             if pin_mode {
-                screen_lock::verify(&pin)
-            } else if authenticate(tr("Разблокировать Federra", "Unlock Federra")) {
+                verify(&pin)
+            } else if authenticate(tr::unlock_federra()) {
                 Ok(Attempt::Accepted)
             } else {
                 Err(ChatError::Storage)
@@ -262,31 +338,15 @@ impl Messenger {
         static ICON: std::sync::OnceLock<Arc<RenderImage>> = std::sync::OnceLock::new();
         let pin = p.options.pin && !p.unavailable;
         let note = if p.unavailable {
-            tr(
-                "Хранилище недоступно. Повторите запуск.",
-                "Storage unavailable. Restart to retry.",
-            )
-            .to_owned()
+            tr::storage_unavailable_restart_to_retry().to_owned()
         } else if p.invalid {
-            tr("Введите ровно 6 цифр", "Enter exactly 6 digits").into()
+            tr::pin_or_passphrase_prompt().into()
         } else if p.failed {
-            tr(
-                "Не удалось разблокировать. Повторите попытку.",
-                "Unable to unlock. Try again.",
-            )
-            .into()
+            tr::unable_to_unlock_try_again().into()
         } else if pin {
-            tr(
-                "Введите PIN для доступа к чатам",
-                "Enter your PIN to access chats",
-            )
-            .into()
+            tr::enter_your_pin_or_passphrase_to_access().into()
         } else {
-            tr(
-                "Подтвердите личность для доступа к чатам",
-                "Authenticate to access chats",
-            )
-            .into()
+            tr::authenticate_to_access_chats().into()
         };
         div()
             .track_focus(&self.focus)
@@ -337,26 +397,32 @@ impl Messenger {
                             .child(note),
                     )
                     .when(pin && p.options.limit > 0, |d| {
-                        let left=p.options.limit.saturating_sub(p.failures);
-                        d.child(div().text_center().text_color(tone(0xa93324)).child(if left == 1 {
-                            tr("Последняя попытка. Неверный PIN удалит все локальные данные Federra.", "Last attempt. An incorrect PIN will erase all local Federra data.").to_owned()
-                        } else {
-                            format!("{} {left}", tr("Попыток до удаления локальных данных:", "Attempts before local data erasure:"))
-                        }))
+                        let left = p.options.limit.saturating_sub(p.failures);
+                        d.child(div().text_center().text_color(tone(0xa93324)).child(
+                            if left == 1 {
+                                tr::last_attempt_an_incorrect_pin_or_passphrase().to_owned()
+                            } else {
+                                format!("{} {left}", tr::attempts_before_local_data_erasure())
+                            },
+                        ))
                     })
                     .when(pin, |d| {
-                        d.child(Input::new(&self.pin).aria_label("PIN").disabled(p.checking))
+                        d.child(
+                            Input::new(&self.pin)
+                                .aria_label(tr::pin_or_passphrase())
+                                .disabled(p.checking),
+                        )
                     })
                     .child(
                         Button::new("unlock-app")
                             .primary()
                             .w_full()
                             .label(if p.unavailable {
-                                tr("Перезапустить", "Restart")
+                                tr::restart()
                             } else if p.until.is_some() {
-                                tr("Подождите…", "Please wait…")
+                                tr::please_wait()
                             } else {
-                                tr("Разблокировать", "Unlock")
+                                tr::unlock()
                             })
                             .disabled(p.checking || p.until.is_some())
                             .on_click(cx.listener(|v, _, w, cx| v.unlock(w, cx))),
@@ -370,7 +436,8 @@ impl Messenger {
             && o.pin
         {
             code = self.pin.read(cx).value().to_string();
-            if ((!self.privacy.options.pin || !code.is_empty()) && !screen_lock::valid_pin(&code))
+            if ((!self.privacy.options.pin || !code.is_empty())
+                && !screen_lock::valid_secret(&code))
                 || code != self.pin_confirm.read(cx).value().as_ref()
                 || o.limit != 0 && !self.privacy.confirmed
             {
@@ -394,7 +461,7 @@ impl Messenger {
         };
         let p = &self.privacy;
         let o = p.editing;
-        use component::menu::{DropdownMenu, PopupMenuItem};
+        use component::menu::DropdownMenu;
         let choice = |id: &'static str,
                       title: &'static str,
                       values: Vec<(u32, &'static str)>,
@@ -415,16 +482,16 @@ impl Messenger {
                         for &(n, name) in &values {
                             let owner = owner.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(name).checked(selected == n).on_click(
-                                    move |_, _, cx| {
+                                appearance::menu_choice(name)
+                                    .checked(selected == n)
+                                    .on_click(move |_, _, cx| {
                                         let _ = owner.update(cx, |v, cx| {
                                             set(&mut v.privacy.editing, n);
                                             v.privacy.invalid = false;
                                             v.privacy.confirmed = false;
                                             cx.notify();
                                         });
-                                    },
-                                ),
+                                    }),
                             );
                         }
                         menu
@@ -440,75 +507,330 @@ impl Messenger {
         let minutes = |first| {
             vec![
                 (0, first),
-                (1, tr("1 мин", "1 min")),
-                (5, tr("5 мин", "5 min")),
-                (15, tr("15 мин", "15 min")),
-                (30, tr("30 мин", "30 min")),
+                (1, tr::duration_1_min()),
+                (5, tr::duration_5_min()),
+                (15, tr::duration_15_min()),
+                (30, tr::duration_30_min()),
             ]
         };
-        let label = tr(
-            "Подтверждаю удаление данных",
-            "I confirm local data erasure",
-        );
-        let failures = tr("Ошибок PIN подряд", "Consecutive PIN failures");
-        div().flex().flex_col()
-        .child(drawer::heading(tr("Блокировка Federra","Federra lock")))
-        .child(drawer::form_group()
-            .child(drawer::form_row().child(tr("Разблокировка","Unlock with")).child(
-                TabBar::new("unlock-mode").segmented()
-                .child(Tab::new().label(tr("Система","System"))).child(Tab::new().label("PIN"))
-                .selected_index(o.pin as usize)
-                .on_click(cx.listener(|v, i: &usize, _, cx| {
-                    v.privacy.editing.pin = *i == 1;
-                    v.privacy.editing.limit = 0;
-                    v.privacy.invalid = false;
-                    v.privacy.confirmed = false;
-                    cx.notify();
-                }))))
-            .when(o.pin,|d|d.child(div().flex().flex_col().gap_2().pb_2().child(Input::new(&self.pin).aria_label("PIN"))
-                .child(Input::new(&self.pin_confirm).aria_label(tr("Повторите PIN","Repeat PIN")))
-                .when(p.options.pin,|d|d.child(help(tr("Оставьте оба поля пустыми, чтобы сохранить PIN.","Leave both fields empty to keep your PIN."))))))
-            .child(drawer::separator())
-            .child(choice("away-delay",tr("В фоне","In background"),minutes(tr("Сразу","Immediately")),o.away,|o,n|o.away=n))
-            .child(drawer::separator())
-            .child(choice("idle-delay",tr("Без действий","When idle"),minutes(tr("Никогда","Never")),o.idle,|o,n|o.idle=n)))
-        .child(help(tr("При запуске и переходе в сон блокировка срабатывает сразу.","Lock immediately at startup and on system sleep.")).px_3().mt_2())
-        .child(drawer::heading(tr("Автоудаление данных","Automatic data erasure")))
-        .child(drawer::form_group()
-            .when(!o.pin,|d|d.child(drawer::form_row().child(drawer::form_label(failures,tr("Доступно только при разблокировке по PIN.","Only available when unlocking with a PIN.")))
-                .child(Button::new("setup-erase-pin").compact().label(tr("Настроить PIN…","Set up PIN…"))
-                    .on_click(cx.listener(|v,_,w,cx|{
-                        v.privacy.editing.pin=true;
-                        v.privacy.editing.limit=0;
-                        v.privacy.confirmed=false;
-                        v.privacy.invalid=false;
-                        v.pin.update(cx, |field,cx| field.focus(w,cx));
-                        cx.notify();
-                    })))))
-            .when(o.pin,|d|d.child(choice("pin-limit",failures,vec![(0,tr("Выкл.","Off")),(3,"3"),(5,"5")],o.limit.into(),|o,n|o.limit=n as u8))
-            .when(o.limit!=0,|d|d.child(div().text_color(tone(0xa93324)).child(tr("Любой человек может запустить удаление неверным PIN. Все аккаунты, чаты, файлы и ключи Federra на этом компьютере будут удалены. Без резервной копии история может быть утрачена. Сервер и экспортированные файлы не затрагиваются.","Anyone entering wrong PINs can trigger erasure. All local accounts, chats, files and keys will be removed. Without a backup you may lose history. Server data and exports are unaffected.")))
-            .child(drawer::form_row().child(div().min_w_0().flex_1().child(label))
-                .child(Switch::new("confirm-erase").color(rgb(0x087aff)).accessibility_label(label).checked(p.confirmed)
-                .on_change(cx.listener(|v,b:&bool,_,cx|{v.privacy.confirmed = *b;cx.notify()})))))))
-        .when(p.invalid || p.failed,|d|d.child(div().text_color(tone(0xa93324)).child(if p.invalid{tr("Проверьте PIN, повтор кода и подтверждение удаления.","Check PIN, repeated PIN and erase confirmation.")}else{tr("Не удалось подтвердить изменение.","Could not confirm changes.")})))
-        .child(div().flex().flex_wrap().items_center().justify_end().gap_2().py_2()
-            .child(Button::new("screen-lock").primary().disabled(p.checking)
-            .label(if p.enabled{tr("Сохранить","Save")}else{tr("Включить блокировку","Enable lock")}).on_click(cx.listener(|v,_,w,cx|v.save_security(true,w,cx))))
-            .when(p.enabled,|d|d.child(Button::new("lock-now").label(tr("Заблокировать сейчас","Lock now")).on_click(cx.listener(|v,_,w,cx|if v.in_settings{cx.emit(settings::Change::Lock)}else{v.lock_screen(w,cx)})))
-            .child(Button::new("disable-lock").disabled(p.checking).label(tr("Отключить","Disable")).on_click(cx.listener(|v,_,w,cx|v.save_security(false,w,cx))))))
-        .child(drawer::form_group()
-            .children([
-                ("security-devices",tr("Устройства","Devices"),Panel::Devices),
-                ("security-backup",tr("Резервная копия ключей","Key backup"),Panel::Backup)
-            ].into_iter().enumerate().map(|(i,(id,name,panel))| div()
-                .when(i>0,|d|d.child(drawer::separator()))
-                .child(drawer::form_row().child(name).child(Button::new(id).compact()
-                    .label(tr("Открыть","Open")).accessibility_label(name)
-                    .on_click(cx.listener(move |v,_,w,cx|v.select_section(panel,w,cx))))))))
+        let label = tr::i_confirm_local_data_erasure();
+        let failures = tr::consecutive_unlock_failures();
+        div()
+            .flex()
+            .flex_col()
+            .child(drawer::heading(tr::federra_lock()))
+            .child(
+                drawer::form_group()
+                    .child(
+                        drawer::form_row().child(tr::unlock_with()).child(
+                            TabBar::new("unlock-mode")
+                                .segmented()
+                                .child(Tab::new().label(tr::system_mode()))
+                                .child(Tab::new().label(tr::pin_passphrase()))
+                                .selected_index(o.pin as usize)
+                                .on_click(cx.listener(|v, i: &usize, _, cx| {
+                                    v.privacy.editing.pin = *i == 1;
+                                    v.privacy.editing.limit = 0;
+                                    v.privacy.invalid = false;
+                                    v.privacy.confirmed = false;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .when(o.pin, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .pb_2()
+                                .child(Input::new(&self.pin).aria_label(tr::pin_or_passphrase()))
+                                .child(
+                                    Input::new(&self.pin_confirm)
+                                        .aria_label(tr::repeat_pin_or_passphrase()),
+                                )
+                                .child(help(if p.options.pin {
+                                    tr::pin_or_passphrase_change_hint()
+                                } else {
+                                    tr::enter_6_digits_or_a_passphrase_between()
+                                })),
+                        )
+                    })
+                    .child(drawer::separator())
+                    .child(choice(
+                        "away-delay",
+                        tr::in_background(),
+                        minutes(tr::immediately()),
+                        o.away,
+                        |o, n| o.away = n,
+                    ))
+                    .child(drawer::separator())
+                    .child(choice(
+                        "idle-delay",
+                        tr::when_idle(),
+                        minutes(tr::never()),
+                        o.idle,
+                        |o, n| o.idle = n,
+                    )),
+            )
+            .child(
+                help(tr::lock_immediately_at_startup_and_on_system())
+                    .px_3()
+                    .mt_2(),
+            )
+            .child(drawer::heading(tr::automatic_data_erasure()))
+            .child(
+                drawer::form_group()
+                    .when(!o.pin, |d| {
+                        d.child(
+                            drawer::form_row()
+                                .child(drawer::form_label(
+                                    failures,
+                                    tr::only_available_when_unlocking_with_a_pin(),
+                                ))
+                                .child(
+                                    Button::new("setup-erase-pin")
+                                        .compact()
+                                        .label(tr::set_up_pin_passphrase())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.privacy.editing.pin = true;
+                                            v.privacy.editing.limit = 0;
+                                            v.privacy.confirmed = false;
+                                            v.privacy.invalid = false;
+                                            v.pin.update(cx, |field, cx| field.focus(w, cx));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(o.pin, |d| {
+                        d.child(choice(
+                            "pin-limit",
+                            failures,
+                            vec![(0, tr::off_short()), (3, "3"), (5, "5")],
+                            o.limit.into(),
+                            |o, n| o.limit = n as u8,
+                        ))
+                        .when(o.limit != 0, |d| {
+                            d.child(
+                                div()
+                                    .text_color(tone(0xa93324))
+                                    .child(tr::anyone_entering_wrong_pins_or_passphrases_can()),
+                            )
+                            .child(
+                                drawer::form_row()
+                                    .child(div().min_w_0().flex_1().child(label))
+                                    .child(
+                                        Switch::new("confirm-erase")
+                                            .color(rgb(0x087aff))
+                                            .accessibility_label(label)
+                                            .checked(p.confirmed)
+                                            .on_change(cx.listener(|v, b: &bool, _, cx| {
+                                                v.privacy.confirmed = *b;
+                                                cx.notify()
+                                            })),
+                                    ),
+                            )
+                        })
+                    }),
+            )
+            .when(p.invalid || p.failed, |d| {
+                d.child(div().text_color(tone(0xa93324)).child(if p.invalid {
+                    tr::check_pin_or_passphrase_6_digits_or()
+                } else {
+                    tr::could_not_confirm_changes()
+                }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .py_2()
+                    .child(
+                        Button::new("screen-lock")
+                            .primary()
+                            .disabled(p.checking)
+                            .label(if p.enabled {
+                                tr::save()
+                            } else {
+                                tr::enable_lock()
+                            })
+                            .on_click(cx.listener(|v, _, w, cx| v.save_security(true, w, cx))),
+                    )
+                    .when(p.enabled, |d| {
+                        d.child(Button::new("lock-now").label(tr::lock_now()).on_click(
+                            cx.listener(|v, _, w, cx| {
+                                if v.in_settings {
+                                    cx.emit(settings::Change::Lock)
+                                } else {
+                                    v.lock_screen(w, cx)
+                                }
+                            }),
+                        ))
+                        .child(
+                            Button::new("disable-lock")
+                                .disabled(p.checking)
+                                .label(tr::disable())
+                                .on_click(cx.listener(|v, _, w, cx| v.save_security(false, w, cx))),
+                        )
+                    }),
+            )
+            .child(
+                drawer::form_group().children(
+                    [
+                        ("security-devices", tr::devices(), Panel::Devices),
+                        ("security-backup", tr::key_backup(), Panel::Backup),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (id, name, panel))| {
+                        div().when(i > 0, |d| d.child(drawer::separator())).child(
+                            drawer::form_row().child(name).child(
+                                Button::new(id)
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(name)
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.select_section(panel, w, cx)
+                                    })),
+                            ),
+                        )
+                    }),
+                ),
+            )
+            .child(drawer::heading(tr::danger_zone()))
+            .child(
+                help(tr::exceptions_apply_to_all_profiles_on_this())
+                    .px_3()
+                    .mb_2(),
+            )
+            .when(
+                self.session
+                    .as_ref()
+                    .is_some_and(|s| s.active_security_settings() != p.danger),
+                |d| {
+                    d.child(
+                        help(tr::previous_settings_are_still_active_restart_federra())
+                            .px_3()
+                            .mb_2(),
+                    )
+                },
+            )
+            .child(
+                drawer::form_group()
+                    .child(
+                        drawer::form_row()
+                            .child(drawer::form_label(
+                                tr::unverified_e2ee_devices(),
+                                tr::by_default_keys_are_only_shared_with(),
+                            ))
+                            .child(
+                                Switch::new("danger-unverified-devices")
+                                    .color(rgb(0xa93324))
+                                    .accessibility_label(tr::allow_unverified_devices())
+                                    .checked(p.danger.allow_unverified_devices)
+                                    .on_change(cx.listener(|v, enabled: &bool, _, cx| {
+                                        v.request_danger_toggle(
+                                            element_native::DangerOption::AllowUnverifiedDevices,
+                                            *enabled,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    )
+                    .child(drawer::separator())
+                    .child(
+                        drawer::form_row()
+                            .child(drawer::form_label(
+                                tr::insecure_http_dev(),
+                                tr::https_is_enforced_by_default_enable_only(),
+                            ))
+                            .child(
+                                Switch::new("danger-insecure-http")
+                                    .color(rgb(0xa93324))
+                                    .accessibility_label(tr::allow_insecure_http())
+                                    .checked(p.danger.allow_insecure_http)
+                                    .on_change(cx.listener(|v, enabled: &bool, _, cx| {
+                                        v.request_danger_toggle(
+                                            element_native::DangerOption::AllowInsecureHttp,
+                                            *enabled,
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            )
+            .when_some(p.pending_danger, |d, option| {
+                let warning = element_native::danger_warning(option);
+                d.child(
+                    div()
+                        .id("danger-warning")
+                        .test_support()
+                        .mt_2()
+                        .p_3()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(tone(0xa93324))
+                        .bg(tone(0xfff5f4))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tone(0xa93324))
+                                .child(warning.title),
+                        )
+                        .child(div().text_size(rems(12. / 13.)).child(warning.summary))
+                        .children(warning.risks.into_iter().map(|risk| {
+                            div()
+                                .text_size(rems(12. / 13.))
+                                .text_color(tone(0x536980))
+                                .child(format!("• {risk}"))
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .pt_1()
+                                .child(
+                                    Button::new("danger-cancel")
+                                        .compact()
+                                        .label(tr::cancel())
+                                        .on_click(cx.listener(|v, _, _, cx| {
+                                            v.privacy.pending_danger = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("danger-confirm")
+                                        .compact()
+                                        .danger()
+                                        .label(warning.confirm_label)
+                                        .on_click(cx.listener(|v, _, _, cx| {
+                                            v.confirm_danger_toggle(cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
     }
 }
 
 impl Privacy {
+    fn take_system_prompt(&mut self, active: bool) -> bool {
+        active
+            && self.locked
+            && !self.options.pin
+            && !self.unavailable
+            && !self.checking
+            && std::mem::take(&mut self.system_prompt_pending)
+    }
+
     fn timed_out(&self) -> bool {
         self.options.should_lock(
             self.away_since.map(|t| t.elapsed()),
@@ -520,6 +842,24 @@ impl Privacy {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, Privacy};
+
+    #[test]
+    fn system_prompt_waits_for_focus_and_never_loops_after_cancel() {
+        let mut p = Privacy {
+            locked: true,
+            system_prompt_pending: true,
+            ..Privacy::default()
+        };
+        assert!(!p.take_system_prompt(false));
+        assert!(p.take_system_prompt(true));
+        assert!(!p.take_system_prompt(true));
+        p.system_prompt_pending = true;
+        p.options.pin = true;
+        assert!(!p.take_system_prompt(true));
+        p.options.pin = false;
+        p.unavailable = true;
+        assert!(!p.take_system_prompt(true));
+    }
     #[test]
     fn erasure_setup_only_changes_the_draft() {
         use super::super::{Messenger, Panel};
@@ -566,5 +906,91 @@ mod tests {
         assert!(p.timed_out());
         p.options.idle = 0;
         assert!(!p.timed_out());
+    }
+
+    #[test]
+    fn danger_zone_requires_explicit_warning_confirmation_before_enabling() {
+        use super::super::{Messenger, Panel};
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.in_settings = true;
+            v.preview = true;
+            v.panel = Panel::Security;
+            v.privacy = Privacy::default();
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_none());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+
+            // Requesting activation opens the warning card without enabling the setting.
+            view.update(cx, |v, cx| {
+                v.request_danger_toggle(
+                    element_native::DangerOption::AllowUnverifiedDevices,
+                    true,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_some());
+            assert!(w.try_find("danger-confirm").is_some());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+
+            // Cancelling dismisses the warning and keeps the strict default intact.
+            w.click("danger-cancel", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("danger-warning").is_none());
+            assert!(!view.read(cx).privacy.danger.allow_unverified_devices);
+        });
+    }
+
+    #[test]
+    fn passphrase_accepted_by_unlock_validation_and_short_secret_rejected() {
+        use super::super::Messenger;
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.privacy.enabled = true;
+            v.privacy.locked = true;
+            v.privacy.options.pin = true;
+            v
+        });
+        cx.update(|w, cx| {
+            // Short invalid secret is rejected before spawning background verification.
+            let pin_input = view.read(cx).pin.clone();
+            pin_input.update(cx, |f, cx| f.set_value("abc", w, cx));
+            view.update(cx, |v, cx| {
+                v.unlock_with(w, cx, |_| panic!("invalid input reached verification"))
+            });
+            assert!(view.read(cx).privacy.invalid);
+            assert!(!view.read(cx).privacy.checking);
+
+            // Valid 8..=128 char passphrase must pass UI validation and enter checking state.
+            pin_input.update(cx, |f, cx| {
+                f.set_value("correct-horse-battery-staple", w, cx)
+            });
+            view.update(cx, |v, cx| {
+                v.unlock_with(w, cx, |secret| {
+                    assert_eq!(secret, "correct-horse-battery-staple");
+                    Ok(super::Attempt::Accepted)
+                })
+            });
+            assert!(
+                !view.read(cx).privacy.invalid,
+                "valid passphrase must not be rejected as invalid"
+            );
+            assert!(view.read(cx).privacy.checking);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).privacy.locked);
+            assert!(!view.read(cx).privacy.checking);
+        });
     }
 }
