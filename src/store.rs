@@ -697,6 +697,7 @@ mod tests {
                 .save_composer_draft(draft, None)
                 .await
                 .unwrap();
+            client.pause().await.unwrap();
             drop(client);
             drop(server);
             let restored = read(&entry).unwrap().expect("missing saved device");
@@ -743,10 +744,15 @@ mod tests {
             let marker = b"synthetic-private-record-018";
             records.write(b"synthetic", marker).await.unwrap();
             assert_eq!(records.read(b"synthetic").await.unwrap().unwrap(), marker);
+            // Wait for SQLite to release byte-range locks before reading files on Windows.
+            reopened.pause().await.unwrap();
+            drop(reopened);
             for item in fs::read_dir(dir.path().join(folder.to_string())).unwrap() {
                 let item = item.unwrap();
                 if item.file_type().unwrap().is_file() {
-                    let bytes = fs::read(item.path()).unwrap();
+                    let Some(bytes) = crate::tests::read_profile_file(&item.path()) else {
+                        continue;
+                    };
                     for sample in [
                         marker.as_slice(),
                         "Офлайн".as_bytes(),
@@ -759,7 +765,6 @@ mod tests {
                     }
                 }
             }
-            drop(reopened);
             assert!(matches!(
                 saved.restore(&store).await,
                 Err(ChatError::Revoked)

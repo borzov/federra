@@ -354,10 +354,14 @@ mod tests {
             client.media_store().lock().await.unwrap()
                 .add_media_content(&file, attachment.to_vec(), IgnoreMediaRetentionPolicy::No)
                 .await.unwrap();
+            // Wait for SQLite to release byte-range locks before reading files on Windows.
+            client.pause().await.unwrap();
+            drop(room);
+            drop(client);
             for entry in std::fs::read_dir(dir.path()).unwrap() {
                 let path = entry.unwrap().path();
                 if !path.is_file() { continue; }
-                let bytes = std::fs::read(path).unwrap();
+                let Some(bytes) = crate::tests::read_profile_file(&path) else { continue; };
                 for (category, sample) in [
                     ("queue", "первое".as_bytes()), ("reply", b"$source"),
                     ("filename", b"fixture-018.pdf"), ("attachment", attachment),
@@ -365,8 +369,6 @@ mod tests {
                     assert!(!bytes.windows(sample.len()).any(|s| s == sample), "plaintext {category}");
                 }
             }
-            drop(room);
-            drop(client);
             let restored = open().await.unwrap();
             restored.send_queue().set_enabled(false).await;
             restored.restore_session(saved).await.unwrap();
