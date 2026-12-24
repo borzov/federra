@@ -15,7 +15,7 @@ function Protect-ReleaseFile([string]$Path) {
     & signtool.exe verify /pa $Path
     if ($LASTEXITCODE) { throw 'Signature verification failed' }
 }
-cargo build --locked --release --features desktop --bin federra --bin FederraAuth --target-dir target
+cargo build --locked --release --timings --features desktop --bin federra --bin FederraAuth --target-dir target
 if ($LASTEXITCODE) { throw 'Build failed' }
 $dist = (New-Item -Type Directory -Force target\dist).FullName
 $binary = "$dist\federra.exe"
