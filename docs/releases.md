@@ -21,6 +21,10 @@ During 0.x development, use 0.1.x for incremental improvements and fixes, and 0.
 or later minor versions for major milestones. Use a separate increasing build number
 for each distributed platform build. Never replace a published tag or binary.
 
+## App Store availability
+
+For both macOS and iOS, select specific storefronts in App Store Connect and exclude Ukraine (`UKR`). Verify the saved availability before every submission. The list of interface languages does not control storefront availability.
+
 ## Release checklist
 
 1. Review the [roadmap](../ROADMAP.md) and outstanding issues. Before packaging, update
