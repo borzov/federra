@@ -36,12 +36,12 @@ mod ios_keychain {
 
         fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
             let mut opts = PasswordOptions::new_generic_password(&self.service, &self.account);
-            if let Ok(ac) = SecAccessControl::create_with_protection(
+            let ac = SecAccessControl::create_with_protection(
                 Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
                 0,
-            ) {
-                opts.set_access_control(ac);
-            }
+            )
+            .map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))?;
+            opts.set_access_control(ac);
             set_generic_password_options(secret, opts)
                 .map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))
         }

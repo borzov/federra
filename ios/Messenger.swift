@@ -1,6 +1,37 @@
 import AuthenticationServices
 import UniformTypeIdentifiers
 import SwiftUI
+import Security
+
+// Older credentials keep their accessibility when only the password is updated.
+// Migrate attributes in place before Rust opens the index or any parked device.
+func protectSessionItems(service: String = "org.element-native.matrix") throws {
+    let scope: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service]
+    let protection = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+    var query = scope
+    query[kSecMatchLimit] = kSecMatchLimitAll
+    query[kSecReturnAttributes] = true
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return }
+    guard status == errSecSuccess, let items = result as? [[CFString: Any]] else { throw ChatError.Storage }
+    for item in items {
+        guard let account = item[kSecAttrAccount] as? String,
+              account == "active-device" || account == "device-index-v1" || UUID(uuidString: account) != nil,
+              item[kSecAttrAccessible] as? String != protection else { continue }
+        var target = scope
+        target[kSecAttrAccount] = account
+        let update = [kSecAttrAccessible: protection]
+        guard SecItemUpdate(target as CFDictionary, update as CFDictionary) == errSecSuccess else {
+            throw ChatError.Storage
+        }
+        target[kSecReturnAttributes] = true
+        var check: CFTypeRef?
+        guard SecItemCopyMatching(target as CFDictionary, &check) == errSecSuccess,
+              let verified = check as? [CFString: Any],
+              verified[kSecAttrAccessible] as? String == protection else { throw ChatError.Storage }
+    }
+}
 
 @main
 struct Messenger: App {
@@ -320,6 +351,7 @@ struct Inbox: View {
         defer { busy = false }
         do {
             let (client, cached, saved) = try await Task.detached {
+                try protectSessionItems()
                 if let slot { try selectAccount(slot: slot) }
                 if forget { try forgetLocalDevice() }
                 let client = try resumeSession()
