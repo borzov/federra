@@ -921,12 +921,22 @@ impl Messenger {
                                     .min_w_0(),
                             )
                             .child(
-                                div().w(px(150.)).child(
-                                    DatePicker::new(date)
-                                        .placeholder(tr("Дата", "Date"))
-                                        .accessibility_label(tr("Дата сообщения", "Message date"))
-                                        .cleanable(true),
-                                ),
+                                div()
+                                    .id("local-date")
+                                    .test_support()
+                                    .w(px(150.))
+                                    .on_action(cx.listener(
+                                        |v, _: &base::actions::Cancel, w, cx| v.escape(w, cx),
+                                    ))
+                                    .child(
+                                        DatePicker::new(date)
+                                            .placeholder(tr("Дата", "Date"))
+                                            .accessibility_label(tr(
+                                                "Дата сообщения",
+                                                "Message date",
+                                            ))
+                                            .cleanable(true),
+                                    ),
                             ),
                     )
                     .when(!authors.is_empty(), |d| {

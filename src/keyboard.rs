@@ -200,6 +200,18 @@ impl Messenger {
         if cfg!(target_os = "windows") && primary && !m.alt && !m.shift && key.key == "q" {
             cx.quit();
         } else if key.key == "escape" && m == Modifiers::default() {
+            // Let the calendar handle Cancel first. A closed picker propagates it.
+            if self
+                .query
+                .as_ref()
+                .is_some_and(|q| q.date.read(cx).focus_handle(cx).contains_focused(w, cx))
+                || self
+                    .global
+                    .as_ref()
+                    .is_some_and(|g| g.date.read(cx).focus_handle(cx).contains_focused(w, cx))
+            {
+                return;
+            }
             if !event.is_held {
                 self.escape(w, cx);
             }
@@ -643,6 +655,12 @@ mod tests {
             );
         });
         cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("local-date", cx);
+            w.render_frame(cx);
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).query.is_some());
             w.press("escape", cx);
             w.render_frame(cx);
             w.input("!", cx);

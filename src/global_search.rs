@@ -32,7 +32,7 @@ impl Scope {
             Self::Room(_) => tr("Область", "Scope").into(),
             Self::Archive => tr("Архив", "Archive").into(),
             Self::Folder(name) => translated_format!("Папка · {name}", "Folder · {name}"),
-            Self::Space(_, name) => format!("Space · {name}"),
+            Self::Space(_, name) => translated_format!("Пространство · {name}", "Space · {name}"),
         }
     }
 }
@@ -114,7 +114,7 @@ pub(super) struct Global {
     names: HashMap<String, String>,
     authors: Vec<(String, String)>,
     remote: Remote,
-    date: Entity<DatePickerState>,
+    pub(super) date: Entity<DatePickerState>,
     filters: bool,
     scope: Scope,
     pub(super) choosing: bool,
@@ -581,7 +581,11 @@ impl Messenger {
                     d.child(
                         Button::new("current-chat")
                             .compact()
-                            .label(tr("В этом чате", "This chat"))
+                            .label(if g.scope == scope {
+                                tr("✓ В этом чате", "✓ This chat")
+                            } else {
+                                tr("В этом чате", "This chat")
+                            })
                             .tooltip(room.title.clone())
                             .when(g.scope == scope, |b| b.primary())
                             .on_click(
@@ -990,6 +994,7 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(g) = &mut v.global {
                                 g.filters = !g.filters;
+                                g.choosing = false;
                                 cx.notify();
                             }
                         })),
@@ -1010,6 +1015,26 @@ impl Messenger {
                         })),
                 )
             })
+            .when(!g.filters && g.scope != Scope::All, |d| {
+                let label = if let Scope::Room(id) = &g.scope {
+                    self.rooms
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map_or_else(|| id.clone(), |r| r.title.clone())
+                } else {
+                    g.scope.label()
+                };
+                d.child(
+                    Button::new("reset-scope")
+                        .compact()
+                        .ghost()
+                        .accessibility_label(tr("Искать во всех чатах", "Search all chats"))
+                        .tooltip(label.clone())
+                        .child(div().truncate().child(label))
+                        .child("×")
+                        .on_click(cx.listener(|v, _, w, cx| v.change_scope(Scope::All, w, cx))),
+                )
+            })
             .when(g.filters, |d| {
                 d.child(
                     div()
@@ -1019,6 +1044,10 @@ impl Messenger {
                         .overflow_y_scroll()
                         .px_3()
                         .pb_2()
+                        .on_action(cx.listener(|v, _: &base::actions::Cancel, w, cx| {
+                            v.focus_search(w, cx);
+                            v.escape(w, cx);
+                        }))
                         .child(self.search_types(g, cx))
                         .when(g.choosing, |d| d.child(self.scope_menu(cx)))
                         .child(
@@ -1101,6 +1130,11 @@ mod tests {
             assert!(g.scope.includes(&room));
             room.id = "!other:example.org".into();
             assert!(!g.scope.includes(&room));
+            w.click("toggle-filters", cx);
+            w.render_frame(cx);
+            w.click("reset-scope", cx);
+            w.render_frame(cx);
+            assert!(view.read(cx).global.as_ref().unwrap().scope == super::Scope::All);
             w.click(("search-tab", 1usize), cx);
             w.render_frame(cx);
             assert!(view.read(cx).global.as_ref().unwrap().tab == super::Tab::Rooms);
