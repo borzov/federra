@@ -1102,7 +1102,7 @@ impl Messenger {
     fn bubble(&self, mine: bool, selected: bool, found: bool) -> Div {
         self.appearance
             .message_style(div())
-            .rounded(px(16.))
+            .rounded(px(18.))
             .when(mine, |d| d.rounded_br(px(5.)))
             .when(!mine, |d| d.rounded_bl(px(5.)))
             .px(px(11.))
@@ -1111,16 +1111,14 @@ impl Messenger {
             .max_w(px(469.))
             .flex_shrink_1()
             .overflow_hidden()
-            .when(mine && !selected && !found, |d| {
-                d.text_color(tone(0x000000))
-            })
+            .when(mine && !selected && !found, |d| d.text_color(rgb(0xffffff)))
             .when(selected, |d| d.border_2().border_color(tone(0x2484e8)))
             .bg(tone(if selected {
                 0xb7dcff
             } else if found {
                 0xffe6a1
             } else if mine {
-                0xcaf5d9
+                0x0064ce
             } else {
                 0xffffff
             }))
@@ -1171,7 +1169,7 @@ impl Messenger {
             .text_size(size)
             .line_height(size + px(3.))
             .text_color(if outgoing {
-                tone(0x276049)
+                rgb(0xffffff)
             } else {
                 tone(0x718196)
             })
@@ -1199,7 +1197,7 @@ impl Messenger {
                     .opacity(0.45 + 0.55 * progress)
                     .size(px(16.))
                     .text_color(if outgoing {
-                        tone(0x276049)
+                        rgb(0xffffff)
                     } else {
                         tone(0x146fc8)
                     }),
@@ -1480,7 +1478,11 @@ impl Messenger {
                         })
                         .data(include_bytes!("icons/check-check.svg").as_slice())
                         .size(px(16.))
-                        .text_color(tone(if outgoing { 0x276049 } else { 0x146fc8 })),
+                        .text_color(if outgoing {
+                            rgb(0xffffff)
+                        } else {
+                            tone(0x146fc8)
+                        }),
                 )
             })
             .when(checks.is_none(), |d| {
@@ -1624,7 +1626,7 @@ impl Messenger {
                         .rounded_full()
                         .px_3()
                         .py_1()
-                        .bg(rgb(0x779ab8))
+                        .bg(rgb(0x546a86))
                         .text_color(rgb(0xffffff))
                         .font_weight(FontWeight::MEDIUM)
                         .text_xs()
@@ -1673,7 +1675,6 @@ impl Messenger {
         let selected = self.selected_posts.contains(&post.id);
         let found = self.found.as_ref() == Some(&post.id);
         let outgoing = post.mine && !selected && !found;
-        let blue = outgoing && appearance::dark();
         let inline = !post.undecrypted
             && !post.pinned
             && post.reactions.is_empty()
@@ -1754,6 +1755,10 @@ impl Messenger {
                                     self.author_label()
                                         .truncate()
                                         .id(("author", index))
+                                        .role(Role::Button)
+                                        .aria_label(self.sender_name(&post.sender))
+                                        .tab_index(0)
+                                        .focus_visible(|d| d.underline())
                                         .test_support()
                                         .cursor_pointer()
                                         .on_click(cx.listener(profile))
@@ -1774,13 +1779,13 @@ impl Messenger {
                     })
                     .when_some(post.reply_to.as_ref(), |d, id| {
                         d.child(div().py(px(3.)).child(self.quote_card(
-                            blue,
+                            outgoing,
                             id,
                             ("quote", index),
                             cx,
                         )))
                     })
-                    .children(self.inline_media_on(post, blue, Some(w), cx))
+                    .children(self.inline_media_on(post, outgoing, Some(w), cx))
                     .when(
                         post.filename.is_some()
                             && !matches!(
@@ -1806,7 +1811,7 @@ impl Messenger {
                                 .gap_1()
                                 .items_center()
                                 .text_sm()
-                                .when(!blue, |d| d.text_color(tone(0x536980)))
+                                .when(!outgoing, |d| d.text_color(tone(0x536980)))
                                 .child(
                                     component::Icon::default()
                                         .data(include_bytes!("icons/lock-keyhole.svg").as_slice()),
@@ -1825,7 +1830,7 @@ impl Messenger {
                             d.child(rich_text::body_on(
                                 post,
                                 Some(cx.weak_entity()),
-                                blue,
+                                outgoing,
                                 self.revealed_spoilers.contains(&post.id),
                             ))
                         },
@@ -1837,7 +1842,7 @@ impl Messenger {
                         d.child(
                             div()
                                 .text_size(self.appearance.message_caption())
-                                .when(!blue, |d| d.text_color(tone(0x14689e)))
+                                .when(!outgoing, |d| d.text_color(tone(0x14689e)))
                                 .child(crate::tr("Закреплено", "Pinned")),
                         )
                     })
@@ -1845,7 +1850,7 @@ impl Messenger {
                         let status = self
                             .message_status(outgoing, inline)
                             .when(!post.reactions.is_empty(), |d| {
-                                d.child(self.reaction_button(post, i, blue, Some(&changes), cx))
+                                d.child(self.reaction_button(post, i, outgoing, Some(&changes), cx))
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| d.child(tr("изм.", "edited")))
@@ -1867,7 +1872,7 @@ impl Messenger {
                                 rich_text::body_on(
                                     post,
                                     Some(cx.weak_entity()),
-                                    blue,
+                                    outgoing,
                                     self.revealed_spoilers.contains(&post.id),
                                 ),
                                 status,
@@ -1952,7 +1957,7 @@ impl Messenger {
                     div().flex().justify_center().py_2().child(
                         div()
                             .rounded_full()
-                            .bg(rgb(0x779ab8))
+                            .bg(rgb(0x546a86))
                             .px_3()
                             .py_1()
                             .text_xs()
@@ -2096,6 +2101,7 @@ impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.in_settings {
             self.appearance.motion.apply(cx);
+            self.appearance.display_options();
         }
         if self.privacy.locked {
             self.motion = Default::default();
@@ -2426,7 +2432,7 @@ impl Render for Messenger {
                     .occlude()
                     .track_focus(&self.drawer_focus)
                     .tab_group()
-                    .bg(rgba(0x0b1c3640))
+                    .bg(appearance::scrim())
                     .child(self.forward_panel(f, cx)),
             )
         })

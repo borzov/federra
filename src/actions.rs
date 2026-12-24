@@ -234,11 +234,21 @@ impl Messenger {
                 }))
                 .child(self.attachment_menu())
                 .child(
-                    format_ui::field(&self.draft, cx)
-                        .text_size(rems(1.))
-                        .appearance(false)
-                        .aria_label(crate::tr("Сообщение", "Message"))
-                        .flex_1(),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(tone(0xe4e9ef))
+                        .bg(tone(0xf7f7f8))
+                        .px_2()
+                        .child(
+                            format_ui::field(&self.draft, cx)
+                                .text_size(rems(1.))
+                                .appearance(false)
+                                .aria_label(crate::tr("Сообщение", "Message"))
+                                .w_full(),
+                        ),
                 )
                 .child(
                     {

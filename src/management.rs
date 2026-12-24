@@ -357,7 +357,7 @@ impl Messenger {
                 .justify_center()
                 .occlude()
                 .tab_group()
-                .bg(rgba(0x0b1c3640))
+                .bg(appearance::scrim())
                 .child(body),
         )
     }
@@ -757,7 +757,7 @@ impl Messenger {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(rgba(0x0b1c3640))
+            .bg(appearance::scrim())
             .p_4()
             .tab_group()
             .child(

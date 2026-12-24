@@ -152,7 +152,7 @@ impl Messenger {
                 .justify_center()
                 .occlude()
                 .tab_group()
-                .bg(rgba(0x0b1c3640))
+                .bg(appearance::scrim())
                 .child(body)
                 .into_any_element(),
         )

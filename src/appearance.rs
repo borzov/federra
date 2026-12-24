@@ -24,6 +24,7 @@ enum Mode {
 pub(super) struct Appearance {
     pub(super) motion: motion::Mode,
     mode: Mode,
+    high_contrast: bool,
     pub(super) readers: Readers,
     pub(super) hide_preview: bool,
     pub(super) modified_enter: bool,
@@ -69,18 +70,17 @@ enum SidebarWidth {
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 enum Pattern {
-    #[default]
     Doodles,
     Dots,
     Grid,
     Waves,
     Stars,
+    #[default]
     Solid,
 }
 
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
 enum Palette {
-    #[default]
     Sky,
     Mint,
     Sage,
@@ -88,6 +88,7 @@ enum Palette {
     Peach,
     Rose,
     Lilac,
+    #[default]
     Gray,
 }
 
@@ -101,7 +102,7 @@ impl Palette {
             Self::Peach => (0xffe6d9, 0x2d1f17, 0xf2bb98, 0x79492f),
             Self::Rose => (0xfae3eb, 0x2d1823, 0xeba9c0, 0x763852),
             Self::Lilac => (0xeee7fa, 0x231e32, 0xcbb4ea, 0x594675),
-            Self::Gray => (0xf1f2f3, 0x202124, 0xc2c5ca, 0x50535a),
+            Self::Gray => (0xf6f7fa, 0x17181b, 0xc2c5ca, 0x50535a),
         };
         rgb(match (dark(), ink) {
             (false, false) => light,
@@ -113,10 +114,44 @@ impl Palette {
 }
 
 // GPUI uses one application theme, including callbacks that draw outside Render.
-thread_local! { static DARK:Cell<bool>=const {Cell::new(false)}; }
+thread_local! {
+    static DARK:Cell<bool>=const {Cell::new(false)};
+    static CONTRAST:Cell<bool>=const {Cell::new(false)};
+    static OPAQUE:Cell<bool>=const {Cell::new(false)};
+}
+
+pub(super) fn scrim() -> Rgba {
+    if OPAQUE.get() {
+        tone(0xf7f7f8)
+    } else {
+        rgba(0x0b1c3640)
+    }
+}
+
+fn color(light: u32, night: bool, contrast: bool) -> u32 {
+    if contrast {
+        match light {
+            0x718196 | 0x567085 | 0x536980 | 0x8496ab | 0x56728c | 0x6184a0 | 0x697383
+            | 0x62758c => return if night { 0xffffff } else { 0x22262e },
+            0xe6ecf2 | 0xe4e9ef => return if night { 0x949ba8 } else { 0x767b84 },
+            0x0064ce | 0x1976d2 => return 0x004998,
+            _ => {}
+        }
+    }
+    if night {
+        return dark_color(light);
+    }
+    match light {
+        0x718196 | 0x567085 | 0x536980 | 0x8496ab | 0x56728c | 0x6184a0 | 0x697383 | 0x62758c => {
+            0x535f70
+        }
+        0x2484e8 | 0x146fc8 | 0x2479b3 | 0x1976d2 => 0x005dbd,
+        _ => light,
+    }
+}
 
 pub(super) fn tone(light: u32) -> Rgba {
-    rgb(if dark() { dark_color(light) } else { light })
+    rgb(color(light, dark(), CONTRAST.get()))
 }
 
 fn dark_color(light: u32) -> u32 {
@@ -128,11 +163,14 @@ fn dark_color(light: u32) -> u32 {
         0x697383 => 0xb8bec9,
         0xececf0 => 0x304152,
         0x1976d2 => 0x285a87,
-        0xffffff => 0x202e3d,
+        0xffffff => 0x292a30,
         0xdeecf6 | 0xe4eff8 | 0xf1f5fa | 0xf5f5f7 => 0x101a24,
-        0xcaf5d9 => 0x164f47,
+        0x0064ce => 0x0759b6,
         0x000000 => 0xffffff,
-        0x276049 => 0xd4f8e9,
+        0xfff8e6 => 0x44351e,
+        0x8a5300 => 0xffdc90,
+        0xfff0ee => 0x49232c,
+        0x62758c => 0xb8bec9,
         0xb7dcff => 0x1d527e,
         0xe6ecf2 | 0xe4e9ef => 0x35485d,
         0xeff4f9 | 0xeef5fa | 0xf4f8fc | 0xeff6ff | 0xe7f1fa => 0x2b4056,
@@ -297,7 +335,20 @@ impl Appearance {
         self.apply(w, cx);
     }
 
+    pub(super) fn display_options(&self) {
+        let contrast = self.high_contrast;
+        #[cfg(target_os = "macos")]
+        {
+            let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+            CONTRAST.set(contrast || workspace.accessibilityDisplayShouldIncreaseContrast());
+            OPAQUE.set(workspace.accessibilityDisplayShouldReduceTransparency());
+        }
+        #[cfg(not(target_os = "macos"))]
+        CONTRAST.set(contrast);
+    }
+
     fn apply(&self, w: &mut Window, cx: &mut App) {
+        self.display_options();
         let mode = match self.mode {
             Mode::Light => ThemeMode::Light,
             Mode::Dark => ThemeMode::Dark,
@@ -311,7 +362,7 @@ impl Appearance {
             let colors = &mut theme.colors;
             colors.popover_foreground = tone(0x18191c).into();
             colors.popover = tone(0xf7f7f8).into();
-            colors.button_primary = rgb(0x1976d2).into();
+            colors.button_primary = tone(0x0064ce).into();
             colors.button_primary_hover = rgb(0x146fc8).into();
             colors.button_primary_active = rgb(0x125faa).into();
             colors.button_primary_foreground = rgb(0xffffff).into();
@@ -612,6 +663,7 @@ impl Messenger {
 
     pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
         let current = &self.appearance;
+        let contrast = tr("Повышенный контраст", "Increase contrast");
         use component::tab::{Tab, TabBar};
         let group =
             |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
@@ -740,27 +792,42 @@ impl Messenger {
             .child(drawer::heading(tr("Обои чата", "Chat wallpaper")).pt(px(8.)))
             .child(self.wallpaper_controls(cx))
             .child(
-                drawer::form_group().mt(px(10.)).child(
-                    appearance_row()
-                        .child(tr("Анимации интерфейса", "Interface animations"))
-                        .child(self.preference_menu(
-                            "motion-mode",
-                            &[
-                                tr("Как в системе", "System"),
-                                tr("Выключены", "Off"),
-                                tr("Выразительные", "Expressive"),
-                            ],
-                            self.appearance.motion as usize,
-                            |v, i| {
-                                v.motion = [
-                                    motion::Mode::Soft,
-                                    motion::Mode::Off,
-                                    motion::Mode::Expressive,
-                                ][i]
-                            },
-                            cx,
-                        )),
-                ),
+                drawer::form_group()
+                    .mt(px(10.))
+                    .child(
+                        appearance_row().child(contrast).child(
+                            component::switch::Switch::new("high-contrast")
+                                .accessibility_label(contrast)
+                                .checked(current.high_contrast)
+                                .on_change(cx.listener(|v, on: &bool, w, cx| {
+                                    let mut value = v.appearance.clone();
+                                    value.high_contrast = *on;
+                                    v.change_appearance(value, w, cx);
+                                })),
+                        ),
+                    )
+                    .child(drawer::separator())
+                    .child(
+                        appearance_row()
+                            .child(tr("Анимации интерфейса", "Interface animations"))
+                            .child(self.preference_menu(
+                                "motion-mode",
+                                &[
+                                    tr("Как в системе", "System"),
+                                    tr("Выключены", "Off"),
+                                    tr("Выразительные", "Expressive"),
+                                ],
+                                self.appearance.motion as usize,
+                                |v, i| {
+                                    v.motion = [
+                                        motion::Mode::Soft,
+                                        motion::Mode::Off,
+                                        motion::Mode::Expressive,
+                                    ][i]
+                                },
+                                cx,
+                            )),
+                    ),
             )
     }
 }
@@ -782,6 +849,7 @@ mod tests {
             v.in_settings = true;
             v.preview = true;
             v.panel = Panel::Appearance;
+            v.appearance.pattern = super::Pattern::Doodles;
             v
         });
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(816.), gpui_kit::px(566.)));
@@ -822,6 +890,7 @@ mod tests {
     #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
+            high_contrast: true,
             motion: crate::motion::Mode::Expressive,
             readers: super::Readers::Boundary,
             format_toolbar: true,
@@ -857,12 +926,25 @@ mod tests {
             };
             0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
         }
-        for text in [0x000000, 0x276049, 0x14689e] {
-            assert!((luminance(0xcaf5d9) + 0.05) / (luminance(text) + 0.05) > 4.5);
+        assert!(Appearance::default().pattern == super::Pattern::Solid);
+        for night in [false, true] {
+            for contrast in [false, true] {
+                let rgb = |c| super::color(c, night, contrast);
+                for (text, bg) in [
+                    (0xffffff, 0x0064ce),
+                    (0xe7f4ff, 0x1976d2),
+                    (0x718196, 0xffffff),
+                    (0x2479b3, 0xffffff),
+                    (0xa93324, 0xfff0ee),
+                    (0x8a5300, 0xfff8e6),
+                ] {
+                    let a = luminance(if text == 0xffffff { text } else { rgb(text) }) + 0.05;
+                    let b = luminance(rgb(bg)) + 0.05;
+                    assert!(a.max(b) / a.min(b) >= 4.5, "{text:x} on {bg:x}");
+                }
+            }
         }
         for (text, bg) in [
-            (0x000000, 0xcaf5d9),
-            (0x276049, 0xcaf5d9),
             (0x172438, 0xffffff),
             (0xe7f4ff, 0x1976d2),
             (0x718196, 0xffffff),

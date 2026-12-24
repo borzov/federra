@@ -519,7 +519,7 @@ impl Messenger {
                     div()
                         .id("scrim")
                         .flex_1()
-                        .when(!docked, |d| d.bg(rgba(0x0b1c3640)))
+                        .when(!docked, |d| d.bg(appearance::scrim()))
                         .on_click(cx.listener(|v, _, w, cx| v.close_drawer(w, cx))),
                 )
             })

@@ -68,7 +68,7 @@ impl Messenger {
                                 .px_2()
                                 .py_1()
                                 .text_xs()
-                                .bg(tone(if r.mine { 0x2479cc } else { 0xe7f1fa }))
+                                .bg(tone(if r.mine { 0x0057ad } else { 0xe7f1fa }))
                                 .text_color(if r.mine {
                                     rgb(0xffffff)
                                 } else {
@@ -142,7 +142,11 @@ impl Messenger {
                             .child(key.clone()),
                     )
                     .when_some(existing.filter(|_| !quick), |d, r| {
-                        d.child(div().text_xs().child(r.count.to_string()))
+                        d.child(div().text_xs().child(if mine {
+                            format!("✓ {}", r.count)
+                        } else {
+                            r.count.to_string()
+                        }))
                     }),
             )
             .accessibility_label(label.clone())
