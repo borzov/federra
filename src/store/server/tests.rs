@@ -71,6 +71,20 @@ fn session_builder_enforces_https_only_unless_danger_zone_allows_http() {
         ..strict
     };
     assert!(session_builder_with("http://127.0.0.1:8008", relaxed).is_ok());
+    for local in ["http://[::1]:8008", "http://localhost:8008"] {
+        assert!(session_builder_with(local, relaxed).is_ok());
+    }
+    for remote in [
+        "http://matrix.example.org",
+        "http://localhost.example.org",
+        "http://192.168.1.1",
+        "http://[::]",
+    ] {
+        assert!(matches!(
+            session_builder_with(remote, relaxed),
+            Err(ChatError::ServerAddress)
+        ));
+    }
     assert!(parse_server_with("http://127.0.0.1:8008", true).is_err());
     assert_eq!(
         parse_server_with("http://127.0.0.1:8008", false)

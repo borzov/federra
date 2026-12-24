@@ -47,6 +47,21 @@ impl DangerZoneSettings {
         self.allow_unverified_devices || self.allow_insecure_http
     }
 
+    pub fn notice(&self) -> Option<&'static str> {
+        match (self.allow_unverified_devices, self.allow_insecure_http) {
+            (false, false) => None,
+            (true, false) => Some(tr(
+                "Разрешена передача ключей неподписанным устройствам",
+                "Key sharing with unsigned devices allowed",
+            )),
+            (false, true) => Some(tr("Разрешён локальный HTTP", "Local HTTP allowed")),
+            (true, true) => Some(tr(
+                "Разрешены локальный HTTP и передача ключей неподписанным устройствам",
+                "Local HTTP and key sharing with unsigned devices allowed",
+            )),
+        }
+    }
+
     pub fn is_enabled(&self, option: DangerOption) -> bool {
         match option {
             DangerOption::AllowUnverifiedDevices => self.allow_unverified_devices,
@@ -121,8 +136,8 @@ pub fn danger_warning(option: DangerOption) -> DangerWarning {
             )
             .into(),
             summary: tr(
-                "По умолчанию Federra принудительно требует HTTPS (TLS) для всех запросов к серверу Matrix. Ослабление предназначено только для локальной разработки и изолированных тестовых стендов.",
-                "By default, Federra enforces HTTPS (TLS) for all Matrix server requests. Relaxing this is only intended for local development and isolated test environments.",
+                "HTTP доступен только для явно указанного локального сервера (localhost, 127.0.0.1 или [::1]). Автоматический поиск сервера всегда требует HTTPS.",
+                "HTTP is limited to explicit local servers (localhost, 127.0.0.1 or [::1]). Automatic discovery always requires HTTPS.",
             )
             .into(),
             risks: vec![
@@ -183,6 +198,16 @@ pub(crate) fn save_danger_zone_to(
 }
 
 static DANGER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "desktop")]
+pub(crate) fn reset_danger_zone(root: &Path) -> Result<(), ChatError> {
+    let _guard = DANGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_file(root.join(CONFIG_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(ChatError::Storage),
+    }
+}
 
 pub(crate) fn update_danger_zone_at(
     path: &Path,

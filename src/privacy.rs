@@ -50,7 +50,6 @@ fn authenticate(reason: &'static str) -> bool {
 
 impl Messenger {
     pub(super) fn init_privacy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.privacy.danger = element_native::load_danger_zone();
         match start_lock() {
             Ok(None) => {}
             Ok(Some((options, failures))) => {
@@ -63,6 +62,7 @@ impl Messenger {
                 self.privacy.enabled = true;
             }
         }
+        self.privacy.danger = element_native::load_danger_zone();
         self.privacy.deferred = self.privacy.enabled;
         self.privacy.locked = self.privacy.enabled;
         self.privacy.system_prompt_pending = self.privacy.locked;

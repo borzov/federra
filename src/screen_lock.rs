@@ -506,6 +506,13 @@ mod tests {
         }
         let audio = root.join("sound");
         fs::write(&audio, b"sound").unwrap();
+        let policy = root.join(crate::security::CONFIG_FILE);
+        fs::write(
+            &policy,
+            br#"{"allow_insecure_http":true,"allow_unverified_devices":true}"#,
+        )
+        .unwrap();
+        assert!(crate::security::load_danger_zone_from(&policy).any_enabled());
         let unrelated = root.join("export");
         fs::write(&unrelated, b"keep").unwrap();
         let restart = || {
@@ -544,6 +551,7 @@ mod tests {
         fs::rename(&moved, &parked).unwrap();
         assert!(restart().unwrap());
         assert!(!parked.exists() && !marker.exists() && !audio.exists());
+        assert!(!crate::security::load_danger_zone_from(&policy).any_enabled());
         for item in [&lock, &index, &devices[0], &devices[1]] {
             assert!(matches!(item.get_password(), Err(keyring::Error::NoEntry)));
         }

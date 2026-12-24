@@ -429,6 +429,7 @@ pub(crate) fn erase_profiles<E: std::borrow::Borrow<Entry>>(
     if cleanup_pending() {
         return Err(ChatError::Storage);
     }
+    crate::security::reset_danger_zone(root)?;
     match index.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         _ => Err(ChatError::Storage),

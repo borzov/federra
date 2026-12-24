@@ -739,6 +739,21 @@ impl Messenger {
                     )
                 },
             )
+            .when_some(
+                self.session
+                    .as_ref()
+                    .and_then(|s| s.active_security_settings().notice()),
+                |d, notice| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .py_1()
+                            .text_sm()
+                            .text_color(tone(0xa93324))
+                            .child(notice),
+                    )
+                },
+            )
             .when_some(self.people.send_help.clone(), |d, help| {
                 d.child(
                     div()

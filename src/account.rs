@@ -847,6 +847,9 @@ impl Messenger {
                     )
                 });
         }
+        let card = card.when_some(self.privacy.danger.notice(), |d, notice| {
+            d.child(div().text_sm().text_color(tone(0xa93324)).child(notice))
+        });
         let card = card.child(div().text_2xl().child(if self.registration.is_some() {
             crate::tr("Создание аккаунта", "Create account")
         } else {

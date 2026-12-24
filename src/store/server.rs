@@ -48,7 +48,30 @@ pub(super) fn parse_server_with(input: &str, https_only: bool) -> Result<Url, Ch
     if url.port() == Some(0) || !url.has_host() {
         return Err(ChatError::ServerAddress);
     }
+    if scheme == "http"
+        && !match url.host() {
+            Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+            Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+            Some(url::Host::Domain("localhost")) => true,
+            _ => false,
+        }
+    {
+        return Err(ChatError::ServerAddress);
+    }
     Ok(url)
+}
+
+fn transport(server: Option<&Url>) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    // Discovery and HTTPS profiles stay HTTPS-only even with the dev switch on.
+    if server.is_some_and(|url| url.scheme() == "http") {
+        builder
+            .no_proxy()
+            .resolve("localhost", ([127, 0, 0, 1], 0).into())
+            .redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.https_only(true)
+    }
 }
 
 #[uniffi::export]
@@ -61,8 +84,8 @@ pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget
         Some(parse_server_with(&server, https_only)?)
     };
     shared_runtime()?.block_on(async {
-        let http = reqwest::Client::builder()
-            .https_only(https_only)
+        let https_only = explicit.as_ref().is_none_or(|url| url.scheme() == "https");
+        let http = transport(explicit.as_ref())
             .build()
             .map_err(|_| ChatError::Network)?;
         let builder = Client::builder().http_client(http);
@@ -74,8 +97,7 @@ pub fn discover_login(account: String, server: String) -> Result<Arc<LoginTarget
         .await
         .map_err(|_| ChatError::Discovery)?;
         let url = client.homeserver();
-        let allowed_scheme = url.scheme() == "https" || (!https_only && url.scheme() == "http");
-        if !allowed_scheme || parse_server_with(url.as_str(), https_only)? != url {
+        if parse_server_with(url.as_str(), https_only)? != url {
             return Err(ChatError::ServerAddress);
         }
         probe(user, client).await.map(Arc::new)
@@ -132,8 +154,7 @@ pub(super) fn session_builder_with(
 ) -> Result<matrix_sdk::ClientBuilder, ChatError> {
     let parsed = parse_server_with(url, danger.https_only())?;
     // A 307/308 can otherwise resend the login body to another origin.
-    let http = reqwest::Client::builder()
-        .https_only(danger.https_only())
+    let http = transport(Some(&parsed))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ChatError::Network)?;
