@@ -52,7 +52,9 @@ On desktop, drag over part of a message to copy the text. To copy several messag
 
 ### Build from source
 
-The desktop interface uses [GPUI Kit](https://github.com/longbridge/gpui-kit), the iOS interface uses SwiftUI, and both use the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk) for sync, storage and encryption. English and Russian are available.
+The desktop interface uses [GPUI Kit](https://github.com/longbridge/gpui-kit), the iOS interface uses SwiftUI, and both use the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk) for sync, storage and encryption. Federra supports English, Russian, German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese and Simplified Chinese. On desktop, select a language in General settings and restart the app. iOS follows the system’s app language setting. English is the fallback.
+
+Translations live in [locales](locales). Keep the same keys and placeholders in each catalog. Cargo generates typed Rust functions at build time. For SwiftUI, [the resource map](ios/localization.json) links the same keys to native string identifiers. Run `ios/prepare.sh` after changing translations to regenerate the Xcode project and its resources. Apple packaging requires Python 3.
 
 | Target | Requirements | Build |
 | --- | --- | --- |

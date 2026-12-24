@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Added
+
+- Use Federra in German, French, Spanish, Brazilian Portuguese, Italian, Polish, Dutch, Japanese or Simplified Chinese. If no preferred language is supported, Federra now uses English.
+
 ### Changed
 
 - Reduce the macOS download size and the disk space used by the installed app.
