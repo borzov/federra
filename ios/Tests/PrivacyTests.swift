@@ -4,6 +4,19 @@ import LocalAuthentication
 @testable import Federra
 
 final class PrivacyTests: XCTestCase {
+    func testPrivacyManifestShipsInAppBundle() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        let manifest = try XCTUnwrap(plist as? [String: Any])
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+        let entries = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        for (category, reason) in [("UserDefaults", "CA92.1"), ("FileTimestamp", "C617.1"),
+                                   ("FileTimestamp", "3B52.1"), ("DiskSpace", "E174.1")] {
+            let item = entries.first { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategory" + category }
+            XCTAssertTrue((item?["NSPrivacyAccessedAPITypeReasons"] as? [String])?.contains(reason) == true)
+        }
+    }
+
     func testOnlyApprovedLinksCanOpen() throws {
         XCTAssertFalse(canOpenMessageLink(try XCTUnwrap(URL(string: "file:///local"))))
         XCTAssertFalse(canOpenMessageLink(try XCTUnwrap(URL(string: "javascript:alert(1)"))))

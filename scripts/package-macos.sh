@@ -73,6 +73,7 @@ if [[ $identity = - ]]; then
 else
     codesign --force --timestamp --options runtime --sign "$identity" "$video"
 fi
+install -m 644 packaging/PrivacyInfo.xcprivacy "$res/PrivacyInfo.xcprivacy"
 install -m 644 prototype/LUCIDE-LICENSE "$res/LUCIDE-LICENSE.txt"
 icon=ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 for size in 16 32 128 256 512; do

@@ -3,10 +3,7 @@ use super::*;
 fn period_enabled() -> bool {
     #[cfg(all(target_os = "macos", not(test)))]
     {
-        use objc2_foundation::{NSString, NSUserDefaults};
-        let settings = NSUserDefaults::standardUserDefaults();
-        let key = NSString::from_str("NSAutomaticPeriodSubstitutionEnabled");
-        settings.objectForKey(&key).is_none() || settings.boolForKey(&key)
+        objc2_app_kit::NSSpellChecker::isAutomaticPeriodSubstitutionEnabled()
     }
     #[cfg(any(not(target_os = "macos"), test))]
     true
