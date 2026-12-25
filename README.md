@@ -6,22 +6,30 @@
   <p><a href="#getting-started">Get started</a> · <a href="#screenshots">Screenshots</a> · <a href="docs/guide.ru.md">Руководство на русском</a> · <a href="ROADMAP.md">Roadmap</a></p>
 </div>
 
-![Federra on macOS with a group trip, a shared trail map, a quoted reply and reactions](docs/screenshots/chat.png)
+[![Federra on macOS showing a group chat with Alpine photos, a trail map and a reply with reactions](docs/screenshots/chat.png)](docs/screenshots/chat.png)
 
-We’re building Federra to make everyday conversations feel fast and simple. Development is still at an early stage, and we’re actively working on new features and improvements. You can already chat in encrypted rooms, send voice messages, run polls and find shared files without leaving the conversation.
+Sign in with your existing [Matrix](https://matrix.org/) account and keep your rooms and contacts. Federra works with your own homeserver, a community server or a public one.
 
-Federra works with your existing [Matrix](https://matrix.org/) account. Sign in to a server you run, join your community's server or use a public homeserver. Keep your rooms and contacts when you switch clients.
-
-Live calls are still in development.
+You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development. Live calls aren’t available yet.
 
 ## What you can do
 
 - **Pick up where you left off.** Each room keeps its own draft. On desktop, search chats, authors, messages and filenames in one place. Search runs locally unless you explicitly include your server for unencrypted rooms.
-- **Organize a busy inbox.** Filter direct messages, groups and unread rooms. Pin important messages, group rooms into folders, browse Spaces and archive quiet conversations.
+- **Organize a busy inbox.** Spot unread mentions and muted rooms in the desktop chat list. Filter direct messages, groups and unread rooms. Pin important messages, group rooms into folders, browse Spaces and archive quiet conversations.
 - **Work through a connection drop.** Read cached history and keep track of queued messages. Review failed sends and retry them when you reconnect.
 - **Plan together.** Start a thread, run a poll, react with emoji or share a voice note, photo, file or location. Find shared attachments in the room gallery.
 - **Choose what others see.** Mark a room read privately or share a receipt with its members. Choose how much message content appears in notifications.
 - **Manage encrypted conversations.** Verify devices with emoji or QR codes, review sessions and recover room keys from an existing backup. Encryption depends on the room's settings.
+
+## Screenshots
+
+The macOS windows below use a fictional account and sample conversations. Open any screenshot to see it at full resolution.
+
+| Select messages in dark mode | Appearance in the Settings window |
+| --- | --- |
+| [![A shared file and a reply selected for copying in a dark chat](docs/screenshots/selection.png)](docs/screenshots/selection.png) | [![Separate Settings window with Appearance selected and controls for read receipts, fonts and chat colors](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
+
+On desktop, drag over text to copy part of a message. To copy several messages in conversation order, hover over a bubble, choose **… → Select**, mark the messages and click **Copy**.
 
 ## Security
 
@@ -35,16 +43,6 @@ Federra is a native Matrix client without Electron, Chromium, a JavaScript runti
 - **Recovery keys.** The Copy button requests a local-only pasteboard on Apple platforms and disables Windows clipboard history and roaming. iOS expires the item after 60 seconds. Keep the desktop app running for one minute so it can clear matching text. Other clipboard tools may retain copies.
 - **External content.** Federra strips directional controls from display names, mentions, device names, filenames and notifications. It checks link schemes and warns about internationalized domains. Photos, stickers and Opus voice clips play inside Federra. Packaged macOS builds also play MP4 videos. iOS uses QuickLook. Opening a downloaded file in an external desktop app requires confirmation.
 - **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --all-features check`. The optional macOS `--distribution` workflow requires notarization and Gatekeeper acceptance of the app mounted from the final DMG. Check the release notes for the signing status of each download.
-
-## Screenshots
-
-These are native macOS windows rendered with a fictional account and local sample data. Select an image to see it at full resolution.
-
-| Select messages in dark mode | Adjust appearance and text size |
-| --- | --- |
-| [![Two messages selected for copying in a dark conversation](docs/screenshots/selection.png)](docs/screenshots/selection.png) | [![Appearance controls in a left-hand panel](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
-
-On desktop, drag over part of a message to copy the text. To copy several messages, hover over a bubble, open **… → Select** and mark the messages you want. Federra copies them in conversation order.
 
 ## Getting started
 
@@ -116,11 +114,14 @@ cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warn
 
 Run `bash scripts/test-synapse.sh` with Docker for an isolated Matrix integration test. It exercises encrypted messaging, reconnection, device verification and history recovery.
 
-Refresh the three screenshots on macOS after changing the interface and before tagging a release. Run the following from the repository root in a graphical session. The capture opens a test window, writes PNGs to `docs/screenshots/` and quits. It skips account restoration and uses only the bundled fixtures. Review the images alongside the UI changes.
+Refresh the three screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures the chat window in light and dark mode, then opens the separate Settings window and captures the Appearance section. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
 
 ```sh
 cargo run --locked --features desktop-tests --bin federra -- --screenshots
+sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,appearance}.png
 ```
+
+The second command converts the PNGs to sRGB for the web. Review each image at full resolution before committing.
 
 For implementation details, see the [migration notes](MIGRATION.md) and [roadmap](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
 

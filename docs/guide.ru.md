@@ -760,10 +760,15 @@ Escape скрывает активный поиск, возвращает на �
   в меню «Пуск». Обработчик ссылок `matrix:` можно выбрать в настройках
   приложений по умолчанию. Для подписи укажите `WINDOWS_CERT_THUMBPRINT`
   и `WINDOWS_TIMESTAMP_URL`, добавьте [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
-  в PATH и передайте `-Sign`. В GitHub Actions предусмотрены артефакты
-  `federra-windows-debug` и `federra-windows-unsigned`.
+  в PATH и передайте `-Sign`. Скрипт сохраняет отчёт о времени компиляции
+  в `target/cargo-timings/cargo-timing.html`. В GitHub Actions он доступен
+  как `federra-windows-timings` отдельно от отладочной сборки
+  `federra-windows-debug` и установщика `federra-windows-unsigned`.
   В pull request и при обновлении `main` тесты и сборка установщика идут
-  параллельно. Для тестирования скачайте `federra-windows-unsigned` из успешного
+  параллельно. Новый коммит в том же pull request отменяет предыдущий запуск.
+  В pull request задание `desktop` только читает кэш Rust, а `installer`
+  также сохраняет его для следующих сборок.
+  Для тестирования скачайте `federra-windows-unsigned` из успешного
   запуска Windows в `main`. Убедитесь, что SHA коммита запуска совпадает
   с коммитом тега. Например, для версии 0.1.4 выполните `git rev-parse 'v0.1.4^{commit}'`.
   Создание тега сборку не запускает. Если подходящего артефакта нет,

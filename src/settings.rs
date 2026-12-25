@@ -61,7 +61,12 @@ impl Messenger {
         self.open_settings_at(Panel::Notifications, w, cx)
     }
 
-    fn open_settings_at(&mut self, section: Panel, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_settings_at(
+        &mut self,
+        section: Panel,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.privacy.locked
             || self.opening_settings
             || self.in_settings
@@ -88,7 +93,9 @@ impl Messenger {
             return;
         }
         self.opening_settings = true;
-        self.privacy.danger = element_native::load_danger_zone();
+        if self.session.is_some() {
+            self.privacy.danger = element_native::load_danger_zone();
+        }
         let owner = cx.entity();
         let settings = window_size::Kind::Settings;
         let task = gpui_kit::open_window(settings.options(cx), cx, move |w, cx| {
@@ -104,7 +111,9 @@ impl Messenger {
                 v.session = main.session.clone();
                 v.privacy.options = main.privacy.options;
                 v.privacy.enabled = main.privacy.enabled;
-                v.privacy.danger = element_native::load_danger_zone();
+                if v.session.is_some() {
+                    v.privacy.danger = element_native::load_danger_zone();
+                }
                 v.privacy.activity = main.privacy.activity.clone();
                 v.privacy.locked = main.privacy.locked;
                 #[cfg(feature = "desktop-tests")]
@@ -118,7 +127,7 @@ impl Messenger {
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
                 v.load_settings_name(cx);
                 #[cfg(target_os = "macos")]
-                {
+                if v.session.is_some() {
                     v.check_notification_access(false, w, cx);
                     cx.observe_window_activation(w, |v, w, cx| {
                         if w.is_window_active() {

@@ -6,13 +6,24 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   dependencies:
     runs-on: ubuntu-latest
+    env:
+      CARGO_DENY_VERSION: '0.22.0'
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/localize.py ios target/ios/Localized
-      - run: cargo install cargo-deny --locked --version 0.22.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: deny-cache
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-${{ env.CARGO_DENY_VERSION }}
+      - if: steps.deny-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
       - run: cargo deny --locked --features desktop check
       - run: cargo deny --locked --all-features check
   desktop:
@@ -20,6 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo build --locked --features desktop --bin federra
       - run: cargo test --locked --lib
       - run: cargo test --locked --features desktop-tests --all-targets
@@ -68,4 +81,10 @@ jobs:
           name: federra-windows-unsigned
           path: target/dist/Federra-*-x64.exe
           if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: federra-windows-timings
+          path: target/cargo-timings/cargo-timing.html
           retention-days: 7
