@@ -85,21 +85,51 @@ fn cancel_deletion_clears_password_and_returns_to_account() {
     use gpui_kit::{TestAppContext, test::TestWindowExt};
     let mut app = TestAppContext::single();
     app.update(gpui_kit::init);
-    let (view, cx) = app.add_window_view(|w, cx| {
+    let (main, cx) = app.add_window_view(|w, cx| {
         let mut v = Messenger::new(w, cx);
-        v.panel = Panel::Account;
+        v.preview = true;
         v
     });
-    cx.update(|w, cx| {
-        w.render_frame(cx);
-        w.click("delete-account", cx);
-        w.render_frame(cx);
-        assert!(w.try_find("confirm-deletion").is_some());
-        view.update(cx, |v, cx| {
-            v.password.update(cx, |f, cx| f.set_value("fixture", w, cx));
+    cx.update(|w, cx| main.update(cx, |v, cx| v.open_settings(w, cx)));
+    cx.run_until_parked();
+    for escape in [false, true] {
+        cx.update(|_, cx| {
+            let settings = main.read(cx).settings_window.unwrap();
+            settings
+                .update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    w.click("settings-account", cx);
+                    w.render_frame(cx);
+                    w.click("delete-account", cx);
+                })
+                .unwrap();
         });
-        w.click("cancel", cx);
-        assert!(view.read(cx).panel == Panel::Account);
-        assert!(view.read(cx).password.read(cx).value().is_empty());
-    });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("confirm-deletion").is_some());
+            main.update(cx, |v, cx| {
+                v.password.update(cx, |f, cx| f.set_value("fixture", w, cx));
+            });
+            if escape {
+                w.press("escape", cx);
+            } else {
+                w.click("cancel", cx);
+            }
+            assert!(main.read(cx).password.read(cx).value().is_empty());
+            assert!(main.read(cx).panel == Panel::Chats);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        cx.update(|_, cx| {
+            let settings = main.read(cx).settings_window.unwrap();
+            settings
+                .update(cx, |_, w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.try_find("blocked-users").is_some());
+                    assert!(w.try_find("general").is_some());
+                })
+                .unwrap();
+        });
+    }
 }

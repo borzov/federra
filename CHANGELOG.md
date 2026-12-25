@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Cancelling account deletion on desktop returns to the Account section of the Settings window.
 - Retry profile cleanup on startup if Windows kept database files open when you removed the device.
 
 ## [0.1.9] - 2026-12-24

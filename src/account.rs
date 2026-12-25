@@ -425,19 +425,17 @@ impl Messenger {
         self.backup_note = None;
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
-        if self.panel == Panel::DeleteAccount {
-            self.deletion = None;
-            self.password
-                .update(cx, |field, cx| field.set_value("", w, cx));
+        match self.panel {
+            Panel::DeleteAccount => {
+                self.deletion = None;
+                self.password
+                    .update(cx, |field, cx| field.set_value("", w, cx));
+                self.panel = Panel::Chats;
+                self.open_settings_at(Panel::Account, w, cx);
+            }
+            Panel::Backup | Panel::Logout => self.panel = Panel::Account,
+            _ => self.panel = Panel::Chats,
         }
-        self.panel = if matches!(
-            self.panel,
-            Panel::Backup | Panel::Logout | Panel::DeleteAccount
-        ) {
-            Panel::Account
-        } else {
-            Panel::Chats
-        };
         self.error = None;
         cx.notify();
     }
