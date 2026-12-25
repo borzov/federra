@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/localize.py ios target/ios/Localized
+      - run: python3 -m unittest discover -s tests -p test_windows_cache.py
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: deny-cache
         with:
@@ -31,11 +32,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust
         with:
-          save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo build --locked --features desktop --bin federra
+          # The runner evaluates save-if again when the post step runs.
+          save-if: ${{ github.event_name != 'pull_request' && env.SKIP_RUST_CACHE_SAVE != 'true' }}
+      - run: |
+          New-Item -ItemType File "$env:RUNNER_TEMP/cargo-start"
+          cargo build --locked --features desktop --bin federra
       - run: cargo test --locked --lib
       - run: cargo test --locked --features desktop-tests --all-targets
+      - if: github.event_name != 'pull_request' && steps.rust.outputs.cache-hit == 'false'
+        run: python scripts/windows_cache.py target/debug
       - uses: actions/upload-artifact@v4
         with:
           name: federra-windows-debug
@@ -47,6 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust
+        with:
+          save-if: ${{ env.SKIP_RUST_CACHE_SAVE != 'true' }}
       - name: Build and verify the per-user installer
         shell: pwsh
         run: |
@@ -54,6 +64,7 @@ jobs:
             choco install nsis -y --no-progress
             if ($LASTEXITCODE) { throw 'NSIS installation failed' }
           }
+          New-Item -ItemType File "$env:RUNNER_TEMP/cargo-start"
           ./scripts/package-windows.ps1
           $installer = (Get-Item target\dist\Federra-*-x64.exe).FullName
           $dir = "$env:LOCALAPPDATA\Programs\Federra"
@@ -76,6 +87,8 @@ jobs:
           $result = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait -PassThru
           if ($result.ExitCode -or (Test-Path $exe) -or (Test-Path $key)) { throw 'Uninstall failed' }
           if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile lost' }
+      - if: steps.rust.outputs.cache-hit == 'false'
+        run: python scripts/windows_cache.py target/release
       - uses: actions/upload-artifact@v4
         with:
           name: federra-windows-unsigned
