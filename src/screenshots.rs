@@ -31,7 +31,7 @@ fn populate(view: &mut Messenger, cx: &mut App) {
             id: format!("!demo{n}:example.org"),
             title: title.into(),
             unread: if n == 2 || n == 1 { 3 } else { 0 },
-            mentioned: false,
+            mentioned: n == 2,
             invited: false,
             encrypted: true,
             direct: n % 2 == 1,
@@ -39,7 +39,11 @@ fn populate(view: &mut Messenger, cx: &mut App) {
             archived: false,
             folders: vec![],
             space: false,
-            alerts: Alerts::Default,
+            alerts: if n == 6 {
+                Alerts::Silent
+            } else {
+                Alerts::Default
+            },
             topic: None,
             preview: Some(last.into()),
             latest: now - n as u64 * 380000,
@@ -115,18 +119,24 @@ pub(super) fn run() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         component::set_locale(element_native::desktop_language());
-        let bounds = Bounds::centered(None, size(px(1190.), px(760.)), cx);
+        let performance = std::env::args().nth(1).as_deref() == Some("--performance");
+        let (height, options) = if performance {
+            (760., WindowOptions::default())
+        } else {
+            (920., window_size::Kind::Main.options(cx))
+        };
+        let bounds = Bounds::centered(None, size(px(1190.), px(height)), cx);
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
+                ..options
             },
             cx,
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
                     let mut view = Messenger::new(window, cx);
                     populate(&mut view, cx);
-                    if std::env::args().nth(1).as_deref() == Some("--performance") {
+                    if performance {
                         let mut rooms = std::mem::take(&mut view.rooms);
                         for i in rooms.len()..10_000 {
                             let mut room = rooms[0].clone();
@@ -172,6 +182,7 @@ pub(super) fn run() {
                         return view;
                     }
                     cx.spawn_in(window, async move |this, cx| {
+                        cx.update(|_, cx| cx.activate(true)).unwrap();
                         for name in ["chat", "selection", "appearance"] {
                             this.update_in(cx, |v, w, cx| {
                                 v.appearance.preview(name == "selection", w, cx);
@@ -180,7 +191,7 @@ pub(super) fn run() {
                                     v.selected_posts.extend(["$3".into(), "$5".into()]);
                                 }
                                 if name == "appearance" {
-                                    v.panel = Panel::Appearance;
+                                    v.open_settings_at(Panel::Appearance, w, cx);
                                 }
                                 cx.notify();
                             })
@@ -189,14 +200,27 @@ pub(super) fn run() {
                                 std::thread::sleep(std::time::Duration::from_millis(650))
                             })
                             .await;
-                            cx.update(|w, cx| {
-                                w.render_frame(cx);
-                                w.render_to_image()
-                                    .unwrap()
-                                    .save(format!("docs/screenshots/{name}.png"))
-                                    .unwrap();
-                            })
-                            .unwrap();
+                            let target = this
+                                .update_in(cx, |v, w, _| {
+                                    assert!(v.panel == Panel::Chats);
+                                    if name == "appearance" {
+                                        v.settings_window
+                                            .expect("Expected a separate settings window")
+                                    } else {
+                                        w.window_handle()
+                                    }
+                                })
+                                .unwrap();
+                            target
+                                .update(cx, |_, w, cx| {
+                                    let path = format!("docs/screenshots/{name}.png");
+                                    w.render_frame(cx);
+                                    #[cfg(target_os = "macos")]
+                                    capture_window(&path, &w.window_title());
+                                    #[cfg(not(target_os = "macos"))]
+                                    w.render_to_image().unwrap().save(path).unwrap();
+                                })
+                                .unwrap();
                         }
                         cx.update(|_, cx| cx.quit()).unwrap();
                     })
@@ -207,6 +231,28 @@ pub(super) fn run() {
         )
         .detach_and_log_err(cx);
     });
+}
+
+#[cfg(target_os = "macos")]
+fn capture_window(path: &str, title: &str) {
+    // GPUI's render_to_image omits the native window frame and traffic lights.
+    let main = objc2_foundation::MainThreadMarker::new().unwrap();
+    let window = objc2_app_kit::NSApplication::sharedApplication(main)
+        .windows()
+        .iter()
+        .find(|window| {
+            window.isVisible()
+                && window.canBecomeMainWindow()
+                && window.title().to_string() == title
+        })
+        .expect("Expected the demo window");
+    let id = window.windowNumber();
+    assert!(id > 0);
+    let status = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-l", &id.to_string(), path])
+        .status()
+        .unwrap();
+    assert!(status.success(), "Could not capture {path}");
 }
 
 fn scroll_frames(window: &Window, list: ListState, frame: usize, start: std::time::Instant) {
