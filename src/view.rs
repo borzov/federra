@@ -2142,7 +2142,19 @@ impl Messenger {
             130,
             cx,
         );
+        let dbl_reply = post.id.clone();
         let bubble = row
+            .when(!selecting && !post.undecrypted && self.can_reply(), |d| {
+                d.on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                    if e.click_count() == 2
+                        && v.can_reply()
+                        && v.selected_posts.is_empty()
+                        && !base::TextSelection::has_selection(w, cx)
+                    {
+                        v.reply_to(&dbl_reply, w, cx);
+                    }
+                }))
+            })
             .flex()
             .items_end()
             .gap(px(8.))
