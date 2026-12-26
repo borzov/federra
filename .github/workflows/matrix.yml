@@ -1,0 +1,24 @@
+name: Matrix integration
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synapse:
+    if: >-
+      github.event_name != 'pull_request' ||
+      startsWith(github.head_ref, 'release/') ||
+      startsWith(github.head_ref, 'ci/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --lib --no-run
+      # The first script pulls the pinned image used offline by the second.
+      - run: bash scripts/test-synapse.sh
+      - run: bash scripts/test-federation.sh

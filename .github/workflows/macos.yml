@@ -1,0 +1,23 @@
+name: macOS
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  macos-desktop:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+      - run: cargo build --locked --features desktop --bin federra
+      - run: cargo test --locked --features desktop-tests --all-targets
+      - run: bash scripts/test-package-macos.sh
