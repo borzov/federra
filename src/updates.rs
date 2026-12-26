@@ -411,7 +411,7 @@ impl Messenger {
                         view.suggestions = Default::default();
                         view.thread = None;
                         view.timeline = None;
-                        view.selected_posts.clear();
+                        view.clear_selection_state();
                         base::TextSelection::clear(w, cx);
                         view.people = Default::default();
                         view.posts.clear();

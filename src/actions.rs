@@ -137,16 +137,55 @@ impl Messenger {
         }))
     }
 
+    pub(super) fn clear_selection_state(&mut self) {
+        self.selected_posts.clear();
+        self.last_selected = None;
+        self.confirm_bulk_delete = false;
+    }
+
     pub(super) fn toggle_post(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_post_with_range(id, false, w, cx);
+    }
+
+    pub(super) fn toggle_post_with_range(
+        &mut self,
+        id: &str,
+        range: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.inline_recording() {
             return;
         }
         self.action_menu = None;
+        self.confirm_bulk_delete = false;
         base::TextSelection::clear(w, cx);
-        if !self.selected_posts.remove(id) {
-            self.selected_posts.insert(id.to_owned());
+        let range_applied = if range
+            && let Some(anchor) = self.last_selected.as_deref()
+            && let Some(a) = self.posts.iter().position(|p| p.id == anchor)
+            && let Some(b) = self.posts.iter().position(|p| p.id == id)
+        {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            for post in &self.posts[start..=end] {
+                if !post.undecrypted {
+                    self.selected_posts.insert(post.id.clone());
+                }
+            }
+            self.last_selected = Some(id.to_owned());
+            true
+        } else {
+            false
+        };
+        if !range_applied {
+            if !self.selected_posts.remove(id) {
+                self.selected_posts.insert(id.to_owned());
+                self.last_selected = Some(id.to_owned());
+            } else if self.last_selected.as_deref() == Some(id) {
+                self.last_selected = None;
+            }
         }
         if self.selected_posts.is_empty() {
+            self.last_selected = None;
             self.focus_composer(w, cx);
         } else {
             self.focus.focus(w, cx);
@@ -155,9 +194,68 @@ impl Messenger {
     }
 
     pub(super) fn end_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.focus_composer(w, cx);
         cx.notify();
+    }
+
+    pub(super) fn delete_selected_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .posts
+            .iter()
+            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.confirm_bulk_delete = false;
+            cx.notify();
+            return;
+        }
+        let room = chat.id.clone();
+        self.confirm_bulk_delete = false;
+        self.run(
+            w,
+            cx,
+            move || {
+                let mut deleted = Vec::with_capacity(ids.len());
+                let mut last_err = None;
+                for id in ids {
+                    match session.delete_message(room.clone(), id.clone()) {
+                        Ok(()) => deleted.push(id),
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                if deleted.is_empty()
+                    && let Some(err) = last_err
+                {
+                    return Err(err);
+                }
+                Ok((deleted, last_err))
+            },
+            |v, (deleted, last_err), w, cx| {
+                for id in &deleted {
+                    if v.reply.as_ref() == Some(id) {
+                        v.reply = None;
+                        v.save_draft(cx);
+                    }
+                    v.selected_posts.remove(id);
+                }
+                if let Some(err) = last_err {
+                    v.error = Some(err);
+                    if v.selected_posts.is_empty() {
+                        v.end_selection(w, cx);
+                    }
+                } else {
+                    v.end_selection(w, cx);
+                }
+            },
+        );
     }
 
     pub(super) fn copy_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -183,6 +281,50 @@ impl Messenger {
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let deletable_count = self
+            .posts
+            .iter()
+            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
+            .count();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .p_3()
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2));
+        if self.confirm_bulk_delete && deletable_count > 0 {
+            return bar
+                .child(
+                    Button::new("cancel-bulk-delete")
+                        .disabled(self.busy)
+                        .label(crate::tr::cancel())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.confirm_bulk_delete = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(tone(0x334155))
+                        .child(format!(
+                            "{} ({})",
+                            crate::tr::delete_for_everyone(),
+                            deletable_count
+                        )),
+                )
+                .child(
+                    Button::new("confirm-bulk-delete")
+                        .danger()
+                        .disabled(self.busy)
+                        .label(format!("{} ({})", crate::tr::delete(), deletable_count))
+                        .on_click(cx.listener(|v, _, w, cx| v.delete_selected_posts(w, cx))),
+                );
+        }
         let single_forward = (self.selected_posts.len() == 1)
             .then(|| {
                 self.selected_posts
@@ -193,41 +335,49 @@ impl Messenger {
                     .map(|p| p.id.clone())
             })
             .flatten();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .p_3()
-            .bg(tone(0xffffff))
-            .border_t_1()
-            .border_color(tone(0xe6ecf2))
-            .child(
-                Button::new("cancel-selection")
-                    .label(crate::tr::cancel())
-                    .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
+        let delete_label = if deletable_count < self.selected_posts.len() || deletable_count > 1 {
+            format!("{} ({})", crate::tr::delete(), deletable_count)
+        } else {
+            crate::tr::delete().to_owned()
+        };
+        bar.child(
+            Button::new("cancel-selection")
+                .label(crate::tr::cancel())
+                .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
+        )
+        .child(div().flex_1().child(format!(
+            "{} {}",
+            crate::tr::selected(),
+            self.selected_posts.len()
+        )))
+        .when(deletable_count > 0, |d| {
+            d.child(
+                Button::new("delete-selection")
+                    .danger()
+                    .disabled(self.busy)
+                    .label(delete_label)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.confirm_bulk_delete = true;
+                        cx.notify();
+                    })),
             )
-            .child(div().flex_1().child(format!(
-                "{} {}",
-                crate::tr::selected(),
-                self.selected_posts.len()
-            )))
-            .when_some(single_forward, |d, id| {
-                d.child(
-                    Button::new("forward-selection")
-                        .label(crate::tr::forward())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.selected_posts.clear();
-                            v.start_forward(&id, w, cx);
-                        })),
-                )
-            })
-            .child(
-                Button::new("copy-selection")
-                    .primary()
-                    .label(crate::tr::copy())
-                    .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
+        })
+        .when_some(single_forward, |d, id| {
+            d.child(
+                Button::new("forward-selection")
+                    .label(crate::tr::forward())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.clear_selection_state();
+                        v.start_forward(&id, w, cx);
+                    })),
             )
+        })
+        .child(
+            Button::new("copy-selection")
+                .primary()
+                .label(crate::tr::copy())
+                .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
+        )
     }
 
     pub(super) fn editor(&self, cx: &Context<Self>) -> AnyElement {

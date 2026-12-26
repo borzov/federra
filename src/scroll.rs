@@ -320,6 +320,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shift_range_selection_and_bulk_delete_confirmation() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut history = page(0..5, false);
+            history.posts[0].mine = true;
+            history.posts[2].undecrypted = true;
+            history.posts[3].mine = true;
+            v.show(history);
+            v
+        });
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_post("$0", w, cx);
+                assert_eq!(v.last_selected.as_deref(), Some("$0"));
+                // Shift-select forward across an undecrypted message skips undecrypted.
+                v.toggle_post_with_range("$3", true, w, cx);
+                assert_eq!(v.selected_posts.len(), 3);
+                assert!(v.selected_posts.contains("$0"));
+                assert!(v.selected_posts.contains("$1"));
+                assert!(!v.selected_posts.contains("$2"));
+                assert!(v.selected_posts.contains("$3"));
+                // Shift-select backward from $4 to $1.
+                v.end_selection(w, cx);
+                assert!(v.last_selected.is_none());
+                v.toggle_post("$4", w, cx);
+                v.toggle_post_with_range("$1", true, w, cx);
+                assert_eq!(v.selected_posts.len(), 3);
+                assert!(v.selected_posts.contains("$1"));
+                assert!(v.selected_posts.contains("$3"));
+                assert!(v.selected_posts.contains("$4"));
+                // Escape cancels bulk-delete confirmation before leaving selection mode.
+                v.confirm_bulk_delete = true;
+                v.escape(w, cx);
+                assert!(!v.confirm_bulk_delete);
+                assert_eq!(v.selected_posts.len(), 3);
+                v.escape(w, cx);
+                assert!(v.selected_posts.is_empty());
+                assert!(v.last_selected.is_none());
+            });
+        });
+    }
+
+    #[test]
     fn unread_jump_survives_prepend_and_returns_to_reading_after_sync() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);

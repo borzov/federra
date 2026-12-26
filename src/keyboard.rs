@@ -444,6 +444,11 @@ impl Messenger {
                         cx.notify();
                         return;
                     }
+                    if self.confirm_bulk_delete {
+                        self.confirm_bulk_delete = false;
+                        cx.notify();
+                        return;
+                    }
                     if !self.selected_posts.is_empty() {
                         return self.end_selection(w, cx);
                     }

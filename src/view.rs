@@ -2193,9 +2193,10 @@ impl Messenger {
                     .test_support()
                     .when(selecting && !post.undecrypted, |d| {
                         let pick_id = post.id.clone();
-                        d.cursor_pointer().on_click(cx.listener(move |v, _, w, cx| {
-                            v.toggle_post(&pick_id, w, cx);
-                        }))
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                v.toggle_post_with_range(&pick_id, e.modifiers().shift, w, cx);
+                            }))
                     })
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2611,7 +2612,7 @@ impl Messenger {
                     .child(button("message-menu", label, icon).on_click(cx.listener(
                         move |v, e: &ClickEvent, w, cx| {
                             if toggle {
-                                v.toggle_post(&id, w, cx)
+                                v.toggle_post_with_range(&id, e.modifiers().shift, w, cx)
                             } else {
                                 v.show_actions(&id, e.position(), cx)
                             }

@@ -135,6 +135,8 @@ struct Messenger {
     drafts: HashMap<String, Draft>,
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
+    last_selected: Option<String>,
+    confirm_bulk_delete: bool,
     room_menu: Option<(String, Point<Pixels>)>,
     reader_list: Option<(String, bool)>,
     action_menu: Option<(String, Point<Pixels>)>,
@@ -334,6 +336,8 @@ impl Messenger {
             drafts: HashMap::new(),
             reply: None,
             selected_posts: Default::default(),
+            last_selected: None,
+            confirm_bulk_delete: false,
             reader_list: None,
             action_menu: None,
             room_menu: None,
@@ -604,6 +608,7 @@ impl Messenger {
         self.action_menu = None;
         self.room_menu = None;
         self.pending_delete = None;
+        self.confirm_bulk_delete = false;
         self.reaction_target = None;
         self.emoji_picker = false;
         self.show_alerts = false;
@@ -651,7 +656,7 @@ impl Messenger {
         self.auto_older = false;
         self.loading_history = false;
         self.older = false;
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.images.clear(cx);
         self.player = None;
         self.media = None;
@@ -854,6 +859,16 @@ impl Messenger {
                 .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
                 .map(|p| p.id.clone())
                 .collect();
+            if self.selected_posts.is_empty() {
+                self.last_selected = None;
+                self.confirm_bulk_delete = false;
+            } else if self
+                .last_selected
+                .as_ref()
+                .is_some_and(|id| !self.selected_posts.contains(id))
+            {
+                self.last_selected = None;
+            }
         }
         if let Some((id, _)) = &self.reader_list
             && !page
@@ -868,6 +883,7 @@ impl Messenger {
         {
             self.action_menu = None;
             self.pending_delete = None;
+        self.confirm_bulk_delete = false;
         }
         self.posts = page.posts;
         self.pending = page.pending;
@@ -1027,7 +1043,7 @@ impl Messenger {
         self.poll_draft = None;
         self.current = Some(chat);
         self.timeline = Some(timeline);
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.posts.clear();
         self.pending.clear();
         self.older = false;

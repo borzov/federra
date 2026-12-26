@@ -173,7 +173,7 @@ impl Messenger {
             Err(err) => self.error = Some(err),
             Ok(mic) => {
                 self.error = None;
-                self.selected_posts.clear();
+                self.clear_selection_state();
                 self.thread = None;
                 self.poll_draft = None;
                 self.editing = None;
