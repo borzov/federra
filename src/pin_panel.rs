@@ -1,5 +1,19 @@
 use super::*;
 
+fn one_line(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        if out.chars().count() >= 180 {
+            break;
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub(super) struct Pins {
     pub(super) allowed: bool,
@@ -65,7 +79,7 @@ impl Messenger {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .child(post.protection.preview(&post.body)),
+                        .child(one_line(&post.protection.preview(&post.body))),
                 )
                 .child(
                     Button::new("cancel-pin")
@@ -117,18 +131,22 @@ impl Messenger {
         let latest = pins.first().map(|p| {
             (
                 p.id.clone(),
-                p.protection.preview(&rich_text::displayed(p)),
+                one_line(&p.protection.preview(&rich_text::displayed(p))),
             )
         });
+        let expandable = total > 1 || total > count as u64;
         pane.border_b_1()
             .border_color(tone(0xe6ecf2))
             .child(
                 div()
+                    .id("pinned-bar")
+                    .test_support()
+                    .h(px(48.))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_4()
-                    .py(px(6.))
                     .child(
                         div()
                             .w(px(3.))
@@ -142,15 +160,18 @@ impl Messenger {
                             .id("pinned-preview")
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .when_some(latest, |d, (target, preview)| {
                                 d.cursor_pointer()
                                     .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.pins.expanded = false;
                                         v.jump_to_event(target.clone(), w, cx);
                                     }))
                                     .child(
                                         div()
+                                            .truncate()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(tone(0x146fc8))
@@ -172,6 +193,7 @@ impl Messenger {
                                 })
                                 .child(
                                     div()
+                                        .truncate()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tone(0x146fc8))
@@ -190,23 +212,25 @@ impl Messenger {
                                 )
                             }),
                     )
-                    .child(
-                        view::tool(
-                            "pins",
-                            if self.pins.expanded {
-                                include_bytes!("icons/chevron-up.svg")
-                            } else {
-                                include_bytes!("icons/chevron-down.svg")
-                            },
-                            crate::tr::pin(),
+                    .when(expandable, |d| {
+                        d.child(
+                            view::tool(
+                                "pins",
+                                if self.pins.expanded {
+                                    include_bytes!("icons/chevron-up.svg")
+                                } else {
+                                    include_bytes!("icons/chevron-down.svg")
+                                },
+                                crate::tr::pin(),
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.pins.expanded = !v.pins.expanded;
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.pins.expanded = !v.pins.expanded;
-                            cx.notify();
-                        })),
-                    ),
+                    }),
             )
-            .when(self.pins.expanded, |d| {
+            .when(expandable && self.pins.expanded, |d| {
                 d.child(
                     div()
                         .id("pinned-posts")
@@ -217,13 +241,20 @@ impl Messenger {
                         .py_1()
                         .max_h(px(160.))
                         .overflow_y_scroll()
+                        .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                            v.pins.expanded = false;
+                            cx.notify();
+                        }))
                         .when(total > count as u64, |d| {
                             if self.older {
                                 d.child(
                                     Button::new("earlier-pins")
                                         .compact()
                                         .label(crate::tr::load_another_page_of_history())
-                                        .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx))),
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.pins.expanded = false;
+                                            v.load_older(w, cx);
+                                        })),
                                 )
                             } else {
                                 d.child(
@@ -237,11 +268,13 @@ impl Messenger {
                         })
                         .children(pins.into_iter().enumerate().map(|(i, post)| {
                             let target = post.id.clone();
-                            let preview = post.protection.preview(&rich_text::displayed(post));
-                            div().child(
+                            let preview =
+                                one_line(&post.protection.preview(&rich_text::displayed(post)));
+                            div().h(px(34.)).overflow_hidden().child(
                                 Button::new(("jump-pin", i))
                                     .ghost()
                                     .w_full()
+                                    .h(px(32.))
                                     .child(
                                         div()
                                             .flex_1()
@@ -258,5 +291,42 @@ impl Messenger {
                         })),
                 )
             })
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::Messenger;
+    use gpui_kit::{TestAppContext, px, test::TestWindowExt};
+
+    #[test]
+    fn multiline_pinned_message_stays_compact_and_single_line() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            let mut page = crate::scroll::page(0..1, false);
+            page.posts[0].pinned = true;
+            page.posts[0].body = (1..=15)
+                .map(|n| format!("Line {n} https://example.org/item/{n}"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            page.pin_count = 1;
+            page.pinned_ids = vec![page.posts[0].id.clone()];
+            v.show(page);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let bar = w.find("pinned-bar").bounds();
+            assert!(
+                bar.size.height <= px(50.),
+                "pinned bar height grew unexpectedly: {:?}",
+                bar.size
+            );
+            assert!(w.try_find("pins").is_none());
+        });
     }
 }
