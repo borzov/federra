@@ -147,6 +147,7 @@ struct Messenger {
     media: Option<media_panel::Panel>,
     transfer: Option<Arc<element_native::Transfer>>,
     poll_draft: Option<poll_panel::PollDraft>,
+    confirm_end_poll: Option<String>,
     people: element_native::RoomPeople,
     first_unread: Option<Unread>,
     read_target: Option<String>,
@@ -325,6 +326,7 @@ impl Messenger {
             media: None,
             transfer: None,
             poll_draft: None,
+            confirm_end_poll: None,
             people: Default::default(),
             first_unread: None,
             read_target: None,
@@ -582,6 +584,7 @@ impl Messenger {
         self.read_target = None;
         self.pins.expanded = false;
         self.pins.confirm = None;
+        self.confirm_end_poll = None;
     }
 
     fn mark_copied(&mut self, tag: impl Into<String>, cx: &mut Context<Self>) {

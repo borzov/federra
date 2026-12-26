@@ -188,16 +188,31 @@ impl Messenger {
         &self,
         post: &Post,
         index: usize,
+        outgoing: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let poll = post.poll.as_ref().expect("poll card");
         let target = post.id.clone();
         let total: u64 = poll.choices.iter().map(|c| c.votes).sum();
+        let confirming = self.confirm_end_poll.as_deref() == Some(post.id.as_str());
+        let subtitle_color = if outgoing {
+            rgb(0xd8ecff)
+        } else {
+            tone(0x536980)
+        };
+        let track_bg = rgba(if outgoing { 0xffffff26 } else { 0x2484e822 });
+        let fill_bg = if outgoing {
+            rgb(0xffffff)
+        } else {
+            tone(0x2484e8)
+        };
         div()
             .flex()
             .flex_col()
+            .min_w(px(236.))
+            .mt(px(4.))
             .gap(px(6.))
-            .child(div().text_xs().opacity(0.8).child(if poll.closed {
+            .child(div().text_xs().text_color(subtitle_color).child(if poll.closed {
                 crate::tr::poll_closed()
             } else if poll.hidden {
                 crate::tr::results_when_closed()
@@ -213,44 +228,89 @@ impl Messenger {
                     0
                 };
                 let mark = if choice.selected { "✓ " } else { "" };
+                let row_bg = if outgoing {
+                    if choice.selected {
+                        rgba(0xffffff38)
+                    } else {
+                        rgba(0xffffff1e)
+                    }
+                } else if choice.selected {
+                    rgba(0x2484e822)
+                } else {
+                    appearance::subtle_fill()
+                };
+                let row_hover = if outgoing {
+                    rgba(0xffffff30)
+                } else {
+                    rgba(0x2484e81a)
+                };
+                let row_border = if outgoing {
+                    if choice.selected {
+                        rgba(0xffffff80)
+                    } else {
+                        rgba(0xffffff30)
+                    }
+                } else if choice.selected {
+                    tone(0x2484e8)
+                } else {
+                    appearance::surface_border()
+                };
+                let label_color = if outgoing {
+                    rgb(0xffffff)
+                } else {
+                    tone(0x18191c)
+                };
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(px(4.))
                     .child(
-                        Button::new(("poll-choice", index * 20 + i))
-                            .compact()
+                        div()
+                            .id(("poll-choice", index * 20 + i))
+                            .role(Role::Button)
+                            .aria_label(format!("{mark}{}", choice.text))
+                            .when(!poll.closed, |d| {
+                                d.tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(row_hover))
+                                    .focus_visible(move |d| d.bg(row_hover))
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
+                                    }))
+                            })
                             .w_full()
-                            .disabled(poll.closed)
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(row_border)
+                            .bg(row_bg)
+                            .px(px(10.))
+                            .py(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_color(label_color)
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .w_full()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_left()
-                                            .child(format!("{mark}{}", choice.text)),
-                                    )
-                                    .when(!poll.hidden, |d| {
-                                        d.child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .opacity(0.8)
-                                                .child(format!("{} · {pct}%", choice.votes)),
-                                        )
-                                    }),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_left()
+                                    .font_weight(if choice.selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(format!("{mark}{}", choice.text)),
                             )
-                            .when(!poll.closed, |b| {
-                                b.on_click(cx.listener(move |v, _, w, cx| {
-                                    v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
-                                }))
+                            .when(!poll.hidden, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(subtitle_color)
+                                        .child(format!("{} · {pct}%", choice.votes)),
+                                )
                             }),
                     )
                     .when(!poll.hidden && total > 0, |d| {
@@ -259,31 +319,132 @@ impl Messenger {
                                 .h(px(4.))
                                 .w_full()
                                 .rounded_full()
-                                .bg(rgba(if post.mine { 0xffffff2e } else { 0x2484e822 }))
+                                .bg(track_bg)
                                 .child(
                                     div()
                                         .h_full()
                                         .rounded_full()
                                         .w(relative(choice.votes as f32 / total as f32))
-                                        .bg(if post.mine {
-                                            rgb(0xffffff)
-                                        } else {
-                                            tone(0x2484e8)
-                                        }),
+                                        .bg(fill_bg),
                                 ),
                         )
                     })
             }))
             .when(post.mine && !poll.closed, |d| {
-                d.child(
-                    Button::new(("poll-end", index))
-                        .ghost()
-                        .compact()
-                        .label(crate::tr::end_poll())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.submit_poll(target.clone(), None, w, cx)
-                        })),
-                )
+                if confirming {
+                    let cancel_bg = if outgoing {
+                        rgba(0xffffff20)
+                    } else {
+                        appearance::subtle_fill()
+                    };
+                    let cancel_hover = if outgoing {
+                        rgba(0xffffff32)
+                    } else {
+                        tone(0xeff4f9)
+                    };
+                    let cancel_fg = if outgoing {
+                        rgb(0xffffff)
+                    } else {
+                        tone(0x18191c)
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt(px(2.))
+                            .child(
+                                div()
+                                    .id(("poll-end-cancel", index))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .rounded(px(8.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .bg(cancel_bg)
+                                    .text_color(cancel_fg)
+                                    .hover(move |d| d.bg(cancel_hover))
+                                    .child(crate::tr::cancel())
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.confirm_end_poll = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("poll-end-confirm", index))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .rounded(px(8.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(0xd93044))
+                                    .text_color(rgb(0xffffff))
+                                    .hover(|d| d.bg(rgb(0xb82436)))
+                                    .child(crate::tr::end_poll())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.confirm_end_poll = None;
+                                        v.submit_poll(target.clone(), None, w, cx);
+                                    })),
+                            ),
+                    )
+                } else {
+                    let end_bg = if outgoing {
+                        rgba(0xffffff22)
+                    } else {
+                        appearance::subtle_fill()
+                    };
+                    let end_hover = if outgoing {
+                        rgba(0xffffff36)
+                    } else {
+                        rgba(0x2484e81a)
+                    };
+                    let end_border = if outgoing {
+                        rgba(0xffffff3c)
+                    } else {
+                        appearance::surface_border()
+                    };
+                    let end_fg = if outgoing {
+                        rgb(0xffffff)
+                    } else {
+                        tone(0x146fc8)
+                    };
+                    d.child(
+                        div()
+                            .id(("poll-end", index))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .mt(px(2.))
+                            .w_full()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(end_border)
+                            .bg(end_bg)
+                            .px(px(10.))
+                            .py(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(end_fg)
+                            .hover(move |d| d.bg(end_hover))
+                            .focus_visible(move |d| d.bg(end_hover))
+                            .child(crate::tr::end_poll())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.confirm_end_poll = Some(target.clone());
+                                cx.notify();
+                            })),
+                    )
+                }
             })
     }
 

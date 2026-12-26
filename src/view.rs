@@ -1990,6 +1990,8 @@ impl Messenger {
             && post.reactions.is_empty()
             && post.media.is_none()
             && post.poll.is_none()
+            && post.coordinates.is_none()
+            && post.thread_replies == 0
             && !post.body.contains('\n');
         let readers = self.appearance.readers;
         let mode = self.appearance.motion;
@@ -2086,6 +2088,11 @@ impl Messenger {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if outgoing {
+                                    rgb(0xffe9a8)
+                                } else {
+                                    tone(0xc27803)
+                                })
                                 .child(format!("⚠ {warning}")),
                         )
                     })
@@ -2119,16 +2126,24 @@ impl Messenger {
                         },
                     )
                     .when(post.undecrypted, |d| {
+                        let fg = if outgoing {
+                            rgb(0xffffff)
+                        } else {
+                            tone(0x536980)
+                        };
                         d.child(
                             div()
                                 .flex()
                                 .gap_1()
                                 .items_center()
                                 .text_sm()
-                                .when(!outgoing, |d| d.text_color(tone(0x536980)))
+                                .text_color(fg)
                                 .child(
-                                    component::Icon::default()
-                                        .data(include_bytes!("icons/lock-keyhole.svg").as_slice()),
+                                    svg()
+                                        .data(include_bytes!("icons/lock-keyhole.svg").as_slice())
+                                        .size(px(15.))
+                                        .flex_none()
+                                        .text_color(fg),
                                 )
                                 .child(div().min_w_0().flex_1().child(post.body.clone()))
                                 .when(
@@ -2136,20 +2151,38 @@ impl Messenger {
                                         && self.panel == Panel::Chats
                                         && !self.busy,
                                     |d| {
+                                        let hover_bg = if outgoing {
+                                            rgba(0xffffff24)
+                                        } else {
+                                            tone(0xeff4f9)
+                                        };
                                         d.child(
-                                            Button::new(("decrypt-devices", i))
-                                                .compact()
-                                                .ghost()
-                                                .icon(
-                                                    component::Icon::default().data(
-                                                        include_bytes!(
-                                                            "icons/monitor-smartphone.svg"
+                                            div()
+                                                .id(("decrypt-devices", i))
+                                                .role(Role::Button)
+                                                .tab_index(0)
+                                                .cursor_pointer()
+                                                .rounded(px(6.))
+                                                .p(px(4.))
+                                                .hover(move |d| d.bg(hover_bg))
+                                                .aria_label(tr::check_my_devices())
+                                                .tooltip(move |w, cx| {
+                                                    component::tooltip::Tooltip::new(
+                                                        tr::you_may_need_a_key_from_another(),
+                                                    )
+                                                    .build(w, cx)
+                                                })
+                                                .child(
+                                                    svg()
+                                                        .data(
+                                                            include_bytes!(
+                                                                "icons/monitor-smartphone.svg"
+                                                            )
+                                                            .as_slice(),
                                                         )
-                                                        .as_slice(),
-                                                    ),
+                                                        .size(px(16.))
+                                                        .text_color(fg),
                                                 )
-                                                .accessibility_label(tr::check_my_devices())
-                                                .tooltip(tr::you_may_need_a_key_from_another())
                                                 .on_click(
                                                     cx.listener(|v, _, w, cx| {
                                                         v.list_devices(w, cx)
@@ -2160,8 +2193,94 @@ impl Messenger {
                                 ),
                         )
                     })
+                    .when_some(post.coordinates.clone(), |d, point| {
+                        let card_bg = if outgoing {
+                            rgba(0xffffff1e)
+                        } else {
+                            appearance::subtle_fill()
+                        };
+                        let card_hover = if outgoing {
+                            rgba(0xffffff30)
+                        } else {
+                            rgba(0x2484e81a)
+                        };
+                        let icon_bg = if outgoing {
+                            rgba(0xffffff2e)
+                        } else {
+                            tone(0x2484e8)
+                        };
+                        let coord_label = point.clone();
+                        d.child(
+                            div()
+                                .id(("location-card", i))
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .mt(px(2.))
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(if outgoing {
+                                    rgba(0xffffff30)
+                                } else {
+                                    appearance::surface_border()
+                                })
+                                .bg(card_bg)
+                                .hover(move |d| d.bg(card_hover))
+                                .px(px(10.))
+                                .py(px(7.))
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .size(px(36.))
+                                        .rounded_full()
+                                        .bg(icon_bg)
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            svg()
+                                                .data(include_bytes!("icons/map-pin.svg").as_slice())
+                                                .size(px(18.))
+                                                .text_color(rgb(0xffffff)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(coord_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if outgoing {
+                                                    rgb(0xd8ecff)
+                                                } else {
+                                                    tone(0x146fc8)
+                                                })
+                                                .child(tr::map_point(&point)),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.open_url(&format!(
+                                        "https://www.google.com/maps/search/?api=1&query={point}"
+                                    ));
+                                })),
+                        )
+                    })
                     .when(
-                        !inline && !post.undecrypted && post.filename.as_ref() != Some(&post.body),
+                        !inline
+                            && !post.undecrypted
+                            && post.coordinates.is_none()
+                            && post.filename.as_ref() != Some(&post.body),
                         |d| {
                             d.child(rich_text::body_on(
                                 post,
@@ -2172,13 +2291,87 @@ impl Messenger {
                         },
                     )
                     .when(post.poll.is_some(), |d| {
-                        d.child(self.poll_card(post, index, cx))
+                        d.child(self.poll_card(post, index, outgoing, cx))
+                    })
+                    .when(post.thread_replies > 0, |d| {
+                        let root_id = post.id.clone();
+                        let label = if post.thread_unread > 0 {
+                            tr::thread_new(post.thread_unread)
+                        } else {
+                            tr::thread_reply_count(post.thread_replies)
+                        };
+                        let pill_bg = if outgoing {
+                            rgba(0xffffff1f)
+                        } else {
+                            appearance::subtle_fill()
+                        };
+                        let pill_hover = if outgoing {
+                            rgba(0xffffff32)
+                        } else {
+                            rgba(0x2484e81a)
+                        };
+                        let pill_fg = if outgoing {
+                            rgb(0xffffff)
+                        } else {
+                            tone(0x146fc8)
+                        };
+                        d.child(
+                            div()
+                                .id(("thread-pill", i))
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .cursor_pointer()
+                                .mt(px(4.))
+                                .rounded(px(8.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .bg(pill_bg)
+                                .hover(move |d| d.bg(pill_hover))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pill_fg)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            svg()
+                                                .data(
+                                                    include_bytes!("icons/messages-square.svg")
+                                                        .as_slice(),
+                                                )
+                                                .size(px(13.))
+                                                .text_color(pill_fg),
+                                        )
+                                        .child(label),
+                                )
+                                .child(
+                                    svg()
+                                        .data(
+                                            include_bytes!("icons/chevron-right.svg").as_slice(),
+                                        )
+                                        .size(px(13.))
+                                        .text_color(pill_fg),
+                                )
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.open_discussion(root_id.clone(), None, w, cx)
+                                })),
+                        )
                     })
                     .when(post.pinned, |d| {
                         d.child(
                             div()
                                 .text_size(self.appearance.message_caption())
-                                .when(!outgoing, |d| d.text_color(tone(0x14689e)))
+                                .text_color(if outgoing {
+                                    rgb(0xd8ecff)
+                                } else {
+                                    tone(0x14689e)
+                                })
                                 .child(crate::tr::pinned()),
                         )
                     })
