@@ -832,6 +832,8 @@ impl Messenger {
             .overflow_y_scroll()
             .track_scroll(&g.scroll);
         let term = self.search.read(cx).value().trim().to_lowercase();
+        let font = self.appearance.font();
+        let line = font + px(3.);
         let mut prior = Tab::All;
         let mut remaining = 0;
         let mut shown = 0;
@@ -846,7 +848,7 @@ impl Messenger {
                         .px_4()
                         .pt_2()
                         .pb_1()
-                        .text_size(rems(12. / 13.))
+                        .text_size(font - px(1.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tone(0x567085))
                         .child(format!("{} · {count}", tab.label())),
@@ -865,10 +867,12 @@ impl Messenger {
                     .role(Role::Button)
                     .aria_label(format!("{} · {}", row.title, row.detail))
                     .tab_index(0)
-                    .mx_2()
-                    .px_2()
-                    .py_2()
-                    .rounded_lg()
+                    .mx(px(5.))
+                    .px(px(9.))
+                    .py(px(8.))
+                    .rounded(px(12.))
+                    .text_size(font)
+                    .line_height(line)
                     .cursor_pointer()
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .focus_visible(|d| d.bg(tone(0xe6f2ff)))
@@ -877,7 +881,7 @@ impl Messenger {
                     })
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(11.))
                     .child(
                         self.search_portrait(
                             &row.room,
@@ -891,32 +895,38 @@ impl Messenger {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_2()
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(font + px(1.))
+                                            .line_height(line + px(1.))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .child(marked(&row.title, &term)),
                                     )
                                     .child(
                                         div()
                                             .flex_none()
-                                            .text_size(rems(11. / 13.))
-                                            .text_color(tone(0x567085))
+                                            .text_size(font - px(1.))
+                                            .text_color(tone(0x718196))
                                             .child(row.stamp.clone()),
                                     ),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(rems(12. / 13.))
-                                    .text_color(tone(0x536980))
+                                    .text_size(font)
+                                    .line_height(line)
+                                    .text_color(tone(0x718196))
                                     .child(marked(&row.detail, &term)),
                             ),
                     )
@@ -1018,7 +1028,7 @@ impl Messenger {
             .min_h_0()
             .flex()
             .flex_col()
-            .text_size(rems(1.))
+            .text_size(font)
             .child(
                 view::sidebar_tabs(self.appearance.motion, "search-indicator", g.tab as usize)
                     .opacity(self.motion.search)
@@ -1179,7 +1189,7 @@ impl Messenger {
             .children(footer)
             .child(
                 div()
-                    .text_size(rems(11. / 13.))
+                    .text_size(font - px(1.))
                     .text_center()
                     .text_color(tone(0x567085))
                     .py_1()
