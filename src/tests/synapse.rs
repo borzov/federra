@@ -237,7 +237,7 @@ fn synapse_encrypted_round_trip() {
     assert!(
         incoming
             .iter()
-            .any(|n| n.room == id && n.event == msg.id && n.body == "Новое сообщение"),
+            .any(|n| n.room == id && n.event == msg.id && n.body == crate::tr::new_message()),
         "missing private alert for encrypted message"
     );
     assert!(

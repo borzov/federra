@@ -15,7 +15,10 @@ jobs:
     env:
       CARGO_DENY_VERSION: '0.22.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: cargo fmt --all -- --check
       - run: python3 scripts/localize.py ios target/ios/Localized
       - run: python3 -m unittest discover -s tests -p test_windows_cache.py
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -30,7 +33,9 @@ jobs:
   desktop:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
         with:
@@ -43,7 +48,7 @@ jobs:
       - run: cargo test --locked --features desktop-tests --all-targets
       - if: github.event_name != 'pull_request' && steps.rust.outputs.cache-hit == 'false'
         run: python scripts/windows_cache.py target/debug
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: federra-windows-debug
           path: target/debug/federra.exe
@@ -52,7 +57,9 @@ jobs:
   installer:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
         with:
@@ -89,13 +96,13 @@ jobs:
           if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile lost' }
       - if: steps.rust.outputs.cache-hit == 'false'
         run: python scripts/windows_cache.py target/release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: federra-windows-unsigned
           path: target/dist/Federra-*-x64.exe
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: federra-windows-timings

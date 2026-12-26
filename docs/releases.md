@@ -2,8 +2,8 @@
 
 ## Working on a version
 
-Start each version from the latest published history. For example, run
-`git fetch origin --tags` and `git switch --no-track -c release/0.1.1 origin/main`
+Start each version from the latest `origin/main` following the [branch workflow](../CONTRIBUTING.md).
+For example, run `git fetch origin --tags` and `git switch --no-track -c release/0.1.10 origin/main`
 in a clean checkout. Keep all release work local until the maintainer has tested
 the candidate locally and explicitly approved publication. Before approval, do
 not push branches, commits or tags, open pull requests, trigger remote builds,
@@ -30,21 +30,26 @@ For both macOS and iOS, select specific storefronts in App Store Connect and exc
 1. Review the [roadmap](../ROADMAP.md) and outstanding issues. Before packaging, update
    the version in Cargo.toml, refresh the Federra entry in Cargo.lock and check the
    version and build number in every package. Document any upgrade steps.
-2. Run `cargo fmt --check`, the [desktop tests, Clippy and Synapse checks](../README.md#development).
+2. Run the [Rust, Synapse and federation checks](../README.md#development),
+   `bash scripts/test-package-macos.sh` and the [iOS simulator tests](../README.md#ios-simulator).
    Verify upgrades from the previous release with a test profile. Check signing,
    installation and launch on each target offered for download. Record untested platforms.
-3. Move Unreleased entries to a dated heading such as `## [0.1.1] - YYYY-MM-DD` using
-   the actual release date. Leave a fresh Unreleased heading. Link the new section to
-   `compare/v0.1.0...v0.1.1` and Unreleased to `compare/v0.1.1...HEAD`.
+3. Keep changes under Unreleased until the release date is confirmed. Prepare the
+   dated section and comparison links in the release PR. If publication slips,
+   correct the date before tagging. Leave a fresh Unreleased heading.
 4. Provide a local build and a written summary in Russian for the maintainer.
    Include user-visible changes, steps to test them, results, limitations and
    anything still unverified. Wait for local review and explicit publication approval.
-5. After approval, open a pull request from the release branch to main. Review the full diff and CI,
-   including Windows. Resolve failures before merging. Preserve the task commits.
+5. After approval, open a pull request from the release branch to main. Review the full diff
+   and all platform and Matrix checks. Run any skipped platform workflow manually on
+   the release branch. Resolve failures and use a merge commit to preserve the task commits.
+   GitHub deletes the remote branch on merge. Keep the local branch through verification.
 6. Tag the reviewed merge commit with an annotated `vX.Y.Z` tag. Build from a clean
    checkout of that tag. Create a draft GitHub Release titled `Federra X.Y.Z`.
    Use the dated changelog section for the notes. Add platform requirements,
    installation and upgrade instructions, signing status and known limitations.
 7. Attach verified installers, the source archive, third-party notices and SHA256SUMS.
-   Compare uploaded digests with local files. Publish after release approval, verify
-   public downloads and links, then retire the merged branch. Ship fixes in a new version.
+   Compare uploaded digests with local files. Publish after release approval. Verify each
+   download and the changelog links while signed in with repository access. Releases in
+   this private repository require authentication. Check any separate public distribution
+   channel while signed out. Then retire the merged local branch. Ship fixes in a new version.

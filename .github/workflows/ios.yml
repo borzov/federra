@@ -1,0 +1,35 @@
+name: iOS
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'src/**'
+      - 'locales/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'scripts/localize.py'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-ios-sim
+      - run: command -v xcodegen || brew install xcodegen
+      - run: ios/prepare.sh
+      - run: >-
+          xcodebuild test -project ios/Federra.xcodeproj -scheme Federra
+          -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest'
+          -parallel-testing-enabled NO
