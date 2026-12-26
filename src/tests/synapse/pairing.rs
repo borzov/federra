@@ -45,12 +45,12 @@ pub(super) fn verify_pair(a: &Session, b: &Session) {
         until(|| b.sync_feed().pending_device().as_ref() == Some(&from));
         let right = b.verify_device(from.clone(), CheckMode::Emoji).unwrap();
         if answer != CheckAnswer::Cancel {
-            let CheckState::Compare { symbols } = next(a, &left) else {
+            let CheckState::Compare { symbols, .. } = next(a, &left) else {
                 panic!("no challenge")
             };
             assert_eq!(symbols.len(), 7);
             assert!(
-                matches!(next(b,&right),CheckState::Compare{symbols:remote} if symbols==remote)
+                matches!(next(b,&right),CheckState::Compare{symbols:remote, ..} if symbols==remote)
             );
         }
         assert!(left.answer(answer));

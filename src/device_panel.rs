@@ -257,16 +257,40 @@ impl Messenger {
                                 ),
                         ),
                     CheckState::Scan => details.child(crate::tr::use_an_iphone_to_scan()),
-                    CheckState::Compare { symbols } => details
+                    CheckState::Compare {
+                        symbols,
+                        descriptions,
+                    } => details
                         .child(crate::tr::compare_all_seven_emoji_in_order_on())
                         .child(
                             div()
                                 .p_3()
                                 .rounded_lg()
                                 .bg(tone(0xeff4f9))
-                                .text_2xl()
-                                .text_center()
-                                .child(symbols.join("  ")),
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap_3()
+                                .children(symbols.iter().enumerate().map(|(i, glyph)| {
+                                    let desc =
+                                        descriptions.get(i).cloned().unwrap_or_default();
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .min_w(px(62.))
+                                        .gap(px(2.))
+                                        .child(div().text_2xl().child(glyph.clone()))
+                                        .when(!desc.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_center()
+                                                    .text_color(tone(0x536980))
+                                                    .child(desc),
+                                            )
+                                        })
+                                })),
                         )
                         .child(
                             div()

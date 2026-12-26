@@ -196,11 +196,11 @@ impl Messenger {
         let total: u64 = poll.choices.iter().map(|c| c.votes).sum();
         let confirming = self.confirm_end_poll.as_deref() == Some(post.id.as_str());
         let subtitle_color = if outgoing {
-            rgb(0xd8ecff)
+            rgb(0xffffff)
         } else {
             tone(0x536980)
         };
-        let track_bg = rgba(if outgoing { 0xffffff26 } else { 0x2484e822 });
+        let track_bg = rgba(if outgoing { 0x001b4444 } else { 0x2484e822 });
         let fill_bg = if outgoing {
             rgb(0xffffff)
         } else {
@@ -230,9 +230,9 @@ impl Messenger {
                 let mark = if choice.selected { "✓ " } else { "" };
                 let row_bg = if outgoing {
                     if choice.selected {
-                        rgba(0xffffff38)
+                        rgba(0x001b4452)
                     } else {
-                        rgba(0xffffff1e)
+                        rgba(0x001b442b)
                     }
                 } else if choice.selected {
                     rgba(0x2484e822)
@@ -240,15 +240,15 @@ impl Messenger {
                     appearance::subtle_fill()
                 };
                 let row_hover = if outgoing {
-                    rgba(0xffffff30)
+                    rgba(0x001b4466)
                 } else {
                     rgba(0x2484e81a)
                 };
                 let row_border = if outgoing {
                     if choice.selected {
-                        rgba(0xffffff80)
+                        rgba(0xffffffcc)
                     } else {
-                        rgba(0xffffff30)
+                        rgba(0xffffff44)
                     }
                 } else if choice.selected {
                     tone(0x2484e8)
@@ -286,7 +286,7 @@ impl Messenger {
                             .px(px(10.))
                             .py(px(7.))
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
                             .gap_2()
                             .text_color(label_color)
@@ -294,7 +294,6 @@ impl Messenger {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
                                     .text_left()
                                     .font_weight(if choice.selected {
                                         FontWeight::SEMIBOLD
@@ -333,12 +332,12 @@ impl Messenger {
             .when(post.mine && !poll.closed, |d| {
                 if confirming {
                     let cancel_bg = if outgoing {
-                        rgba(0xffffff20)
+                        rgba(0x001b442b)
                     } else {
                         appearance::subtle_fill()
                     };
                     let cancel_hover = if outgoing {
-                        rgba(0xffffff32)
+                        rgba(0x001b4448)
                     } else {
                         tone(0xeff4f9)
                     };
@@ -397,17 +396,17 @@ impl Messenger {
                     )
                 } else {
                     let end_bg = if outgoing {
-                        rgba(0xffffff22)
+                        rgba(0x001b442b)
                     } else {
                         appearance::subtle_fill()
                     };
                     let end_hover = if outgoing {
-                        rgba(0xffffff36)
+                        rgba(0x001b4448)
                     } else {
                         rgba(0x2484e81a)
                     };
                     let end_border = if outgoing {
-                        rgba(0xffffff3c)
+                        rgba(0xffffff55)
                     } else {
                         appearance::surface_border()
                     };

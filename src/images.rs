@@ -235,8 +235,8 @@ impl Messenger {
             } else if let Some((base, suffix)) = caption.rsplit_once('.')
                 && !base.is_empty()
                 && !suffix.is_empty()
-                && suffix.len() <= 10
-                && suffix.chars().all(|c| c.is_ascii_alphanumeric())
+                && suffix.chars().count() <= 24
+                && !suffix.chars().any(char::is_whitespace)
             {
                 (base.to_owned(), Some(suffix.to_owned()))
             } else {
@@ -255,13 +255,13 @@ impl Messenger {
             if let Some(ms) = post.duration_ms {
                 meta_parts.push(format!("{}:{:02}", ms / 60000, ms / 1000 % 60));
             }
-            if let Some(bytes) = post.file_size.filter(|&b| b > 0) {
+            if let Some(bytes) = post.file_size {
                 meta_parts.push(format_bytes(bytes));
             }
             if kind == MediaKind::Document
                 && let Some(suffix) = &ext
             {
-                meta_parts.push(suffix.to_ascii_uppercase());
+                meta_parts.push(suffix.to_uppercase());
             }
             let meta = meta_parts.join(" · ");
             let detail_aria = if meta.is_empty() {
@@ -270,9 +270,9 @@ impl Messenger {
                 format!("{meta} · {action}")
             };
             let icon_bg = if blue {
-                rgba(0xffffff2e)
+                rgba(0x001b4438)
             } else {
-                tone(0x2484e8)
+                tone(0x0064ce)
             };
             let hover_bg = if blue {
                 rgba(0xffffff1c)

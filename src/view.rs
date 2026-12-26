@@ -410,7 +410,7 @@ impl Messenger {
                                                             .text_color(if active {
                                                                 rgb(0xddebf7)
                                                             } else {
-                                                                tone(0x8794a3)
+                                                                tone(0x718196)
                                                             }),
                                                     ),
                                             )
@@ -2270,9 +2270,9 @@ impl Messenger {
                             rgba(0x2484e81a)
                         };
                         let icon_bg = if outgoing {
-                            rgba(0xffffff2e)
+                            rgba(0x001b4438)
                         } else {
-                            tone(0x2484e8)
+                            tone(0x0064ce)
                         };
                         let coord_label = point.clone();
                         d.child(
@@ -3061,7 +3061,7 @@ impl Render for Messenger {
                                 .px_4()
                                 .py_2()
                                 .bg(tone(0xffffff))
-                                .text_color(tone(0x187751))
+                                .text_color(tone(0x1d8a4e))
                                 .child(tr::invitation_sent()),
                         ),
                 )

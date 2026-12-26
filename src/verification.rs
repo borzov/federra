@@ -56,7 +56,11 @@ pub enum CheckState {
     Qr { width: u32, modules: Vec<u8> },
     Scan,
     Scanned,
-    Compare { symbols: Vec<String> },
+    Compare {
+        symbols: Vec<String>,
+        #[cfg(feature = "desktop")]
+        descriptions: Vec<String>,
+    },
     Confirmed,
     Cancelled,
     Done,
@@ -267,10 +271,9 @@ async fn run(
                             return Ok(CheckState::Cancelled);
                         };
                         tx.send_replace(CheckState::Compare {
-                            symbols: emoji
-                                .iter()
-                                .map(|e| format!("{} {}", e.symbol, e.description))
-                                .collect(),
+                            symbols: emoji.iter().map(|e| e.symbol.to_owned()).collect(),
+                            #[cfg(feature = "desktop")]
+                            descriptions: emoji.iter().map(|e| e.description.to_owned()).collect(),
                         });
                         presented = Some(flow);
                     }
@@ -333,6 +336,8 @@ mod tests {
             };
             tx.send_replace(CheckState::Compare {
                 symbols: vec!["🐶".into(); 7],
+                #[cfg(feature = "desktop")]
+                descriptions: vec!["Dog".into(); 7],
             });
             assert!(matches!(
                 check.next().await,
