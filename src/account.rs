@@ -342,6 +342,113 @@ impl Messenger {
         );
     }
 
+    fn export_room_keys_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let passphrase = self.key_passphrase.read(cx).value().to_string();
+        if passphrase.trim().is_empty() {
+            return;
+        }
+        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            return;
+        };
+        let picker = cx.prompt_for_new_path(&dir, Some("federra-room-keys.txt"));
+        cx.spawn_in(w, async move |this, cx| {
+            let path = picker.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                    return;
+                }
+                let path = match path {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return,
+                    _ => {
+                        v.error = Some(ChatError::Storage);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let pass = v.key_passphrase.read(cx).value().to_string();
+                if pass.trim().is_empty() {
+                    return;
+                }
+                v.key_file_note = None;
+                v.run(
+                    w,
+                    cx,
+                    move || {
+                        session.export_room_keys(path.clone(), pass)?;
+                        Ok(path)
+                    },
+                    |v, path, w, cx| {
+                        v.key_passphrase
+                            .update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_file_note = Some(tr::keys_exported().to_owned());
+                        cx.reveal_path(&path);
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn import_room_keys_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let passphrase = self.key_passphrase.read(cx).value().to_string();
+        if passphrase.trim().is_empty() {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr::import_keys().into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let path = picker.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                    return;
+                }
+                let path = match path {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                    Ok(Ok(None)) | Ok(Ok(Some(_))) => return,
+                    _ => {
+                        v.error = Some(ChatError::Storage);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let pass = v.key_passphrase.read(cx).value().to_string();
+                if pass.trim().is_empty() {
+                    return;
+                }
+                v.key_file_note = None;
+                v.run(
+                    w,
+                    cx,
+                    move || session.import_room_keys(path, pass),
+                    |v, imported, w, cx| {
+                        v.key_passphrase
+                            .update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_file_note = Some(tr::keys_imported_count(&imported));
+                        v.refresh(w, cx);
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn check_backup_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.backup_status = None;
         if let Some(session) = self.session.clone() {
@@ -763,6 +870,63 @@ impl Messenger {
                                 .label(tr::recover_or_resume())
                                 .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
                         )
+                })
+                .child({
+                    let has_passphrase = !self.key_passphrase.read(cx).value().trim().is_empty();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(tone(0xeff4f9))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr::manual_key_file()),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(12. / 13.))
+                                .text_color(tone(0x567085))
+                                .child(tr::manual_key_file_help()),
+                        )
+                        .child(
+                            Input::new(&self.key_passphrase)
+                                .aria_label(tr::key_file_passphrase()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    Button::new("export-room-keys")
+                                        .compact()
+                                        .disabled(self.busy || !has_passphrase)
+                                        .label(tr::export_keys())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.export_room_keys_file(w, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("import-room-keys")
+                                        .compact()
+                                        .disabled(self.busy || !has_passphrase)
+                                        .label(tr::import_keys())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.import_room_keys_file(w, cx)
+                                        })),
+                                ),
+                        )
+                        .when_some(self.key_file_note.as_ref(), |d, note| {
+                            d.child(
+                                div()
+                                    .text_size(rems(12. / 13.))
+                                    .text_color(tone(0x1d8a4e))
+                                    .child(note.clone()),
+                            )
+                        })
                 });
         }
         if !self.restored {

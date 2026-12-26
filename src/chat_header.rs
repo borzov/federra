@@ -580,6 +580,22 @@ impl Messenger {
                 SetUnread(true),
             ));
         }
+        items.push(Item::Submenu(
+            tr::export_chat(),
+            vec![
+                ("TXT", false, ExportChat(file_picker::ChatExportFormat::Txt)),
+                (
+                    "HTML",
+                    false,
+                    ExportChat(file_picker::ChatExportFormat::Html),
+                ),
+                (
+                    "JSON",
+                    false,
+                    ExportChat(file_picker::ChatExportFormat::Json),
+                ),
+            ],
+        ));
         items.push(Item::Separator);
         items.push(Item::Action(
             tr::room_settings(),

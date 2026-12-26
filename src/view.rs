@@ -3424,10 +3424,15 @@ impl Render for Messenger {
             },
         )
         .when(
-            self.is_copied("toast-copy")
+            (self.is_copied("toast-copy") || self.is_copied("toast-export"))
                 && self.manager.invite_sent.is_none()
                 && self.panel == Panel::Chats,
             |d| {
+                let label = if self.is_copied("toast-export") {
+                    tr::chat_exported()
+                } else {
+                    tr::copy()
+                };
                 d.child(
                     div()
                         .absolute()
@@ -3447,7 +3452,7 @@ impl Render for Messenger {
                                 .py_2()
                                 .bg(tone(0xffffff))
                                 .text_color(tone(0x1d8a4e))
-                                .child(format!("✓ {}", tr::copy())),
+                                .child(format!("✓ {label}")),
                         ),
                 )
             },

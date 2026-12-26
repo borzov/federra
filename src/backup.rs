@@ -363,6 +363,51 @@ impl BackupDraft {
     }
 }
 
+#[cfg(feature = "desktop")]
+impl Session {
+    pub fn export_room_keys(
+        &self,
+        path: std::path::PathBuf,
+        passphrase: String,
+    ) -> Result<(), ChatError> {
+        if passphrase.trim().is_empty() {
+            return Err(ChatError::Recovery);
+        }
+        self.runtime.block_on(async {
+            self.client
+                .encryption()
+                .export_room_keys(path.clone(), &passphrase, |_| true)
+                .await
+                .map_err(|_| ChatError::Storage)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn import_room_keys(
+        &self,
+        path: std::path::PathBuf,
+        passphrase: String,
+    ) -> Result<u64, ChatError> {
+        if passphrase.trim().is_empty() {
+            return Err(ChatError::Recovery);
+        }
+        self.runtime.block_on(async {
+            let result = self
+                .client
+                .encryption()
+                .import_room_keys(path, &passphrase)
+                .await
+                .map_err(|_| ChatError::Recovery)?;
+            Ok(result.imported_count as u64)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

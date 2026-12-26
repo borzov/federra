@@ -119,6 +119,8 @@ struct Messenger {
     devices: device_panel::DevicePanel,
     restored: bool,
     recovery: Entity<InputState>,
+    key_passphrase: Entity<InputState>,
+    key_file_note: Option<String>,
     backup_draft: Option<Arc<element_native::BackupDraft>>,
     recovery_pending: bool,
     recovery_deferred: bool,
@@ -279,9 +281,22 @@ impl Messenger {
             }
         })
         .detach();
+        let key_passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr::key_file_passphrase())
+        });
+        cx.subscribe_in(&key_passphrase, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let view = Self {
             pin,
             keyword_input,
+            key_passphrase,
+            key_file_note: None,
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
@@ -671,6 +686,9 @@ impl Messenger {
         self.backup_draft = None;
         self.backup_status = None;
         self.backup_note = None;
+        self.key_file_note = None;
+        self.key_passphrase
+            .update(cx, |f, cx| f.set_value("", w, cx));
         self.recovery_pending = false;
         self.recovery_deferred = false;
         self.show_recovery = false;

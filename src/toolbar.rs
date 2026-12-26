@@ -17,6 +17,7 @@ pub(super) enum Command {
     Location,
     Voice,
     Media,
+    ExportChat(file_picker::ChatExportFormat),
 }
 
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -94,6 +95,22 @@ pub(super) fn commands(
                                             .data(include_bytes!("icons/check-check.svg")),
                                     )
                                     .action(Box::new(ToolbarAction(room.clone(), Command::Read))),
+                            ),
+                            Some(Command::ExportChat(_)) => entries.iter().fold(
+                                menu,
+                                |menu, (title, _, command)| {
+                                    menu.item(
+                                        appearance::menu_choice(format!("{label} ({title})"))
+                                            .icon(
+                                                component::Icon::default()
+                                                    .data(include_bytes!("icons/download.svg")),
+                                            )
+                                            .action(Box::new(ToolbarAction(
+                                                room.clone(),
+                                                *command,
+                                            ))),
+                                    )
+                                },
                             ),
                             _ => menu,
                         }
@@ -182,6 +199,7 @@ impl Messenger {
             }
             Voice => self.record(w, cx),
             Media => self.show_media(w, cx),
+            ExportChat(format) => self.export_chat_history(format, w, cx),
         }
         cx.notify();
     }
