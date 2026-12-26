@@ -33,6 +33,8 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 ## Security
 
+To report a vulnerability privately, follow the [security policy](SECURITY.md).
+
 Federra is a native Matrix client without Electron, Chromium, a JavaScript runtime or embedded third-party widgets. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
 - **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
@@ -46,7 +48,7 @@ Federra is a native Matrix client without Electron, Chromium, a JavaScript runti
 
 ## Getting started
 
-[Download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
+Sign in with a GitHub account that has access to this private repository to [download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
 
 ### Build from source
 
@@ -110,16 +112,18 @@ Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R o
 
 ## Development
 
-See the [changelog](CHANGELOG.md) and [release process](docs/releases.md).
+See the [contribution guide](CONTRIBUTING.md), [changelog](CHANGELOG.md) and [release process](docs/releases.md).
 
 ```sh
+cargo fmt --all -- --check
+cargo test --locked --lib
 cargo test --locked --features desktop-tests --all-targets
 cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
 ```
 
-Run `bash scripts/test-synapse.sh` with Docker for an isolated Matrix integration test. It exercises encrypted messaging, reconnection, device verification and history recovery.
+With Docker running, run `bash scripts/test-synapse.sh` for encrypted messaging, reconnection, device verification and history recovery. Then run `bash scripts/test-federation.sh` for communication between two isolated homeservers. The second test reuses the Synapse image downloaded by the first.
 
-Refresh the three screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures the chat window in light and dark mode, then opens the separate Settings window and captures the Appearance section. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
+Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
 
 ```sh
 cargo run --locked --features desktop-tests --bin federra -- --screenshots

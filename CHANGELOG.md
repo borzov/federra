@@ -4,8 +4,6 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
-## [0.1.10] - 2026-12-26
-
 ### Added
 
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
@@ -208,8 +206,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.10...HEAD
-[0.1.10]: https://github.com/borzov/federra/compare/v0.1.9...v0.1.10
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
