@@ -12,5 +12,10 @@ work=$(mktemp -d target/sandbox/gpui.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 tar -xzf "$archive" -C "$work"
 patch -d "$work/$crate" -p1 < packaging/gpui-macos.patch
-FEDERRA_SANDBOX_PREVIEW=1 cargo build --config "paths=['$work/$crate']" --locked --release --features desktop --bin federra --target-dir target/sandbox
+if [[ ${1:-} == --production ]]; then
+    unset FEDERRA_SANDBOX_PREVIEW
+    cargo build --config "paths=['$work/$crate']" --locked --release --features desktop --bin federra --target-dir target/sandbox
+else
+    FEDERRA_SANDBOX_PREVIEW=1 cargo build --config "paths=['$work/$crate']" --locked --release --features desktop --bin federra --target-dir target/sandbox
+fi
 cp "$work/$crate/LICENSE-APACHE" target/sandbox/GPUI-LICENSE.txt

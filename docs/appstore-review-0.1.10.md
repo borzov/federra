@@ -3,10 +3,12 @@
 ## 1) Executive Summary
 
 - **App purpose:** Native Matrix messenger for macOS (Rust + GPUI) and iOS (SwiftUI + Matrix Rust SDK) supporting E2EE chats, threads, polls, voice messages, device & contact SAS verification, Spaces, folders, and local search.
-- **Top 3 approval risks:**
-  1. **Placeholder Bundle ID (`org.example.ElementNative`)** in [ios/project.yml](../ios/project.yml) and [scripts/package-macos.sh](../scripts/package-macos.sh) — not registered in Apple Developer Portal (`4C524G83X7` uses `com.borzov.*`); Apple rejects `org.example.*` immediately.
-  2. **UGC / Privacy Policy / EULA compliance (Guidelines 1.2 & 5.1.1):** Draft privacy policy in [docs/privacy-policy.ru.md](privacy-policy.ru.md) still has a `> Проект для согласования` placeholder banner, there is no in-app Privacy Policy / Terms link on the Login screen, and there is no affirmative Terms acceptance gate or documented 24-hour moderation escalation path.
-  3. **Mac App Store distribution pipeline & Export Compliance (Guidelines 2.4.5, 2.5.1 & Encryption):** `--sandbox` builds and passes App Sandbox + private AppKit checks (`Sandbox storage, Keychain, loopback and window OK`), but a signed `.pkg` (`productbuild` with Mac App Store installer/application certs) and `ITSAppUsesNonExemptEncryption` / BIS open-source encryption declaration must be finalized before upload.
+- **Top 3 approval risks (status):**
+  1. ~~Placeholder Bundle ID~~ → **Resolved:** Registered Universal Bundle ID `com.borzov.Federra` (`M52XKRAHF7`, Team `4C524G83X7`) with Push Notifications capability; updated [ios/project.yml](../ios/project.yml) and [scripts/package-macos.sh](../scripts/package-macos.sh).
+  2. ~~UGC / Privacy Policy / EULA compliance (Guidelines 1.2 & 5.1.1)~~ → **Resolved:** Published Privacy Policy, Terms of Use (explicit zero-tolerance + 24-hour moderation escalation to `max@borzov.com`), and Support pages at `https://borzov.github.io/FederraApp/`; added affirmative unchecked-by-default Terms acceptance gate before sign-in/registration on both macOS and iOS.
+  3. **Remaining pre-submit actions (require Apple ID web login / Matrix demo credentials):**
+     - Create the App Store Connect app record once for `com.borzov.Federra` (via App Store Connect web UI or `asc web auth login && asc web apps create`), then run `scripts/asc-configure-appstore.sh <APP_ID>`.
+     - Provision a Mac Installer Distribution certificate (`3rd Party Mac Developer Installer`) if uploading a `.pkg` for Mac App Store, and provide a demo Matrix account in App Review Notes.
 - **Top 3 fast wins (already prepared in 0.1.10):**
   1. Canonical `asc metadata` packages for `en-US` and `ru` are ready and validated (`metadata/macos/`, `metadata/ios/`) with zero pricing/free words (Guideline 2.3.7).
   2. Required macOS `Info.plist` keys (`LSApplicationCategoryType`, `LSMinimumSystemVersion`, `NSHumanReadableCopyright`, `MACOS_BUNDLE_ID` override) and complete 4-key `PrivacyInfo.xcprivacy` manifests (`packaging/`, `ios/Resources/`) are in place.
@@ -100,7 +102,13 @@ SANDBOX ENTITLEMENTS (macOS)
 - com.apple.security.files.user-selected.read-write: Used via standard NSOpenPanel / NSSavePanel when attaching files, choosing avatars, exporting chat history, or exporting/importing encrypted E2EE room key files.
 
 ENCRYPTION
-Federra implements standard end-to-end encryption (Olm / Megolm) via the Matrix Rust SDK and TLS via rustls. Source code is publicly available at https://github.com/borzov/federra.
+Federra implements standard end-to-end encryption (Olm / Megolm) via the Matrix Rust SDK and TLS via rustls.
+
+PUBLIC INFORMATION & LEGAL
+Website: https://borzov.github.io/FederraApp/
+Privacy Policy: https://borzov.github.io/FederraApp/privacy.html
+Terms of Use (zero-tolerance policy & 24-hour abuse escalation): https://borzov.github.io/FederraApp/terms.html
+Support: https://borzov.github.io/FederraApp/support.html (max@borzov.com)
 ```
 
 ---

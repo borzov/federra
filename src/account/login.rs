@@ -1,7 +1,64 @@
 use super::*;
+use component::switch::Switch;
 use gpui_kit::base::Disableable;
 
+pub(crate) const PRIVACY_POLICY_URL: &str = "https://borzov.github.io/FederraApp/privacy.html";
+pub(crate) const TERMS_OF_USE_URL: &str = "https://borzov.github.io/FederraApp/terms.html";
+
 impl Messenger {
+    fn terms_consent(&self, cx: &Context<Self>) -> Div {
+        div()
+            .p_3()
+            .rounded_lg()
+            .bg(tone(0xeff4f9))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        Switch::new("accept-terms")
+                            .color(rgb(0x087aff))
+                            .accessibility_label(crate::tr::accept_terms_prompt())
+                            .checked(self.terms_accepted)
+                            .on_change(cx.listener(|v, on: &bool, _, cx| {
+                                v.terms_accepted = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(tone(0x18191c))
+                            .child(crate::tr::accept_terms_prompt()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        Button::new("open-terms")
+                            .compact()
+                            .ghost()
+                            .label(crate::tr::terms_of_use())
+                            .on_click(|_, _, cx| cx.open_url(TERMS_OF_USE_URL)),
+                    )
+                    .child(
+                        Button::new("open-privacy")
+                            .compact()
+                            .ghost()
+                            .label(crate::tr::privacy_policy())
+                            .on_click(|_, _, cx| cx.open_url(PRIVACY_POLICY_URL)),
+                    ),
+            )
+    }
+
     pub(crate) fn login_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.registration.is_some() {
             return self.switch_registration(w, cx);
@@ -9,6 +66,7 @@ impl Messenger {
         self.password
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.target = None;
+        self.terms_accepted = false;
         self.timed_out = None;
         self.error = None;
         self.account.update(cx, |field, cx| field.focus(w, cx));
@@ -40,6 +98,7 @@ impl Messenger {
         target: &LoginTarget,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let can_submit = !self.busy && self.terms_accepted;
         let identity = div()
             .p_3()
             .rounded_lg()
@@ -77,11 +136,12 @@ impl Messenger {
                         .disabled(self.busy)
                         .aria_label(crate::tr::server_invitation_code()),
                 )
+                .child(self.terms_consent(cx))
                 .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .child(
                     Button::new("register")
                         .primary()
-                        .disabled(self.busy)
+                        .disabled(!can_submit)
                         .label(if self.busy {
                             crate::tr::creating_account()
                         } else {
@@ -99,10 +159,11 @@ impl Messenger {
         }
         let card = card
             .child(identity)
+            .child(self.terms_consent(cx))
             .when(target.oidc_available(), |card| {
                 card.child(
                     Button::new("oidc")
-                        .disabled(self.busy)
+                        .disabled(!can_submit)
                         .label(crate::tr::sign_in_with_oidc())
                         .on_click(cx.listener(|v, _, w, cx| v.browser_login(true, w, cx))),
                 )
@@ -110,7 +171,7 @@ impl Messenger {
             .when(target.sso_available(), |card| {
                 card.child(
                     Button::new("sso")
-                        .disabled(self.busy)
+                        .disabled(!can_submit)
                         .label(crate::tr::sign_in_with_a_browser())
                         .on_click(cx.listener(|v, _, w, cx| v.browser_login(false, w, cx))),
                 )
@@ -131,7 +192,7 @@ impl Messenger {
             .child(
                 Button::new("login")
                     .primary()
-                    .disabled(self.busy)
+                    .disabled(!can_submit)
                     .label(if self.busy {
                         crate::tr::signing_in()
                     } else {

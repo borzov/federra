@@ -3,7 +3,7 @@ use super::*;
 use gpui_kit::base::Disableable;
 
 mod deletion;
-mod login;
+pub(crate) mod login;
 
 #[cfg(target_os = "macos")]
 fn write_secret(board: &objc2_app_kit::NSPasteboard, secret: &str) -> bool {
@@ -224,7 +224,7 @@ impl Messenger {
     }
 
     pub(super) fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.terms_accepted {
             return;
         }
         let Some(target) = self.target.clone() else {
@@ -251,6 +251,7 @@ impl Messenger {
     fn signed_in(&mut self, session: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
         self.target = None;
         self.registration = None;
+        self.terms_accepted = false;
         self.parked_slot = None;
         self.accounts = None;
         self.manual_server = false;
@@ -270,6 +271,9 @@ impl Messenger {
     }
 
     fn browser_login(&mut self, oidc: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.terms_accepted {
+            return;
+        }
         let Some(target) = self.target.clone() else {
             return;
         };

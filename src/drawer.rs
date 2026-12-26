@@ -1105,22 +1105,47 @@ impl Messenger {
                 .gap_3()
                 .child(self.profile_card(cx))
                 .child(
-                    form_group().child(
-                        form_row().child(tr::blocked_users()).child(
-                            Button::new("blocked-users")
-                                .compact()
-                                .label(tr::open())
-                                .accessibility_label(tr::blocked_users())
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.manage(
-                                        element_native::Manage::BlockedUsers,
-                                        String::new(),
-                                        w,
-                                        cx,
-                                    )
-                                })),
+                    form_group()
+                        .child(
+                            form_row().child(tr::blocked_users()).child(
+                                Button::new("blocked-users")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::blocked_users())
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.manage(
+                                            element_native::Manage::BlockedUsers,
+                                            String::new(),
+                                            w,
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr::privacy_policy()).child(
+                                Button::new("account-privacy-policy")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::privacy_policy())
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url(crate::account::login::PRIVACY_POLICY_URL)
+                                    }),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr::terms_of_use()).child(
+                                Button::new("account-terms-of-use")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::terms_of_use())
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url(crate::account::login::TERMS_OF_USE_URL)
+                                    }),
+                            ),
                         ),
-                    ),
                 )
                 .child(heading(tr::on_this_computer()))
                 .child(

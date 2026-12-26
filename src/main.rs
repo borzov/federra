@@ -75,6 +75,7 @@ struct Messenger {
     sso: Option<account::BrowserAttempt>,
     timed_out: Option<bool>,
     manual_server: bool,
+    terms_accepted: bool,
     show_accounts: bool,
     local_data: bool,
     locked: Option<Arc<element_native::LockedDevice>>,
@@ -409,6 +410,7 @@ impl Messenger {
             sso: None,
             timed_out: None,
             manual_server: false,
+            terms_accepted: false,
             show_accounts: false,
             local_data: false,
             locked: None,
@@ -733,6 +735,7 @@ impl Messenger {
         self.connection = None;
         self.session = None;
         self.target = None;
+        self.terms_accepted = false;
         self.people = Default::default();
         self.timeline = None;
         self.current = None;
