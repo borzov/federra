@@ -699,6 +699,33 @@ impl Messenger {
                     .when(!primary, |d| d.child(separator()))
                     .child(row);
             }
+            let share_target = o
+                .main
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&settings.id);
+            if let Some(share_url) = drawer::matrix_to_url(share_target) {
+                let copied = self.is_copied(&share_url);
+                publication = publication.child(separator()).child(
+                    form_row()
+                        .child(form_label(tr::copy_link(), share_url.clone()))
+                        .child(
+                            Button::new("copy-room-link")
+                                .compact()
+                                .label(if copied {
+                                    format!("✓ {}", tr::copy_link())
+                                } else {
+                                    tr::copy_link().to_owned()
+                                })
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        share_url.clone(),
+                                    ));
+                                    v.mark_copied(share_url.clone(), cx);
+                                })),
+                        ),
+                );
+            }
             let directory = tr::list_in_directory();
             let detail = match o.listed {
                 None => tr::directory_unavailable(),

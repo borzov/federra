@@ -2,7 +2,33 @@ use super::*;
 
 pub(super) const WIDTH: f32 = 386.;
 
-pub(super) fn matrix_id(text: String, copied: bool, cx: &Context<Messenger>) -> Div {
+pub(super) fn matrix_to_url(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
+        || !trimmed.contains(':')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 4);
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Some(format!("https://matrix.to/#/{encoded}"))
+}
+
+pub(super) fn matrix_id(
+    text: String,
+    copied: bool,
+    link_copied: bool,
+    cx: &Context<Messenger>,
+) -> Div {
+    let link = matrix_to_url(&text);
     div()
         .flex()
         .items_center()
@@ -10,6 +36,7 @@ pub(super) fn matrix_id(text: String, copied: bool, cx: &Context<Messenger>) -> 
         .gap_1()
         .child(div().min_w_0().truncate().child(text.clone()))
         .when(!text.is_empty(), |d| {
+            let copy_text = text.clone();
             d.child(
                 view::tool(
                     "copy-matrix-id",
@@ -22,10 +49,28 @@ pub(super) fn matrix_id(text: String, copied: bool, cx: &Context<Messenger>) -> 
                 )
                 .when(copied, |b| b.text_color(tone(0x1d8a4e)))
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    v.mark_copied(text.clone(), cx);
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    v.mark_copied(copy_text.clone(), cx);
                 })),
             )
+            .when_some(link, |d, url| {
+                d.child(
+                    view::tool(
+                        "copy-matrix-link",
+                        if link_copied {
+                            include_bytes!("icons/check.svg")
+                        } else {
+                            include_bytes!("icons/link.svg")
+                        },
+                        tr::copy_link(),
+                    )
+                    .when(link_copied, |b| b.text_color(tone(0x1d8a4e)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                        v.mark_copied(url.clone(), cx);
+                    })),
+                )
+            })
         })
 }
 
@@ -1113,6 +1158,8 @@ impl Messenger {
                                             .child(matrix_id(
                                                 user.to_owned(),
                                                 self.is_copied(user),
+                                                matrix_to_url(user)
+                                                    .is_some_and(|u| self.is_copied(&u)),
                                                 cx,
                                             )),
                                     )
@@ -1202,6 +1249,23 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     use super::matches_shortcut;
+
+    #[test]
+    fn matrix_to_url_encodes_room_alias_and_user_ids() {
+        assert_eq!(
+            super::matrix_to_url("@alice:example.org").as_deref(),
+            Some("https://matrix.to/#/@alice:example.org")
+        );
+        assert_eq!(
+            super::matrix_to_url("#general:example.org").as_deref(),
+            Some("https://matrix.to/#/%23general:example.org")
+        );
+        assert_eq!(
+            super::matrix_to_url("!room123:example.org").as_deref(),
+            Some("https://matrix.to/#/%21room123:example.org")
+        );
+        assert_eq!(super::matrix_to_url("plain text"), None);
+    }
 
     #[test]
     fn settings_shortcuts_match_action_or_combination() {

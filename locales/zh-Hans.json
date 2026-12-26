@@ -195,6 +195,7 @@
   "copy": "复制",
   "copy_key_for_60s": "复制密钥（保留 60 秒）",
   "copy_key_timeout": "复制密钥（60 秒后清除）",
+  "copy_link": "复制链接",
   "copy_matrix_id": "复制 Matrix ID",
   "copy_room_id": "复制房间 ID",
   "could_not_attach_file": "无法添加附件。",

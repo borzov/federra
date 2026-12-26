@@ -195,6 +195,7 @@
   "copy": "コピー",
   "copy_key_for_60s": "キーを60秒間コピー",
   "copy_key_timeout": "キーをコピー（60秒後に消去）",
+  "copy_link": "リンクをコピー",
   "copy_matrix_id": "Matrix IDをコピー",
   "copy_room_id": "ルームIDをコピー",
   "could_not_attach_file": "ファイルを添付できませんでした。",

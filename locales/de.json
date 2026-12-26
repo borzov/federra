@@ -195,6 +195,7 @@
   "copy": "Kopieren",
   "copy_key_for_60s": "Schlüssel für 60 Sek. kopieren",
   "copy_key_timeout": "Schlüssel kopieren (nach 60 Sekunden gelöscht)",
+  "copy_link": "Link kopieren",
   "copy_matrix_id": "Matrix-ID kopieren",
   "copy_room_id": "Raum-ID kopieren",
   "could_not_attach_file": "Datei konnte nicht angehängt werden.",

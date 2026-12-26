@@ -913,12 +913,14 @@ impl Messenger {
                             )
                             .when_some(subtitle, |d, text| {
                                 let copied = self.is_copied(&text);
+                                let link_copied = drawer::matrix_to_url(&text)
+                                    .is_some_and(|u| self.is_copied(&u));
                                 d.child(
                                     div()
                                         .max_w_full()
                                         .text_sm()
                                         .text_color(tone(0x718196))
-                                        .child(drawer::matrix_id(text, copied, cx)),
+                                        .child(drawer::matrix_id(text, copied, link_copied, cx)),
                                 )
                             })
                             .when_some(room, |d, c| {

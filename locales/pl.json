@@ -195,6 +195,7 @@
   "copy": "Kopiuj",
   "copy_key_for_60s": "Kopiuj klucz na 60 s",
   "copy_key_timeout": "Kopiuj klucz (zostanie usunięty po 60 sekundach)",
+  "copy_link": "Kopiuj link",
   "copy_matrix_id": "Kopiuj identyfikator Matrix",
   "copy_room_id": "Kopiuj identyfikator pokoju",
   "could_not_attach_file": "Nie udało się załączyć pliku.",

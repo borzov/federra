@@ -195,6 +195,7 @@
   "copy": "Kopiëren",
   "copy_key_for_60s": "Sleutel 60 sec. kopiëren",
   "copy_key_timeout": "Sleutel kopiëren (na 60 seconden gewist)",
+  "copy_link": "Link kopiëren",
   "copy_matrix_id": "Matrix-ID kopiëren",
   "copy_room_id": "Kamer-ID kopiëren",
   "could_not_attach_file": "Kan bestand niet bijvoegen.",
