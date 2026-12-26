@@ -201,35 +201,61 @@ impl Messenger {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr::attachments(preview.files.len())),
                     )
-                    .child(div().truncate().child(title))
                     .child(
                         div()
                             .text_sm()
                             .text_color(tone(0x567085))
-                            .child(preview.room.clone()),
+                            .truncate()
+                            .child(title),
                     )
                     .when_some(preview.image.clone(), |d, image| {
                         d.child(
-                            img(image)
-                                .w_full()
-                                .h(px(230.))
-                                .object_fit(ObjectFit::Contain),
+                            div()
+                                .rounded_lg()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(appearance::media_outline())
+                                .child(
+                                    img(image)
+                                        .w_full()
+                                        .h(px(230.))
+                                        .object_fit(ObjectFit::Contain),
+                                ),
                         )
                     })
                     .children(preview.files.iter().map(|(file, caption)| {
+                        let bytes = file.byte_count();
+                        let size_text = if bytes >= 1024 * 1024 {
+                            format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+                        } else if bytes >= 1024 {
+                            format!("{:.1} KB", bytes as f64 / 1024.)
+                        } else {
+                            format!("{bytes} {}", tr::bytes())
+                        };
                         div()
                             .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().truncate().child(file.name().to_owned()))
                                     .child(
-                                        div().text_sm().text_color(tone(0x567085)).child(format!(
-                                            "{} {}",
-                                            file.byte_count(),
-                                            tr::bytes()
-                                        )),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(file.name().to_owned()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_sm()
+                                            .text_color(tone(0x567085))
+                                            .child(size_text),
                                     ),
                             )
                             .child(

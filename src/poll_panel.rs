@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::Disableable;
 
 pub(super) struct PollDraft {
     question: Entity<InputState>,
@@ -6,7 +7,12 @@ pub(super) struct PollDraft {
     answers: Vec<Entity<InputState>>,
 }
 
-fn input(label: &'static str, w: &mut Window, cx: &mut Context<Messenger>) -> Entity<InputState> {
+fn input(
+    label: impl Into<SharedString>,
+    w: &mut Window,
+    cx: &mut Context<Messenger>,
+) -> Entity<InputState> {
+    let label = label.into();
     cx.new(|cx| InputState::new(w, cx).placeholder(label))
 }
 
@@ -18,8 +24,8 @@ impl Messenger {
             question,
             hide_results: false,
             answers: vec![
-                input(crate::tr::option(), w, cx),
-                input(crate::tr::option(), w, cx),
+                input(format!("{} 1", crate::tr::option()), w, cx),
+                input(format!("{} 2", crate::tr::option()), w, cx),
             ],
         });
         cx.notify();
@@ -27,65 +33,92 @@ impl Messenger {
 
     pub(super) fn poll_editor(&self, cx: &Context<Self>) -> impl IntoElement {
         let draft = self.poll_draft.as_ref().expect("active poll draft");
+        let valid_question = !draft.question.read(cx).value().trim().is_empty();
+        let valid_answers = draft
+            .answers
+            .iter()
+            .filter(|f| !f.read(cx).value().trim().is_empty())
+            .count()
+            >= 2;
         div()
             .id("poll-editor")
             .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
             .flex()
             .flex_col()
             .p_3()
             .gap_2()
             .max_h(px(320.))
             .overflow_y_scroll()
-            .child(crate::tr::single_choice_votes_are_public())
             .child(
-                Button::new("poll-visibility")
-                    .compact()
-                    .label(if draft.hide_results {
-                        crate::tr::results_when_closed()
-                    } else {
-                        crate::tr::results_immediately()
-                    })
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if !v.busy
-                            && let Some(d) = &mut v.poll_draft
-                        {
-                            d.hide_results = !d.hide_results;
-                            cx.notify();
-                        }
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tone(0x536980))
+                            .child(crate::tr::single_choice_votes_are_public()),
+                    )
+                    .child(
+                        Button::new("poll-visibility")
+                            .compact()
+                            .label(if draft.hide_results {
+                                crate::tr::results_when_closed()
+                            } else {
+                                crate::tr::results_immediately()
+                            })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if !v.busy
+                                    && let Some(d) = &mut v.poll_draft
+                                {
+                                    d.hide_results = !d.hide_results;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
             .child(Input::new(&draft.question).aria_label(crate::tr::question()))
             .children(draft.answers.iter().enumerate().map(|(i, field)| {
                 div()
                     .flex()
-                    .gap_2()
+                    .items_center()
+                    .gap_1()
                     .child(
                         Input::new(field)
                             .aria_label(crate::tr::answer_option())
-                            .flex_1(),
+                            .flex_1()
+                            .min_w_0(),
                     )
                     .when(draft.answers.len() > 2, |d| {
                         d.child(
-                            Button::new(("remove-answer", i))
-                                .compact()
-                                .label(crate::tr::remove())
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if !v.busy
-                                        && let Some(d) = &mut v.poll_draft
-                                        && d.answers.len() > 2
-                                        && i < d.answers.len()
-                                    {
-                                        d.answers.remove(i);
-                                        cx.notify();
-                                    }
-                                })),
+                            view::tool(
+                                ("remove-answer", i),
+                                include_bytes!("icons/x.svg"),
+                                crate::tr::remove(),
+                            )
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if !v.busy
+                                    && let Some(d) = &mut v.poll_draft
+                                    && d.answers.len() > 2
+                                    && i < d.answers.len()
+                                {
+                                    d.answers.remove(i);
+                                    cx.notify();
+                                }
+                            })),
                         )
                     })
             }))
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
+                    .pt_1()
                     .when(draft.answers.len() < 20, |d| {
                         d.child(
                             Button::new("add-answer")
@@ -104,13 +137,15 @@ impl Messenger {
                                 })),
                         )
                     })
+                    .child(div().flex_1())
                     .child(
                         Button::new("cancel-poll")
                             .compact()
                             .label(crate::tr::cancel())
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.busy {
                                     v.poll_draft = None;
+                                    v.focus_composer(w, cx);
                                     cx.notify();
                                 }
                             })),
@@ -119,6 +154,7 @@ impl Messenger {
                         Button::new("publish-poll")
                             .primary()
                             .compact()
+                            .disabled(self.busy || !valid_question || !valid_answers)
                             .label(crate::tr::create_poll())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let (Some(s), Some(c), Some(d)) =
@@ -156,11 +192,12 @@ impl Messenger {
     ) -> impl IntoElement {
         let poll = post.poll.as_ref().expect("poll card");
         let target = post.id.clone();
+        let total: u64 = poll.choices.iter().map(|c| c.votes).sum();
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().child(if poll.closed {
+            .gap(px(6.))
+            .child(div().text_xs().opacity(0.8).child(if poll.closed {
                 crate::tr::poll_closed()
             } else if poll.hidden {
                 crate::tr::results_when_closed()
@@ -170,18 +207,71 @@ impl Messenger {
             .children(poll.choices.iter().enumerate().map(|(i, choice)| {
                 let event = post.id.clone();
                 let answer = choice.id.clone();
+                let pct = if !poll.hidden && total > 0 {
+                    ((choice.votes as f32 / total as f32) * 100.).round() as u32
+                } else {
+                    0
+                };
                 let mark = if choice.selected { "✓ " } else { "" };
-                let mut label = format!("{mark}{}", choice.text);
-                if !poll.hidden {
-                    label.push_str(&format!(" · {}", choice.votes));
-                }
-                Button::new(("poll-choice", index * 20 + i))
-                    .compact()
-                    .label(label)
-                    .when(!poll.closed, |b| {
-                        b.on_click(cx.listener(move |v, _, w, cx| {
-                            v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
-                        }))
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        Button::new(("poll-choice", index * 20 + i))
+                            .compact()
+                            .w_full()
+                            .disabled(poll.closed)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_left()
+                                            .child(format!("{mark}{}", choice.text)),
+                                    )
+                                    .when(!poll.hidden, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .opacity(0.8)
+                                                .child(format!("{} · {pct}%", choice.votes)),
+                                        )
+                                    }),
+                            )
+                            .when(!poll.closed, |b| {
+                                b.on_click(cx.listener(move |v, _, w, cx| {
+                                    v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
+                                }))
+                            }),
+                    )
+                    .when(!poll.hidden && total > 0, |d| {
+                        d.child(
+                            div()
+                                .h(px(4.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(rgba(if post.mine { 0xffffff2e } else { 0x2484e822 }))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .w(relative(choice.votes as f32 / total as f32))
+                                        .bg(if post.mine {
+                                            rgb(0xffffff)
+                                        } else {
+                                            tone(0x2484e8)
+                                        }),
+                                ),
+                        )
                     })
             }))
             .when(post.mine && !poll.closed, |d| {

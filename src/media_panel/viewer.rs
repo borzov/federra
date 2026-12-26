@@ -82,7 +82,7 @@ impl Messenger {
             .unwrap_or_else(|| "photo.png".into());
         let target = id.to_owned();
         let title = post
-            .map(|post| format!("{}  ·  {}", post.sender, name))
+            .map(|post| format!("{}  ·  {}", self.sender_name(&post.sender), name))
             .unwrap_or_else(|| name.clone());
         let counter = index
             .map(|i| format!("{} / {}", i + 1, photos.len()))
@@ -102,7 +102,7 @@ impl Messenger {
                     .p_3()
                     .bg(rgb(0x1b2838))
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .child(counter)
+                    .child(div().flex_none().min_w(px(44.)).text_right().child(counter))
                     .child(
                         Button::new(if p.zoomed { "zoom-reset" } else { "zoom-in" })
                             .compact()
@@ -205,21 +205,48 @@ impl Messenger {
                 },
             )
             .child(
-                div().flex().justify_center().p_3().child(
-                    Button::new("return-gallery")
-                        .compact()
-                        .label(tr::back_to_gallery())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            if v.busy {
-                                return;
-                            }
-                            let gallery = v.media.as_ref().is_some_and(|p| !p.items.is_empty());
-                            v.leave_viewer(w, cx);
-                            if !gallery {
-                                v.show_media(w, cx);
-                            }
-                        })),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_3()
+                    .when(photos.len() > 1, |d| {
+                        d.child(div().flex().items_center().gap(px(5.)).children(
+                            photos.iter().enumerate().take(12).map(|(i, photo)| {
+                                let active = index == Some(i);
+                                let target = photo.id.clone();
+                                div()
+                                    .id(("photo-dot", i))
+                                    .cursor_pointer()
+                                    .h(px(6.))
+                                    .w(px(if active { 18. } else { 6. }))
+                                    .rounded_full()
+                                    .bg(rgba(if active { 0xffffffff } else { 0xffffff55 }))
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        if !active && !v.busy {
+                                            v.open_media(target.clone(), MediaKind::Photo, w, cx);
+                                        }
+                                    }))
+                            }),
+                        ))
+                    })
+                    .child(
+                        Button::new("return-gallery")
+                            .compact()
+                            .label(tr::back_to_gallery())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if v.busy {
+                                    return;
+                                }
+                                let gallery =
+                                    v.media.as_ref().is_some_and(|p| !p.items.is_empty());
+                                v.leave_viewer(w, cx);
+                                if !gallery {
+                                    v.show_media(w, cx);
+                                }
+                            })),
+                    ),
             )
     }
 }

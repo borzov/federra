@@ -672,7 +672,7 @@ impl Messenger {
                                                 .truncate()
                                                 .text_xs()
                                                 .text_color(tone(0x56728c))
-                                                .child(post.sender.clone()),
+                                                .child(self.sender_name(&post.sender)),
                                         )
                                         .child(
                                             view::tool(

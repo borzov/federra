@@ -347,6 +347,19 @@ impl Messenger {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(room_line(&chat.title)),
                                     )
+                                    .when(chat.favourite && !chat.invited && !chat.space, |d| {
+                                        d.child(
+                                            svg()
+                                                .data(include_bytes!("icons/star.svg"))
+                                                .size(font - px(1.))
+                                                .flex_none()
+                                                .text_color(if active {
+                                                    rgb(0xddebf7)
+                                                } else {
+                                                    tone(0x2484e8)
+                                                }),
+                                        )
+                                    })
                                     .when(
                                         chat.alerts == element_native::Alerts::Silent
                                             && !chat.invited
@@ -428,6 +441,19 @@ impl Messenger {
                                 )
                             })
                             .when(count > 0, |d| {
+                                let muted = chat.alerts == element_native::Alerts::Silent;
+                                let badge_bg = if active {
+                                    rgb(0xffffff)
+                                } else if muted {
+                                    rgb(if appearance::dark() { 0x4b5563 } else { 0x9aa8b8 })
+                                } else {
+                                    rgb(0x2484e8)
+                                };
+                                let badge_fg = if active {
+                                    rgb(0x146fc8)
+                                } else {
+                                    rgb(0xffffff)
+                                };
                                 d.child(
                                     div()
                                         .opacity(if chat.unread == 0 {
@@ -438,12 +464,17 @@ impl Messenger {
                                             1.
                                         })
                                         .self_end()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .min_w(line + px(4.))
+                                        .h(line + px(4.))
                                         .rounded_full()
-                                        .px(px(6.))
-                                        .line_height(line + px(4.))
+                                        .px(px(5.))
                                         .text_size(font - px(1.))
-                                        .bg(rgb(if active { 0xffffff } else { 0x2484e8 }))
-                                        .text_color(rgb(if active { 0x146fc8 } else { 0xffffff }))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .bg(badge_bg)
+                                        .text_color(badge_fg)
                                         .child(count.to_string()),
                                 )
                             }),
@@ -977,6 +1008,11 @@ impl Messenger {
         )
         .size_full()
         .pb(px(12.));
+        let unread_count = self
+            .current
+            .as_ref()
+            .and_then(|c| self.rooms.iter().find(|r| r.id == c.id))
+            .map_or(0, |r| r.unread);
         let root =
             div()
                 .size_full()
@@ -989,14 +1025,39 @@ impl Messenger {
                             .right_3()
                             .bottom(px(12. - 4. * (1. - self.motion.latest)))
                             .opacity(self.motion.latest)
-                            .rounded_full()
-                            .bg(tone(0xffffff))
-                            .border_1()
-                            .border_color(appearance::surface_border())
-                            .shadow_lg()
-                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
                             .occlude()
-                            .child(self.latest_button(cx)),
+                            .when(unread_count > 0, |d| {
+                                d.child(
+                                    div()
+                                        .rounded_full()
+                                        .px(px(6.))
+                                        .min_w(px(20.))
+                                        .h(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .bg(tone(0x0064ce))
+                                        .text_color(rgb(0xffffff))
+                                        .shadow_md()
+                                        .child(unread_count.to_string()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .rounded_full()
+                                    .bg(tone(0xffffff))
+                                    .border_1()
+                                    .border_color(appearance::surface_border())
+                                    .shadow_lg()
+                                    .p_1()
+                                    .child(self.latest_button(cx)),
+                            ),
                     )
                 });
         let Some((id, position)) = &self.action_menu else {
@@ -1637,6 +1698,10 @@ impl Messenger {
             .filter(|date| i == 0 || day(self.posts[i - 1].timestamp) != Some(*date));
         let unread = self.first_unread.as_ref().is_some_and(|u| u.index == i);
         let continued = i > 0 && date.is_none() && !unread && grouped(&self.posts[i - 1], post);
+        let continues_next = i + 1 < self.posts.len()
+            && day(self.posts[i + 1].timestamp) == day(post.timestamp)
+            && !self.first_unread.as_ref().is_some_and(|u| u.index == i + 1)
+            && grouped(post, &self.posts[i + 1]);
         let menu_id = post.id.clone();
         let group = self
             .current
@@ -1698,10 +1763,10 @@ impl Messenger {
             .px(px(10.))
             .pt(px(4.))
             .when(post.mine, |d| d.flex_row_reverse())
-            .when(group.is_some() && continued, |d| {
+            .when(group.is_some() && continues_next, |d| {
                 d.child(div().flex_none().w(px(34.)))
             })
-            .when_some(group.filter(|_| !continued), |d, chat| {
+            .when_some(group.filter(|_| !continues_next), |d, chat| {
                 let name = self.sender_name(&post.sender);
                 d.child(
                     div().flex_none().w(px(34.)).child(
@@ -1716,6 +1781,8 @@ impl Messenger {
             })
             .child(
                 self.bubble(post.mine, selected, found)
+                    .when(continues_next && post.mine, |d| d.rounded_br(px(6.)))
+                    .when(continues_next && !post.mine, |d| d.rounded_bl(px(6.)))
                     .id(("bubble", i))
                     .when_some(
                         self.motion
@@ -2296,7 +2363,13 @@ impl Render for Messenger {
             })
             .text_size(self.appearance.font())
             .text_color(tone(0x101010))
-            .when(separate, |d| d.child(drawer::title_row(px(40.))))
+            .when(separate, |d| {
+                let dark_photo = self.media.as_ref().is_some_and(|p| p.image.is_some());
+                d.child(
+                    drawer::title_row(px(40.))
+                        .when(dark_photo, |d| d.bg(rgb(0x1b2838))),
+                )
+            })
             .children(notice)
             .when_some(
                 self.connection.and_then(|state| match state {
@@ -2465,6 +2538,14 @@ impl Render for Messenger {
                     .track_focus(&self.drawer_focus)
                     .tab_group()
                     .bg(appearance::scrim())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, w, cx| {
+                            if !v.busy {
+                                v.cancel_forward(w, cx);
+                            }
+                        }),
+                    )
                     .child(self.forward_panel(f, cx)),
             )
         })

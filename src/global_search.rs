@@ -866,6 +866,7 @@ impl Messenger {
                                     )
                                     .child(
                                         div()
+                                            .flex_none()
                                             .text_size(rems(11. / 13.))
                                             .text_color(tone(0x567085))
                                             .child(row.stamp.clone()),
@@ -1001,20 +1002,25 @@ impl Messenger {
                                     }))
                             }),
                     )
-                    .child(
+                    .child({
+                        let active_filters = g.filters
+                            || g.scope != Scope::All
+                            || g.kind.is_some()
+                            || g.date.read(cx).date_time().date().is_some();
                         view::tool(
                             "toggle-filters",
                             include_bytes!("icons/sliders-horizontal.svg"),
                             tr::filters(),
                         )
+                        .when(active_filters, |b| b.bg(tone(0xe6f2ff)))
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(g) = &mut v.global {
                                 g.filters = !g.filters;
                                 g.choosing = false;
                                 cx.notify();
                             }
-                        })),
-                    ),
+                        }))
+                    }),
             )
             .when_some(g.author.clone(), |d, id| {
                 d.child(
@@ -1051,6 +1057,61 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, w, cx| v.change_scope(Scope::All, w, cx))),
                 )
             })
+            .when(!g.filters && g.kind.is_some(), |d| {
+                let kind_label = match g.kind.unwrap() {
+                    element_native::MediaKind::Photo => tr::photos(),
+                    element_native::MediaKind::Video => tr::video(),
+                    element_native::MediaKind::Document => tr::files(),
+                    element_native::MediaKind::Voice => tr::voice(),
+                    element_native::MediaKind::Audio => tr::audio(),
+                    element_native::MediaKind::Sticker => tr::stickers(),
+                };
+                d.child(
+                    Button::new("reset-kind")
+                        .compact()
+                        .ghost()
+                        .label(format!("{kind_label} ×"))
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if let Some(g) = &mut v.global {
+                                g.kind = None;
+                                v.run_global(false, w, cx);
+                            }
+                        })),
+                )
+            })
+            .when(
+                !g.filters && g.date.read(cx).date_time().date().is_some(),
+                |d| {
+                    let date_label = g
+                        .date
+                        .read(cx)
+                        .date_time()
+                        .format(element_native::localize::date_formats().0)
+                        .unwrap_or_default();
+                    d.child(
+                        Button::new("reset-date")
+                            .compact()
+                            .ghost()
+                            .label(format!("{date_label} ×"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let fresh = cx.new(|cx| {
+                                    DatePickerState::new(w, cx)
+                                        .date_format(element_native::localize::date_formats().0)
+                                });
+                                cx.subscribe_in(&fresh, w, |v, input, _: &DatePickerEvent, w, cx| {
+                                    if v.global.as_ref().is_some_and(|g| g.date == *input) {
+                                        v.run_global(false, w, cx);
+                                    }
+                                })
+                                .detach();
+                                if let Some(g) = &mut v.global {
+                                    g.date = fresh;
+                                    v.run_global(false, w, cx);
+                                }
+                            })),
+                    )
+                },
+            )
             .when(g.filters, |d| {
                 d.child(
                     div()

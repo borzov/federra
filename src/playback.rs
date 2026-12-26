@@ -162,7 +162,7 @@ impl Messenger {
         let _timer = cx.spawn_in(w, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
+                    .timer(std::time::Duration::from_millis(60))
                     .await;
                 if !matches!(
                     this.update_in(cx, |v, _, cx| {
@@ -227,6 +227,12 @@ impl Messenger {
         let pos = p.progress.displayed_position().min(p.length);
         let duration = |n: usize| format!("{}:{:02}", n / p.rate / 60, n / p.rate % 60);
         let speed = p.progress.speed.load(Relaxed);
+        let sender = self
+            .posts
+            .iter()
+            .find(|post| post.id == p.event)
+            .map(|post| self.sender_name(&post.sender));
+        let target_event = p.event.clone();
         Some(
             div()
                 .flex()
@@ -241,6 +247,22 @@ impl Messenger {
                     view::tool("pause-voice", icon, label)
                         .on_click(cx.listener(|v, _, _, cx| v.toggle_playback(cx))),
                 )
+                .when_some(sender, |d, name| {
+                    d.child(
+                        div()
+                            .id("voice-sender")
+                            .cursor_pointer()
+                            .max_w(px(120.))
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tone(0x146fc8))
+                            .child(name)
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.jump_to_event(target_event.clone(), w, cx);
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -275,12 +297,17 @@ impl Messenger {
                 )
                 .child(
                     div()
+                        .min_w(px(74.))
+                        .flex_none()
+                        .text_right()
                         .text_sm()
+                        .text_color(tone(0x536980))
                         .child(format!("{} / {}", duration(pos), duration(p.length))),
                 )
                 .child(
                     Button::new("voice-speed")
                         .compact()
+                        .w(px(40.))
                         .label(["1×", "1.5×", "2×"][speed])
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(p) = &v.player {

@@ -276,8 +276,9 @@ impl Messenger {
                 self.escape(w, cx);
             }
         } else if key.key == "enter"
-            && m == Modifiers::default()
-            && self.focus.is_focused(w)
+            && ((m == Modifiers::default() && !self.appearance.modified_enter)
+                || (primary && !m.shift && !m.alt && self.appearance.modified_enter)
+                || (m == Modifiers::default() && self.focus.is_focused(w)))
             && self.media.as_ref().is_some_and(|p| p.upload.is_some())
         {
             if !event.is_held && !self.busy {
@@ -285,10 +286,12 @@ impl Messenger {
             }
         } else if m == Modifiers::default()
             && self.media.as_ref().is_some_and(|p| p.image.is_some())
-            && matches!(lower.as_str(), "left" | "right" | "f" | "а")
+            && matches!(lower.as_str(), "left" | "right" | "f" | "а" | "space")
         {
             if !event.is_held && !self.busy {
-                if matches!(lower.as_str(), "f" | "а") {
+                if lower == "space" {
+                    self.leave_viewer(w, cx);
+                } else if matches!(lower.as_str(), "f" | "а") {
                     self.toggle_photo_fullscreen(w, cx);
                 } else {
                     self.step_photo(lower == "right", w, cx);

@@ -179,6 +179,16 @@ impl Messenger {
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let single_forward = (self.selected_posts.len() == 1)
+            .then(|| {
+                self.selected_posts
+                    .iter()
+                    .next()
+                    .and_then(|id| self.posts.iter().find(|p| &p.id == id))
+                    .filter(|p| p.forwardable || p.filename.is_some())
+                    .map(|p| p.id.clone())
+            })
+            .flatten();
         div()
             .flex()
             .items_center()
@@ -186,6 +196,8 @@ impl Messenger {
             .flex_wrap()
             .p_3()
             .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
             .child(
                 Button::new("cancel-selection")
                     .label(crate::tr::cancel())
@@ -196,6 +208,16 @@ impl Messenger {
                 crate::tr::selected(),
                 self.selected_posts.len()
             )))
+            .when_some(single_forward, |d, id| {
+                d.child(
+                    Button::new("forward-selection")
+                        .label(crate::tr::forward())
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.selected_posts.clear();
+                            v.start_forward(&id, w, cx);
+                        })),
+                )
+            })
             .child(
                 Button::new("copy-selection")
                     .primary()
