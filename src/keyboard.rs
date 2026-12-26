@@ -385,6 +385,11 @@ impl Messenger {
         if self.escape_room_settings(w, cx) {
             return;
         }
+        if self.inspected_event.take().is_some() {
+            self.focus_composer(w, cx);
+            cx.notify();
+            return;
+        }
         if self.forward.is_some() {
             return self.forward_back(w, cx);
         }

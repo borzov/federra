@@ -193,6 +193,34 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn open_event_inspector(
+        &mut self,
+        event_id: String,
+        show_source: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let room_id = chat.id.clone();
+        self.clear_popups();
+        self.run(
+            w,
+            cx,
+            move || session.inspect_event(room_id, event_id),
+            move |v, info, w, cx| {
+                let default_source = show_source || info.versions.len() <= 1;
+                v.inspected_event = Some((info, default_source));
+                v.drawer_focus.focus(w, cx);
+                cx.notify();
+            },
+        );
+    }
+
     pub(super) fn end_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_selection_state();
         self.focus_composer(w, cx);
@@ -1055,40 +1083,63 @@ impl Messenger {
                     })),
                 )
             });
-        // Group 3: Mention & Message details
+        // Group 3: Mention, Message details, Edit history & Event source
         let show_mention = !post.mine && !direct;
         let show_details = !post.mine;
-        row.when(show_mention || show_details, |d| {
-            let event = post.id.clone();
-            let user = post.sender.clone();
-            d.child(drawer::separator().my(px(2.)))
-                .when(show_mention, |d| d.child(self.mention_button(post, index, cx)))
-                .when(show_details, |d| {
-                    d.child(
-                        menu_item(
-                            ("message-info", index),
-                            include_bytes!("icons/message-circle.svg"),
-                            tr::message_details(),
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if let Some(chat) = &v.current {
-                                v.action_menu = None;
-                                v.manage(
-                                    element_native::Manage::Message {
-                                        id: chat.id.clone(),
-                                        event: event.clone(),
-                                        user: user.clone(),
-                                    },
-                                    String::new(),
-                                    w,
-                                    cx,
-                                );
-                            }
-                        })),
+        let show_history = post.edited && !post.undecrypted;
+        let inspect_id = post.id.clone();
+        let history_id = post.id.clone();
+        let event = post.id.clone();
+        let user = post.sender.clone();
+        row.child(drawer::separator().my(px(2.)))
+            .when(show_mention, |d| d.child(self.mention_button(post, index, cx)))
+            .when(show_details, |d| {
+                d.child(
+                    menu_item(
+                        ("message-info", index),
+                        include_bytes!("icons/message-circle.svg"),
+                        tr::message_details(),
                     )
-                })
-        })
-        .when(post.mine, |d| {
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if let Some(chat) = &v.current {
+                            v.action_menu = None;
+                            v.manage(
+                                element_native::Manage::Message {
+                                    id: chat.id.clone(),
+                                    event: event.clone(),
+                                    user: user.clone(),
+                                },
+                                String::new(),
+                                w,
+                                cx,
+                            );
+                        }
+                    })),
+                )
+            })
+            .when(show_history, |d| {
+                d.child(
+                    menu_item(
+                        ("edit-history", index),
+                        include_bytes!("icons/clock.svg"),
+                        tr::edit_history(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.open_event_inspector(history_id.clone(), false, w, cx);
+                    })),
+                )
+            })
+            .child(
+                menu_item(
+                    ("view-source", index),
+                    include_bytes!("icons/file-text.svg"),
+                    tr::view_source(),
+                )
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.open_event_inspector(inspect_id.clone(), true, w, cx);
+                })),
+            )
+            .when(post.mine, |d| {
             d.child(drawer::separator().my(px(2.))).child(
                 actions::menu_item(
                     ("delete", index),

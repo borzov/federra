@@ -141,6 +141,7 @@ struct Messenger {
     reader_list: Option<(String, bool)>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
+    inspected_event: Option<(element_native::EventInspection, bool)>,
     reaction_target: Option<String>,
     emoji_picker: bool,
     copied_tag: Option<(String, u64)>,
@@ -342,6 +343,7 @@ impl Messenger {
             action_menu: None,
             room_menu: None,
             pending_delete: None,
+            inspected_event: None,
             reaction_target: None,
             emoji_picker: false,
             copied_tag: None,
@@ -596,7 +598,9 @@ impl Messenger {
     }
 
     fn has_modal_overlay(&self) -> bool {
-        (self.media.is_some() && !self.inline_recording()) || self.forward.is_some()
+        (self.media.is_some() && !self.inline_recording())
+            || self.forward.is_some()
+            || self.inspected_event.is_some()
     }
 
     fn timeline_obscured(&self) -> bool {
@@ -609,6 +613,7 @@ impl Messenger {
         self.room_menu = None;
         self.pending_delete = None;
         self.confirm_bulk_delete = false;
+        self.inspected_event = None;
         self.reaction_target = None;
         self.emoji_picker = false;
         self.show_alerts = false;
@@ -884,6 +889,7 @@ impl Messenger {
             self.action_menu = None;
             self.pending_delete = None;
         self.confirm_bulk_delete = false;
+        self.inspected_event = None;
         }
         self.posts = page.posts;
         self.pending = page.pending;

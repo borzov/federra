@@ -10,6 +10,8 @@ mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
+#[cfg(feature = "desktop")]
+pub use edits::{EditVersion, EventInspection};
 pub use edits::{MessageProtection, message_warning};
 mod mentions;
 pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};

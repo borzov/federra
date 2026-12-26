@@ -232,6 +232,151 @@ impl Session {
     }
 }
 
+#[cfg(feature = "desktop")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditVersion {
+    pub event_id: String,
+    pub timestamp: u64,
+    pub body: String,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventInspection {
+    pub event_id: String,
+    pub room_id: String,
+    pub versions: Vec<EditVersion>,
+    pub source_json: String,
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn pretty_event_json(raw: &str) -> String {
+    const MAX_BYTES: usize = 65_536;
+    let formatted = serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| raw.to_owned());
+    if formatted.len() <= MAX_BYTES {
+        return formatted;
+    }
+    let mut end = MAX_BYTES;
+    while end > 0 && !formatted.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n… (truncated)", &formatted[..end])
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn collect_edit_versions(
+    original: &CachedEvent,
+    related: &[CachedEvent],
+) -> Vec<EditVersion> {
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+        SyncRoomMessageEvent::Original(orig),
+    )) = &original.event
+    else {
+        return Vec::new();
+    };
+    let MessageType::Text(orig_text) = &orig.content.msgtype else {
+        return Vec::new();
+    };
+    let orig_spans = formatting::spans(&orig.content.msgtype);
+    let orig_body = if orig_spans.iter().any(|s| s.spoiler) {
+        formatting::masked(&orig_spans)
+    } else {
+        orig_text.body.clone()
+    };
+    let mut versions = vec![EditVersion {
+        event_id: orig.event_id.to_string(),
+        timestamp: orig.origin_server_ts.0.into(),
+        body: orig_body,
+    }];
+    let mut replacements = Vec::new();
+    for item in related {
+        if item.protection != original.protection {
+            continue;
+        }
+        let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+            SyncRoomMessageEvent::Original(edit),
+        )) = &item.event
+        else {
+            continue;
+        };
+        if edit.sender != orig.sender {
+            continue;
+        }
+        let Some(Relation::Replacement(rep)) = &edit.content.relates_to else {
+            continue;
+        };
+        if rep.event_id != orig.event_id {
+            continue;
+        }
+        let MessageType::Text(text) = &rep.new_content.msgtype else {
+            continue;
+        };
+        let spans = formatting::spans(&rep.new_content.msgtype);
+        let body = if spans.iter().any(|s| s.spoiler) {
+            formatting::masked(&spans)
+        } else {
+            text.body.clone()
+        };
+        replacements.push(EditVersion {
+            event_id: edit.event_id.to_string(),
+            timestamp: edit.origin_server_ts.0.into(),
+            body,
+        });
+    }
+    replacements.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then(a.event_id.cmp(&b.event_id)));
+    versions.extend(replacements);
+    versions
+}
+
+#[cfg(feature = "desktop")]
+impl Session {
+    pub fn inspect_event(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> Result<EventInspection, ChatError> {
+        let room = self.joined(&room_id)?;
+        let target = EventId::parse(&event_id).map_err(|_| ChatError::MissingRoom)?;
+        self.runtime.block_on(async {
+            let (cache, _guard) = self
+                .client
+                .event_cache()
+                .ok_or(ChatError::Storage)?
+                .room(room.room_id())
+                .await
+                .map_err(|_| ChatError::Storage)?;
+            let (event, relations) = cache
+                .find_event_with_relations(&target, None)
+                .await
+                .map_err(|_| ChatError::Storage)?
+                .ok_or(ChatError::MissingRoom)?;
+            let encrypted = room.encryption_state().is_encrypted();
+            let blocked = organize::blocked_users(&self.client);
+            let source_json = pretty_event_json(event.raw().json().get());
+            let versions = match CachedEvent::read(&event, encrypted) {
+                Some(original) if !blocked.contains(original.event.sender()) => {
+                    let related: Vec<_> = relations
+                        .iter()
+                        .filter_map(|r| CachedEvent::read(r, encrypted))
+                        .filter(|item| !blocked.contains(item.event.sender()))
+                        .collect();
+                    collect_edit_versions(&original, &related)
+                }
+                _ => Vec::new(),
+            };
+            Ok(EventInspection {
+                event_id,
+                room_id,
+                versions,
+                source_json,
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +472,75 @@ mod tests {
                 .iter()
                 .any(|span| span.spoiler && span.text == "secret")
         );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn collect_edit_versions_enforces_sender_and_protection_and_orders_chronologically() {
+        let original = CachedEvent {
+            event: serde_json::from_value(json!({
+                "type":"m.room.message","event_id":"$orig","sender":"@alice:localhost","origin_server_ts":10,
+                "content":{"body":"v1","msgtype":"m.text"}
+            }))
+            .unwrap(),
+            protection: MessageProtection::Verified,
+        };
+        let related = vec![
+            CachedEvent {
+                event: serde_json::from_value(json!({
+                    "type":"m.room.message","event_id":"$e3","sender":"@alice:localhost","origin_server_ts":30,
+                    "content":{"body":"* v3","msgtype":"m.text",
+                        "m.new_content":{"msgtype":"m.text","body":"v3"},
+                        "m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}
+                }))
+                .unwrap(),
+                protection: MessageProtection::Verified,
+            },
+            CachedEvent {
+                event: serde_json::from_value(json!({
+                    "type":"m.room.message","event_id":"$e2","sender":"@alice:localhost","origin_server_ts":20,
+                    "content":{"body":"* v2","msgtype":"m.text",
+                        "m.new_content":{"msgtype":"m.text","body":"v2"},
+                        "m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}
+                }))
+                .unwrap(),
+                protection: MessageProtection::Verified,
+            },
+            CachedEvent {
+                event: serde_json::from_value(json!({
+                    "type":"m.room.message","event_id":"$spoof","sender":"@mallory:localhost","origin_server_ts":25,
+                    "content":{"body":"* spoof","msgtype":"m.text",
+                        "m.new_content":{"msgtype":"m.text","body":"spoof"},
+                        "m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}
+                }))
+                .unwrap(),
+                protection: MessageProtection::Verified,
+            },
+            CachedEvent {
+                event: serde_json::from_value(json!({
+                    "type":"m.room.message","event_id":"$downgrade","sender":"@alice:localhost","origin_server_ts":40,
+                    "content":{"body":"* downgrade","msgtype":"m.text",
+                        "m.new_content":{"msgtype":"m.text","body":"downgrade"},
+                        "m.relates_to":{"rel_type":"m.replace","event_id":"$orig"}}
+                }))
+                .unwrap(),
+                protection: MessageProtection::Unsigned,
+            },
+        ];
+        let versions = collect_edit_versions(&original, &related);
+        let bodies: Vec<_> = versions.iter().map(|v| v.body.as_str()).collect();
+        assert_eq!(bodies, vec!["v1", "v2", "v3"]);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pretty_event_json_formats_and_truncates_safely() {
+        let formatted = pretty_event_json(r#"{"type":"m.room.message","event_id":"$1"}"#);
+        assert!(formatted.contains("\n"));
+        assert!(formatted.contains("\"event_id\": \"$1\""));
+        let huge = format!(r#"{{"body":"{}"}}"#, "я".repeat(40_000));
+        let truncated = pretty_event_json(&huge);
+        assert!(truncated.ends_with("… (truncated)"));
+        assert!(truncated.len() < 66_000);
     }
 }

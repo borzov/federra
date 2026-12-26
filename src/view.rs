@@ -2529,7 +2529,27 @@ impl Messenger {
                                 d.child(self.reaction_button(post, i, outgoing, Some(&changes), cx))
                                     .child(div().flex_1())
                             })
-                            .when(post.edited, |d| d.child(tr::edited_short()))
+                            .when(post.edited, |d| {
+                                let edited_id = post.id.clone();
+                                d.child(
+                                    div()
+                                        .id(("edited-badge", i))
+                                        .when(!selecting, |b| {
+                                            b.cursor_pointer()
+                                                .hover(|s| s.underline())
+                                                .on_click(cx.listener(move |v, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    v.open_event_inspector(
+                                                        edited_id.clone(),
+                                                        false,
+                                                        w,
+                                                        cx,
+                                                    );
+                                                }))
+                                        })
+                                        .child(tr::edited_short()),
+                                )
+                            })
                             .when(post.mine && readers == Readers::Inline, |d| {
                                 d.children(self.reader_badge(i, None, w, cx))
                             })
@@ -2781,6 +2801,242 @@ impl Messenger {
             .when(self.read_target.is_some(), |d| {
                 d.child(self.read_options(cx))
             })
+    }
+
+    pub(super) fn event_inspector_modal(&self, cx: &Context<Self>) -> Option<Div> {
+        let (info, show_source) = self.inspected_event.as_ref()?;
+        let has_history = info.versions.len() > 1;
+        let showing_source = *show_source || !has_history;
+        let json_for_copy = info.source_json.clone();
+        let copied = self.is_copied("inspect-json");
+        let total = info.versions.len();
+        let card = div()
+            .id("event-inspector-modal")
+            .test_support()
+            .track_focus(&self.drawer_focus)
+            .tab_group()
+            .occlude()
+            .w(px(520.))
+            .max_w_full()
+            .max_h(px(560.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(appearance::surface_border())
+            .shadow_xl()
+            .bg(tone(0xffffff))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if showing_source {
+                                tr::view_source()
+                            } else {
+                                tr::edit_history()
+                            }),
+                    )
+                    .child(
+                        tool("close-inspector", include_bytes!("icons/x.svg"), tr::close())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.inspected_event = None;
+                                v.focus_composer(w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(has_history, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .p(px(3.))
+                        .rounded(px(9.))
+                        .bg(tone(0xf1f5fa))
+                        .child(
+                            Button::new("inspector-tab-history")
+                                .compact()
+                                .flex_1()
+                                .when(!showing_source, |b| b.primary())
+                                .when(showing_source, |b| b.ghost())
+                                .label(format!("{} ({total})", tr::edit_history()))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    if let Some((_, src)) = &mut v.inspected_event {
+                                        *src = false;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("inspector-tab-source")
+                                .compact()
+                                .flex_1()
+                                .when(showing_source, |b| b.primary())
+                                .when(!showing_source, |b| b.ghost())
+                                .label(tr::view_source())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    if let Some((_, src)) = &mut v.inspected_event {
+                                        *src = true;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            })
+            .child(if showing_source {
+                div()
+                    .id("inspector-source-body")
+                    .flex_1()
+                    .min_h(px(160.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tone(0x62758c))
+                            .child(format!("{} · {}", info.event_id, info.room_id)),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded(px(10.))
+                            .bg(tone(0xf7f7f8))
+                            .border_1()
+                            .border_color(tone(0xe6ecf2))
+                            .text_xs()
+                            .font_family("Menlo")
+                            .child(base::SelectableText::new(
+                                "inspector-json-text",
+                                info.source_json.clone(),
+                            )),
+                    )
+            } else {
+                let mut list = div()
+                    .id("inspector-history-body")
+                    .flex_1()
+                    .min_h(px(140.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2();
+                for (rev_idx, (idx, ver)) in info.versions.iter().enumerate().rev().enumerate() {
+                    let badge = if idx + 1 == total {
+                        Some(tr::current_version())
+                    } else if idx == 0 {
+                        Some(tr::original_version())
+                    } else {
+                        None
+                    };
+                    list = list.child(
+                        div()
+                            .p_3()
+                            .rounded(px(10.))
+                            .bg(tone(0xf7f7f8))
+                            .border_1()
+                            .border_color(tone(0xe6ecf2))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(tone(0x62758c))
+                                    .child(time(ver.timestamp, true))
+                                    .when_some(badge, |d, label| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(if idx + 1 == total {
+                                                    tone(0xeaf4ff)
+                                                } else {
+                                                    tone(0xe6ecf2)
+                                                })
+                                                .text_color(if idx + 1 == total {
+                                                    tone(0x146fc8)
+                                                } else {
+                                                    tone(0x62758c)
+                                                })
+                                                .child(label),
+                                        )
+                                    }),
+                            )
+                            .child(base::SelectableText::new(
+                                ("inspector-ver", rev_idx),
+                                ver.body.clone(),
+                            )),
+                    );
+                }
+                list
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .when(showing_source, |d| {
+                        d.child(
+                            Button::new("copy-inspector-json")
+                                .label(if copied {
+                                    format!("✓ {}", tr::copy_json())
+                                } else {
+                                    tr::copy_json().to_owned()
+                                })
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        json_for_copy.clone(),
+                                    ));
+                                    v.mark_copied("inspect-json", cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("done-inspector")
+                            .primary()
+                            .label(tr::close())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.inspected_event = None;
+                                v.focus_composer(w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .p_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .bg(appearance::scrim())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, w, cx| {
+                        v.inspected_event = None;
+                        v.focus_composer(w, cx);
+                        cx.notify();
+                    }),
+                )
+                .child(card),
+        )
     }
 }
 
@@ -3223,6 +3479,7 @@ impl Render for Messenger {
                     .child(self.forward_panel(f, cx)),
             )
         })
+        .children(self.event_inspector_modal(cx))
         .children(self.group_editor(cx))
         .children(self.format_toolbar(window, cx))
         .children(self.link_dialog(cx))
