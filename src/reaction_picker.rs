@@ -68,8 +68,22 @@ impl Messenger {
                                 .px_2()
                                 .py_1()
                                 .text_xs()
-                                .bg(tone(if r.mine { 0x0057ad } else { 0xe7f1fa }))
-                                .text_color(if r.mine {
+                                .bg(if blue {
+                                    if r.mine {
+                                        rgb(0xffffff)
+                                    } else {
+                                        rgba(0xffffff29)
+                                    }
+                                } else {
+                                    tone(if r.mine { 0x0057ad } else { 0xe7f1fa })
+                                })
+                                .text_color(if blue {
+                                    if r.mine {
+                                        rgb(0x0057ad)
+                                    } else {
+                                        rgb(0xffffff)
+                                    }
+                                } else if r.mine {
                                     rgb(0xffffff)
                                 } else {
                                     tone(0x205d92)

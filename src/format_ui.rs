@@ -214,7 +214,9 @@ impl Messenger {
             .test_support()
             .occlude()
             .flex()
-            .rounded_lg()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(appearance::surface_border())
             .shadow_lg()
             .p_1()
             .bg(tone(0xffffff));
@@ -237,7 +239,9 @@ impl Messenger {
                     .justify_center()
                     .rounded_md()
                     .text_color(tone(0x18191c))
-                    .when(active, |d| d.bg(tone(0xe6f2ff)).text_color(rgb(0x087aff)))
+                    .when(active, |d| {
+                        d.bg(tone(0xe6f2ff)).text_color(tone(0x146fc8))
+                    })
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .when(action == Format::Bold, |d| d.font_weight(FontWeight::BOLD))
                     .when(action == Format::Italic, |d| d.italic())
@@ -250,7 +254,7 @@ impl Messenger {
                                 .data(include_bytes!("icons/link.svg"))
                                 .size(px(15.))
                                 .text_color(if active {
-                                    rgb(0x087aff)
+                                    tone(0x146fc8)
                                 } else {
                                     tone(0x18191c)
                                 }),

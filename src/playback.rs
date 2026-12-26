@@ -235,6 +235,8 @@ impl Messenger {
                 .px_3()
                 .py_2()
                 .bg(tone(0xffffff))
+                .border_b_1()
+                .border_color(tone(0xe6ecf2))
                 .child(
                     view::tool("pause-voice", icon, label)
                         .on_click(cx.listener(|v, _, _, cx| v.toggle_playback(cx))),
@@ -267,7 +269,7 @@ impl Messenger {
                                         .w_full()
                                         .rounded_full()
                                         .h(px(3. + peak.sqrt() * 25.))
-                                        .bg(rgb(if target < pos { 0x2484e8 } else { 0xabc7de })),
+                                        .bg(tone(if target < pos { 0x2484e8 } else { 0xabc7de })),
                                 )
                         })),
                 )

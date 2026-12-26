@@ -117,7 +117,9 @@ impl Messenger {
             .shadow_lg()
             .max_h(relative(0.9))
             .bg(tone(0xffffff))
-            .rounded_xl()
+            .border_1()
+            .border_color(appearance::surface_border())
+            .rounded(px(14.))
             .p_5()
             .gap_3()
             .child(div().text_xl().child(if forward.attachment {

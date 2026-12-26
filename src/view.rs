@@ -512,10 +512,12 @@ impl Messenger {
                         .test_support()
                         .occlude()
                         .bg(tone(0xf7f7f8))
-                        .rounded_lg()
+                        .border_1()
+                        .border_color(appearance::surface_border())
+                        .rounded(px(14.))
                         .shadow_lg()
                         .w(px(242.))
-                        .p_2()
+                        .p(px(6.))
                         .flex()
                         .flex_col()
                         .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, w, cx| {
@@ -986,6 +988,8 @@ impl Messenger {
                             .opacity(self.motion.latest)
                             .rounded_full()
                             .bg(tone(0xffffff))
+                            .border_1()
+                            .border_color(appearance::surface_border())
                             .shadow_lg()
                             .p_1()
                             .occlude()
@@ -1010,12 +1014,14 @@ impl Messenger {
                         .test_support()
                         .occlude()
                         .bg(tone(0xf7f7f8))
-                        .rounded_lg()
+                        .border_1()
+                        .border_color(appearance::surface_border())
+                        .rounded(px(14.))
                         .shadow_lg()
                         .w(px(252.).min(viewport.width - px(16.)))
                         .max_h(viewport.height - px(16.))
                         .overflow_y_scroll()
-                        .p_2()
+                        .p(px(6.))
                         .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
                             v.action_menu = None;
                             v.pending_delete = None;
@@ -1075,8 +1081,8 @@ impl Messenger {
             .px_2()
             .py_1()
             .bg(rgba(if blue { 0x001d481f } else { 0x348eda14 }))
-            .hover(|d| d.bg(rgba(0x348eda26)))
-            .focus_visible(|d| d.bg(rgba(0x348eda33)))
+            .hover(|d| d.bg(rgba(if blue { 0xffffff24 } else { 0x348eda26 })))
+            .focus_visible(|d| d.bg(rgba(if blue { 0xffffff33 } else { 0x348eda33 })))
             .text_size(self.appearance.message_size())
             .child(
                 div()
@@ -1102,6 +1108,9 @@ impl Messenger {
             .flex_shrink_1()
             .overflow_hidden()
             .when(mine && !selected && !found, |d| d.text_color(rgb(0xffffff)))
+            .when(!mine && !selected && !found, |d| {
+                d.border_1().border_color(appearance::surface_border())
+            })
             .when(selected, |d| d.border_2().border_color(tone(0x2484e8)))
             .bg(tone(if selected {
                 0xb7dcff

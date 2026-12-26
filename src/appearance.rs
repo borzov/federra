@@ -150,6 +150,23 @@ fn color(light: u32, night: bool, contrast: bool) -> u32 {
     }
 }
 
+pub(super) fn surface_border() -> Rgba {
+    rgba(match (dark(), CONTRAST.get()) {
+        (true, true) => 0xffffff38,
+        (true, false) => 0xffffff1a,
+        (false, true) => 0x0000002c,
+        (false, false) => 0x00000014,
+    })
+}
+
+pub(super) fn subtle_fill() -> Rgba {
+    rgba(if dark() { 0xffffff0d } else { 0x00000008 })
+}
+
+pub(super) fn media_outline() -> Rgba {
+    rgba(if dark() { 0xffffff1a } else { 0x00000014 })
+}
+
 pub(super) fn tone(light: u32) -> Rgba {
     rgb(color(light, dark(), CONTRAST.get()))
 }
@@ -166,10 +183,16 @@ fn dark_color(light: u32) -> u32 {
         0xffffff => 0x292a30,
         0xdeecf6 | 0xe4eff8 | 0xf1f5fa | 0xf5f5f7 => 0x101a24,
         0x0064ce => 0x0759b6,
+        0x0057ad => 0x0b4fa3,
         0x000000 => 0xffffff,
         0xfff8e6 => 0x44351e,
         0x8a5300 => 0xffdc90,
-        0xfff0ee => 0x49232c,
+        0xfff0ee | 0xfff5f4 => 0x49232c,
+        0xf5c2bb => 0x7a343d,
+        0xf0d58c => 0x6b5324,
+        0x1d8a4e => 0x4cd98b,
+        0xc27803 => 0xf5b841,
+        0xabc7de => 0x4a6078,
         0x62758c => 0xb8bec9,
         0xb7dcff => 0x1d527e,
         0xe6ecf2 | 0xe4e9ef => 0x35485d,
@@ -447,8 +470,22 @@ impl Appearance {
             colors.popover_foreground = tone(0x18191c).into();
             colors.popover = tone(0xf7f7f8).into();
             colors.button_primary = tone(0x0064ce).into();
-            colors.button_primary_hover = rgb(0x146fc8).into();
-            colors.button_primary_active = rgb(0x125faa).into();
+            colors.button_primary_hover = rgb(if dark() {
+                0x1671d8
+            } else if CONTRAST.get() {
+                0x003d80
+            } else {
+                0x146fc8
+            })
+            .into();
+            colors.button_primary_active = rgb(if dark() {
+                0x0d5bb5
+            } else if CONTRAST.get() {
+                0x003166
+            } else {
+                0x125faa
+            })
+            .into();
             colors.button_primary_foreground = rgb(0xffffff).into();
         });
         w.refresh();
@@ -1020,10 +1057,16 @@ mod tests {
             (0x718196, 0xffffff),
             (0x101010, 0xb7dcff),
             (0x146fc8, 0xb7dcff),
+            (0x146fc8, 0xe6f2ff),
             (0xa93324, 0xffede9),
+            (0xa93324, 0xfff5f4),
+            (0x18191c, 0xfff5f4),
+            (0x1d8a4e, 0xffffff),
+            (0xc27803, 0xffffff),
         ] {
             assert!(
-                (luminance(dark_color(text)) + 0.05) / (luminance(dark_color(bg)) + 0.05) > 4.5
+                (luminance(dark_color(text)) + 0.05) / (luminance(dark_color(bg)) + 0.05) > 4.5,
+                "{text:x} on {bg:x}"
             );
         }
     }

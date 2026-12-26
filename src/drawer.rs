@@ -166,7 +166,7 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
             linear_color_stop(tone(0xe7ebf3), 1.),
         ))
         .border_r_1()
-        .border_color(rgba(0x00000012))
+        .border_color(appearance::surface_border())
         .px(px(10.))
         .gap(px(2.))
         .text_size(rems(1.))
@@ -183,7 +183,7 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
         .child(
             Messenger::settings_search(search, tr::search_settings(), cx)
                 .mb(px(11.))
-                .bg(rgba(0x00000008)),
+                .bg(appearance::subtle_fill()),
         )
 }
 
@@ -275,7 +275,7 @@ impl Messenger {
             .text_size(rems(1.))
             .bg(tone(0xffffff))
             .border_1()
-            .border_color(rgba(0x00000022))
+            .border_color(appearance::surface_border())
             .in_focus(|d| d.border_color(tone(0x2484e8)).bg(tone(0xffffff)))
             .child(
                 svg()

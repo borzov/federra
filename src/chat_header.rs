@@ -354,9 +354,11 @@ impl Messenger {
             .max_w(relative(0.94))
             .occlude()
             .bg(tone(0xffffff))
-            .rounded_xl()
+            .border_1()
+            .border_color(appearance::surface_border())
+            .rounded(px(14.))
             .shadow_lg()
-            .p_2()
+            .p(px(6.))
             .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
                 v.read_target = None;
                 cx.notify();
