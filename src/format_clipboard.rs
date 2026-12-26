@@ -28,7 +28,7 @@ pub(super) fn pasted(cx: &App) -> Option<Vec<TextSpan>> {
             return None;
         }
         let html = HtmlFormatHelper::GetStaticFragment(&request.GetResults().ok()?).ok()?;
-        parse(&html.to_string())
+        parse(&html.to_string_lossy())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     None
