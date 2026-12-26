@@ -4,6 +4,21 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-26
+
+### Added
+
+- Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, and see favorite indicators and muted badge styling in the chat list.
+- Open native macOS submenus for chat Notifications and Mark as Read, view a live pinned message bar with jump-to-message support, and see unread counts on the jump-to-bottom button.
+- Copy Matrix IDs, recovery keys, messages, and room IDs with instant visual confirmation feedback.
+
+### Changed
+
+- Improve macOS dark mode contrast and add hairline borders across elevated popovers, menus, modals, bubbles, and avatars.
+- Separate Quick Search (`⌘K`) from Insert Link (`⌘⇧K`), expand the macOS menu bar (`⌘L`, `⌘W`, `⌥↑`/`⌥↓`, `⌘/`), add Cyrillic shortcut fallbacks, and unify Escape/Enter focus behavior across dialogs and overlays.
+- Present Sign Out and Danger Zone confirmations as centered sheets over Settings, enforce destructive styling with Cancel across confirmation dialogs, keep Lock Screen edits when system authentication is cancelled, and preserve Login form state on inline errors.
+- Refine the Chat Info inspector alignment and quick actions, Thread panel header and composer, Mention Picker avatars without debounce flicker, Photo Lightbox macOS chrome and Quick Look (`Space`) dismiss, voice playback stability, Forward and Poll sheets, Global Search filter indicators, Settings appearance live-sync, and smooth mid-flight hover transitions.
+
 ### Fixed
 
 - Cancelling account deletion on desktop returns to the Account section of the Settings window.
@@ -184,7 +199,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/borzov/federra/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7

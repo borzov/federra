@@ -21,7 +21,7 @@ build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-31}
+number=${BUILD_NUMBER:-32}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 output="target/$profile"
 if [[ ${1:-} == --sandbox ]]; then
