@@ -137,6 +137,9 @@ impl Messenger {
                 v.desktop.settings.delivery = main.desktop.settings.delivery;
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
                 v.load_settings_name(cx);
+                if section == Panel::Notifications {
+                    v.load_notification_keywords(w, cx);
+                }
                 #[cfg(target_os = "macos")]
                 if v.session.is_some() {
                     v.check_notification_access(false, w, cx);

@@ -346,6 +346,52 @@ async fn register(
         .map_err(|_| ChatError::Network)
 }
 
+#[cfg(feature = "desktop")]
+impl Session {
+    pub fn notification_keywords(&self) -> Result<Vec<String>, ChatError> {
+        self.runtime.block_on(async {
+            let settings = self.client.notification_settings().await;
+            let mut words: Vec<String> = settings.enabled_keywords().await.into_iter().collect();
+            words.sort();
+            Ok(words)
+        })
+    }
+
+    pub fn add_notification_keyword(&self, keyword: String) -> Result<Vec<String>, ChatError> {
+        let word = keyword.trim().to_owned();
+        if word.is_empty() || word.chars().count() > 120 {
+            return Err(ChatError::Notifications);
+        }
+        self.runtime.block_on(async {
+            let settings = self.client.notification_settings().await;
+            settings
+                .add_keyword(word)
+                .await
+                .map_err(|_| ChatError::Notifications)?;
+            let mut words: Vec<String> = settings.enabled_keywords().await.into_iter().collect();
+            words.sort();
+            Ok(words)
+        })
+    }
+
+    pub fn remove_notification_keyword(&self, keyword: String) -> Result<Vec<String>, ChatError> {
+        let word = keyword.trim().to_owned();
+        if word.is_empty() {
+            return Err(ChatError::Notifications);
+        }
+        self.runtime.block_on(async {
+            let settings = self.client.notification_settings().await;
+            settings
+                .remove_keyword(&word)
+                .await
+                .map_err(|_| ChatError::Notifications)?;
+            let mut words: Vec<String> = settings.enabled_keywords().await.into_iter().collect();
+            words.sort();
+            Ok(words)
+        })
+    }
+}
+
 #[uniffi::export]
 impl Session {
     pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {

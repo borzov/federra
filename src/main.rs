@@ -93,6 +93,7 @@ struct Messenger {
     room_review: Option<String>,
     group_members: Vec<Entity<InputState>>,
     shortcut_search: Entity<InputState>,
+    keyword_input: Entity<InputState>,
     global: Option<global_search::Global>,
     search_visible: bool,
     search_choice: Option<String>,
@@ -264,8 +265,20 @@ impl Messenger {
             }
         })
         .detach();
+        let keyword_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr::add_keyword()));
+        cx.subscribe_in(&keyword_input, window, |v, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                && v.panel == Panel::Notifications
+            {
+                v.add_notification_keyword(w, cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let view = Self {
             pin,
+            keyword_input,
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)

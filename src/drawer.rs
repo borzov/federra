@@ -761,6 +761,7 @@ impl Messenger {
                 f.set_value("", w, cx);
                 f.focus(w, cx);
             }),
+            Panel::Notifications => self.load_notification_keywords(w, cx),
             Panel::Backup => self.check_backup_status(w, cx),
             _ => {}
         }
