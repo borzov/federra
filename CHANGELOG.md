@@ -14,6 +14,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Open native macOS menus (`NativeMenu`) uniformly across chat headers, sidebar chat right-clicks, global search scope, Security, Room Settings, notification sounds, and wallpaper color pickers.
 - Record voice messages inline in the composer bar without hiding the conversation, scrub voice playback by clicking or dragging across the waveform, and see descriptive captions below SAS verification emojis on desktop.
 - View a strictly single-line pinned message bar that loads cached and remote pinned previews without showing `0 of N`, jumps directly to remote pinned messages, and shows unread counts on the jump-to-bottom button.
+- Verify contacts interactively with SAS emojis directly from their Member Profile, and manage synced custom notification keyword rules (`m.rule.keyword`) in Notifications settings.
+- Select contiguous message ranges with `Shift+Click` and bulk-delete selected own messages with inline confirmation, inspect message edit history and raw event JSON source, export chat history as TXT, HTML, or JSON, and manually export or import passphrase-protected E2EE room key files in Key Backup settings.
 
 ### Changed
 
