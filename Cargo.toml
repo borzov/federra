@@ -62,7 +62,7 @@ sys-locale = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-uniffi = "0.31"
+uniffi = "0.33"
 url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
