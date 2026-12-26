@@ -303,9 +303,7 @@ impl Messenger {
                                     cx.listener(move |v, _, _, cx| {
                                         if let Some(player) = &mut v.player {
                                             player.scrubbing = true;
-                                            player
-                                                .progress
-                                                .seek_to(target.min(player.length - 1));
+                                            player.progress.seek_to(target.min(player.length - 1));
                                             cx.notify();
                                         }
                                     }),
@@ -315,9 +313,7 @@ impl Messenger {
                                         if player.scrubbing
                                             && e.pressed_button == Some(MouseButton::Left)
                                         {
-                                            player
-                                                .progress
-                                                .seek_to(target.min(player.length - 1));
+                                            player.progress.seek_to(target.min(player.length - 1));
                                             cx.notify();
                                         } else if e.pressed_button != Some(MouseButton::Left) {
                                             player.scrubbing = false;

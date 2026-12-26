@@ -187,9 +187,8 @@ impl Messenger {
                             })
                             .when(count == 0, |d| {
                                 d.when(self.older, |d| {
-                                    d.cursor_pointer().on_click(
-                                        cx.listener(|v, _, w, cx| v.load_older(w, cx)),
-                                    )
+                                    d.cursor_pointer()
+                                        .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx)))
                                 })
                                 .child(
                                     div()
@@ -200,15 +199,13 @@ impl Messenger {
                                         .child(format!("{} · {total}", crate::tr::pinned())),
                                 )
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(tone(0x536980))
-                                        .child(if self.older {
+                                    div().text_xs().truncate().text_color(tone(0x536980)).child(
+                                        if self.older {
                                             crate::tr::load_another_page_of_history()
                                         } else {
                                             crate::tr::some_pinned_messages_are_unavailable()
-                                        }),
+                                        },
+                                    ),
                                 )
                             }),
                     )

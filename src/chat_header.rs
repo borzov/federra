@@ -1148,15 +1148,11 @@ impl Messenger {
                         )
                         .child(div().flex_1())
                         .child(
-                            view::tool(
-                                "close-alerts",
-                                include_bytes!("icons/x.svg"),
-                                tr::close(),
-                            )
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.show_alerts = false;
-                                cx.notify();
-                            })),
+                            view::tool("close-alerts", include_bytes!("icons/x.svg"), tr::close())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.show_alerts = false;
+                                    cx.notify();
+                                })),
                         ),
                 )
             })

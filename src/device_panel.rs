@@ -272,8 +272,7 @@ impl Messenger {
                                 .justify_center()
                                 .gap_3()
                                 .children(symbols.iter().enumerate().map(|(i, glyph)| {
-                                    let desc =
-                                        descriptions.get(i).cloned().unwrap_or_default();
+                                    let desc = descriptions.get(i).cloned().unwrap_or_default();
                                     div()
                                         .flex()
                                         .flex_col()

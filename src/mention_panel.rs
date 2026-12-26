@@ -251,7 +251,12 @@ impl Messenger {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(display))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(display),
+                            )
                             .when(!m.name.is_empty(), |d| {
                                 d.child(
                                     div()

@@ -1,6 +1,6 @@
 use super::*;
-use gpui_kit::base::Disableable;
 use component::{Theme, ThemeMode};
+use gpui_kit::base::Disableable;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -821,8 +821,8 @@ impl Messenger {
                     ),
                 )
             };
-        let default_fonts = current.interface == Typeface::default()
-            && current.messages == Typeface::default();
+        let default_fonts =
+            current.interface == Typeface::default() && current.messages == Typeface::default();
         div()
             .flex()
             .flex_col()

@@ -63,14 +63,7 @@ pub(super) fn commands() -> [Command; 13] {
             "Ctrl+Shift+P",
             "cmd-shift-p",
         ),
-        command(
-            Link,
-            tr::link(),
-            "",
-            "⌘⇧K",
-            "Ctrl+Shift+K",
-            "cmd-shift-k",
-        ),
+        command(Link, tr::link(), "", "⌘⇧K", "Ctrl+Shift+K", "cmd-shift-k"),
         command(
             Quote,
             tr::quote(),
@@ -276,9 +269,7 @@ impl Messenger {
                     .justify_center()
                     .rounded_md()
                     .text_color(tone(0x18191c))
-                    .when(active, |d| {
-                        d.bg(tone(0xe6f2ff)).text_color(tone(0x146fc8))
-                    })
+                    .when(active, |d| d.bg(tone(0xe6f2ff)).text_color(tone(0x146fc8)))
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .when(action == Format::Bold, |d| d.font_weight(FontWeight::BOLD))
                     .when(action == Format::Italic, |d| d.italic())

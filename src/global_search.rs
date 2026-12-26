@@ -1148,11 +1148,15 @@ impl Messenger {
                                     DatePickerState::new(w, cx)
                                         .date_format(element_native::localize::date_formats().0)
                                 });
-                                cx.subscribe_in(&fresh, w, |v, input, _: &DatePickerEvent, w, cx| {
-                                    if v.global.as_ref().is_some_and(|g| g.date == *input) {
-                                        v.run_global(false, w, cx);
-                                    }
-                                })
+                                cx.subscribe_in(
+                                    &fresh,
+                                    w,
+                                    |v, input, _: &DatePickerEvent, w, cx| {
+                                        if v.global.as_ref().is_some_and(|g| g.date == *input) {
+                                            v.run_global(false, w, cx);
+                                        }
+                                    },
+                                )
                                 .detach();
                                 if let Some(g) = &mut v.global {
                                     g.date = fresh;

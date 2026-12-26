@@ -543,10 +543,9 @@ impl Messenger {
                     if v.session
                         .as_ref()
                         .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
-                        && v.manager
-                            .pages
-                            .last()
-                            .is_some_and(|(r, _)| matches!(r, Manage::Member { user, .. } if user == &target))
+                        && v.manager.pages.last().is_some_and(
+                            |(r, _)| matches!(r, Manage::Member { user, .. } if user == &target),
+                        )
                     {
                         v.manager.contact_verified = Some((target, verified));
                         cx.notify();
@@ -557,12 +556,7 @@ impl Messenger {
         .detach();
     }
 
-    fn start_contact_verification(
-        &mut self,
-        user: String,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_contact_verification(&mut self, user: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -1263,13 +1257,16 @@ impl Messenger {
                     | Link { add: false, .. }
             );
             return card
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(item.label.clone()))
-                .children(item.confirmation.clone().map(|text| {
+                .child(
                     div()
-                        .text_sm()
-                        .text_color(tone(0x536980))
-                        .child(text)
-                }))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(item.label.clone()),
+                )
+                .children(
+                    item.confirmation
+                        .clone()
+                        .map(|text| div().text_sm().text_color(tone(0x536980)).child(text)),
+                )
                 .when_some(input.as_ref(), |d, input| {
                     d.child(
                         Input::new(input)
@@ -1339,12 +1336,7 @@ impl Messenger {
                 .cursor_pointer()
                 .hover(|d| d.bg(tone(0xe6f2ff)))
                 .focus_visible(|d| d.border_color(tone(0x2484e8)))
-                .child(
-                    svg()
-                        .data(icon)
-                        .size(px(16.))
-                        .text_color(tone(0x146fc8)),
-                )
+                .child(svg().data(icon).size(px(16.)).text_color(tone(0x146fc8)))
                 .child(
                     div()
                         .max_w_full()

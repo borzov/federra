@@ -35,7 +35,7 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 Federra is a native Matrix client without Electron, Chromium, a JavaScript runtime or embedded third-party widgets. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
-- **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR. To recheck a contact whose identity changed, use that contact’s profile in Element with the same Matrix account.
+- **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
 - **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
 - **Security exceptions.** Desktop **Settings → Security → Danger Zone** can allow unsigned devices or HTTP for explicitly configured loopback servers. Both exceptions default to off, apply across accounts and take effect for newly opened clients. Automatic discovery still requires HTTPS. The SDK uses `rustls` with `aws-lc-rs`. Matrix password login requests do not follow redirects. Full local erasure resets the exceptions.
 - **Storage and session access.** New profiles use a random 256-bit secret for SDK storage. `Saved`, `Policy` and `BackupDraft` redact secrets in debug output. Federra encrypts private records including notification settings, backup setup and revocation state. If saving revocation fails, Federra tries to create an empty marker in that device’s directory to prevent offline reopening. Session credentials use the OS credential store. On iOS, existing device and index entries migrate in place to `AfterFirstUnlockThisDeviceOnly`.
@@ -96,10 +96,15 @@ Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R o
 
 | Action | macOS | Windows |
 | --- | --- | --- |
-| Find a chat | ⌘ K | Ctrl K |
+| Quick chat search | ⌘ K | Ctrl K |
 | Search the current room | ⌘ F | Ctrl F |
+| Global search across all chats | ⌘ ⇧ F | Ctrl Shift F |
+| Insert link | ⌘ ⇧ K | Ctrl Shift K |
 | New chat | ⌘ N | Ctrl N |
+| Previous / next chat | ⌥ ↑ / ⌥ ↓ | Alt ↑ / Alt ↓ |
 | Settings | ⌘ , | Ctrl , |
+| Lock Federra | ⌘ L | Ctrl L |
+| Keyboard shortcuts | ⌘ / | Ctrl / |
 | Send / insert a line break | Enter / Shift Enter | Enter / Shift Enter |
 | Close a menu or cancel selection | Esc | Esc |
 

@@ -53,7 +53,10 @@ enum Input {
 #[derive(Clone, uniffi::Enum)]
 pub enum CheckState {
     Waiting,
-    Qr { width: u32, modules: Vec<u8> },
+    Qr {
+        width: u32,
+        modules: Vec<u8>,
+    },
     Scan,
     Scanned,
     Compare {
@@ -273,7 +276,9 @@ async fn run_user(
                 });
             }
             Request::Ready { their_methods, .. } => {
-                if request.other_user_id() != user || !their_methods.contains(&VerificationMethod::SasV1) {
+                if request.other_user_id() != user
+                    || !their_methods.contains(&VerificationMethod::SasV1)
+                {
                     request.cancel().await?;
                     return Ok(CheckState::Cancelled);
                 }

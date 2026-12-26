@@ -255,10 +255,7 @@ impl Messenger {
             .enumerate()
             .filter(move |(_, c)| {
                 if let Some(folder) = custom_folder.as_deref() {
-                    !c.invited
-                        && !c.space
-                        && !c.archived
-                        && c.folders.iter().any(|f| f == folder)
+                    !c.invited && !c.space && !c.archived && c.folders.iter().any(|f| f == folder)
                 } else {
                     element_native::room_matches_filter(
                         filter as u32,
@@ -475,15 +472,15 @@ impl Messenger {
                                 let badge_bg = if active {
                                     rgb(0xffffff)
                                 } else if muted {
-                                    rgb(if appearance::dark() { 0x4b5563 } else { 0x9aa8b8 })
+                                    rgb(if appearance::dark() {
+                                        0x4b5563
+                                    } else {
+                                        0x9aa8b8
+                                    })
                                 } else {
                                     rgb(0x2484e8)
                                 };
-                                let badge_fg = if active {
-                                    rgb(0x146fc8)
-                                } else {
-                                    rgb(0xffffff)
-                                };
+                                let badge_fg = if active { rgb(0x146fc8) } else { rgb(0xffffff) };
                                 d.child(
                                     div()
                                         .opacity(if chat.unread == 0 {
@@ -513,7 +510,11 @@ impl Messenger {
                                 let dot_bg = if active {
                                     rgb(0xffffff)
                                 } else if muted {
-                                    rgb(if appearance::dark() { 0x4b5563 } else { 0x9aa8b8 })
+                                    rgb(if appearance::dark() {
+                                        0x4b5563
+                                    } else {
+                                        0x9aa8b8
+                                    })
                                 } else {
                                     rgb(0x2484e8)
                                 };
@@ -696,9 +697,7 @@ impl Messenger {
                         && v.session
                             .as_ref()
                             .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
-                        && v.rooms
-                            .iter()
-                            .any(|r| r.id == id && !r.invited && !r.space)
+                        && v.rooms.iter().any(|r| r.id == id && !r.invited && !r.space)
                     {
                         v.manager.rights = rights;
                         v.show_native_room_menu(id, position, w, cx);
@@ -1231,15 +1230,8 @@ impl Messenger {
                     .into_iter()
                     .chain(folders.iter().cloned().map(SharedString::from));
                     d.child(
-                        div()
-                            .id("sidebar-tabs-scroll")
-                            .overflow_x_scroll()
-                            .child(
-                                sidebar_tabs(
-                                    self.appearance.motion,
-                                    "filter-indicator",
-                                    self.filter,
-                                )
+                        div().id("sidebar-tabs-scroll").overflow_x_scroll().child(
+                            sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
                                 .children(tab_labels.enumerate().map(|(i, name)| {
                                     let folder_name = (i >= 5).then(|| folders[i - 5].clone());
                                     sidebar_tab(("filter", i), name, self.filter == i)
@@ -1253,7 +1245,7 @@ impl Messenger {
                                             cx.notify()
                                         }))
                                 })),
-                            ),
+                        ),
                     )
                     .when_some(empty, |d, message| {
                         d.child(
@@ -1356,9 +1348,16 @@ impl Messenger {
                                     include_bytes!("icons/layers.svg"),
                                     tr::spaces(),
                                 )
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.manage(element_native::Manage::Spaces, String::new(), w, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    |v, _, w, cx| {
+                                        v.manage(
+                                            element_native::Manage::Spaces,
+                                            String::new(),
+                                            w,
+                                            cx,
+                                        )
+                                    },
+                                )),
                             )
                             .child(
                                 toolbar_button(
@@ -2389,7 +2388,9 @@ impl Messenger {
                                         .justify_center()
                                         .child(
                                             svg()
-                                                .data(include_bytes!("icons/map-pin.svg").as_slice())
+                                                .data(
+                                                    include_bytes!("icons/map-pin.svg").as_slice(),
+                                                )
                                                 .size(px(18.))
                                                 .text_color(rgb(0xffffff)),
                                         ),
@@ -2499,9 +2500,7 @@ impl Messenger {
                                 )
                                 .child(
                                     svg()
-                                        .data(
-                                            include_bytes!("icons/chevron-right.svg").as_slice(),
-                                        )
+                                        .data(include_bytes!("icons/chevron-right.svg").as_slice())
                                         .size(px(13.))
                                         .text_color(pill_fg),
                                 )
@@ -2535,9 +2534,8 @@ impl Messenger {
                                     div()
                                         .id(("edited-badge", i))
                                         .when(!selecting, |b| {
-                                            b.cursor_pointer()
-                                                .hover(|s| s.underline())
-                                                .on_click(cx.listener(move |v, _, w, cx| {
+                                            b.cursor_pointer().hover(|s| s.underline()).on_click(
+                                                cx.listener(move |v, _, w, cx| {
                                                     cx.stop_propagation();
                                                     v.open_event_inspector(
                                                         edited_id.clone(),
@@ -2545,7 +2543,8 @@ impl Messenger {
                                                         w,
                                                         cx,
                                                     );
-                                                }))
+                                                }),
+                                            )
                                         })
                                         .child(tr::edited_short()),
                                 )
@@ -2826,7 +2825,7 @@ impl Messenger {
             .rounded(px(14.))
             .border_1()
             .border_color(appearance::surface_border())
-            .shadow_xl()
+            .shadow_lg()
             .bg(tone(0xffffff))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -2835,23 +2834,24 @@ impl Messenger {
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                        if showing_source {
+                            tr::view_source()
+                        } else {
+                            tr::edit_history()
+                        },
+                    ))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if showing_source {
-                                tr::view_source()
-                            } else {
-                                tr::edit_history()
-                            }),
-                    )
-                    .child(
-                        tool("close-inspector", include_bytes!("icons/x.svg"), tr::close())
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                v.inspected_event = None;
-                                v.focus_composer(w, cx);
-                                cx.notify();
-                            })),
+                        tool(
+                            "close-inspector",
+                            include_bytes!("icons/x.svg"),
+                            tr::close(),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.inspected_event = None;
+                            v.focus_composer(w, cx);
+                            cx.notify();
+                        })),
                     ),
             )
             .when(has_history, |d| {
@@ -3162,9 +3162,9 @@ impl Render for Messenger {
             .as_ref()
             .and_then(|s| s.sync_feed().pending_device());
         let notice = self.notice_banner(cx);
-        let error = self
-            .error_banner()
-            .filter(|_| !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats);
+        let error = self.error_banner().filter(|_| {
+            !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats
+        });
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed
@@ -3262,10 +3262,7 @@ impl Render for Messenger {
             .text_color(tone(0x101010))
             .when(separate, |d| {
                 let dark_photo = self.media.as_ref().is_some_and(|p| p.image.is_some());
-                d.child(
-                    drawer::title_row(px(40.))
-                        .when(dark_photo, |d| d.bg(rgb(0x1b2838))),
-                )
+                d.child(drawer::title_row(px(40.)).when(dark_photo, |d| d.bg(rgb(0x1b2838))))
             })
             .children(notice)
             .when_some(

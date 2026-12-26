@@ -996,13 +996,8 @@ impl Messenger {
                                 .text_color(tone(0x718196))
                                 .child(tr::no_keywords_yet())
                         } else {
-                            div()
-                                .px_3()
-                                .py_2()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(self.desktop.keywords.iter().enumerate().map(|(i, kw)| {
+                            div().px_3().py_2().flex().flex_wrap().gap_2().children(
+                                self.desktop.keywords.iter().enumerate().map(|(i, kw)| {
                                     let target = kw.clone();
                                     div()
                                         .flex()
@@ -1023,15 +1018,18 @@ impl Messenger {
                                                 include_bytes!("icons/x.svg"),
                                                 tr::remove(),
                                             )
-                                            .on_click(cx.listener(move |v, _, w, cx| {
-                                                v.remove_notification_keyword(
-                                                    target.clone(),
-                                                    w,
-                                                    cx,
-                                                )
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |v, _, w, cx| {
+                                                    v.remove_notification_keyword(
+                                                        target.clone(),
+                                                        w,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
                                         )
-                                }))
+                                }),
+                            )
                         }),
                 )
             })

@@ -239,8 +239,7 @@ impl Messenger {
                                 if v.busy {
                                     return;
                                 }
-                                let gallery =
-                                    v.media.as_ref().is_some_and(|p| !p.items.is_empty());
+                                let gallery = v.media.as_ref().is_some_and(|p| !p.items.is_empty());
                                 v.leave_viewer(w, cx);
                                 if !gallery {
                                     v.show_media(w, cx);

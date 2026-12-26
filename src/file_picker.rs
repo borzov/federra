@@ -339,9 +339,8 @@ impl Messenger {
                             Some(full) => (full.posts, full.names, full.has_older),
                             None => (fallback_posts, fallback_names, fallback_older),
                         };
-                        let content = format_chat_export(
-                            &title, &room_id, &posts, &names, has_older, format,
-                        );
+                        let content =
+                            format_chat_export(&title, &room_id, &posts, &names, has_older, format);
                         let mut file =
                             std::fs::File::create(&path).map_err(|_| ChatError::Attachment)?;
                         file.write_all(content.as_bytes())

@@ -385,8 +385,7 @@ impl Messenger {
                         Ok(path)
                     },
                     |v, path, w, cx| {
-                        v.key_passphrase
-                            .update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
                         v.key_file_note = Some(tr::keys_exported().to_owned());
                         cx.reveal_path(&path);
                     },
@@ -438,8 +437,7 @@ impl Messenger {
                     cx,
                     move || session.import_room_keys(path, pass),
                     |v, imported, w, cx| {
-                        v.key_passphrase
-                            .update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
                         v.key_file_note = Some(tr::keys_imported_count(&imported));
                         v.refresh(w, cx);
                     },
@@ -895,8 +893,7 @@ impl Messenger {
                                 .child(tr::manual_key_file_help()),
                         )
                         .child(
-                            Input::new(&self.key_passphrase)
-                                .aria_label(tr::key_file_passphrase()),
+                            Input::new(&self.key_passphrase).aria_label(tr::key_file_passphrase()),
                         )
                         .child(
                             div()

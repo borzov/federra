@@ -113,10 +113,7 @@ impl Messenger {
     }
 
     pub(super) fn step_chat(&mut self, prev: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
-            || self.editing.is_some()
-            || self.poll_draft.is_some()
-            || self.thread.is_some()
+        if self.busy || self.editing.is_some() || self.poll_draft.is_some() || self.thread.is_some()
         {
             return;
         }
@@ -397,7 +394,9 @@ impl Messenger {
             return self.leave_viewer(w, cx);
         } else {
             match self.panel {
-                Panel::Security if self.in_settings && self.privacy.pending_danger.take().is_some() => {
+                Panel::Security
+                    if self.in_settings && self.privacy.pending_danger.take().is_some() =>
+                {
                     cx.notify();
                     return;
                 }

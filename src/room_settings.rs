@@ -77,50 +77,50 @@ impl Messenger {
             cx.new(|cx| {
                 kind.observe(w, cx);
                 let mut v = Self::new(w, cx);
-                    v.search = Self::filter_input(w, cx, tr::search_settings());
-                    v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
+                v.search = Self::filter_input(w, cx, tr::search_settings());
+                v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
+                let main = owner.read(cx);
+                v.in_settings = true;
+                v.restored = true;
+                v.appearance = main.appearance.clone();
+                v.privacy.activity = main.privacy.activity.clone();
+                v.session = Some(session.clone());
+                v.rooms = main.rooms.clone();
+                v.room_settings = Some(RoomSettings {
+                    id: id.clone(),
+                    options: None,
+                    section: 0,
+                    pending: None,
+                    adding: false,
+                });
+                let room_id = id.clone();
+                let valid = move |m: &Messenger| {
+                    !m.privacy.locked
+                        && m.connection != Some(Connection::Expired)
+                        && m.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                        && m.rooms.iter().any(|r| r.id == id && !r.invited)
+                };
+                if !valid(main) {
+                    w.remove_window();
+                    return v;
+                }
+                cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
+                    .detach();
+                cx.observe_in(&owner, w, move |child, owner, w, cx| {
                     let main = owner.read(cx);
-                    v.in_settings = true;
-                    v.restored = true;
-                    v.appearance = main.appearance.clone();
-                    v.privacy.activity = main.privacy.activity.clone();
-                    v.session = Some(session.clone());
-                    v.rooms = main.rooms.clone();
-                    v.room_settings = Some(RoomSettings {
-                        id: id.clone(),
-                        options: None,
-                        section: 0,
-                        pending: None,
-                        adding: false,
-                    });
-                    let room_id = id.clone();
-                    let valid = move |m: &Messenger| {
-                        !m.privacy.locked
-                            && m.connection != Some(Connection::Expired)
-                            && m.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
-                            && m.rooms.iter().any(|r| r.id == id && !r.invited)
-                    };
                     if !valid(main) {
                         w.remove_window();
-                        return v;
+                        return;
                     }
-                    cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
-                        .detach();
-                    cx.observe_in(&owner, w, move |child, owner, w, cx| {
-                        let main = owner.read(cx);
-                        if !valid(main) {
-                            w.remove_window();
-                            return;
-                        }
-                        child.rooms.clone_from(&main.rooms);
-                        cx.notify();
-                    })
-                    .detach();
-                    v.load_room_sound(&room_id, cx);
-                    v.change_room(None, None, w, cx);
-                    v
+                    child.rooms.clone_from(&main.rooms);
+                    cx.notify();
                 })
-            });
+                .detach();
+                v.load_room_sound(&room_id, cx);
+                v.change_room(None, None, w, cx);
+                v
+            })
+        });
         cx.spawn_in(w, async move |this, cx| {
             let opened = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
@@ -139,13 +139,15 @@ impl Messenger {
                     }
                 })
                 .detach();
-                cx.subscribe_in(&child, w, |v, _, change: &settings::Change, w, cx| {
-                    match change {
+                cx.subscribe_in(
+                    &child,
+                    w,
+                    |v, _, change: &settings::Change, w, cx| match change {
                         settings::Change::OpenNotifications => v.open_notification_settings(w, cx),
                         settings::Change::RefreshRooms => v.refresh(w, cx),
                         _ => {}
-                    }
-                })
+                    },
+                )
                 .detach();
             });
         })
@@ -475,9 +477,10 @@ impl Messenger {
                         .child(
                             Button::new("confirm-change")
                                 .disabled(self.busy)
-                                .when(matches!(change, RemoveLocal { .. } | Unpublish { .. }), |b| {
-                                    b.danger()
-                                })
+                                .when(
+                                    matches!(change, RemoveLocal { .. } | Unpublish { .. }),
+                                    |b| b.danger(),
+                                )
                                 .when(
                                     !matches!(change, RemoveLocal { .. } | Unpublish { .. }),
                                     |b| b.primary(),
@@ -489,7 +492,10 @@ impl Messenger {
                         ),
                 );
         }
-        let menu = |id: ElementId, label: String, choices: Vec<(String, RoomChange, bool)>| -> AnyElement {
+        let menu = |id: ElementId,
+                    label: String,
+                    choices: Vec<(String, RoomChange, bool)>|
+         -> AnyElement {
             let owner = cx.weak_entity();
             let trigger = Button::new(id)
                 .compact()

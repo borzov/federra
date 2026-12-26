@@ -381,11 +381,19 @@ impl Messenger {
                     (tr::new_chat_title(), if mac { "⌘N" } else { "Ctrl+N" }),
                     (
                         tr::previous_chat(),
-                        if mac { "⌥↑ / ⌘⇞" } else { "Alt+↑ / Ctrl+PgUp" },
+                        if mac {
+                            "⌥↑ / ⌘⇞"
+                        } else {
+                            "Alt+↑ / Ctrl+PgUp"
+                        },
                     ),
                     (
                         tr::next_chat(),
-                        if mac { "⌥↓ / ⌘⇟" } else { "Alt+↓ / Ctrl+PgDn" },
+                        if mac {
+                            "⌥↓ / ⌘⇟"
+                        } else {
+                            "Alt+↓ / Ctrl+PgDn"
+                        },
                     ),
                     (tr::settings_title(), if mac { "⌘," } else { "Ctrl+," }),
                     (tr::lock_now(), if mac { "⌘L" } else { "Ctrl+L" }),
@@ -487,8 +495,7 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let profile_modal = self.in_settings && self.panel == Panel::Manage;
-        let account_modal =
-            self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget);
+        let account_modal = self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget);
         let sheet = profile_modal || account_modal;
         let section = if profile_modal {
             self.manager.from_settings.unwrap_or(Panel::General)
@@ -1153,17 +1160,14 @@ impl Messenger {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(matrix_id(
-                                                user.to_owned(),
-                                                self.is_copied(user),
-                                                matrix_to_url(user)
-                                                    .is_some_and(|u| self.is_copied(&u)),
-                                                cx,
-                                            )),
-                                    )
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                        matrix_id(
+                                            user.to_owned(),
+                                            self.is_copied(user),
+                                            matrix_to_url(user).is_some_and(|u| self.is_copied(&u)),
+                                            cx,
+                                        ),
+                                    ))
                                     .child(
                                         div()
                                             .text_size(rems(12. / 13.))

@@ -1,7 +1,7 @@
 use super::*;
-use gpui_kit::base::Disableable;
 use component::Sizable;
 use element_native::QueueAction;
+use gpui_kit::base::Disableable;
 
 pub(super) fn menu_item(
     id: (&'static str, usize),
@@ -338,7 +338,7 @@ impl Messenger {
                     div()
                         .flex_1()
                         .text_sm()
-                        .text_color(tone(0x334155))
+                        .text_color(tone(0x18191c))
                         .child(format!(
                             "{} ({})",
                             crate::tr::delete_for_everyone(),
@@ -475,12 +475,14 @@ impl Messenger {
                                     tr::insert_emoji(),
                                 )
                                 .when(self.emoji_picker, |b| b.bg(tone(0xe6f2ff)))
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    let open = !v.emoji_picker;
-                                    v.clear_popups();
-                                    v.emoji_picker = open;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |v, _, _, cx| {
+                                        let open = !v.emoji_picker;
+                                        v.clear_popups();
+                                        v.emoji_picker = open;
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                         ),
                 )
@@ -941,7 +943,8 @@ impl Messenger {
                 .child(drawer::separator().my(px(2.)))
         });
         // Group 1: Primary conversation actions (Reply, Thread, Edit, Pin)
-        let has_group1 = self.can_reply() || (post.mine && post.editable) || self.pins.allowed || true;
+        let has_group1 =
+            self.can_reply() || (post.mine && post.editable) || self.pins.allowed || true;
         let row = row
             .when(self.can_reply(), |d| {
                 d.child(
@@ -1092,7 +1095,9 @@ impl Messenger {
         let event = post.id.clone();
         let user = post.sender.clone();
         row.child(drawer::separator().my(px(2.)))
-            .when(show_mention, |d| d.child(self.mention_button(post, index, cx)))
+            .when(show_mention, |d| {
+                d.child(self.mention_button(post, index, cx))
+            })
             .when(show_details, |d| {
                 d.child(
                     menu_item(
@@ -1140,19 +1145,19 @@ impl Messenger {
                 })),
             )
             .when(post.mine, |d| {
-            d.child(drawer::separator().my(px(2.))).child(
-                actions::menu_item(
-                    ("delete", index),
-                    include_bytes!("icons/trash-2.svg"),
-                    crate::tr::delete(),
+                d.child(drawer::separator().my(px(2.))).child(
+                    actions::menu_item(
+                        ("delete", index),
+                        include_bytes!("icons/trash-2.svg"),
+                        crate::tr::delete(),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if !v.busy {
+                            v.pending_delete = Some(id.clone());
+                            cx.notify();
+                        }
+                    })),
                 )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    if !v.busy {
-                        v.pending_delete = Some(id.clone());
-                        cx.notify();
-                    }
-                })),
-            )
-        })
+            })
     }
 }

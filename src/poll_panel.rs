@@ -103,16 +103,18 @@ impl Messenger {
                                 include_bytes!("icons/x.svg"),
                                 crate::tr::remove(),
                             )
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if !v.busy
-                                    && let Some(d) = &mut v.poll_draft
-                                    && d.answers.len() > 2
-                                    && i < d.answers.len()
-                                {
-                                    d.answers.remove(i);
-                                    cx.notify();
-                                }
-                            })),
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    if !v.busy
+                                        && let Some(d) = &mut v.poll_draft
+                                        && d.answers.len() > 2
+                                        && i < d.answers.len()
+                                    {
+                                        d.answers.remove(i);
+                                        cx.notify();
+                                    }
+                                },
+                            )),
                         )
                     })
             }))
@@ -215,13 +217,18 @@ impl Messenger {
             .min_w(px(236.))
             .mt(px(4.))
             .gap(px(6.))
-            .child(div().text_xs().text_color(subtitle_color).child(if poll.closed {
-                crate::tr::poll_closed()
-            } else if poll.hidden {
-                crate::tr::results_when_closed()
-            } else {
-                crate::tr::poll_members_can_see_votes()
-            }))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(subtitle_color)
+                    .child(if poll.closed {
+                        crate::tr::poll_closed()
+                    } else if poll.hidden {
+                        crate::tr::results_when_closed()
+                    } else {
+                        crate::tr::poll_members_can_see_votes()
+                    }),
+            )
             .children(poll.choices.iter().enumerate().map(|(i, choice)| {
                 let event = post.id.clone();
                 let answer = choice.id.clone();
@@ -317,18 +324,13 @@ impl Messenger {
                     )
                     .when(!poll.hidden && total > 0, |d| {
                         d.child(
-                            div()
-                                .h(px(4.))
-                                .w_full()
-                                .rounded_full()
-                                .bg(track_bg)
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded_full()
-                                        .w(relative(choice.votes as f32 / total as f32))
-                                        .bg(fill_bg),
-                                ),
+                            div().h(px(4.)).w_full().rounded_full().bg(track_bg).child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(choice.votes as f32 / total as f32))
+                                    .bg(fill_bg),
+                            ),
                         )
                     })
             }))

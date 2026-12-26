@@ -156,14 +156,16 @@ impl Messenger {
                                                 tr::remove(),
                                             )
                                             .disabled(self.busy)
-                                            .on_click(cx.listener(move |v, _, _, cx| {
-                                                if idx < v.group_members.len()
-                                                    && v.group_members.len() > 1
-                                                {
-                                                    v.group_members.remove(idx);
-                                                    cx.notify();
-                                                }
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |v, _, _, cx| {
+                                                    if idx < v.group_members.len()
+                                                        && v.group_members.len() > 1
+                                                    {
+                                                        v.group_members.remove(idx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
                                         )
                                     }),
                             )

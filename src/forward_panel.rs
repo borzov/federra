@@ -109,88 +109,86 @@ impl Messenger {
     }
 
     pub(super) fn forward_panel(&self, forward: &Forward, cx: &Context<Self>) -> impl IntoElement {
-        let card = div()
-            .flex()
-            .flex_col()
-            .w(px(470.))
-            .max_w_full()
-            .shadow_lg()
-            .max_h(relative(0.9))
-            .bg(tone(0xffffff))
-            .border_1()
-            .border_color(appearance::surface_border())
-            .rounded(px(14.))
-            .p_5()
-            .gap_3()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(if forward.attachment {
+        let card =
+            div()
+                .flex()
+                .flex_col()
+                .w(px(470.))
+                .max_w_full()
+                .shadow_lg()
+                .max_h(relative(0.9))
+                .bg(tone(0xffffff))
+                .border_1()
+                .border_color(appearance::surface_border())
+                .rounded(px(14.))
+                .p_5()
+                .gap_3()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(
+                    if forward.attachment {
                         crate::tr::forward_file()
                     } else {
                         crate::tr::forward_text()
-                    }),
-            )
-            .when_some(forward.warning, |d, warning| {
-                d.child(
-                    div()
-                        .text_sm()
-                        .text_color(tone(0xa93324))
-                        .child(format!("⚠ {warning}")),
-                )
-            })
-            .child(
-                div()
-                    .id("quoted")
-                    .max_h(px(120.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .border_l(px(3.))
-                    .border_color(tone(0x2484e8))
-                    .bg(tone(0xf4f8fc))
-                    .text_sm()
-                    .child(forward.body.clone()),
-            )
-            .when_some(forward.caption.as_ref(), |d, caption| {
-                d.when(forward.include_caption, |d| {
+                    },
+                ))
+                .when_some(forward.warning, |d, warning| {
                     d.child(
                         div()
-                            .id("forward-caption")
-                            .max_h(px(80.))
-                            .overflow_y_scroll()
                             .text_sm()
-                            .child(caption.clone()),
+                            .text_color(tone(0xa93324))
+                            .child(format!("⚠ {warning}")),
                     )
                 })
                 .child(
-                    Button::new("toggle-caption")
-                        .ghost()
-                        .compact()
-                        .label(if forward.include_caption {
-                            tr::remove_caption()
-                        } else {
-                            tr::restore_caption()
-                        })
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            if !v.busy
-                                && let Some(f) = &mut v.forward
-                            {
-                                f.include_caption = !f.include_caption;
-                                cx.notify();
-                            }
-                        })),
+                    div()
+                        .id("quoted")
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_l(px(3.))
+                        .border_color(tone(0x2484e8))
+                        .bg(tone(0xf4f8fc))
+                        .text_sm()
+                        .child(forward.body.clone()),
                 )
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(tone(0x697383))
-                    .child(crate::tr::sent_by_you_without_a_link_to()),
-            );
+                .when_some(forward.caption.as_ref(), |d, caption| {
+                    d.when(forward.include_caption, |d| {
+                        d.child(
+                            div()
+                                .id("forward-caption")
+                                .max_h(px(80.))
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .child(caption.clone()),
+                        )
+                    })
+                    .child(
+                        Button::new("toggle-caption")
+                            .ghost()
+                            .compact()
+                            .label(if forward.include_caption {
+                                tr::remove_caption()
+                            } else {
+                                tr::restore_caption()
+                            })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if !v.busy
+                                    && let Some(f) = &mut v.forward
+                                {
+                                    f.include_caption = !f.include_caption;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tone(0x697383))
+                        .child(crate::tr::sent_by_you_without_a_link_to()),
+                );
         let choices = self.destinations(forward, cx);
         if let Some(chat) = &forward.recipient {
             return card

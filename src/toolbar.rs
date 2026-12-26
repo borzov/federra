@@ -96,9 +96,8 @@ pub(super) fn commands(
                                     )
                                     .action(Box::new(ToolbarAction(room.clone(), Command::Read))),
                             ),
-                            Some(Command::ExportChat(_)) => entries.iter().fold(
-                                menu,
-                                |menu, (title, _, command)| {
+                            Some(Command::ExportChat(_)) => {
+                                entries.iter().fold(menu, |menu, (title, _, command)| {
                                     menu.item(
                                         appearance::menu_choice(format!("{label} ({title})"))
                                             .icon(
@@ -110,8 +109,8 @@ pub(super) fn commands(
                                                 *command,
                                             ))),
                                     )
-                                },
-                            ),
+                                })
+                            }
                             _ => menu,
                         }
                     }

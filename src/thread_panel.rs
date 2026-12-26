@@ -357,15 +357,9 @@ impl Messenger {
                                     .truncate()
                                     .child(crate::tr::thread_title()),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(tone(0x536980))
-                                    .truncate()
-                                    .child(crate::tr::thread_replies_loaded(
-                                        t.posts.len().saturating_sub(1),
-                                    )),
-                            ),
+                            .child(div().text_xs().text_color(tone(0x536980)).truncate().child(
+                                crate::tr::thread_replies_loaded(t.posts.len().saturating_sub(1)),
+                            )),
                     )
                     .when(unread > 0, |d| {
                         let target = t.posts.last().unwrap().id.clone();

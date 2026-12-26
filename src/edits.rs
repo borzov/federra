@@ -326,7 +326,11 @@ pub(super) fn collect_edit_versions(
             body,
         });
     }
-    replacements.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then(a.event_id.cmp(&b.event_id)));
+    replacements.sort_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then(a.event_id.cmp(&b.event_id))
+    });
     versions.extend(replacements);
     versions
 }

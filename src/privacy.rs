@@ -441,13 +441,16 @@ impl Messenger {
                     .when(pin && p.options.limit > 0, |d| {
                         let left = p.options.limit.saturating_sub(p.failures);
                         let color = if p.failures > 0 { 0xa93324 } else { 0x536980 };
-                        d.child(div().text_center().text_color(tone(color)).child(
-                            if left == 1 {
-                                tr::last_attempt_an_incorrect_pin_or_passphrase().to_owned()
-                            } else {
-                                format!("{} {left}", tr::attempts_before_local_data_erasure())
-                            },
-                        ))
+                        d.child(
+                            div()
+                                .text_center()
+                                .text_color(tone(color))
+                                .child(if left == 1 {
+                                    tr::last_attempt_an_incorrect_pin_or_passphrase().to_owned()
+                                } else {
+                                    format!("{} {left}", tr::attempts_before_local_data_erasure())
+                                }),
+                        )
                     })
                     .when(pin, |d| {
                         d.child(
@@ -532,11 +535,7 @@ impl Messenger {
                         let menu = values.iter().fold(
                             component::native_menu::NativeMenu::new(),
                             |menu, &(n, name)| {
-                                menu.menu_with_check(
-                                    name,
-                                    selected == n,
-                                    Box::new(make_action(n)),
-                                )
+                                menu.menu_with_check(name, selected == n, Box::new(make_action(n)))
                             },
                         );
                         menu.show(event.position(), w, cx);
@@ -731,15 +730,17 @@ impl Messenger {
                                 .label(tr::disable())
                                 .on_click(cx.listener(|v, _, w, cx| v.save_security(false, w, cx))),
                         )
-                        .child(Button::new("lock-now").label(tr::lock_now()).on_click(
-                            cx.listener(|v, _, w, cx| {
-                                if v.in_settings {
-                                    cx.emit(settings::Change::Lock)
-                                } else {
-                                    v.lock_screen(w, cx)
-                                }
-                            }),
-                        ))
+                        .child(
+                            Button::new("lock-now")
+                                .label(tr::lock_now())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    if v.in_settings {
+                                        cx.emit(settings::Change::Lock)
+                                    } else {
+                                        v.lock_screen(w, cx)
+                                    }
+                                })),
+                        )
                     })
                     .child(div().flex_1())
                     .child(
@@ -805,7 +806,7 @@ impl Messenger {
                             ))
                             .child(
                                 Switch::new("danger-unverified-devices")
-                                    .color(rgb(0xa93324))
+                                    .color(tone(0xa93324))
                                     .accessibility_label(tr::allow_unverified_devices())
                                     .checked(p.danger.allow_unverified_devices)
                                     .on_change(cx.listener(|v, enabled: &bool, _, cx| {
@@ -826,7 +827,7 @@ impl Messenger {
                             ))
                             .child(
                                 Switch::new("danger-insecure-http")
-                                    .color(rgb(0xa93324))
+                                    .color(tone(0xa93324))
                                     .accessibility_label(tr::allow_insecure_http())
                                     .checked(p.danger.allow_insecure_http)
                                     .on_change(cx.listener(|v, enabled: &bool, _, cx| {
@@ -900,14 +901,12 @@ impl Messenger {
                                 .justify_end()
                                 .gap_2()
                                 .pt_2()
-                                .child(
-                                    Button::new("danger-cancel")
-                                        .label(tr::cancel())
-                                        .on_click(cx.listener(|v, _, _, cx| {
-                                            v.privacy.pending_danger = None;
-                                            cx.notify();
-                                        })),
-                                )
+                                .child(Button::new("danger-cancel").label(tr::cancel()).on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        v.privacy.pending_danger = None;
+                                        cx.notify();
+                                    }),
+                                ))
                                 .child(
                                     Button::new("danger-confirm")
                                         .danger()

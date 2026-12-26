@@ -100,11 +100,7 @@ impl Messenger {
                         tone(if mine { 0x0057ad } else { 0xe7f1fa })
                     })
                     .text_color(if blue {
-                        if mine {
-                            rgb(0x0057ad)
-                        } else {
-                            rgb(0xffffff)
-                        }
+                        if mine { rgb(0x0057ad) } else { rgb(0xffffff) }
                     } else if mine {
                         rgb(0xffffff)
                     } else {
@@ -163,11 +159,7 @@ impl Messenger {
                         } else {
                             tone(0xe7f1fa)
                         })
-                        .text_color(if blue {
-                            rgb(0xffffff)
-                        } else {
-                            tone(0x205d92)
-                        })
+                        .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
                         .child(format!("+{extra}")),
                 )
             })
@@ -184,11 +176,7 @@ impl Messenger {
                     } else {
                         tone(0xe7f1fa)
                     })
-                    .text_color(if blue {
-                        rgb(0xffffff)
-                    } else {
-                        tone(0x205d92)
-                    })
+                    .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
                     .text_xs()
                     .child("+"),
             )
@@ -262,7 +250,12 @@ impl Messenger {
                     .px_0()
                     .accessibility_label(tr::choose_reaction())
                     .tooltip(tr::choose_reaction())
-                    .child(div().text_size(px(15.)).text_color(tone(0x536980)).child("+"))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(tone(0x536980))
+                            .child("+"),
+                    )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.clear_popups();
                         v.reaction_target = Some(target.clone());

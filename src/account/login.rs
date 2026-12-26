@@ -47,7 +47,11 @@ impl Messenger {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().font_weight(FontWeight::MEDIUM).child(target.account()))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(target.account()),
+            )
             .child(
                 div()
                     .text_sm()

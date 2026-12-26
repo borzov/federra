@@ -286,11 +286,15 @@ impl Messenger {
                 .masked(true)
                 .placeholder(tr::key_file_passphrase())
         });
-        cx.subscribe_in(&key_passphrase, window, |_, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &key_passphrase,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         let view = Self {
             pin,
@@ -918,8 +922,8 @@ impl Messenger {
         {
             self.action_menu = None;
             self.pending_delete = None;
-        self.confirm_bulk_delete = false;
-        self.inspected_event = None;
+            self.confirm_bulk_delete = false;
+            self.inspected_event = None;
         }
         self.posts = page.posts;
         self.pending = page.pending;

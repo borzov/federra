@@ -302,6 +302,9 @@ mod tests {
         assert!((rev_start - mid).abs() < 1e-4, "{rev_start} vs {mid}");
         let (rev_later, _) = track.step(0., now + Duration::from_millis(55), 100);
         assert!(rev_later < mid && rev_later >= 0., "rev_later={rev_later}");
-        assert_eq!(track.step(0., now + Duration::from_millis(200), 100), (0., false));
+        assert_eq!(
+            track.step(0., now + Duration::from_millis(200), 100),
+            (0., false)
+        );
     }
 }
