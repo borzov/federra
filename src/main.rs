@@ -153,6 +153,7 @@ struct Messenger {
     first_unread: Option<Unread>,
     read_target: Option<String>,
     auto_read: Option<String>,
+    typing_sent: Option<(String, std::time::Instant)>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
     thread: Option<thread_panel::Discussion>,
@@ -246,6 +247,8 @@ impl Messenger {
                 view.sync_format(&view.draft.clone(), window, cx);
                 view.save_draft(cx);
                 view.suggest(window, cx);
+                let active = !view.draft.read(cx).value().trim().is_empty();
+                view.notify_typing(active, cx);
             }
         })
         .detach();
@@ -336,6 +339,7 @@ impl Messenger {
             first_unread: None,
             read_target: None,
             auto_read: None,
+            typing_sent: None,
             pins: Default::default(),
             forward: None,
             thread: None,
@@ -524,6 +528,7 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
+        self.clear_typing(cx);
         self.backup_note = None;
         let key = self.recovery.read(cx).value().to_string();
         self.recovery
@@ -740,6 +745,7 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
+        self.clear_typing(cx);
         self.busy = true;
         self.error = None;
         let session = self.session.as_ref().map(Arc::downgrade);
@@ -885,6 +891,57 @@ impl Messenger {
         self.reply = draft.reply;
     }
 
+    fn notify_typing(&mut self, typing: bool, cx: &mut Context<Self>) {
+        if typing && !self.appearance.send_typing {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Some(room_id) = self.current.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        if typing {
+            if self.typing_sent.as_ref().is_some_and(|(id, at)| {
+                id == &room_id && at.elapsed() < std::time::Duration::from_secs(4)
+            }) {
+                return;
+            }
+            self.typing_sent = Some((room_id.clone(), std::time::Instant::now()));
+        } else {
+            let Some((prev, _)) = self.typing_sent.take() else {
+                return;
+            };
+            if prev != room_id {
+                let s = session.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = s.send_typing(prev, false);
+                    })
+                    .detach();
+                return;
+            }
+        }
+        cx.background_executor()
+            .spawn(async move {
+                let _ = session.send_typing(room_id, typing);
+            })
+            .detach();
+    }
+
+    fn clear_typing(&mut self, cx: &mut Context<Self>) {
+        let Some((room_id, _)) = self.typing_sent.take() else {
+            return;
+        };
+        if let Some(session) = self.session.clone() {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = session.send_typing(room_id, false);
+                })
+                .detach();
+        }
+    }
+
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
         self.open_at(chat, None, window, cx);
     }
@@ -902,6 +959,7 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
+        self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
         self.search_choice = None;
         if chat.space && !chat.invited {

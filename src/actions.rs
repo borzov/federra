@@ -64,6 +64,7 @@ impl Messenger {
         if !element_native::can_submit(&body, self.busy) {
             return;
         }
+        self.clear_typing(cx);
         let sent = body.clone();
         let html = self.format_html(&self.draft, cx);
         let snapshot = html.clone();

@@ -174,6 +174,11 @@ impl Messenger {
         #[cfg(target_os = "macos")]
         let tag = self.desktop.settings.tag.clone();
         self.auto_read = Some(target.clone());
+        let visibility = if self.appearance.public_receipts {
+            element_native::ReadVisibility::Public
+        } else {
+            element_native::ReadVisibility::Private
+        };
         let delay = cx
             .background_executor()
             .timer(std::time::Duration::from_millis(500));
@@ -192,11 +197,7 @@ impl Messenger {
                     .background_spawn(async move {
                         #[cfg(target_os = "macos")]
                         let before = std::time::SystemTime::now();
-                        let result = session.mark_read(
-                            id.clone(),
-                            event,
-                            element_native::ReadVisibility::Private,
-                        );
+                        let result = session.mark_read(id.clone(), event, visibility);
                         #[cfg(target_os = "macos")]
                         if result.is_ok() {
                             desktop_notifications::clear_read(&id, &tag, before);

@@ -75,6 +75,8 @@ impl Messenger {
                             view.sync_format(source, w, cx);
                             view.save_discussion(cx);
                             view.suggest(w, cx);
+                            let active = !source.read(cx).value().trim().is_empty();
+                            view.notify_typing(active, cx);
                         }
                         _ => {}
                     }
@@ -153,6 +155,7 @@ impl Messenger {
         let sent = t.input.read(cx).value();
         let text = sent.to_string();
         let input = t.input.clone();
+        self.clear_typing(cx);
         let html = self.format_html(&input, cx);
         let original = html.clone();
         let echo = self.format_echo(&input, cx);

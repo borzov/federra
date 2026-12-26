@@ -939,6 +939,26 @@ impl Messenger {
                 value.format_toolbar = *on;
                 v.change_appearance(value, w, cx)
             }));
+        let typing_label = tr::send_typing_indicator();
+        let typing_switch = Switch::new("send-typing")
+            .color(rgb(0x087aff))
+            .accessibility_label(typing_label)
+            .checked(self.appearance.send_typing)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.send_typing = *on;
+                v.change_appearance(value, w, cx)
+            }));
+        let receipts_label = tr::send_public_read_receipts();
+        let receipts_switch = Switch::new("public-receipts")
+            .color(rgb(0x087aff))
+            .accessibility_label(receipts_label)
+            .checked(self.appearance.public_receipts)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.public_receipts = *on;
+                v.change_appearance(value, w, cx)
+            }));
         let app = form_group()
             .child(form_row().child(tr::language()).child(language))
             .child(separator());
@@ -996,6 +1016,18 @@ impl Messenger {
                         form_row()
                             .child(div().flex_1().min_w_0().child(toolbar_label))
                             .child(toolbar),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(typing_label))
+                            .child(typing_switch),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(receipts_label))
+                            .child(receipts_switch),
                     ),
             )
     }
