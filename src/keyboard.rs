@@ -467,7 +467,9 @@ impl Messenger {
                         self.rooms_only = false;
                     } else if self.reaction_target.take().is_some()
                         || self.pins.confirm.take().is_some()
+                        || std::mem::take(&mut self.emoji_picker)
                     {
+                        self.focus_composer(w, cx);
                         cx.notify();
                         return;
                     } else if self.pins.expanded {

@@ -139,6 +139,7 @@ struct Messenger {
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
+    emoji_picker: bool,
     copied_tag: Option<(String, u64)>,
     copied_seq: u64,
     archive: Option<element_native::ArchiveHit>,
@@ -325,6 +326,7 @@ impl Messenger {
             room_menu: None,
             pending_delete: None,
             reaction_target: None,
+            emoji_picker: false,
             copied_tag: None,
             copied_seq: 0,
             archive: None,
@@ -590,6 +592,7 @@ impl Messenger {
         self.room_menu = None;
         self.pending_delete = None;
         self.reaction_target = None;
+        self.emoji_picker = false;
         self.show_alerts = false;
         self.read_target = None;
         self.pins.expanded = false;

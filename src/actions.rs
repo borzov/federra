@@ -270,18 +270,40 @@ impl Messenger {
                         .track_focus(&self.draft.read(cx).focus_handle(cx))
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_end()
+                        .gap_1()
                         .rounded(px(16.))
                         .border_1()
                         .border_color(tone(0xe4e9ef))
                         .in_focus(|d| d.border_color(tone(0x2484e8)))
                         .bg(tone(0xf7f7f8))
-                        .px_2()
+                        .pl_2()
+                        .pr_1()
                         .child(
-                            format_ui::field(&self.draft, cx)
-                                .text_size(rems(1.))
-                                .appearance(false)
-                                .aria_label(crate::tr::message())
-                                .w_full(),
+                            div().flex_1().min_w_0().child(
+                                format_ui::field(&self.draft, cx)
+                                    .text_size(rems(1.))
+                                    .appearance(false)
+                                    .aria_label(crate::tr::message())
+                                    .w_full(),
+                            ),
+                        )
+                        .child(
+                            div().pb(px(3.)).flex_none().child(
+                                view::tool(
+                                    "composer-emoji",
+                                    include_bytes!("icons/smile.svg"),
+                                    tr::insert_emoji(),
+                                )
+                                .when(self.emoji_picker, |b| b.bg(tone(0xe6f2ff)))
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    let open = !v.emoji_picker;
+                                    v.clear_popups();
+                                    v.emoji_picker = open;
+                                    cx.notify();
+                                })),
+                            ),
                         ),
                 )
                 .child(

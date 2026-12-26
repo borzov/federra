@@ -2697,6 +2697,9 @@ impl Messenger {
                     .and_then(|id| self.posts.iter().find(|p| &p.id == id)),
                 |d, post| d.child(self.reaction_picker(post, cx)),
             )
+            .when(self.emoji_picker && self.reaction_target.is_none(), |d| {
+                d.child(self.composer_emoji_picker(cx))
+            })
             .when(!self.pending.is_empty(), |d| {
                 d.child(self.pending_messages(cx))
             })

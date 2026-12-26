@@ -195,6 +195,50 @@ impl Messenger {
             .into_any_element()
     }
 
+    pub(super) fn composer_emoji_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let keys = picker_keys(&[]);
+        div()
+            .id("composer-emoji-picker")
+            .test_support()
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .px_3()
+            .py_2()
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.emoji_picker = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("composer-emoji-grid")
+                    .max_h(px(196.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(keys.into_iter().enumerate().map(|(i, emoji)| {
+                        let insert = emoji.clone();
+                        Button::new(("composer-emoji-item", i))
+                            .ghost()
+                            .compact()
+                            .min_w(px(34.))
+                            .h(px(34.))
+                            .px_1()
+                            .accessibility_label(emoji.clone())
+                            .child(div().text_size(px(21.)).child(emoji))
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.emoji_picker = false;
+                                v.composer().update(cx, |field, cx| {
+                                    field.replace(insert.clone(), w, cx);
+                                    field.focus(w, cx);
+                                });
+                                v.composer_changed(cx);
+                            }))
+                    })),
+            )
+    }
+
     pub(super) fn quick_reactions(&self, post: &Post, cx: &Context<Self>) -> Div {
         let target = post.id.clone();
         div()
