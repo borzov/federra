@@ -529,12 +529,6 @@ impl Messenger {
                             cx.notify();
                         }))
                         .child(item(
-                            "room-open",
-                            include_bytes!("icons/message-circle.svg"),
-                            tr::open_chat(),
-                            Self::open,
-                        ))
-                        .child(item(
                             "room-info",
                             include_bytes!("icons/users.svg"),
                             tr::chat_information(),
@@ -589,7 +583,7 @@ impl Messenger {
                                 }
                             },
                         ))
-                        .child(drawer::separator())
+                        .child(drawer::separator().my(px(2.)))
                         .when(self.can_edit_group(chat), |d| {
                             d.child(item(
                                 "room-edit",
@@ -632,6 +626,15 @@ impl Messenger {
                             tr::copy_room_id(),
                             |_, r, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(r.id));
+                            },
+                        ))
+                        .child(drawer::separator().my(px(2.)))
+                        .child(item(
+                            "room-leave",
+                            include_bytes!("icons/log-out.svg"),
+                            tr::leave(),
+                            |v, r, w, cx| {
+                                v.manage(Manage::Leave { id: r.id }, String::new(), w, cx);
                             },
                         )),
                 ),
@@ -1018,7 +1021,7 @@ impl Messenger {
                         .border_color(appearance::surface_border())
                         .rounded(px(14.))
                         .shadow_lg()
-                        .w(px(252.).min(viewport.width - px(16.)))
+                        .w(px(268.).min(viewport.width - px(16.)))
                         .max_h(viewport.height - px(16.))
                         .overflow_y_scroll()
                         .p(px(6.))

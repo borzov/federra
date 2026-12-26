@@ -9,10 +9,12 @@ pub(super) fn menu_item(
     label: impl Into<SharedString>,
 ) -> Button {
     let label = label.into();
+    let danger = matches!(id.0, "delete" | "room-leave");
     Button::new(id)
         .ghost()
         .compact()
-        .h(rems(1.625))
+        .h(px(24.))
+        .rounded(px(7.))
         .accessibility_label(label.clone())
         .child(
             appearance::menu_label()
@@ -20,13 +22,13 @@ pub(super) fn menu_item(
                 .items_center()
                 .gap_2()
                 .w_full()
-                .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c }))
+                .text_color(tone(if danger { 0xc43749 } else { 0x18191c }))
                 .child(
                     svg()
                         .data(icon)
                         .size(px(15.))
                         .flex_none()
-                        .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c })),
+                        .text_color(tone(if danger { 0xc43749 } else { 0x18191c })),
                 )
                 .child(div().truncate().child(label)),
         )
@@ -608,159 +610,190 @@ impl Messenger {
                         ),
                 );
         }
-        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
+        let show_quick = !post.undecrypted && self.selected_posts.is_empty();
+        let direct = self.current.as_ref().is_some_and(|c| c.direct);
+        let row = row.when(show_quick, |d| {
             d.child(self.quick_reactions(post, cx))
+                .child(drawer::separator().my(px(2.)))
         });
-        let row = row.when(self.can_reply(), |d| {
-            d.child(
-                menu_item(
-                    ("reply", index),
-                    include_bytes!("icons/reply.svg"),
-                    tr::reply(),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
-            )
-        });
-        let row = row.when(!post.undecrypted, |d| {
-            let text = crate::rich_text::displayed(post);
-            let selected_id = post.id.clone();
-            d.child(
-                menu_item(
-                    ("copy", index),
-                    include_bytes!("icons/copy.svg"),
-                    crate::tr::copy(),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    v.action_menu = None;
-                    cx.notify();
-                })),
-            )
-            .child(
-                menu_item(
-                    ("select", index),
-                    include_bytes!("icons/circle-check.svg"),
-                    crate::tr::select(),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
-            )
-        });
+        // Group 1: Primary conversation actions (Reply, Thread, Edit, Pin)
+        let has_group1 = self.can_reply() || (post.mine && post.editable) || self.pins.allowed || true;
         let row = row
-            .when(post.forwardable || post.filename.is_some(), |d| {
-                let target = post.id.clone();
+            .when(self.can_reply(), |d| {
                 d.child(
-                    actions::menu_item(
-                        ("forward", index),
-                        include_bytes!("icons/forward.svg"),
-                        crate::tr::forward(),
+                    menu_item(
+                        ("reply", index),
+                        include_bytes!("icons/reply.svg"),
+                        tr::reply(),
                     )
-                    .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
                 )
             })
-            .child(drawer::separator());
-        let row = row.when(!post.undecrypted && post.reactions.is_empty(), |d| {
-            d.child(self.reaction_button(post, index, false, None, cx))
-        });
-        let row = row.when_some(post.coordinates.clone(), |d, point| {
-            d.child(
+            .child(
                 actions::menu_item(
-                    ("map", index),
-                    include_bytes!("icons/map-pin.svg"),
-                    crate::tr::map_point(&point),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.action_menu = None;
-                    cx.notify();
-                    cx.open_url(&format!(
-                        "https://www.google.com/maps/search/?api=1&query={point}"
-                    ));
-                })),
-            )
-        });
-        let row = row.when_some(post.filename.clone(), |d, name| {
-            let file = id.clone();
-            let d = d.when_some(
-                post.media
-                    .filter(|k| *k != element_native::MediaKind::Document),
-                |d, kind| d.child(self.preview_button(post, kind, index, cx)),
-            );
-            d.child(
-                actions::menu_item(
-                    ("export", index),
-                    include_bytes!("icons/download.svg"),
-                    crate::tr::save_as(),
+                    ("thread", index),
+                    include_bytes!("icons/messages-square.svg"),
+                    if post.thread_root.is_some() {
+                        crate::tr::go_to_thread().to_owned()
+                    } else if post.thread_unread > 0 {
+                        crate::tr::thread_new(post.thread_unread)
+                    } else if post.thread_replies > 0 {
+                        crate::tr::thread_reply_count(post.thread_replies)
+                    } else {
+                        crate::tr::thread_title().to_owned()
+                    },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.action_menu = None;
-                    cx.notify();
-                    v.export_file(file.clone(), &name, w, cx)
+                    v.open_discussion(root.clone(), None, w, cx)
                 })),
             )
-        });
-        row.when(!post.mine, |d| {
-            let event = post.id.clone();
-            let user = post.sender.clone();
-            d.child(self.mention_button(post, index, cx)).child(
-                menu_item(
-                    ("message-info", index),
-                    include_bytes!("icons/flag.svg"),
-                    tr::message_details(),
+            .when(post.mine && post.editable, |d| {
+                let edit = id.clone();
+                let text = post.body.clone();
+                d.child(
+                    actions::menu_item(
+                        ("edit", index),
+                        include_bytes!("icons/pencil.svg"),
+                        crate::tr::edit(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.begin_edit(edit.clone(), text.clone(), w, cx);
+                    })),
                 )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    if let Some(chat) = &v.current {
+            })
+            .when(self.pins.allowed, |d| {
+                d.child(self.pin_action(post, index, cx))
+            });
+        // Group 2: Share, copy, select & media
+        let has_group2 = !post.undecrypted
+            || post.forwardable
+            || post.filename.is_some()
+            || post.coordinates.is_some();
+        let row = row
+            .when(has_group1 && has_group2, |d| {
+                d.child(drawer::separator().my(px(2.)))
+            })
+            .when(!post.undecrypted, |d| {
+                let text = crate::rich_text::displayed(post);
+                let selected_id = post.id.clone();
+                d.child(
+                    menu_item(
+                        ("copy", index),
+                        include_bytes!("icons/copy.svg"),
+                        crate::tr::copy(),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         v.action_menu = None;
-                        v.manage(
-                            element_native::Manage::Message {
-                                id: chat.id.clone(),
-                                event: event.clone(),
-                                user: user.clone(),
-                            },
-                            String::new(),
-                            w,
-                            cx,
-                        );
-                    }
-                })),
-            )
-        })
-        .child(
-            actions::menu_item(
-                ("thread", index),
-                include_bytes!("icons/messages-square.svg"),
-                if post.thread_root.is_some() {
-                    crate::tr::go_to_thread().to_owned()
-                } else if post.thread_unread > 0 {
-                    crate::tr::thread_new(post.thread_unread)
-                } else if post.thread_replies > 0 {
-                    crate::tr::thread_reply_count(post.thread_replies)
-                } else {
-                    crate::tr::thread_title().to_owned()
+                        cx.notify();
+                    })),
+                )
+                .when(post.forwardable || post.filename.is_some(), |d| {
+                    let target = post.id.clone();
+                    d.child(
+                        actions::menu_item(
+                            ("forward", index),
+                            include_bytes!("icons/forward.svg"),
+                            crate::tr::forward(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    )
+                })
+                .child(
+                    menu_item(
+                        ("select", index),
+                        include_bytes!("icons/circle-check.svg"),
+                        crate::tr::select(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
+                )
+            })
+            .when(
+                post.undecrypted && (post.forwardable || post.filename.is_some()),
+                |d| {
+                    let target = post.id.clone();
+                    d.child(
+                        actions::menu_item(
+                            ("forward", index),
+                            include_bytes!("icons/forward.svg"),
+                            crate::tr::forward(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    )
                 },
             )
-            .on_click(cx.listener(move |v, _, w, cx| {
-                v.action_menu = None;
-                v.open_discussion(root.clone(), None, w, cx)
-            })),
-        )
-        .when(self.pins.allowed, |d| {
-            d.child(self.pin_action(post, index, cx))
-        })
-        .when(post.mine && post.editable, |d| {
-            let edit = id.clone();
-            let text = post.body.clone();
-            d.child(
-                actions::menu_item(
-                    ("edit", index),
-                    include_bytes!("icons/pencil.svg"),
-                    crate::tr::edit(),
+            .when_some(post.coordinates.clone(), |d, point| {
+                d.child(
+                    actions::menu_item(
+                        ("map", index),
+                        include_bytes!("icons/map-pin.svg"),
+                        crate::tr::map_point(&point),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.action_menu = None;
+                        cx.notify();
+                        cx.open_url(&format!(
+                            "https://www.google.com/maps/search/?api=1&query={point}"
+                        ));
+                    })),
                 )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    v.begin_edit(edit.clone(), text.clone(), w, cx);
-                })),
-            )
+            })
+            .when_some(post.filename.clone(), |d, name| {
+                let file = id.clone();
+                let d = d.when_some(
+                    post.media
+                        .filter(|k| *k != element_native::MediaKind::Document),
+                    |d, kind| d.child(self.preview_button(post, kind, index, cx)),
+                );
+                d.child(
+                    actions::menu_item(
+                        ("export", index),
+                        include_bytes!("icons/download.svg"),
+                        crate::tr::save_as(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.action_menu = None;
+                        cx.notify();
+                        v.export_file(file.clone(), &name, w, cx)
+                    })),
+                )
+            });
+        // Group 3: Mention & Message details
+        let show_mention = !post.mine && !direct;
+        let show_details = !post.mine;
+        row.when(show_mention || show_details, |d| {
+            let event = post.id.clone();
+            let user = post.sender.clone();
+            d.child(drawer::separator().my(px(2.)))
+                .when(show_mention, |d| d.child(self.mention_button(post, index, cx)))
+                .when(show_details, |d| {
+                    d.child(
+                        menu_item(
+                            ("message-info", index),
+                            include_bytes!("icons/message-circle.svg"),
+                            tr::message_details(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if let Some(chat) = &v.current {
+                                v.action_menu = None;
+                                v.manage(
+                                    element_native::Manage::Message {
+                                        id: chat.id.clone(),
+                                        event: event.clone(),
+                                        user: user.clone(),
+                                    },
+                                    String::new(),
+                                    w,
+                                    cx,
+                                );
+                            }
+                        })),
+                    )
+                })
         })
         .when(post.mine, |d| {
-            d.child(drawer::separator()).child(
+            d.child(drawer::separator().my(px(2.))).child(
                 actions::menu_item(
                     ("delete", index),
                     include_bytes!("icons/trash-2.svg"),

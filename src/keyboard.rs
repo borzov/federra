@@ -201,7 +201,22 @@ impl Messenger {
                 "down" | "up" | "tab" | "left" | "right" => {
                     let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
                         || event.keystroke.modifiers.shift;
-                    if reverse {
+                    let skip_quick = event.keystroke.key == "down"
+                        && self.menu_focus.is_focused(w)
+                        && self.action_menu.is_some()
+                        && self.pending_delete.is_none()
+                        && self.selected_posts.is_empty()
+                        && self.action_menu.as_ref().is_some_and(|(id, _)| {
+                            self.posts
+                                .iter()
+                                .find(|p| &p.id == id)
+                                .is_some_and(|p| !p.undecrypted)
+                        });
+                    if skip_quick {
+                        for _ in 0..8 {
+                            w.focus_next(cx);
+                        }
+                    } else if reverse {
                         w.focus_prev(cx);
                     } else {
                         w.focus_next(cx);

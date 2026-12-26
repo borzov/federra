@@ -86,7 +86,7 @@ impl Messenger {
     }
 
     pub(super) fn attachment_menu(&self) -> AnyElement {
-        use toolbar::Command::*;
+        use toolbar::{Command::*, Item};
         toolbar::commands(
             view::toolbar_button(
                 "pick-file",
@@ -99,33 +99,28 @@ impl Messenger {
                 .unwrap_or_default(),
             Anchor::BottomLeft,
             vec![
-                Some((
+                Item::Action(
                     tr::photo_video_or_file(),
-                    include_bytes!("icons/paperclip.svg"),
+                    include_bytes!("icons/file-text.svg"),
                     File,
-                )),
-                Some((
+                ),
+                Item::Action(
                     tr::sticker_from_file(),
                     include_bytes!("icons/smile.svg"),
                     Sticker,
-                )),
-                Some((tr::poll(), include_bytes!("icons/chart-column.svg"), Poll)),
-                Some((
+                ),
+                Item::Separator,
+                Item::Action(tr::poll(), include_bytes!("icons/chart-column.svg"), Poll),
+                Item::Action(
                     tr::location(),
                     include_bytes!("icons/map-pin.svg"),
                     Location,
-                )),
-                Some((
+                ),
+                Item::Action(
                     tr::record_voice_message(),
                     include_bytes!("icons/mic.svg"),
                     Voice,
-                )),
-                None,
-                Some((
-                    tr::media_and_files(),
-                    include_bytes!("icons/layers.svg"),
-                    Media,
-                )),
+                ),
             ],
         )
     }
