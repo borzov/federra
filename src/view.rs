@@ -71,6 +71,8 @@ pub(super) fn sidebar_tabs(mode: motion::Mode, key: &'static str, selected: usiz
         .flex()
         .justify_between()
         .items_center()
+        .gap(px(14.))
+        .min_w_full()
         .px_4()
         .border_b_1()
         .border_color(tone(0xe6ecf2))
@@ -78,16 +80,19 @@ pub(super) fn sidebar_tabs(mode: motion::Mode, key: &'static str, selected: usiz
 
 pub(super) fn sidebar_tab(
     id: (&'static str, usize),
-    name: &'static str,
+    name: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
+    let name = name.into();
     div()
         .id(id)
         .tab_index(0)
         .role(Role::Button)
-        .aria_label(name)
+        .aria_label(name.clone())
         .aria_selected(selected)
         .cursor_pointer()
+        .flex_none()
+        .whitespace_nowrap()
         .py_3()
         .text_size(rems(1.))
         .text_color(tone(if selected { 0x2484e8 } else { 0x718196 }))
@@ -195,11 +200,23 @@ impl Messenger {
     }
 
     pub(super) fn room_list_scroll(&self, cx: &App) -> &UniformListScrollHandle {
-        if self.search.read(cx).value().trim().is_empty() {
+        if self.search.read(cx).value().trim().is_empty() && self.filter < self.rooms_scroll.len() {
             &self.rooms_scroll[self.filter]
         } else {
             &self.search_scroll
         }
+    }
+
+    fn sidebar_folders(&self) -> Vec<String> {
+        let mut folders = std::collections::BTreeSet::new();
+        for room in &self.rooms {
+            if !room.invited && !room.space && !room.archived {
+                for folder in &room.folders {
+                    folders.insert(folder.clone());
+                }
+            }
+        }
+        folders.into_iter().collect()
     }
 
     fn move_result(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -229,19 +246,30 @@ impl Messenger {
 
     fn visible_rooms(&self, cx: &App) -> impl Iterator<Item = usize> {
         let query = self.search.read(cx).value();
+        let custom_folder = (self.filter >= 5)
+            .then(|| self.sidebar_folders().get(self.filter - 5).cloned())
+            .flatten();
+        let filter = self.filter;
         self.rooms
             .iter()
             .enumerate()
-            .filter(|(_, c)| {
-                element_native::room_matches_filter(
-                    self.filter as u32,
-                    c.invited,
-                    c.space,
-                    c.archived,
-                    c.direct,
-                    c.unread,
-                    c.favourite,
-                )
+            .filter(move |(_, c)| {
+                if let Some(folder) = custom_folder.as_deref() {
+                    !c.invited
+                        && !c.space
+                        && !c.archived
+                        && c.folders.iter().any(|f| f == folder)
+                } else {
+                    element_native::room_matches_filter(
+                        filter as u32,
+                        c.invited,
+                        c.space,
+                        c.archived,
+                        c.direct,
+                        c.unread,
+                        c.favourite,
+                    )
+                }
             })
             .filter(move |(_, chat)| element_native::room_title_matches(&chat.title, &query))
             .map(|(i, _)| i)
@@ -867,6 +895,9 @@ impl Messenger {
             self.desktop.update_dock(&rooms);
         }
         self.rooms = rooms;
+        if self.filter >= 5 + self.sidebar_folders().len() {
+            self.filter = 0;
+        }
         self.sidebar_cache.take();
     }
 
@@ -1063,19 +1094,27 @@ impl Messenger {
                 if let Some(g) = &self.global {
                     d.child(self.global_view(g, cx))
                 } else {
+                    let folders = self.sidebar_folders();
+                    let tab_labels = [
+                        SharedString::from(tr::all_chats_tab()),
+                        SharedString::from(tr::direct()),
+                        SharedString::from(tr::groups()),
+                        SharedString::from(tr::new()),
+                        SharedString::from(tr::favorites()),
+                    ]
+                    .into_iter()
+                    .chain(folders.into_iter().map(SharedString::from));
                     d.child(
-                        sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
-                            .children(
-                                [
-                                    tr::all_chats_tab(),
-                                    tr::direct(),
-                                    tr::groups(),
-                                    tr::new(),
-                                    tr::favorites(),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, name)| {
+                        div()
+                            .id("sidebar-tabs-scroll")
+                            .overflow_x_scroll()
+                            .child(
+                                sidebar_tabs(
+                                    self.appearance.motion,
+                                    "filter-indicator",
+                                    self.filter,
+                                )
+                                .children(tab_labels.enumerate().map(|(i, name)| {
                                     sidebar_tab(("filter", i), name, self.filter == i)
                                         .test_support()
                                         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1085,7 +1124,7 @@ impl Messenger {
                                                 .scroll_to_item_strict(0, ScrollStrategy::Top);
                                             cx.notify()
                                         }))
-                                }),
+                                })),
                             ),
                     )
                     .when_some(empty, |d, message| {
@@ -1103,73 +1142,106 @@ impl Messenger {
                     .child(rows.flex_1().min_h_0())
                 }
             })
-            .child(
+            .child({
+                let account = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.device_label())
+                    .unwrap_or_default();
+                let user = account.split(" · ").next().unwrap_or_default();
+                let display_name = self.settings_name.as_deref().unwrap_or_else(|| {
+                    user.trim_start_matches('@')
+                        .split(':')
+                        .next()
+                        .unwrap_or(user)
+                });
+                let initial = display_name
+                    .chars()
+                    .take(1)
+                    .collect::<String>()
+                    .to_uppercase();
+                let font = self.appearance.font();
                 div()
+                    .id("sidebar-footer")
                     .flex()
-                    .justify_around()
-                    .py_2()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py(px(8.))
                     .border_t_1()
                     .border_color(tone(0xe6ecf2))
-                    .children(
-                        [
-                            (
-                                "chats",
-                                include_bytes!("icons/messages-square.svg").as_slice(),
-                                tr::chats(),
+                    .child(
+                        div()
+                            .id("sidebar-profile")
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(tr::account())
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px(px(4.))
+                            .py(px(3.))
+                            .rounded_lg()
+                            .hover(|d| d.bg(tone(0xeff4f9)))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
+                            .child(self.profile_photo(initial, cx).size(px(30.)).flex_none())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(font)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tone(0x101010))
+                                            .child(if display_name.is_empty() {
+                                                tr::account().to_owned()
+                                            } else {
+                                                display_name.to_owned()
+                                            }),
+                                    )
+                                    .when(!user.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .truncate()
+                                                .text_size(font - px(2.))
+                                                .text_color(tone(0x718196))
+                                                .child(user.to_owned()),
+                                        )
+                                    }),
                             ),
-                            (
-                                "spaces",
-                                include_bytes!("icons/layers.svg").as_slice(),
-                                tr::spaces(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_none()
+                            .child(
+                                toolbar_button(
+                                    "spaces",
+                                    include_bytes!("icons/layers.svg"),
+                                    tr::spaces(),
+                                )
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.manage(element_native::Manage::Spaces, String::new(), w, cx)
+                                })),
+                            )
+                            .child(
+                                toolbar_button(
+                                    "account",
+                                    include_bytes!("icons/settings.svg"),
+                                    tr::settings_title(),
+                                )
+                                .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx))),
                             ),
-                            (
-                                "account",
-                                include_bytes!("icons/settings.svg").as_slice(),
-                                tr::settings_title(),
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(id, icon, label)| {
-                            div()
-                                .id(id)
-                                .tab_index(0)
-                                .role(Role::Button)
-                                .aria_label(label)
-                                .cursor_pointer()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(tone(if id == "chats" { 0x2484e8 } else { 0x718196 }))
-                                .hover(|d| d.text_color(tone(0x146fc8)))
-                                .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                                .child(svg().data(icon).size(px(22.)).text_color(tone(
-                                    if id == "chats" { 0x2484e8 } else { 0x718196 },
-                                )))
-                                .child(label)
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    match id {
-                                        "account" => {
-                                            v.open_settings(w, cx);
-                                        }
-                                        "spaces" => v.manage(
-                                            element_native::Manage::Spaces,
-                                            String::new(),
-                                            w,
-                                            cx,
-                                        ),
-                                        _ => {
-                                            v.filter = 0;
-                                            v.search
-                                                .update(cx, |field, cx| field.set_value("", w, cx));
-                                        }
-                                    }
-                                    cx.notify()
-                                }))
-                        }),
-                    ),
-            )
+                    )
+            })
     }
 
     pub(super) fn show_actions(

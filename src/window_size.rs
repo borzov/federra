@@ -25,7 +25,10 @@ impl Kind {
             .and_then(|bytes| serde_json::from_slice::<Size<Pixels>>(&bytes).ok())
             .filter(|s| s.width > px(0.) && s.height > px(0.));
         let (desired, minimum) = match self {
-            Self::Main => (saved, None),
+            Self::Main => {
+                let min = size(px(420.), px(480.));
+                (saved.map(|s| s.max(&min)), Some(min))
+            }
             Self::Settings => {
                 let min = size(px(640.), px(440.));
                 (
@@ -57,7 +60,7 @@ impl Kind {
         };
         WindowOptions {
             window_bounds: bounds.map(WindowBounds::Windowed),
-            window_min_size: minimum.zip(bounds).map(|(min, b)| min.min(&b.size)),
+            window_min_size: minimum.map(|min| bounds.map_or(min, |b| min.min(&b.size))),
             ..options
         }
     }
