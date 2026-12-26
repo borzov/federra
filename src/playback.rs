@@ -127,6 +127,7 @@ pub(super) struct Player {
     length: usize,
     peaks: Vec<f32>,
     paused: bool,
+    scrubbing: bool,
     _timer: Task<()>,
 }
 
@@ -162,7 +163,7 @@ impl Messenger {
         let _timer = cx.spawn_in(w, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
+                    .timer(std::time::Duration::from_millis(60))
                     .await;
                 if !matches!(
                     this.update_in(cx, |v, _, cx| {
@@ -192,6 +193,7 @@ impl Messenger {
             length,
             peaks,
             paused: false,
+            scrubbing: false,
             _timer,
         });
         Ok(())
@@ -227,6 +229,12 @@ impl Messenger {
         let pos = p.progress.displayed_position().min(p.length);
         let duration = |n: usize| format!("{}:{:02}", n / p.rate / 60, n / p.rate % 60);
         let speed = p.progress.speed.load(Relaxed);
+        let sender = self
+            .posts
+            .iter()
+            .find(|post| post.id == p.event)
+            .map(|post| self.sender_name(&post.sender));
+        let target_event = p.event.clone();
         Some(
             div()
                 .flex()
@@ -235,10 +243,28 @@ impl Messenger {
                 .px_3()
                 .py_2()
                 .bg(tone(0xffffff))
+                .border_b_1()
+                .border_color(tone(0xe6ecf2))
                 .child(
                     view::tool("pause-voice", icon, label)
                         .on_click(cx.listener(|v, _, _, cx| v.toggle_playback(cx))),
                 )
+                .when_some(sender, |d, name| {
+                    d.child(
+                        div()
+                            .id("voice-sender")
+                            .cursor_pointer()
+                            .max_w(px(120.))
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tone(0x146fc8))
+                            .child(name)
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.jump_to_event(target_event.clone(), w, cx);
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -246,6 +272,22 @@ impl Messenger {
                         .min_w_0()
                         .max_w(px(280.))
                         .items_center()
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, _| {
+                                if let Some(player) = &mut v.player {
+                                    player.scrubbing = false;
+                                }
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, _| {
+                                if let Some(player) = &mut v.player {
+                                    player.scrubbing = false;
+                                }
+                            }),
+                        )
                         .children(p.peaks.iter().enumerate().map(|(i, peak)| {
                             let target = i * p.length.div_ceil(48);
                             div()
@@ -256,10 +298,26 @@ impl Messenger {
                                 .h(px(32.))
                                 .flex_1()
                                 .px(px(0.5))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some(player) = &v.player {
-                                        player.progress.seek_to(target.min(player.length - 1));
-                                        cx.notify();
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        if let Some(player) = &mut v.player {
+                                            player.scrubbing = true;
+                                            player.progress.seek_to(target.min(player.length - 1));
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                                    if let Some(player) = &mut v.player {
+                                        if player.scrubbing
+                                            && e.pressed_button == Some(MouseButton::Left)
+                                        {
+                                            player.progress.seek_to(target.min(player.length - 1));
+                                            cx.notify();
+                                        } else if e.pressed_button != Some(MouseButton::Left) {
+                                            player.scrubbing = false;
+                                        }
                                     }
                                 }))
                                 .child(
@@ -267,18 +325,23 @@ impl Messenger {
                                         .w_full()
                                         .rounded_full()
                                         .h(px(3. + peak.sqrt() * 25.))
-                                        .bg(rgb(if target < pos { 0x2484e8 } else { 0xabc7de })),
+                                        .bg(tone(if target < pos { 0x2484e8 } else { 0xabc7de })),
                                 )
                         })),
                 )
                 .child(
                     div()
+                        .min_w(px(74.))
+                        .flex_none()
+                        .text_right()
                         .text_sm()
+                        .text_color(tone(0x536980))
                         .child(format!("{} / {}", duration(pos), duration(p.length))),
                 )
                 .child(
                     Button::new("voice-speed")
                         .compact()
+                        .w(px(40.))
                         .label(["1×", "1.5×", "2×"][speed])
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(p) = &v.player {

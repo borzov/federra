@@ -43,6 +43,8 @@ struct Background {
 #[derive(Default)]
 pub(super) struct Desktop {
     pub settings: NoticeSettings,
+    pub keywords: Vec<String>,
+    pub keywords_loaded: bool,
     #[cfg(target_os = "macos")]
     pub sound: crate::room_sound::Sound,
     pub ready: bool,
@@ -109,6 +111,8 @@ impl Desktop {
         #[cfg(target_os = "macos")]
         self.update_dock(&[]);
         self.settings = NoticeSettings::default();
+        self.keywords.clear();
+        self.keywords_loaded = false;
         self.ready = false;
         self.background.clear();
         self.actions.clear();
@@ -770,6 +774,78 @@ impl Messenger {
                 )
         })
     }
+    pub(super) fn load_notification_keywords(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let expected_session = session.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { session.notification_keywords() })
+                .await;
+            if let Ok(words) = result {
+                let _ = this.update_in(cx, |v, _, cx| {
+                    if v.session
+                        .as_ref()
+                        .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
+                    {
+                        v.desktop.keywords = words;
+                        v.desktop.keywords_loaded = true;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn add_notification_keyword(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let word = self.keyword_input.read(cx).value().trim().to_owned();
+        if word.is_empty() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.run(
+            w,
+            cx,
+            move || session.add_notification_keyword(word),
+            |v, words, w, cx| {
+                v.desktop.keywords = words;
+                v.desktop.keywords_loaded = true;
+                v.keyword_input
+                    .update(cx, |field, cx| field.set_value("", w, cx));
+            },
+        );
+    }
+
+    pub(super) fn remove_notification_keyword(
+        &mut self,
+        word: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.run(
+            w,
+            cx,
+            move || session.remove_notification_keyword(word),
+            |v, words, _, _| {
+                v.desktop.keywords = words;
+                v.desktop.keywords_loaded = true;
+            },
+        );
+    }
+
     pub(super) fn notice_controls(&self, cx: &Context<Self>) -> impl IntoElement {
         use component::switch::Switch;
         use gpui_kit::base::Disableable;
@@ -886,6 +962,77 @@ impl Messenger {
                     .text_color(tone(0x567085))
                     .child(tr::use_the_bell_in_a_chat_to()),
             )
+            .when(self.session.is_some(), |d| {
+                let can_add = !self.busy && !self.keyword_input.read(cx).value().trim().is_empty();
+                d.child(drawer::heading(tr::notification_keywords())).child(
+                    drawer::form_group()
+                        .child(
+                            drawer::form_row()
+                                .gap_2()
+                                .child(
+                                    Input::new(&self.keyword_input)
+                                        .aria_label(tr::add_keyword())
+                                        .disabled(self.busy)
+                                        .flex_1()
+                                        .min_w_0(),
+                                )
+                                .child(
+                                    Button::new("add-keyword")
+                                        .compact()
+                                        .primary()
+                                        .disabled(!can_add)
+                                        .label(tr::add_keyword())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.add_notification_keyword(w, cx)
+                                        })),
+                                ),
+                        )
+                        .child(drawer::separator())
+                        .child(if self.desktop.keywords.is_empty() {
+                            div()
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .text_color(tone(0x718196))
+                                .child(tr::no_keywords_yet())
+                        } else {
+                            div().px_3().py_2().flex().flex_wrap().gap_2().children(
+                                self.desktop.keywords.iter().enumerate().map(|(i, kw)| {
+                                    let target = kw.clone();
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .rounded_full()
+                                        .bg(tone(0xeff4f9))
+                                        .border_1()
+                                        .border_color(appearance::surface_border())
+                                        .pl_3()
+                                        .pr_1()
+                                        .py(px(2.))
+                                        .text_xs()
+                                        .child(kw.clone())
+                                        .child(
+                                            view::tool(
+                                                ("remove-keyword", i),
+                                                include_bytes!("icons/x.svg"),
+                                                tr::remove(),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |v, _, w, cx| {
+                                                    v.remove_notification_keyword(
+                                                        target.clone(),
+                                                        w,
+                                                        cx,
+                                                    )
+                                                }),
+                                            ),
+                                        )
+                                }),
+                            )
+                        }),
+                )
+            })
     }
 }
 
@@ -1028,6 +1175,7 @@ mod tests {
                 id: "!chat:host".into(),
                 title: "Test".into(),
                 unread: 1,
+                marked_unread: false,
                 mentioned: false,
                 invited: true,
                 encrypted: true,

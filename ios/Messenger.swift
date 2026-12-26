@@ -90,6 +90,7 @@ struct Inbox: View {
     @State private var target: LoginTarget?
     @State private var password = ""
     @State private var registering = false
+    @State private var termsAccepted = false
     @State private var registrationToken = ""
     @State private var search = ""
     @State private var rooms: [Chat] = []
@@ -192,6 +193,8 @@ struct Inbox: View {
                             Section {
                                 LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                                 Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
+                                Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
+                                Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
                             }
                             Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
                             NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
@@ -236,11 +239,16 @@ struct Inbox: View {
                             Text(verbatim: target.account())
                             Text(verbatim: target.server()).textSelection(.enabled)
                         }
+                        Section {
+                            Toggle("Я принимаю Условия использования (нулевая терпимость к неприемлемому контенту) и Политику конфиденциальности", isOn: $termsAccepted)
+                            Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
+                            Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
+                        }
                         if registering {
                             Section("Проверьте адрес сервера и задайте новый пароль") {
                                 SecureField("Новый пароль", text: $password).textContentType(.newPassword)
                                 SecureField("Код приглашения, если нужен", text: $registrationToken)
-                                Button("Создать аккаунт и войти") { signIn(sso: false) }.disabled(password.isEmpty)
+                                Button("Создать аккаунт и войти") { signIn(sso: false) }.disabled(password.isEmpty || !termsAccepted)
                             }
                             Button("Назад ко входу") {
                                 password = ""
@@ -250,12 +258,12 @@ struct Inbox: View {
                             }
                         } else {
                             if target.ssoAvailable() {
-                                Button("Войти через браузер") { signIn(sso: true) }
+                                Button("Войти через браузер") { signIn(sso: true) }.disabled(!termsAccepted)
                             }
                             if target.passwordAvailable() {
                                 Section {
                                     SecureField("Пароль", text: $password).textContentType(.password)
-                                    Button("Войти") { signIn(sso: false) }.disabled(password.isEmpty)
+                                    Button("Войти") { signIn(sso: false) }.disabled(password.isEmpty || !termsAccepted)
                                 } header: {
                                     Text("Перед вводом пароля проверьте адрес сервера.")
                                 }
@@ -272,6 +280,7 @@ struct Inbox: View {
                             Button("Изменить сервер") {
                                 password = ""
                                 self.target = nil
+                                termsAccepted = false
                                 failure = nil
                             }
                         }
@@ -606,6 +615,7 @@ struct Inbox: View {
     }
 
     private func clearAccount() {
+        termsAccepted = false
         showBlockedUsers = false
         organization = nil
         notifications.reset()

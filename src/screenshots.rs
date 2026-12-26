@@ -1,11 +1,12 @@
-//! README capture. No session, saved preferences, notifications or network.
+//! README & App Store capture. No session, saved preferences, notifications or network.
 use super::*;
-use element_native::{Alerts, MediaKind, Reaction};
+use element_native::{Alerts, MediaKind, Poll, PollChoice, Reaction};
 use gpui_kit::test::TestWindowExt;
 
 fn populate(view: &mut Messenger, cx: &mut App) {
     view.preview = true;
     view.connection = Some(Connection::Online);
+    view.settings_name = Some("Sam Taylor".into());
     let now = jiff::ZonedDateTime::now()
         .with()
         .time(jiff::civil::time(14, 32, 0, 0))
@@ -17,7 +18,7 @@ fn populate(view: &mut Messenger, cx: &mut App) {
         ("July in the Alps", "Perfect, I'll book the train! 🙌"),
         ("Anna Reed", "I'll send the photos tonight"),
         ("Design studio", "Maya: Ready for review"),
-        ("Leo Brooks", "Voice message"),
+        ("Leo Brooks", "Voice message · 0:18"),
         ("Family", "Who's coming over this weekend?"),
         ("Alex Kim", "Sounds good!"),
         ("Book club", "Next month's reading list"),
@@ -27,17 +28,22 @@ fn populate(view: &mut Messenger, cx: &mut App) {
     .into_iter()
     .enumerate()
     {
+        let folders = match n {
+            0 | 4 => vec!["Travel".into()],
+            _ => vec![],
+        };
         view.rooms.push(Chat {
             id: format!("!demo{n}:example.org"),
             title: title.into(),
             unread: if n == 2 || n == 1 { 3 } else { 0 },
+            marked_unread: false,
             mentioned: n == 2,
             invited: false,
             encrypted: true,
             direct: n % 2 == 1,
-            favourite: false,
+            favourite: n == 0,
             archived: false,
-            folders: vec![],
+            folders,
             space: false,
             alerts: if n == 6 {
                 Alerts::Silent
@@ -65,12 +71,14 @@ fn populate(view: &mut Messenger, cx: &mut App) {
         .names
         .insert("@anna:example.org".into(), "Anna Reed".into());
     page.first_unread = Some("$4".into());
+    page.pin_count = 1;
+    page.pinned_ids = vec!["$0".into()];
     for (i, text) in [
-        "Are we still going in July?",
+        "Meeting point: Zermatt station at 09:00 on July 9.",
         "Yes! Which dates work for you?",
         "July 9–16 works for me. We can hike up from the lake.",
         "Trail map.pdf",
-        "This is the view from the top.",
+        "Which route should we take on Saturday?",
         "Perfect, I'll book the train! 🙌",
     ]
     .into_iter()
@@ -80,6 +88,8 @@ fn populate(view: &mut Messenger, cx: &mut App) {
         post.body = text.into();
         post.mine = i == 1 || i == 5;
         post.seen = post.mine;
+        post.pinned = i == 0;
+        post.edited = i == 5;
         post.sender = if post.mine {
             "@sam:example.org"
         } else {
@@ -91,11 +101,30 @@ fn populate(view: &mut Messenger, cx: &mut App) {
     for (i, kind, file) in [
         (2, MediaKind::Photo, "lake.jpg"),
         (3, MediaKind::Document, "Trail map.pdf"),
-        (4, MediaKind::Photo, "summit.jpg"),
     ] {
         page.posts[i].media = Some(kind);
         page.posts[i].filename = Some(file.into());
     }
+    page.posts[3].file_size = Some(2_480_000);
+    page.posts[4].poll = Some(Poll {
+        question: "Which route should we take on Saturday?".into(),
+        choices: vec![
+            PollChoice {
+                id: "c1".into(),
+                text: "Ridge loop via Lake Riffelsee".into(),
+                votes: 4,
+                selected: true,
+            },
+            PollChoice {
+                id: "c2".into(),
+                text: "Valley pine trail".into(),
+                votes: 2,
+                selected: false,
+            },
+        ],
+        closed: false,
+        hidden: false,
+    });
     page.posts[5].reply_to = Some("$3".into());
     page.posts[5].reactions = vec![
         Reaction {
@@ -183,12 +212,18 @@ pub(super) fn run() {
                     }
                     cx.spawn_in(window, async move |this, cx| {
                         cx.update(|_, cx| cx.activate(true)).unwrap();
-                        for name in ["chat", "selection", "appearance"] {
+                        for name in ["chat", "selection", "search", "appearance"] {
                             this.update_in(cx, |v, w, cx| {
                                 v.appearance.preview(name == "selection", w, cx);
-                                v.selected_posts.clear();
+                                v.clear_selection_state();
+                                v.global = None;
+                                v.search.update(cx, |f, cx| f.set_value("", w, cx));
                                 if name == "selection" {
                                     v.selected_posts.extend(["$3".into(), "$5".into()]);
+                                }
+                                if name == "search" {
+                                    v.show_global(w, cx);
+                                    v.search.update(cx, |f, cx| f.set_value("Al", w, cx));
                                 }
                                 if name == "appearance" {
                                     v.open_settings_at(Panel::Appearance, w, cx);
@@ -213,12 +248,16 @@ pub(super) fn run() {
                                 .unwrap();
                             target
                                 .update(cx, |_, w, cx| {
+                                    cx.activate(true);
+                                    w.activate_window();
                                     let path = format!("docs/screenshots/{name}.png");
                                     w.render_frame(cx);
                                     #[cfg(target_os = "macos")]
-                                    capture_window(&path, &w.window_title());
+                                    if !capture_window(&path, &w.window_title()) {
+                                        w.render_to_image().unwrap().save(&path).unwrap();
+                                    }
                                     #[cfg(not(target_os = "macos"))]
-                                    w.render_to_image().unwrap().save(path).unwrap();
+                                    w.render_to_image().unwrap().save(&path).unwrap();
                                 })
                                 .unwrap();
                         }
@@ -234,10 +273,10 @@ pub(super) fn run() {
 }
 
 #[cfg(target_os = "macos")]
-fn capture_window(path: &str, title: &str) {
+fn capture_window(path: &str, title: &str) -> bool {
     // GPUI's render_to_image omits the native window frame and traffic lights.
     let main = objc2_foundation::MainThreadMarker::new().unwrap();
-    let window = objc2_app_kit::NSApplication::sharedApplication(main)
+    let Some(window) = objc2_app_kit::NSApplication::sharedApplication(main)
         .windows()
         .iter()
         .find(|window| {
@@ -245,14 +284,18 @@ fn capture_window(path: &str, title: &str) {
                 && window.canBecomeMainWindow()
                 && window.title().to_string() == title
         })
-        .expect("Expected the demo window");
+    else {
+        return false;
+    };
     let id = window.windowNumber();
-    assert!(id > 0);
-    let status = std::process::Command::new("/usr/sbin/screencapture")
+    if id <= 0 {
+        return false;
+    }
+    std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-l", &id.to_string(), path])
         .status()
-        .unwrap();
-    assert!(status.success(), "Could not capture {path}");
+        .is_ok_and(|s| s.success())
+        && std::path::Path::new(path).exists()
 }
 
 fn scroll_frames(window: &Window, list: ListState, frame: usize, start: std::time::Instant) {

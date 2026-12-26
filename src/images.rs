@@ -219,7 +219,7 @@ impl Messenger {
                     tr::play(),
                 ),
                 _ => (
-                    include_bytes!("icons/file-text.svg").as_slice(),
+                    include_bytes!("icons/download.svg").as_slice(),
                     tr::document(),
                     tr::save_as(),
                 ),
@@ -230,32 +230,83 @@ impl Messenger {
             } else {
                 name.clone()
             };
-            let mut detail = action.to_owned();
+            let (stem, ext) = if kind == MediaKind::Voice {
+                (caption.clone(), None)
+            } else if let Some((base, suffix)) = caption.rsplit_once('.')
+                && !base.is_empty()
+                && !suffix.is_empty()
+                && suffix.chars().count() <= 24
+                && !suffix.chars().any(char::is_whitespace)
+            {
+                (base.to_owned(), Some(suffix.to_owned()))
+            } else {
+                (caption.clone(), None)
+            };
+            let format_bytes = |bytes: u64| {
+                if bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+                } else if bytes >= 1024 {
+                    format!("{:.1} KB", bytes as f64 / 1024.)
+                } else {
+                    format!("{bytes} B")
+                }
+            };
+            let mut meta_parts: Vec<String> = Vec::new();
             if let Some(ms) = post.duration_ms {
-                detail = format!("{}:{:02} · {action}", ms / 60000, ms / 1000 % 60);
+                meta_parts.push(format!("{}:{:02}", ms / 60000, ms / 1000 % 60));
             }
+            if let Some(bytes) = post.file_size {
+                meta_parts.push(format_bytes(bytes));
+            }
+            if kind == MediaKind::Document
+                && let Some(suffix) = &ext
+            {
+                meta_parts.push(suffix.to_uppercase());
+            }
+            let meta = meta_parts.join(" · ");
+            let detail_aria = if meta.is_empty() {
+                action.to_owned()
+            } else {
+                format!("{meta} · {action}")
+            };
+            let icon_bg = if blue {
+                rgba(0x001b4438)
+            } else {
+                tone(0x0064ce)
+            };
+            let hover_bg = if blue {
+                rgba(0xffffff1c)
+            } else {
+                rgba(0x2989e514)
+            };
+            let focus_bg = if blue {
+                rgba(0xffffff28)
+            } else {
+                rgba(0x2989e524)
+            };
             return Some(
                 div()
                     .id(format!("file-{target}"))
                     .test_support()
                     .role(Role::Button)
-                    .aria_label(format!("{caption} · {detail}"))
+                    .aria_label(format!("{caption} · {detail_aria}"))
                     .tab_index(0)
                     .cursor_pointer()
                     .flex()
-                    .gap_2()
+                    .gap(px(10.))
                     .items_center()
-                    .p_2()
+                    .px(px(2.))
+                    .py(px(2.))
                     .rounded_lg()
-                    .w(px(224.))
-                    .max_w_full()
-                    .hover(|d| d.bg(rgba(0x2989e51a)))
-                    .focus_visible(|d| d.bg(rgba(0x2989e528)))
+                    .min_w(px(210.))
+                    .max_w(px(360.))
+                    .hover(move |d| d.bg(hover_bg))
+                    .focus_visible(move |d| d.bg(focus_bg))
                     .child(
                         div()
-                            .size(px(38.))
+                            .size(px(42.))
                             .rounded_full()
-                            .bg(rgb(0x2789df))
+                            .bg(icon_bg)
                             .flex_none()
                             .flex()
                             .items_center()
@@ -266,18 +317,51 @@ impl Messenger {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_sm()
+                                    .flex()
+                                    .items_baseline()
+                                    .min_w_0()
+                                    .text_size(self.appearance.message_size())
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(caption),
+                                    .child(div().min_w_0().truncate().child(stem))
+                                    .when_some(ext, |d, suffix| {
+                                        d.child(div().flex_none().child(format!(".{suffix}")))
+                                    }),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x1265a4) })
-                                    .child(detail),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .min_w_0()
+                                    .text_size(self.appearance.message_caption())
+                                    .when(!meta.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(if blue {
+                                                    rgb(0xd0e6ff)
+                                                } else {
+                                                    tone(0x718196)
+                                                })
+                                                .child(format!("{meta} ·")),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if blue {
+                                                rgb(0xffffff)
+                                            } else {
+                                                tone(0x146fc8)
+                                            })
+                                            .child(action),
+                                    ),
                             ),
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -313,6 +397,8 @@ impl Messenger {
             .max_w_full()
             .h(px(144.))
             .rounded_lg()
+            .border_1()
+            .border_color(appearance::media_outline())
             .bg(rgba(0x7094af18))
             .text_sm()
             .when(!blue, |d| d.text_color(tone(0x2479b3)));
@@ -333,6 +419,8 @@ impl Messenger {
             div()
                 .size(px(84.))
                 .rounded_full()
+                .border_1()
+                .border_color(appearance::media_outline())
                 .bg(rgb(0x599bd8))
                 .flex()
                 .items_center()
@@ -410,6 +498,8 @@ impl Messenger {
             .size(px(size))
             .flex_none()
             .rounded_full()
+            .border_1()
+            .border_color(appearance::media_outline())
             .bg(rgb(palette[color]))
             .flex()
             .items_center()

@@ -5,14 +5,18 @@ use element_native::{MediaKind, SearchHit, SearchIndex};
 use gpui_kit::base::Disableable;
 use std::collections::BTreeSet;
 
-#[derive(Clone, PartialEq)]
-enum Scope {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Scope {
     All,
     Archive,
     Room(String),
     Folder(String),
     Space(String, String),
 }
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) struct SearchScopeAction(Scope);
 
 impl Scope {
     fn includes(&self, room: &Chat) -> bool {
@@ -190,7 +194,7 @@ impl Global {
 }
 impl Messenger {
     pub(super) fn show_global(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.connection == Some(Connection::Expired) {
+        if self.connection == Some(Connection::Expired) || self.inline_recording() {
             return;
         }
         self.focus_search(w, cx);
@@ -535,14 +539,23 @@ impl Messenger {
         }
     }
 
-    fn scope_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn search_scope_action(
+        &mut self,
+        action: &SearchScopeAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_scope(action.0.clone(), w, cx);
+    }
+
+    fn scope_choices(&self) -> Vec<Scope> {
         let folders = self
             .rooms
             .iter()
             .filter(|r| !r.invited && !r.space)
             .flat_map(|r| r.folders.iter())
             .collect::<BTreeSet<_>>();
-        let choices = [Scope::All, Scope::Archive]
+        [Scope::All, Scope::Archive]
             .into_iter()
             .chain(folders.into_iter().cloned().map(Scope::Folder))
             .chain(
@@ -550,12 +563,17 @@ impl Messenger {
                     .iter()
                     .filter(|r| r.space && !r.invited)
                     .map(|r| Scope::Space(r.id.clone(), r.title.clone())),
-            );
+            )
+            .collect()
+    }
+
+    fn scope_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let choices = self.scope_choices();
         div()
             .id("search-scopes")
             .max_h(px(180.))
             .overflow_y_scroll()
-            .children(choices.enumerate().map(|(i, scope)| {
+            .children(choices.into_iter().enumerate().map(|(i, scope)| {
                 let label = if self.global.as_ref().is_some_and(|g| g.scope == scope) {
                     format!("✓ {}", scope.label())
                 } else {
@@ -591,18 +609,40 @@ impl Messenger {
             .flex()
             .flex_wrap()
             .gap_1()
-            .child(
-                Button::new("choose-scope")
+            .child({
+                let trigger = Button::new("choose-scope")
                     .compact()
                     .label(format!("{} ▾", g.scope.label()))
-                    .when(!matches!(g.scope, Scope::Room(_)), |b| b.primary())
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if let Some(g) = &mut v.global {
-                            g.choosing = !g.choosing;
-                            cx.notify();
-                        }
-                    })),
-            )
+                    .when(!matches!(g.scope, Scope::Room(_)), |b| b.primary());
+                if cfg!(all(target_os = "macos", not(test))) {
+                    let choices = self.scope_choices();
+                    let active = g.scope.clone();
+                    trigger
+                        .on_click(move |event, w, cx| {
+                            let menu = choices.iter().fold(
+                                component::native_menu::NativeMenu::new(),
+                                |menu, scope| {
+                                    menu.menu_with_check(
+                                        scope.label(),
+                                        *scope == active,
+                                        Box::new(SearchScopeAction(scope.clone())),
+                                    )
+                                },
+                            );
+                            menu.show(event.position(), w, cx);
+                        })
+                        .into_any_element()
+                } else {
+                    trigger
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(g) = &mut v.global {
+                                g.choosing = !g.choosing;
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                }
+            })
             .when_some(
                 self.current.as_ref().filter(|r| Scope::All.includes(r)),
                 |d, room| {
@@ -792,6 +832,8 @@ impl Messenger {
             .overflow_y_scroll()
             .track_scroll(&g.scroll);
         let term = self.search.read(cx).value().trim().to_lowercase();
+        let font = self.appearance.font();
+        let line = font + px(3.);
         let mut prior = Tab::All;
         let mut remaining = 0;
         let mut shown = 0;
@@ -806,7 +848,7 @@ impl Messenger {
                         .px_4()
                         .pt_2()
                         .pb_1()
-                        .text_size(rems(12. / 13.))
+                        .text_size(font - px(1.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tone(0x567085))
                         .child(format!("{} · {count}", tab.label())),
@@ -825,10 +867,12 @@ impl Messenger {
                     .role(Role::Button)
                     .aria_label(format!("{} · {}", row.title, row.detail))
                     .tab_index(0)
-                    .mx_2()
-                    .px_2()
-                    .py_2()
-                    .rounded_lg()
+                    .mx(px(5.))
+                    .px(px(9.))
+                    .py(px(8.))
+                    .rounded(px(12.))
+                    .text_size(font)
+                    .line_height(line)
                     .cursor_pointer()
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .focus_visible(|d| d.bg(tone(0xe6f2ff)))
@@ -837,7 +881,7 @@ impl Messenger {
                     })
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(11.))
                     .child(
                         self.search_portrait(
                             &row.room,
@@ -851,31 +895,38 @@ impl Messenger {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap_2()
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(font + px(1.))
+                                            .line_height(line + px(1.))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .child(marked(&row.title, &term)),
                                     )
                                     .child(
                                         div()
-                                            .text_size(rems(11. / 13.))
-                                            .text_color(tone(0x567085))
+                                            .flex_none()
+                                            .text_size(font - px(1.))
+                                            .text_color(tone(0x718196))
                                             .child(row.stamp.clone()),
                                     ),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(rems(12. / 13.))
-                                    .text_color(tone(0x536980))
+                                    .text_size(font)
+                                    .line_height(line)
+                                    .text_color(tone(0x718196))
                                     .child(marked(&row.detail, &term)),
                             ),
                     )
@@ -977,7 +1028,7 @@ impl Messenger {
             .min_h_0()
             .flex()
             .flex_col()
-            .text_size(rems(1.))
+            .text_size(font)
             .child(
                 view::sidebar_tabs(self.appearance.motion, "search-indicator", g.tab as usize)
                     .opacity(self.motion.search)
@@ -1001,20 +1052,25 @@ impl Messenger {
                                     }))
                             }),
                     )
-                    .child(
+                    .child({
+                        let active_filters = g.filters
+                            || g.scope != Scope::All
+                            || g.kind.is_some()
+                            || g.date.read(cx).date_time().date().is_some();
                         view::tool(
                             "toggle-filters",
                             include_bytes!("icons/sliders-horizontal.svg"),
                             tr::filters(),
                         )
+                        .when(active_filters, |b| b.bg(tone(0xe6f2ff)))
                         .on_click(cx.listener(|v, _, _, cx| {
                             if let Some(g) = &mut v.global {
                                 g.filters = !g.filters;
                                 g.choosing = false;
                                 cx.notify();
                             }
-                        })),
-                    ),
+                        }))
+                    }),
             )
             .when_some(g.author.clone(), |d, id| {
                 d.child(
@@ -1051,6 +1107,65 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, w, cx| v.change_scope(Scope::All, w, cx))),
                 )
             })
+            .when(!g.filters && g.kind.is_some(), |d| {
+                let kind_label = match g.kind.unwrap() {
+                    element_native::MediaKind::Photo => tr::photos(),
+                    element_native::MediaKind::Video => tr::video(),
+                    element_native::MediaKind::Document => tr::files(),
+                    element_native::MediaKind::Voice => tr::voice(),
+                    element_native::MediaKind::Audio => tr::audio(),
+                    element_native::MediaKind::Sticker => tr::stickers(),
+                };
+                d.child(
+                    Button::new("reset-kind")
+                        .compact()
+                        .ghost()
+                        .label(format!("{kind_label} ×"))
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if let Some(g) = &mut v.global {
+                                g.kind = None;
+                                v.run_global(false, w, cx);
+                            }
+                        })),
+                )
+            })
+            .when(
+                !g.filters && g.date.read(cx).date_time().date().is_some(),
+                |d| {
+                    let date_label = g
+                        .date
+                        .read(cx)
+                        .date_time()
+                        .format(element_native::localize::date_formats().0)
+                        .unwrap_or_default();
+                    d.child(
+                        Button::new("reset-date")
+                            .compact()
+                            .ghost()
+                            .label(format!("{date_label} ×"))
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let fresh = cx.new(|cx| {
+                                    DatePickerState::new(w, cx)
+                                        .date_format(element_native::localize::date_formats().0)
+                                });
+                                cx.subscribe_in(
+                                    &fresh,
+                                    w,
+                                    |v, input, _: &DatePickerEvent, w, cx| {
+                                        if v.global.as_ref().is_some_and(|g| g.date == *input) {
+                                            v.run_global(false, w, cx);
+                                        }
+                                    },
+                                )
+                                .detach();
+                                if let Some(g) = &mut v.global {
+                                    g.date = fresh;
+                                    v.run_global(false, w, cx);
+                                }
+                            })),
+                    )
+                },
+            )
             .when(g.filters, |d| {
                 d.child(
                     div()
@@ -1078,7 +1193,7 @@ impl Messenger {
             .children(footer)
             .child(
                 div()
-                    .text_size(rems(11. / 13.))
+                    .text_size(font - px(1.))
                     .text_center()
                     .text_color(tone(0x567085))
                     .py_1()

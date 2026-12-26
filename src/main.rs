@@ -60,6 +60,7 @@ struct Messenger {
     menu_focus: FocusHandle,
     menu_return: Option<FocusHandle>,
     settings_window: Option<AnyWindowHandle>,
+    room_settings_window: Option<(String, AnyWindowHandle)>,
     settings_view: Option<WeakEntity<Self>>,
     settings_name: Option<String>,
     start_language: Option<String>,
@@ -74,6 +75,7 @@ struct Messenger {
     sso: Option<account::BrowserAttempt>,
     timed_out: Option<bool>,
     manual_server: bool,
+    terms_accepted: bool,
     show_accounts: bool,
     local_data: bool,
     locked: Option<Arc<element_native::LockedDevice>>,
@@ -92,6 +94,7 @@ struct Messenger {
     room_review: Option<String>,
     group_members: Vec<Entity<InputState>>,
     shortcut_search: Entity<InputState>,
+    keyword_input: Entity<InputState>,
     global: Option<global_search::Global>,
     search_visible: bool,
     search_choice: Option<String>,
@@ -117,12 +120,15 @@ struct Messenger {
     devices: device_panel::DevicePanel,
     restored: bool,
     recovery: Entity<InputState>,
+    key_passphrase: Entity<InputState>,
+    key_file_note: Option<String>,
     backup_draft: Option<Arc<element_native::BackupDraft>>,
     recovery_pending: bool,
     recovery_deferred: bool,
     backup_status: Option<Result<bool, ChatError>>,
     backup_note: Option<&'static str>,
     filter: usize,
+    selected_folder: Option<String>,
     show_alerts: bool,
     archive_task: Option<Task<()>>,
     query: Option<chat_header::ChatQuery>,
@@ -132,11 +138,17 @@ struct Messenger {
     drafts: HashMap<String, Draft>,
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
+    last_selected: Option<String>,
+    confirm_bulk_delete: bool,
     room_menu: Option<(String, Point<Pixels>)>,
     reader_list: Option<(String, bool)>,
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
+    inspected_event: Option<(element_native::EventInspection, bool)>,
     reaction_target: Option<String>,
+    emoji_picker: bool,
+    copied_tag: Option<(String, u64)>,
+    copied_seq: u64,
     archive: Option<element_native::ArchiveHit>,
     suggestions: mention_panel::Suggestions,
     space_key: Option<(std::time::Instant, EntityId, usize)>,
@@ -144,10 +156,12 @@ struct Messenger {
     media: Option<media_panel::Panel>,
     transfer: Option<Arc<element_native::Transfer>>,
     poll_draft: Option<poll_panel::PollDraft>,
+    confirm_end_poll: Option<String>,
     people: element_native::RoomPeople,
     first_unread: Option<Unread>,
     read_target: Option<String>,
     auto_read: Option<String>,
+    typing_sent: Option<(String, std::time::Instant)>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
     thread: Option<thread_panel::Discussion>,
@@ -233,11 +247,16 @@ impl Messenger {
                 && view.panel == Panel::Chats
                 && !view.has_modal_overlay()
             {
+                if view.consume_mention_enter() {
+                    return;
+                }
                 view.send(window, cx);
             } else if matches!(event, InputEvent::Change) {
                 view.sync_format(&view.draft.clone(), window, cx);
                 view.save_draft(cx);
                 view.suggest(window, cx);
+                let active = !view.draft.read(cx).value().trim().is_empty();
+                view.notify_typing(active, cx);
             }
         })
         .detach();
@@ -252,8 +271,37 @@ impl Messenger {
             }
         })
         .detach();
+        let keyword_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr::add_keyword()));
+        cx.subscribe_in(&keyword_input, window, |v, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. })
+                && v.panel == Panel::Notifications
+            {
+                v.add_notification_keyword(w, cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let key_passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr::key_file_passphrase())
+        });
+        cx.subscribe_in(
+            &key_passphrase,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let view = Self {
             pin,
+            keyword_input,
+            key_passphrase,
+            key_file_note: None,
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
@@ -267,6 +315,7 @@ impl Messenger {
             room_settings: None,
             privacy: Default::default(),
             settings_window: None,
+            room_settings_window: None,
             settings_view: None,
             settings_name: None,
             start_language: None,
@@ -298,6 +347,7 @@ impl Messenger {
             search_scroll: Default::default(),
             positions: HashMap::new(),
             filter: 0,
+            selected_folder: None,
             show_alerts: false,
             archive_task: None,
             query: None,
@@ -307,11 +357,17 @@ impl Messenger {
             drafts: HashMap::new(),
             reply: None,
             selected_posts: Default::default(),
+            last_selected: None,
+            confirm_bulk_delete: false,
             reader_list: None,
             action_menu: None,
             room_menu: None,
             pending_delete: None,
+            inspected_event: None,
             reaction_target: None,
+            emoji_picker: false,
+            copied_tag: None,
+            copied_seq: 0,
             archive: None,
             suggestions: Default::default(),
             space_key: None,
@@ -319,10 +375,12 @@ impl Messenger {
             media: None,
             transfer: None,
             poll_draft: None,
+            confirm_end_poll: None,
             people: Default::default(),
             first_unread: None,
             read_target: None,
             auto_read: None,
+            typing_sent: None,
             pins: Default::default(),
             forward: None,
             thread: None,
@@ -352,6 +410,7 @@ impl Messenger {
             sso: None,
             timed_out: None,
             manual_server: false,
+            terms_accepted: false,
             show_accounts: false,
             local_data: false,
             locked: None,
@@ -432,6 +491,12 @@ impl Messenger {
                 {
                     v.recover(w, cx)
                 }
+                Panel::Devices if *source == v.password && v.devices.awaiting_password() => {
+                    v.revoke(w, cx)
+                }
+                Panel::DeleteAccount if *source == v.password && v.deletion.is_some() => {
+                    v.delete_account(w, cx)
+                }
                 Panel::Chats if v.session.is_none() && v.restored && v.sso.is_none() => {
                     if v.target.is_none() && (*source == v.account || *source == v.server) {
                         v.check_server(w, cx);
@@ -502,9 +567,10 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
+        self.clear_typing(cx);
         self.backup_note = None;
         let key = self.recovery.read(cx).value().to_string();
         self.recovery
@@ -553,7 +619,9 @@ impl Messenger {
     }
 
     fn has_modal_overlay(&self) -> bool {
-        self.media.is_some() || self.forward.is_some()
+        (self.media.is_some() && !self.inline_recording())
+            || self.forward.is_some()
+            || self.inspected_event.is_some()
     }
 
     fn timeline_obscured(&self) -> bool {
@@ -565,7 +633,38 @@ impl Messenger {
         self.action_menu = None;
         self.room_menu = None;
         self.pending_delete = None;
+        self.confirm_bulk_delete = false;
+        self.inspected_event = None;
         self.reaction_target = None;
+        self.emoji_picker = false;
+        self.show_alerts = false;
+        self.read_target = None;
+        self.pins.expanded = false;
+        self.pins.confirm = None;
+        self.confirm_end_poll = None;
+    }
+
+    fn mark_copied(&mut self, tag: impl Into<String>, cx: &mut Context<Self>) {
+        self.copied_seq = self.copied_seq.wrapping_add(1);
+        let seq = self.copied_seq;
+        self.copied_tag = Some((tag.into(), seq));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.copied_tag.as_ref().is_some_and(|(_, s)| *s == seq) {
+                    v.copied_tag = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn is_copied(&self, tag: &str) -> bool {
+        self.copied_tag.as_ref().is_some_and(|(t, _)| t == tag)
     }
 
     fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -583,7 +682,7 @@ impl Messenger {
         self.auto_older = false;
         self.loading_history = false;
         self.older = false;
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.images.clear(cx);
         self.player = None;
         self.media = None;
@@ -593,6 +692,9 @@ impl Messenger {
         self.backup_draft = None;
         self.backup_status = None;
         self.backup_note = None;
+        self.key_file_note = None;
+        self.key_passphrase
+            .update(cx, |f, cx| f.set_value("", w, cx));
         self.recovery_pending = false;
         self.recovery_deferred = false;
         self.show_recovery = false;
@@ -633,6 +735,7 @@ impl Messenger {
         self.connection = None;
         self.session = None;
         self.target = None;
+        self.terms_accepted = false;
         self.people = Default::default();
         self.timeline = None;
         self.current = None;
@@ -646,6 +749,7 @@ impl Messenger {
         self.drafts.clear();
         self.formatting = Default::default();
         self.filter = 0;
+        self.selected_folder = None;
         self.reply = None;
         self.restored = true;
         self.draft
@@ -668,7 +772,17 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.run_guarded(false, window, cx, job, done);
+        self.run_guarded(false, false, window, cx, job, done);
+    }
+
+    fn run_from_recorder<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.run_guarded(false, true, window, cx, job, done);
     }
 
     fn run_account_change<T: Send + 'static>(
@@ -678,20 +792,22 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.run_guarded(true, window, cx, job, done);
+        self.run_guarded(true, false, window, cx, job, done);
     }
 
     fn run_guarded<T: Send + 'static>(
         &mut self,
         allow_expired: bool,
+        allow_recording: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.busy {
+        if self.busy || (!allow_recording && self.inline_recording()) {
             return;
         }
+        self.clear_typing(cx);
         self.busy = true;
         self.error = None;
         let session = self.session.as_ref().map(Arc::downgrade);
@@ -752,6 +868,32 @@ impl Messenger {
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
+        if self.pins.ids != page.pinned_ids {
+            self.pins.fetch_gen = self.pins.fetch_gen.wrapping_add(1);
+            self.pins.fetched_key = None;
+            self.pins.ids = page.pinned_ids;
+        }
+        if page.pin_count == 0 {
+            self.pins.ids.clear();
+            self.pins.cached.clear();
+            self.pins.fetched_key = None;
+        } else {
+            let remote_ids = &page.pinned_remote;
+            let mut merged = page.pinned_posts;
+            for existing in self.pins.cached.drain(..) {
+                if remote_ids.iter().any(|id| id == &existing.id)
+                    && !page.posts.iter().any(|p| p.id == existing.id)
+                    && !merged.iter().any(|p| p.id == existing.id)
+                {
+                    merged.push(existing);
+                }
+            }
+            merged.retain(|p| {
+                self.pins.ids.iter().any(|id| id == &p.id)
+                    && !page.posts.iter().any(|q| q.id == p.id)
+            });
+            self.pins.cached = merged;
+        }
         if !self.selected_posts.is_empty() {
             self.selected_posts = page
                 .posts
@@ -759,6 +901,16 @@ impl Messenger {
                 .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
                 .map(|p| p.id.clone())
                 .collect();
+            if self.selected_posts.is_empty() {
+                self.last_selected = None;
+                self.confirm_bulk_delete = false;
+            } else if self
+                .last_selected
+                .as_ref()
+                .is_some_and(|id| !self.selected_posts.contains(id))
+            {
+                self.last_selected = None;
+            }
         }
         if let Some((id, _)) = &self.reader_list
             && !page
@@ -773,6 +925,8 @@ impl Messenger {
         {
             self.action_menu = None;
             self.pending_delete = None;
+            self.confirm_bulk_delete = false;
+            self.inspected_event = None;
         }
         self.posts = page.posts;
         self.pending = page.pending;
@@ -812,6 +966,57 @@ impl Messenger {
         self.reply = draft.reply;
     }
 
+    fn notify_typing(&mut self, typing: bool, cx: &mut Context<Self>) {
+        if typing && !self.appearance.send_typing {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Some(room_id) = self.current.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        if typing {
+            if self.typing_sent.as_ref().is_some_and(|(id, at)| {
+                id == &room_id && at.elapsed() < std::time::Duration::from_secs(4)
+            }) {
+                return;
+            }
+            self.typing_sent = Some((room_id.clone(), std::time::Instant::now()));
+        } else {
+            let Some((prev, _)) = self.typing_sent.take() else {
+                return;
+            };
+            if prev != room_id {
+                let s = session.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = s.send_typing(prev, false);
+                    })
+                    .detach();
+                return;
+            }
+        }
+        cx.background_executor()
+            .spawn(async move {
+                let _ = session.send_typing(room_id, typing);
+            })
+            .detach();
+    }
+
+    fn clear_typing(&mut self, cx: &mut Context<Self>) {
+        let Some((room_id, _)) = self.typing_sent.take() else {
+            return;
+        };
+        if let Some(session) = self.session.clone() {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = session.send_typing(room_id, false);
+                })
+                .detach();
+        }
+    }
+
     fn open(&mut self, chat: Chat, window: &mut Window, cx: &mut Context<Self>) {
         self.open_at(chat, None, window, cx);
     }
@@ -826,9 +1031,10 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
+        self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
         self.search_choice = None;
         if chat.space && !chat.invited {
@@ -880,7 +1086,7 @@ impl Messenger {
         self.poll_draft = None;
         self.current = Some(chat);
         self.timeline = Some(timeline);
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.posts.clear();
         self.pending.clear();
         self.older = false;
@@ -938,13 +1144,88 @@ impl Messenger {
                         view.revision += 1;
                         view.refresh_history(None, window, cx);
                     }
-                    Ok(page) => view.show(page),
+                    Ok(page) => {
+                        view.show(page);
+                        view.maybe_fetch_pinned(cx);
+                    }
                     Err(error) => view.error = Some(error),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn maybe_fetch_pinned(&mut self, cx: &mut Context<Self>) {
+        let loaded_pins = self.posts.iter().filter(|p| p.pinned).count()
+            + self
+                .pins
+                .cached
+                .iter()
+                .filter(|p| !self.posts.iter().any(|q| q.id == p.id))
+                .count();
+        let Some(room_id) = self.current.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        let key = (room_id.clone(), self.pins.ids.clone());
+        if self.pins.total > loaded_pins as u64
+            && let Some(session) = self.session.clone()
+            && self.pins.fetched_key.as_ref() != Some(&key)
+        {
+            self.pins.fetched_key = Some(key);
+            self.pins.fetch_gen = self.pins.fetch_gen.wrapping_add(1);
+            let generation = self.pins.fetch_gen;
+            let expected_session = session.clone();
+            let target_room = room_id.clone();
+            let expected_ids = self.pins.ids.clone();
+            cx.spawn(async move |this, cx| {
+                let fetched = cx
+                    .background_executor()
+                    .spawn(async move { session.fetch_pinned_posts(room_id) })
+                    .await;
+                match fetched {
+                    Ok((mut posts, incomplete)) => {
+                        let _ = this.update(cx, |v, cx| {
+                            if v.session
+                                .as_ref()
+                                .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
+                                && v.current.as_ref().is_some_and(|c| c.id == target_room)
+                                && v.pins.fetch_gen == generation
+                                && v.pins.ids == expected_ids
+                            {
+                                posts.retain(|p| {
+                                    v.pins.ids.iter().any(|id| id == &p.id)
+                                        && !v.posts.iter().any(|q| q.id == p.id)
+                                });
+                                v.pins.cached = posts;
+                                cx.notify();
+                            }
+                        });
+                        if incomplete {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(5))
+                                .await;
+                            let _ = this.update(cx, |v, _| {
+                                if v.pins.fetch_gen == generation {
+                                    v.pins.fetched_key = None;
+                                }
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(5))
+                            .await;
+                        let _ = this.update(cx, |v, _| {
+                            if v.pins.fetch_gen == generation {
+                                v.pins.fetched_key = None;
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
     }
 }
 

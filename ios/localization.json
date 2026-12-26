@@ -8,6 +8,7 @@
   "strings": {
     "a_saved_session_already_exists": "Уже есть сохранённая сессия",
     "accept": "Принять",
+    "accept_terms_prompt": "Я принимаю Условия использования (нулевая терпимость к неприемлемому контенту) и Политику конфиденциальности",
     "account": "Аккаунт",
     "action_failed_check_your_connection_and_room": "Не удалось выполнить действие. Проверьте подключение и доступ к комнате.",
     "activity": "Активность",
@@ -236,6 +237,7 @@
     "poll_closed": "Опрос завершён",
     "poll_title": "Опрос",
     "previous_match": "Предыдущее совпадение",
+    "privacy_policy": "Политика конфиденциальности",
     "qr_code_verification": "Проверка по QR-коду",
     "question": "Вопрос",
     "queued": "В очереди",
@@ -310,6 +312,7 @@
     "stop": "Остановить",
     "switch_or_add_account": "Сменить или добавить аккаунт",
     "system_credential_store_unavailable": "Системное хранилище недоступно",
+    "terms_of_use": "Условия использования",
     "the_server_rejected_the_password_check_it": "Сервер не подтвердил пароль. Проверьте пароль или начните заново.",
     "the_server_returned_a_different_matrix_id": "Сервер вернул другой Matrix ID. Сессия закрыта.",
     "they_do_not_match": "Не совпадают",

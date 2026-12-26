@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) enum Change {
     OpenNotifications,
+    RefreshRooms,
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
@@ -26,7 +27,10 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
 
 impl Messenger {
     pub(super) fn apply_enter_mode(&self, cx: &mut Context<Self>) {
-        for input in std::iter::once(&self.draft).chain(self.thread.as_ref().map(|t| &t.input)) {
+        for input in std::iter::once(&self.draft)
+            .chain(self.thread.as_ref().map(|t| &t.input))
+            .chain(self.editing.as_ref().map(|(_, i)| i))
+        {
             input.update(cx, |field, cx| {
                 field.set_submit_on_enter(!self.appearance.modified_enter, cx)
             });
@@ -78,7 +82,7 @@ impl Messenger {
             && handle
                 .update(cx, |_, window, cx| {
                     window.activate_window();
-                    if section == Panel::Notifications
+                    if matches!(section, Panel::Notifications | Panel::Shortcuts)
                         && let Some(view) = &self.settings_view
                     {
                         let _ = view.update(cx, |v, cx| {
@@ -121,11 +125,21 @@ impl Messenger {
                     v.preview = main.preview;
                 }
                 v.appearance = main.appearance.clone();
+                cx.observe_window_appearance(w, |v, w, cx| {
+                    if v.appearance.follows_system() {
+                        v.appearance.apply(w, cx);
+                        cx.notify();
+                    }
+                })
+                .detach();
                 v.start_language = main.start_language.clone();
                 v.desktop.ready = main.desktop.ready;
                 v.desktop.settings.delivery = main.desktop.settings.delivery;
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
                 v.load_settings_name(cx);
+                if section == Panel::Notifications {
+                    v.load_notification_keywords(w, cx);
+                }
                 #[cfg(target_os = "macos")]
                 if v.session.is_some() {
                     v.check_notification_access(false, w, cx);
@@ -204,6 +218,7 @@ impl Messenger {
                     }
                     match change {
                         Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        Change::RefreshRooms => v.refresh(w, cx),
                         Change::Appearance(value) => {
                             v.reader_list = None;
                             v.appearance = value.clone();

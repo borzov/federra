@@ -17,7 +17,7 @@ impl Mode {
             _ if reduced => 0,
             Self::Off => 0,
             Self::Soft => ms,
-            Self::Expressive => ms * 3 / 2,
+            Self::Expressive => ms + (ms / 5).max(1),
         }
     }
 
@@ -53,6 +53,29 @@ impl Mode {
             })
         })
     }
+    pub(super) fn scalar(
+        self,
+        w: &mut Window,
+        key: impl Into<ElementId>,
+        target: f32,
+        ms: u64,
+        cx: &App,
+    ) -> f32 {
+        let duration = self.duration(ms, cx.reduce_motion());
+        if duration == 0 || !w.is_visible() {
+            return target;
+        }
+        w.with_global_id(key.into(), |id, w| {
+            w.with_element_state(id, |state: Option<ScalarTrack>, w| {
+                let mut track = state.unwrap_or_else(|| ScalarTrack::new(target));
+                let (value, active) = track.step(target, Instant::now(), duration);
+                if active {
+                    w.request_animation_frame();
+                }
+                (value, track)
+            })
+        })
+    }
 }
 
 // Hover state belongs to a mounted row, not the session or the history.
@@ -65,7 +88,7 @@ pub(super) fn hover(
 ) -> (Stateful<Div>, f32) {
     let hovered = w.use_keyed_state(key.clone(), cx, |_, _| false);
     let active = *hovered.read(cx);
-    let (_, t) = mode.sample(w, key, active, 95, cx);
+    let value = mode.scalar(w, key, if active { 1. } else { 0. }, 95, cx);
     let row = row.on_hover(move |over, _, cx| {
         hovered.update(cx, |v, cx| {
             if *v != *over {
@@ -74,7 +97,58 @@ pub(super) fn hover(
             }
         })
     });
-    (row, if active { t } else { 1. - t })
+    (row, value)
+}
+
+struct ScalarTrack {
+    current: f32,
+    from: f32,
+    target: f32,
+    start: Option<Instant>,
+    duration: u64,
+}
+
+impl ScalarTrack {
+    fn new(target: f32) -> Self {
+        Self {
+            current: target,
+            from: target,
+            target,
+            start: None,
+            duration: 0,
+        }
+    }
+
+    fn step(&mut self, value: f32, now: Instant, ms: u64) -> (f32, bool) {
+        if ms == 0 {
+            self.current = value;
+            self.from = value;
+            self.target = value;
+            self.start = None;
+            self.duration = 0;
+            return (value, false);
+        }
+        if (value - self.target).abs() > f32::EPSILON {
+            self.from = self.current;
+            self.target = value;
+            let remaining = (self.target - self.from).abs().clamp(0.15, 1.);
+            self.duration = ((ms as f32) * remaining).round().max(1.) as u64;
+            self.start = Some(now);
+        }
+        if let Some(start) = self.start {
+            let elapsed = now.duration_since(start);
+            if elapsed < Duration::from_millis(self.duration) {
+                let t = elapsed.as_secs_f32() * 1000. / self.duration as f32;
+                let eased = 1. - (1. - t).powi(3);
+                self.current = self.from + (self.target - self.from) * eased;
+                return (self.current, true);
+            }
+        }
+        self.start = None;
+        self.current = self.target;
+        self.from = self.target;
+        (self.current, false)
+    }
 }
 
 struct Track<T> {
@@ -213,5 +287,24 @@ mod tests {
         assert_eq!(Mode::Off.duration(140, false), 0);
         assert_eq!(Mode::Expressive.duration(140, true), 0);
         assert!(Mode::Expressive.duration(140, false) > 140);
+    }
+
+    #[test]
+    fn hover_reversal_continues_from_current_value_without_snapping() {
+        let now = Instant::now();
+        let mut track = super::ScalarTrack::new(0.);
+        assert_eq!(track.step(1., now, 100), (0., true));
+        let (mid, active) = track.step(1., now + Duration::from_millis(30), 100);
+        assert!(active && mid > 0.4 && mid < 0.8, "mid={mid}");
+        // Reversing mid-flight starts from `mid`, never snapping to 1.0.
+        let (rev_start, rev_active) = track.step(0., now + Duration::from_millis(30), 100);
+        assert!(rev_active);
+        assert!((rev_start - mid).abs() < 1e-4, "{rev_start} vs {mid}");
+        let (rev_later, _) = track.step(0., now + Duration::from_millis(55), 100);
+        assert!(rev_later < mid && rev_later >= 0., "rev_later={rev_later}");
+        assert_eq!(
+            track.step(0., now + Duration::from_millis(200), 100),
+            (0., false)
+        );
     }
 }

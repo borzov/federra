@@ -1,6 +1,7 @@
 use super::*;
 use component::Sizable;
 use element_native::QueueAction;
+use gpui_kit::base::Disableable;
 
 pub(super) fn menu_item(
     id: (&'static str, usize),
@@ -8,10 +9,12 @@ pub(super) fn menu_item(
     label: impl Into<SharedString>,
 ) -> Button {
     let label = label.into();
+    let danger = matches!(id.0, "delete" | "room-leave");
     Button::new(id)
         .ghost()
         .compact()
-        .h(rems(1.625))
+        .h(px(24.))
+        .rounded(px(7.))
         .accessibility_label(label.clone())
         .child(
             appearance::menu_label()
@@ -19,13 +22,13 @@ pub(super) fn menu_item(
                 .items_center()
                 .gap_2()
                 .w_full()
-                .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c }))
+                .text_color(tone(if danger { 0xc43749 } else { 0x18191c }))
                 .child(
                     svg()
                         .data(icon)
                         .size(px(15.))
                         .flex_none()
-                        .text_color(tone(if id.0 == "delete" { 0xc43749 } else { 0x18191c })),
+                        .text_color(tone(if danger { 0xc43749 } else { 0x18191c })),
                 )
                 .child(div().truncate().child(label)),
         )
@@ -61,6 +64,7 @@ impl Messenger {
         if !element_native::can_submit(&body, self.busy) {
             return;
         }
+        self.clear_typing(cx);
         let sent = body.clone();
         let html = self.format_html(&self.draft, cx);
         let snapshot = html.clone();
@@ -133,13 +137,55 @@ impl Messenger {
         }))
     }
 
+    pub(super) fn clear_selection_state(&mut self) {
+        self.selected_posts.clear();
+        self.last_selected = None;
+        self.confirm_bulk_delete = false;
+    }
+
     pub(super) fn toggle_post(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_post_with_range(id, false, w, cx);
+    }
+
+    pub(super) fn toggle_post_with_range(
+        &mut self,
+        id: &str,
+        range: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_recording() {
+            return;
+        }
         self.action_menu = None;
+        self.confirm_bulk_delete = false;
         base::TextSelection::clear(w, cx);
-        if !self.selected_posts.remove(id) {
-            self.selected_posts.insert(id.to_owned());
+        let range_applied = if range
+            && let Some(anchor) = self.last_selected.as_deref()
+            && let Some(a) = self.posts.iter().position(|p| p.id == anchor)
+            && let Some(b) = self.posts.iter().position(|p| p.id == id)
+        {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            for post in &self.posts[start..=end] {
+                if !post.undecrypted {
+                    self.selected_posts.insert(post.id.clone());
+                }
+            }
+            self.last_selected = Some(id.to_owned());
+            true
+        } else {
+            false
+        };
+        if !range_applied {
+            if !self.selected_posts.remove(id) {
+                self.selected_posts.insert(id.to_owned());
+                self.last_selected = Some(id.to_owned());
+            } else if self.last_selected.as_deref() == Some(id) {
+                self.last_selected = None;
+            }
         }
         if self.selected_posts.is_empty() {
+            self.last_selected = None;
             self.focus_composer(w, cx);
         } else {
             self.focus.focus(w, cx);
@@ -147,10 +193,97 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn open_event_inspector(
+        &mut self,
+        event_id: String,
+        show_source: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let room_id = chat.id.clone();
+        self.clear_popups();
+        self.run(
+            w,
+            cx,
+            move || session.inspect_event(room_id, event_id),
+            move |v, info, w, cx| {
+                let default_source = show_source || info.versions.len() <= 1;
+                v.inspected_event = Some((info, default_source));
+                v.drawer_focus.focus(w, cx);
+                cx.notify();
+            },
+        );
+    }
+
     pub(super) fn end_selection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.selected_posts.clear();
+        self.clear_selection_state();
         self.focus_composer(w, cx);
         cx.notify();
+    }
+
+    pub(super) fn delete_selected_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .posts
+            .iter()
+            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.confirm_bulk_delete = false;
+            cx.notify();
+            return;
+        }
+        let room = chat.id.clone();
+        self.confirm_bulk_delete = false;
+        self.run(
+            w,
+            cx,
+            move || {
+                let mut deleted = Vec::with_capacity(ids.len());
+                let mut last_err = None;
+                for id in ids {
+                    match session.delete_message(room.clone(), id.clone()) {
+                        Ok(()) => deleted.push(id),
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                if deleted.is_empty()
+                    && let Some(err) = last_err
+                {
+                    return Err(err);
+                }
+                Ok((deleted, last_err))
+            },
+            |v, (deleted, last_err), w, cx| {
+                for id in &deleted {
+                    if v.reply.as_ref() == Some(id) {
+                        v.reply = None;
+                        v.save_draft(cx);
+                    }
+                    v.selected_posts.remove(id);
+                }
+                if let Some(err) = last_err {
+                    v.error = Some(err);
+                    if v.selected_posts.is_empty() {
+                        v.end_selection(w, cx);
+                    }
+                } else {
+                    v.end_selection(w, cx);
+                }
+            },
+        );
     }
 
     pub(super) fn copy_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -176,32 +309,106 @@ impl Messenger {
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
+        let deletable_count = self
+            .posts
+            .iter()
+            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
+            .count();
+        let bar = div()
             .flex()
             .items_center()
             .gap_2()
             .flex_wrap()
             .p_3()
             .bg(tone(0xffffff))
-            .child(
-                Button::new("cancel-selection")
-                    .label(crate::tr::cancel())
-                    .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
+            .border_t_1()
+            .border_color(tone(0xe6ecf2));
+        if self.confirm_bulk_delete && deletable_count > 0 {
+            return bar
+                .child(
+                    Button::new("cancel-bulk-delete")
+                        .disabled(self.busy)
+                        .label(crate::tr::cancel())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.confirm_bulk_delete = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_sm()
+                        .text_color(tone(0x18191c))
+                        .child(format!(
+                            "{} ({})",
+                            crate::tr::delete_for_everyone(),
+                            deletable_count
+                        )),
+                )
+                .child(
+                    Button::new("confirm-bulk-delete")
+                        .danger()
+                        .disabled(self.busy)
+                        .label(format!("{} ({})", crate::tr::delete(), deletable_count))
+                        .on_click(cx.listener(|v, _, w, cx| v.delete_selected_posts(w, cx))),
+                );
+        }
+        let single_forward = (self.selected_posts.len() == 1)
+            .then(|| {
+                self.selected_posts
+                    .iter()
+                    .next()
+                    .and_then(|id| self.posts.iter().find(|p| &p.id == id))
+                    .filter(|p| p.forwardable || p.filename.is_some())
+                    .map(|p| p.id.clone())
+            })
+            .flatten();
+        let delete_label = if deletable_count < self.selected_posts.len() || deletable_count > 1 {
+            format!("{} ({})", crate::tr::delete(), deletable_count)
+        } else {
+            crate::tr::delete().to_owned()
+        };
+        bar.child(
+            Button::new("cancel-selection")
+                .label(crate::tr::cancel())
+                .on_click(cx.listener(|v, _, w, cx| v.end_selection(w, cx))),
+        )
+        .child(div().flex_1().child(format!(
+            "{} {}",
+            crate::tr::selected(),
+            self.selected_posts.len()
+        )))
+        .when(deletable_count > 0, |d| {
+            d.child(
+                Button::new("delete-selection")
+                    .danger()
+                    .disabled(self.busy)
+                    .label(delete_label)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.confirm_bulk_delete = true;
+                        cx.notify();
+                    })),
             )
-            .child(div().flex_1().child(format!(
-                "{} {}",
-                crate::tr::selected(),
-                self.selected_posts.len()
-            )))
-            .child(
-                Button::new("copy-selection")
-                    .primary()
-                    .label(crate::tr::copy())
-                    .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
+        })
+        .when_some(single_forward, |d, id| {
+            d.child(
+                Button::new("forward-selection")
+                    .label(crate::tr::forward())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.clear_selection_state();
+                        v.start_forward(&id, w, cx);
+                    })),
             )
+        })
+        .child(
+            Button::new("copy-selection")
+                .primary()
+                .label(crate::tr::copy())
+                .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
+        )
     }
 
-    pub(super) fn editor(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn editor(&self, cx: &Context<Self>) -> AnyElement {
         let row = div()
             .id("composer-row")
             .test_support()
@@ -211,8 +418,10 @@ impl Messenger {
             .items_end()
             .px(px(12.))
             .py(px(8.))
-            .bg(tone(0xffffff));
-        let Some((_, input)) = &self.editing else {
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2));
+        let Some((edit_id, input)) = &self.editing else {
             return row
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
@@ -235,19 +444,46 @@ impl Messenger {
                 .child(self.attachment_menu())
                 .child(
                     div()
+                        .id("composer-pill")
+                        .track_focus(&self.draft.read(cx).focus_handle(cx))
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_end()
+                        .gap_1()
                         .rounded(px(16.))
                         .border_1()
                         .border_color(tone(0xe4e9ef))
+                        .in_focus(|d| d.border_color(tone(0x2484e8)))
                         .bg(tone(0xf7f7f8))
-                        .px_2()
+                        .pl_2()
+                        .pr_1()
                         .child(
-                            format_ui::field(&self.draft, cx)
-                                .text_size(rems(1.))
-                                .appearance(false)
-                                .aria_label(crate::tr::message())
-                                .w_full(),
+                            div().flex_1().min_w_0().child(
+                                format_ui::field(&self.draft, cx)
+                                    .text_size(rems(1.))
+                                    .appearance(false)
+                                    .aria_label(crate::tr::message())
+                                    .w_full(),
+                            ),
+                        )
+                        .child(
+                            div().pb(px(3.)).flex_none().child(
+                                view::tool(
+                                    "composer-emoji",
+                                    include_bytes!("icons/smile.svg"),
+                                    tr::insert_emoji(),
+                                )
+                                .when(self.emoji_picker, |b| b.bg(tone(0xe6f2ff)))
+                                .on_click(cx.listener(
+                                    |v, _, _, cx| {
+                                        let open = !v.emoji_picker;
+                                        v.clear_popups();
+                                        v.emoji_picker = open;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                         ),
                 )
                 .child(
@@ -272,6 +508,7 @@ impl Messenger {
                             .size(px(32.))
                             .p_0()
                             .rounded_full()
+                            .disabled(self.busy)
                             .accessibility_label(label)
                             .tooltip(label)
                             .child(
@@ -279,6 +516,7 @@ impl Messenger {
                                     .data(icon)
                                     .size(px(17.25 * (0.9 + 0.1 * self.motion.send)))
                                     .opacity(self.motion.send)
+                                    .when(!mic, |s| s.relative().left(px(1.)))
                                     .text_color(rgb(0xffffff)),
                             )
                             .on_click(cx.listener(move |v, _, w, cx| {
@@ -286,33 +524,121 @@ impl Messenger {
                             }))
                     }
                     .primary(),
-                );
+                )
+                .into_any_element();
         };
-        row.child(
-            format_ui::field(input, cx)
-                .text_size(rems(1.))
-                .aria_label(crate::tr::edit_message())
-                .flex_1(),
-        )
-        .child(
-            Button::new("cancel-edit")
-                .label(crate::tr::cancel())
-                .on_click(cx.listener(|v, _, w, cx| {
-                    if !v.busy {
-                        v.editing = None;
-                        v.focus_composer(w, cx);
-                        cx.notify();
-                    }
-                })),
-        )
-        .child(
-            Button::new("save-edit")
-                .primary()
-                .label(crate::tr::save())
-                .on_click(cx.listener(|v, _, w, cx| {
-                    v.save_edit(w, cx);
-                })),
-        )
+        let original = self
+            .posts
+            .iter()
+            .find(|p| &p.id == edit_id)
+            .map(|p| p.body.clone())
+            .unwrap_or_default();
+        let current_val = input.read(cx).value();
+        let can_save =
+            !self.busy && !current_val.trim().is_empty() && current_val.as_ref() != original;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(12.))
+                    .pt(px(6.))
+                    .child(
+                        svg()
+                            .data(include_bytes!("icons/pencil.svg"))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(tone(0x146fc8)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .border_l(px(2.))
+                            .border_color(tone(0x2484e8))
+                            .pl_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tone(0x146fc8))
+                                    .child(crate::tr::edit_message()),
+                            )
+                            .when(!original.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x536980))
+                                        .truncate()
+                                        .child(original),
+                                )
+                            }),
+                    )
+                    .child(
+                        view::tool(
+                            "cancel-edit",
+                            include_bytes!("icons/x.svg"),
+                            crate::tr::cancel(),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if !v.busy {
+                                v.editing = None;
+                                v.focus_composer(w, cx);
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                row.border_t_0()
+                    .child(
+                        div()
+                            .id("edit-pill")
+                            .track_focus(&input.read(cx).focus_handle(cx))
+                            .flex_1()
+                            .min_w_0()
+                            .rounded(px(16.))
+                            .border_1()
+                            .border_color(tone(0x2484e8))
+                            .bg(tone(0xf7f7f8))
+                            .px_2()
+                            .child(
+                                format_ui::field(input, cx)
+                                    .text_size(rems(1.))
+                                    .appearance(false)
+                                    .aria_label(crate::tr::edit_message())
+                                    .w_full(),
+                            ),
+                    )
+                    .child(
+                        Button::new("save-edit")
+                            .primary()
+                            .compact()
+                            .size(px(32.))
+                            .p_0()
+                            .rounded_full()
+                            .disabled(!can_save)
+                            .accessibility_label(crate::tr::save())
+                            .tooltip(crate::tr::save())
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/check.svg"))
+                                    .size(px(16.))
+                                    .text_color(rgb(0xffffff)),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.save_edit(w, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn begin_edit(
@@ -356,6 +682,9 @@ impl Messenger {
                     .as_ref()
                     .is_some_and(|(_, field)| field == source)
             {
+                if view.consume_mention_enter() {
+                    return;
+                }
                 view.save_edit(w, cx);
             }
             if matches!(event, InputEvent::Change) {
@@ -546,213 +875,289 @@ impl Messenger {
         }
         if self.pending_delete.as_ref() == Some(&id) {
             return row
+                .p_1()
+                .gap_2()
                 .child(
-                    Button::new(("cancel-delete", index))
-                        .compact()
-                        .label(crate::tr::cancel())
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.pending_delete = None;
-                            cx.notify();
-                        })),
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tone(0x18191c))
+                        .child(crate::tr::delete_for_everyone()),
                 )
                 .child(
-                    Button::new(("confirm-delete", index))
-                        .compact()
-                        .label(crate::tr::delete_for_everyone())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.busy || v.pending_delete.as_ref() != Some(&id) {
-                                return;
-                            }
-                            let (Some(session), Some(chat)) = (v.session.clone(), &v.current)
-                            else {
-                                return;
-                            };
-                            let room = chat.id.clone();
-                            let target = id.clone();
-                            v.pending_delete = None;
-                            v.action_menu = None;
-                            v.run(
-                                w,
-                                cx,
-                                move || {
-                                    session.delete_message(room, target.clone())?;
-                                    Ok(target)
-                                },
-                                |v, deleted, _, cx| {
-                                    if v.reply.as_ref() == Some(&deleted) {
-                                        v.reply = None;
-                                        v.save_draft(cx);
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new(("cancel-delete", index))
+                                .compact()
+                                .disabled(self.busy)
+                                .label(crate::tr::cancel())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.pending_delete = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("confirm-delete", index))
+                                .compact()
+                                .danger()
+                                .disabled(self.busy)
+                                .label(crate::tr::delete())
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if v.busy || v.pending_delete.as_ref() != Some(&id) {
+                                        return;
                                     }
-                                },
-                            );
-                        })),
+                                    let (Some(session), Some(chat)) =
+                                        (v.session.clone(), &v.current)
+                                    else {
+                                        return;
+                                    };
+                                    let room = chat.id.clone();
+                                    let target = id.clone();
+                                    v.pending_delete = None;
+                                    v.action_menu = None;
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || {
+                                            session.delete_message(room, target.clone())?;
+                                            Ok(target)
+                                        },
+                                        |v, deleted, _, cx| {
+                                            if v.reply.as_ref() == Some(&deleted) {
+                                                v.reply = None;
+                                                v.save_draft(cx);
+                                            }
+                                        },
+                                    );
+                                })),
+                        ),
                 );
         }
-        let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {
+        let show_quick = !post.undecrypted && self.selected_posts.is_empty();
+        let direct = self.current.as_ref().is_some_and(|c| c.direct);
+        let row = row.when(show_quick, |d| {
             d.child(self.quick_reactions(post, cx))
+                .child(drawer::separator().my(px(2.)))
         });
-        let row = row.when(self.can_reply(), |d| {
-            d.child(
-                menu_item(
-                    ("reply", index),
-                    include_bytes!("icons/reply.svg"),
-                    tr::reply(),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
-            )
-        });
-        let row = row.when(!post.undecrypted, |d| {
-            let text = crate::rich_text::displayed(post);
-            let selected_id = post.id.clone();
-            d.child(
-                menu_item(
-                    ("copy", index),
-                    include_bytes!("icons/copy.svg"),
-                    crate::tr::copy(),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    v.action_menu = None;
-                    cx.notify();
-                })),
-            )
-            .child(
-                menu_item(
-                    ("select", index),
-                    include_bytes!("icons/circle-check.svg"),
-                    crate::tr::select(),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
-            )
-        });
+        // Group 1: Primary conversation actions (Reply, Thread, Edit, Pin)
+        let has_group1 =
+            self.can_reply() || (post.mine && post.editable) || self.pins.allowed || true;
         let row = row
-            .when(post.forwardable || post.filename.is_some(), |d| {
-                let target = post.id.clone();
+            .when(self.can_reply(), |d| {
                 d.child(
-                    actions::menu_item(
-                        ("forward", index),
-                        include_bytes!("icons/forward.svg"),
-                        crate::tr::forward(),
+                    menu_item(
+                        ("reply", index),
+                        include_bytes!("icons/reply.svg"),
+                        tr::reply(),
                     )
-                    .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
                 )
             })
-            .child(drawer::separator());
-        let row = row.when(!post.undecrypted && post.reactions.is_empty(), |d| {
-            d.child(self.reaction_button(post, index, false, None, cx))
-        });
-        let row = row.when_some(post.coordinates.clone(), |d, point| {
-            d.child(
+            .child(
                 actions::menu_item(
-                    ("map", index),
-                    include_bytes!("icons/map-pin.svg"),
-                    crate::tr::map_point(&point),
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    v.action_menu = None;
-                    cx.notify();
-                    cx.open_url(&format!(
-                        "https://www.google.com/maps/search/?api=1&query={point}"
-                    ));
-                })),
-            )
-        });
-        let row = row.when_some(post.filename.clone(), |d, name| {
-            let file = id.clone();
-            let d = d.when_some(
-                post.media
-                    .filter(|k| *k != element_native::MediaKind::Document),
-                |d, kind| d.child(self.preview_button(post, kind, index, cx)),
-            );
-            d.child(
-                actions::menu_item(
-                    ("export", index),
-                    include_bytes!("icons/download.svg"),
-                    crate::tr::save_as(),
+                    ("thread", index),
+                    include_bytes!("icons/messages-square.svg"),
+                    if post.thread_root.is_some() {
+                        crate::tr::go_to_thread().to_owned()
+                    } else if post.thread_unread > 0 {
+                        crate::tr::thread_new(post.thread_unread)
+                    } else if post.thread_replies > 0 {
+                        crate::tr::thread_reply_count(post.thread_replies)
+                    } else {
+                        crate::tr::thread_title().to_owned()
+                    },
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.action_menu = None;
-                    cx.notify();
-                    v.export_file(file.clone(), &name, w, cx)
+                    v.open_discussion(root.clone(), None, w, cx)
                 })),
             )
-        });
-        row.when(!post.mine, |d| {
-            let event = post.id.clone();
-            let user = post.sender.clone();
-            d.child(self.mention_button(post, index, cx)).child(
-                menu_item(
-                    ("message-info", index),
-                    include_bytes!("icons/flag.svg"),
-                    tr::message_details(),
+            .when(post.mine && post.editable, |d| {
+                let edit = id.clone();
+                let text = post.body.clone();
+                d.child(
+                    actions::menu_item(
+                        ("edit", index),
+                        include_bytes!("icons/pencil.svg"),
+                        crate::tr::edit(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.begin_edit(edit.clone(), text.clone(), w, cx);
+                    })),
                 )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    if let Some(chat) = &v.current {
+            })
+            .when(self.pins.allowed, |d| {
+                d.child(self.pin_action(post, index, cx))
+            });
+        // Group 2: Share, copy, select & media
+        let has_group2 = !post.undecrypted
+            || post.forwardable
+            || post.filename.is_some()
+            || post.coordinates.is_some();
+        let row = row
+            .when(has_group1 && has_group2, |d| {
+                d.child(drawer::separator().my(px(2.)))
+            })
+            .when(!post.undecrypted, |d| {
+                let text = crate::rich_text::displayed(post);
+                let selected_id = post.id.clone();
+                d.child(
+                    menu_item(
+                        ("copy", index),
+                        include_bytes!("icons/copy.svg"),
+                        crate::tr::copy(),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         v.action_menu = None;
-                        v.manage(
-                            element_native::Manage::Message {
-                                id: chat.id.clone(),
-                                event: event.clone(),
-                                user: user.clone(),
-                            },
-                            String::new(),
-                            w,
-                            cx,
-                        );
-                    }
-                })),
-            )
-        })
-        .child(
-            actions::menu_item(
-                ("thread", index),
-                include_bytes!("icons/messages-square.svg"),
-                if post.thread_root.is_some() {
-                    crate::tr::go_to_thread().to_owned()
-                } else if post.thread_unread > 0 {
-                    crate::tr::thread_new(post.thread_unread)
-                } else if post.thread_replies > 0 {
-                    crate::tr::thread_reply_count(post.thread_replies)
-                } else {
-                    crate::tr::thread_title().to_owned()
+                        v.mark_copied("toast-copy", cx);
+                    })),
+                )
+                .when(post.forwardable || post.filename.is_some(), |d| {
+                    let target = post.id.clone();
+                    d.child(
+                        actions::menu_item(
+                            ("forward", index),
+                            include_bytes!("icons/forward.svg"),
+                            crate::tr::forward(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    )
+                })
+                .child(
+                    menu_item(
+                        ("select", index),
+                        include_bytes!("icons/circle-check.svg"),
+                        crate::tr::select(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
+                )
+            })
+            .when(
+                post.undecrypted && (post.forwardable || post.filename.is_some()),
+                |d| {
+                    let target = post.id.clone();
+                    d.child(
+                        actions::menu_item(
+                            ("forward", index),
+                            include_bytes!("icons/forward.svg"),
+                            crate::tr::forward(),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
+                    )
                 },
             )
-            .on_click(cx.listener(move |v, _, w, cx| {
-                v.action_menu = None;
-                v.open_discussion(root.clone(), None, w, cx)
-            })),
-        )
-        .when(self.pins.allowed, |d| {
-            d.child(self.pin_action(post, index, cx))
-        })
-        .when(post.mine && post.editable, |d| {
-            let edit = id.clone();
-            let text = post.body.clone();
-            d.child(
-                actions::menu_item(
-                    ("edit", index),
-                    include_bytes!("icons/pencil.svg"),
-                    crate::tr::edit(),
+            .when_some(post.coordinates.clone(), |d, point| {
+                d.child(
+                    actions::menu_item(
+                        ("map", index),
+                        include_bytes!("icons/map-pin.svg"),
+                        crate::tr::map_point(&point),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.action_menu = None;
+                        cx.notify();
+                        cx.open_url(&format!(
+                            "https://www.google.com/maps/search/?api=1&query={point}"
+                        ));
+                    })),
+                )
+            })
+            .when_some(post.filename.clone(), |d, name| {
+                let file = id.clone();
+                let d = d.when_some(
+                    post.media
+                        .filter(|k| *k != element_native::MediaKind::Document),
+                    |d, kind| d.child(self.preview_button(post, kind, index, cx)),
+                );
+                d.child(
+                    actions::menu_item(
+                        ("export", index),
+                        include_bytes!("icons/download.svg"),
+                        crate::tr::save_as(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.action_menu = None;
+                        cx.notify();
+                        v.export_file(file.clone(), &name, w, cx)
+                    })),
+                )
+            });
+        // Group 3: Mention, Message details, Edit history & Event source
+        let show_mention = !post.mine && !direct;
+        let show_details = !post.mine;
+        let show_history = post.edited && !post.undecrypted;
+        let inspect_id = post.id.clone();
+        let history_id = post.id.clone();
+        let event = post.id.clone();
+        let user = post.sender.clone();
+        row.child(drawer::separator().my(px(2.)))
+            .when(show_mention, |d| {
+                d.child(self.mention_button(post, index, cx))
+            })
+            .when(show_details, |d| {
+                d.child(
+                    menu_item(
+                        ("message-info", index),
+                        include_bytes!("icons/message-circle.svg"),
+                        tr::message_details(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        if let Some(chat) = &v.current {
+                            v.action_menu = None;
+                            v.manage(
+                                element_native::Manage::Message {
+                                    id: chat.id.clone(),
+                                    event: event.clone(),
+                                    user: user.clone(),
+                                },
+                                String::new(),
+                                w,
+                                cx,
+                            );
+                        }
+                    })),
+                )
+            })
+            .when(show_history, |d| {
+                d.child(
+                    menu_item(
+                        ("edit-history", index),
+                        include_bytes!("icons/clock.svg"),
+                        tr::edit_history(),
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.open_event_inspector(history_id.clone(), false, w, cx);
+                    })),
+                )
+            })
+            .child(
+                menu_item(
+                    ("view-source", index),
+                    include_bytes!("icons/file-text.svg"),
+                    tr::view_source(),
                 )
                 .on_click(cx.listener(move |v, _, w, cx| {
-                    v.begin_edit(edit.clone(), text.clone(), w, cx);
+                    v.open_event_inspector(inspect_id.clone(), true, w, cx);
                 })),
             )
-        })
-        .when(post.mine, |d| {
-            d.child(drawer::separator()).child(
-                actions::menu_item(
-                    ("delete", index),
-                    include_bytes!("icons/trash-2.svg"),
-                    crate::tr::delete(),
+            .when(post.mine, |d| {
+                d.child(drawer::separator().my(px(2.))).child(
+                    actions::menu_item(
+                        ("delete", index),
+                        include_bytes!("icons/trash-2.svg"),
+                        crate::tr::delete(),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if !v.busy {
+                            v.pending_delete = Some(id.clone());
+                            cx.notify();
+                        }
+                    })),
                 )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    if !v.busy {
-                        v.pending_delete = Some(id.clone());
-                        cx.notify();
-                    }
-                })),
-            )
-        })
+            })
     }
 }

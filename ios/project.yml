@@ -34,10 +34,12 @@ targets:
         Release:
           APNS_ENVIRONMENT: production
       base:
-        CURRENT_PROJECT_VERSION: 21
+        CURRENT_PROJECT_VERSION: 22
+        DEVELOPMENT_TEAM: 4C524G83X7
+        CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Federra
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative
+        PRODUCT_BUNDLE_IDENTIFIER: com.borzov.Federra
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MATRIX_PUSH_ENTITLEMENTS)
         APNS_ENVIRONMENT: development
@@ -65,7 +67,7 @@ targets:
     dependencies:
       - target: Federra
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.example.ElementNative.tests
+      PRODUCT_BUNDLE_IDENTIFIER: com.borzov.Federra.tests
       GENERATE_INFOPLIST_FILE: YES
       SWIFT_VERSION: "5.0"
       OTHER_SWIFT_FLAGS: $(inherited) -Xcc -fmodule-map-file=$(SRCROOT)/../target/ios/element_nativeFFI.modulemap

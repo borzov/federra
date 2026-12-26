@@ -24,6 +24,10 @@ impl DevicePanel {
     pub(super) fn has_selection(&self) -> bool {
         self.selected.is_some()
     }
+
+    pub(super) fn awaiting_password(&self) -> bool {
+        matches!(self.removal, Removal::Password(_))
+    }
 }
 fn activity(last: Option<u64>, now: u64) -> String {
     let Some(last) = last else {
@@ -124,7 +128,7 @@ impl Messenger {
         );
     }
 
-    fn revoke(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revoke(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(session), Some(device)) = (self.session.clone(), self.devices.selected.as_ref())
         else {
             return;
@@ -230,36 +234,85 @@ impl Messenger {
                     CheckState::Scanned => details
                         .child(crate::tr::did_you_just_scan_the_code_using())
                         .child(
-                            Button::new("confirm-qr")
-                                .label(crate::tr::yes_it_was_me())
-                                .on_click(move |_, _, _| {
-                                    yes.answer(CheckAnswer::Match);
-                                }),
-                        )
-                        .child(
-                            Button::new("reject-qr")
-                                .label(crate::tr::no_cancel())
-                                .on_click(move |_, _, _| {
-                                    no.answer(CheckAnswer::Cancel);
-                                }),
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .pt_1()
+                                .child(
+                                    Button::new("reject-qr")
+                                        .danger()
+                                        .label(crate::tr::no_cancel())
+                                        .on_click(move |_, _, _| {
+                                            no.answer(CheckAnswer::Cancel);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("confirm-qr")
+                                        .primary()
+                                        .label(crate::tr::yes_it_was_me())
+                                        .on_click(move |_, _, _| {
+                                            yes.answer(CheckAnswer::Match);
+                                        }),
+                                ),
                         ),
                     CheckState::Scan => details.child(crate::tr::use_an_iphone_to_scan()),
-                    CheckState::Compare { symbols } => details
+                    CheckState::Compare {
+                        symbols,
+                        descriptions,
+                    } => details
                         .child(crate::tr::compare_all_seven_emoji_in_order_on())
-                        .child(div().text_2xl().child(symbols.join(" ")))
                         .child(
-                            Button::new("match")
-                                .label(crate::tr::they_match())
-                                .on_click(move |_, _, _| {
-                                    yes.answer(CheckAnswer::Match);
-                                }),
+                            div()
+                                .p_3()
+                                .rounded_lg()
+                                .bg(tone(0xeff4f9))
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap_3()
+                                .children(symbols.iter().enumerate().map(|(i, glyph)| {
+                                    let desc = descriptions.get(i).cloned().unwrap_or_default();
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .min_w(px(62.))
+                                        .gap(px(2.))
+                                        .child(div().text_2xl().child(glyph.clone()))
+                                        .when(!desc.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_center()
+                                                    .text_color(tone(0x536980))
+                                                    .child(desc),
+                                            )
+                                        })
+                                })),
                         )
                         .child(
-                            Button::new("mismatch")
-                                .label(crate::tr::they_do_not_match())
-                                .on_click(move |_, _, _| {
-                                    no.answer(CheckAnswer::Mismatch);
-                                }),
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .pt_1()
+                                .child(
+                                    Button::new("mismatch")
+                                        .danger()
+                                        .label(crate::tr::they_do_not_match())
+                                        .on_click(move |_, _, _| {
+                                            no.answer(CheckAnswer::Mismatch);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("match")
+                                        .primary()
+                                        .label(crate::tr::they_match())
+                                        .on_click(move |_, _, _| {
+                                            yes.answer(CheckAnswer::Match);
+                                        }),
+                                ),
                         ),
                     CheckState::Confirmed => {
                         details.child(crate::tr::waiting_for_the_other_device())
@@ -305,6 +358,7 @@ impl Messenger {
                     )
                     .child(
                         Button::new("request-revoke")
+                            .danger()
                             .label(crate::tr::end_session())
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if !v.busy {
@@ -322,13 +376,31 @@ impl Messenger {
                     d.child(Input::new(&self.password).aria_label(crate::tr::matrix_password()))
                 })
                 .child(
-                    Button::new("revoke")
-                        .label(if password {
-                            crate::tr::confirm_with_password()
-                        } else {
-                            crate::tr::confirm_sign_out()
-                        })
-                        .on_click(cx.listener(|v, _, w, cx| v.revoke(w, cx))),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("cancel-revoke")
+                                .label(crate::tr::cancel())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    if !v.busy {
+                                        v.devices.removal = Removal::Idle;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("revoke")
+                                .danger()
+                                .label(if password {
+                                    crate::tr::confirm_with_password()
+                                } else {
+                                    crate::tr::confirm_sign_out()
+                                })
+                                .on_click(cx.listener(|v, _, w, cx| v.revoke(w, cx))),
+                        ),
                 );
         }
         card.children(self.devices.rows.iter().enumerate().map(|(i, device)| {

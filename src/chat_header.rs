@@ -128,13 +128,37 @@ impl Messenger {
             );
             return;
         }
+        let fallback = self
+            .pins
+            .cached
+            .iter()
+            .find(|post| post.id == event)
+            .cloned();
         let Some(timeline) = self.timeline.clone() else {
+            if let Some(post) = fallback {
+                self.show_hit(
+                    element_native::ArchiveHit {
+                        target: event,
+                        posts: vec![post],
+                    },
+                    cx,
+                );
+            }
             return;
         };
         self.run(
             w,
             cx,
-            move || timeline.archive_event(event),
+            move || match timeline.archive_event(event.clone()) {
+                Ok(hit) => Ok(hit),
+                Err(ChatError::Archive) => fallback
+                    .map(|post| element_native::ArchiveHit {
+                        target: event,
+                        posts: vec![post],
+                    })
+                    .ok_or(ChatError::Archive),
+                Err(err) => Err(err),
+            },
             |v, hit, _, cx| v.show_hit(hit, cx),
         );
     }
@@ -354,9 +378,11 @@ impl Messenger {
             .max_w(relative(0.94))
             .occlude()
             .bg(tone(0xffffff))
-            .rounded_xl()
+            .border_1()
+            .border_color(appearance::surface_border())
+            .rounded(px(14.))
             .shadow_lg()
-            .p_2()
+            .p(px(6.))
             .on_mouse_down_out(cx.listener(|v, ev: &MouseDownEvent, w, cx| {
                 v.read_target = None;
                 cx.notify();
@@ -433,33 +459,42 @@ impl Messenger {
                                 .child(div().text_xs().text_color(tone(0x536980)).child(detail)),
                         )
                         .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.busy {
-                                return;
-                            }
-                            let (Some(s), Some(chat), Some(target)) =
-                                (v.session.clone(), &v.current, v.read_target.take())
-                            else {
-                                return;
-                            };
-                            let id = chat.id.clone();
-                            #[cfg(target_os = "macos")]
-                            let tag = v.desktop.settings.tag.clone();
-                            v.run(
-                                w,
-                                cx,
-                                move || {
-                                    #[cfg(target_os = "macos")]
-                                    let before = std::time::SystemTime::now();
-                                    s.mark_read(id.clone(), target, visibility)?;
-                                    #[cfg(target_os = "macos")]
-                                    crate::desktop_notifications::clear_read(&id, &tag, before);
-                                    Ok(())
-                                },
-                                |v, _, w, cx| v.refresh(w, cx),
-                            );
+                            v.confirm_read(visibility, w, cx);
                         }))
                 }),
             )
+    }
+
+    pub(super) fn confirm_read(
+        &mut self,
+        visibility: element_native::ReadVisibility,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(s), Some(chat), Some(target)) =
+            (self.session.clone(), &self.current, self.read_target.take())
+        else {
+            return;
+        };
+        let id = chat.id.clone();
+        #[cfg(target_os = "macos")]
+        let tag = self.desktop.settings.tag.clone();
+        self.run(
+            w,
+            cx,
+            move || {
+                #[cfg(target_os = "macos")]
+                let before = std::time::SystemTime::now();
+                s.mark_read(id.clone(), target, visibility)?;
+                #[cfg(target_os = "macos")]
+                crate::desktop_notifications::clear_read(&id, &tag, before);
+                Ok(())
+            },
+            |v, _, w, cx| v.refresh(w, cx),
+        );
     }
 
     pub(super) fn latest_button(&self, cx: &Context<Self>) -> Button {
@@ -476,14 +511,45 @@ impl Messenger {
     }
 
     fn room_commands(&self, chat: &Chat) -> AnyElement {
-        use toolbar::Command::*;
-        let mut items: Vec<toolbar::Item> = vec![
-            Some((
+        use element_native::Alerts;
+        use toolbar::{Command::*, Item};
+        let mut items: Vec<Item> = vec![
+            Item::Action(
                 tr::chat_information(),
                 include_bytes!("icons/users.svg"),
                 Info,
-            )),
-            Some((
+            ),
+            Item::Action(
+                tr::media_and_files(),
+                include_bytes!("icons/layers.svg"),
+                Media,
+            ),
+            Item::Submenu(
+                tr::notifications(),
+                vec![
+                    (
+                        tr::default(),
+                        chat.alerts == Alerts::Default,
+                        SetAlert(Alerts::Default),
+                    ),
+                    (
+                        tr::all_messages(),
+                        chat.alerts == Alerts::All,
+                        SetAlert(Alerts::All),
+                    ),
+                    (
+                        tr::mentions_and_keywords(),
+                        chat.alerts == Alerts::Mentions,
+                        SetAlert(Alerts::Mentions),
+                    ),
+                    (
+                        tr::mute(),
+                        chat.alerts == Alerts::Silent,
+                        SetAlert(Alerts::Silent),
+                    ),
+                ],
+            ),
+            Item::Action(
                 if chat.favourite {
                     tr::remove_from_favorites()
                 } else {
@@ -491,26 +557,51 @@ impl Messenger {
                 },
                 include_bytes!("icons/star.svg"),
                 Favourite(!chat.favourite),
-            )),
-            Some((
-                tr::notifications(),
-                include_bytes!("icons/bell.svg"),
-                Alerts,
-            )),
+            ),
         ];
         if chat.unread > 0 && !self.posts.is_empty() {
-            items.push(Some((
+            items.push(Item::Submenu(
+                tr::mark_chat_as_read(),
+                vec![
+                    (tr::only_for_me(), false, MarkRead(true)),
+                    (tr::notify_members(), false, MarkRead(false)),
+                ],
+            ));
+        } else if chat.marked_unread {
+            items.push(Item::Action(
                 tr::mark_chat_as_read(),
                 include_bytes!("icons/check-check.svg"),
-                Read,
-            )));
+                SetUnread(false),
+            ));
+        } else {
+            items.push(Item::Action(
+                tr::mark_as_unread(),
+                include_bytes!("icons/message-circle.svg"),
+                SetUnread(true),
+            ));
         }
-        items.push(None);
-        items.push(Some((
+        items.push(Item::Submenu(
+            tr::export_chat(),
+            vec![
+                ("TXT", false, ExportChat(file_picker::ChatExportFormat::Txt)),
+                (
+                    "HTML",
+                    false,
+                    ExportChat(file_picker::ChatExportFormat::Html),
+                ),
+                (
+                    "JSON",
+                    false,
+                    ExportChat(file_picker::ChatExportFormat::Json),
+                ),
+            ],
+        ));
+        items.push(Item::Separator);
+        items.push(Item::Action(
             tr::room_settings(),
             include_bytes!("icons/settings.svg"),
             Settings,
-        )));
+        ));
         toolbar::commands(
             view::toolbar_button(
                 "room-settings",
@@ -584,8 +675,16 @@ impl Messenger {
                     .child(
                         div()
                             .id("chat-title")
+                            .role(Role::Button)
+                            .aria_label(chat.title.clone())
+                            .tab_index(0)
                             .occlude()
                             .cursor_pointer()
+                            .rounded_lg()
+                            .px(px(4.))
+                            .py(px(2.))
+                            .hover(|d| d.bg(tone(0xf4f8fc)))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)))
                             .on_click(open_info())
                             .min_w_0()
                             .flex_shrink(1.)
@@ -603,19 +702,45 @@ impl Messenger {
                                     )
                                     .when(chat.encrypted, |d| {
                                         use element_native::TrustShield;
-                                        let shield_color = match self.people.trust.shield {
-                                            TrustShield::Verified => 0x1d8a4e,
-                                            TrustShield::UnverifiedDevices => 0xc27803,
-                                            TrustShield::IdentityChanged
-                                            | TrustShield::PinChanged => 0xa93324,
-                                            TrustShield::Incomplete
-                                            | TrustShield::CrossSigned
-                                            | TrustShield::Unencrypted => 0x718196,
-                                        };
+                                        let (shield_color, icon): (u32, &'static [u8]) =
+                                            match self.people.trust.shield {
+                                                TrustShield::Verified => (
+                                                    0x1d8a4e,
+                                                    include_bytes!("icons/circle-check.svg"),
+                                                ),
+                                                TrustShield::UnverifiedDevices => {
+                                                    (0xc27803, include_bytes!("icons/flag.svg"))
+                                                }
+                                                TrustShield::IdentityChanged
+                                                | TrustShield::PinChanged => {
+                                                    (0xa93324, include_bytes!("icons/flag.svg"))
+                                                }
+                                                TrustShield::Incomplete
+                                                | TrustShield::CrossSigned
+                                                | TrustShield::Unencrypted => (
+                                                    0x718196,
+                                                    include_bytes!("icons/lock-keyhole.svg"),
+                                                ),
+                                            };
                                         let tip = self.people.trust.detail.clone();
+                                        let aria = if tip.is_empty() {
+                                            tr::encrypted_chat().to_owned()
+                                        } else {
+                                            tip.clone()
+                                        };
+                                        let has_unsigned =
+                                            !self.people.trust.unsigned_users.is_empty();
+                                        let info_room = chat.id.clone();
                                         d.child(
                                             div()
                                                 .id("room-trust-shield")
+                                                .role(Role::Button)
+                                                .aria_label(aria)
+                                                .tab_index(0)
+                                                .cursor_pointer()
+                                                .rounded(px(4.))
+                                                .p(px(2.))
+                                                .focus_visible(|d| d.bg(tone(0xe6f2ff)))
                                                 .when(!tip.is_empty(), |el| {
                                                     el.tooltip(move |w, cx| {
                                                         component::tooltip::Tooltip::new(
@@ -624,11 +749,24 @@ impl Messenger {
                                                         .build(w, cx)
                                                     })
                                                 })
+                                                .on_click(cx.listener(move |v, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    if has_unsigned {
+                                                        v.unsigned_members(w, cx);
+                                                    } else {
+                                                        v.manage(
+                                                            element_native::Manage::Room {
+                                                                id: info_room.clone(),
+                                                            },
+                                                            String::new(),
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
+                                                }))
                                                 .child(
                                                     svg()
-                                                        .data(include_bytes!(
-                                                            "icons/lock-keyhole.svg"
-                                                        ))
+                                                        .data(icon)
                                                         .size(px(14.))
                                                         .flex_none()
                                                         .text_color(tone(shield_color)),
@@ -807,10 +945,19 @@ impl Messenger {
                 self.return_to.is_some() && self.query.is_none() && self.archive.is_none(),
                 |d| {
                     d.child(
-                        Button::new("return-to-reading")
-                            .ghost()
-                            .label(tr::back_to_reading())
-                            .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
+                        div()
+                            .bg(tone(0xeff6ff))
+                            .border_b_1()
+                            .border_color(tone(0xe6ecf2))
+                            .px_4()
+                            .py_1()
+                            .child(
+                                Button::new("return-to-reading")
+                                    .ghost()
+                                    .compact()
+                                    .label(tr::back_to_reading())
+                                    .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
+                            ),
                     )
                 },
             )
@@ -846,12 +993,23 @@ impl Messenger {
                             .child(
                                 Input::new(query)
                                     .aria_label(crate::tr::search_this_chat())
-                                    .flex_1(),
+                                    .flex_1()
+                                    .min_w_0(),
                             )
-                            .when(self.archive_task.is_some(), |d| {
-                                d.child(crate::tr::search())
-                            })
-                            .when(self.no_results, |d| d.child(crate::tr::no_results()))
+                            .child(
+                                div()
+                                    .min_w(px(76.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_xs()
+                                    .text_color(tone(0x536980))
+                                    .when(self.archive_task.is_some(), |d| {
+                                        d.child(crate::tr::search())
+                                    })
+                                    .when(self.archive_task.is_none() && self.no_results, |d| {
+                                        d.child(crate::tr::no_results())
+                                    }),
+                            )
                             .child(
                                 Button::new("older-match")
                                     .ghost()
@@ -886,6 +1044,8 @@ impl Messenger {
                             .px_4()
                             .pb_2()
                             .bg(tone(0xffffff))
+                            .border_b_1()
+                            .border_color(tone(0xe6ecf2))
                             .child(
                                 Input::new(author)
                                     .aria_label(tr::sender_matrix_id())
@@ -936,39 +1096,64 @@ impl Messenger {
             )
             .when(self.show_alerts, |d| {
                 d.child(
-                    div().flex().flex_wrap().children(
-                        [
-                            (Alerts::Default, crate::tr::default()),
-                            (Alerts::All, crate::tr::all_messages()),
-                            (Alerts::Mentions, crate::tr::mentions_and_keywords()),
-                            (Alerts::Silent, crate::tr::mute()),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (mode, label))| {
-                            Button::new(("alert-mode", i))
-                                .compact()
-                                .label(label)
-                                .when(chat.alerts == mode, |b| b.primary())
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    let (Some(s), Some(c)) =
-                                        (v.session.clone(), v.current.as_ref())
-                                    else {
-                                        return;
-                                    };
-                                    let id = c.id.clone();
-                                    v.run(
-                                        w,
-                                        cx,
-                                        move || s.set_alerts(id, mode),
-                                        |v, _, w, cx| {
-                                            v.show_alerts = false;
-                                            v.refresh(w, cx);
-                                        },
-                                    );
-                                }))
-                        }),
-                    ),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .bg(tone(0xffffff))
+                        .border_b_1()
+                        .border_color(tone(0xe6ecf2))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tone(0x536980))
+                                .child(tr::notifications()),
+                        )
+                        .children(
+                            [
+                                (Alerts::Default, crate::tr::default()),
+                                (Alerts::All, crate::tr::all_messages()),
+                                (Alerts::Mentions, crate::tr::mentions_and_keywords()),
+                                (Alerts::Silent, crate::tr::mute()),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (mode, label))| {
+                                Button::new(("alert-mode", i))
+                                    .compact()
+                                    .label(label)
+                                    .when(chat.alerts == mode, |b| b.primary())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        let (Some(s), Some(c)) =
+                                            (v.session.clone(), v.current.as_ref())
+                                        else {
+                                            return;
+                                        };
+                                        let id = c.id.clone();
+                                        v.run(
+                                            w,
+                                            cx,
+                                            move || s.set_alerts(id, mode),
+                                            |v, _, w, cx| {
+                                                v.show_alerts = false;
+                                                v.refresh(w, cx);
+                                            },
+                                        );
+                                    }))
+                            }),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            view::tool("close-alerts", include_bytes!("icons/x.svg"), tr::close())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.show_alerts = false;
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
     }

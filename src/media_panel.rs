@@ -86,7 +86,7 @@ impl Messenger {
     }
 
     pub(super) fn attachment_menu(&self) -> AnyElement {
-        use toolbar::Command::*;
+        use toolbar::{Command::*, Item};
         toolbar::commands(
             view::toolbar_button(
                 "pick-file",
@@ -99,39 +99,34 @@ impl Messenger {
                 .unwrap_or_default(),
             Anchor::BottomLeft,
             vec![
-                Some((
+                Item::Action(
                     tr::photo_video_or_file(),
-                    include_bytes!("icons/paperclip.svg"),
+                    include_bytes!("icons/file-text.svg"),
                     File,
-                )),
-                Some((
+                ),
+                Item::Action(
                     tr::sticker_from_file(),
                     include_bytes!("icons/smile.svg"),
                     Sticker,
-                )),
-                Some((tr::poll(), include_bytes!("icons/chart-column.svg"), Poll)),
-                Some((
+                ),
+                Item::Separator,
+                Item::Action(tr::poll(), include_bytes!("icons/chart-column.svg"), Poll),
+                Item::Action(
                     tr::location(),
                     include_bytes!("icons/map-pin.svg"),
                     Location,
-                )),
-                Some((
+                ),
+                Item::Action(
                     tr::record_voice_message(),
                     include_bytes!("icons/mic.svg"),
                     Voice,
-                )),
-                None,
-                Some((
-                    tr::media_and_files(),
-                    include_bytes!("icons/layers.svg"),
-                    Media,
-                )),
+                ),
             ],
         )
     }
 
     pub(super) fn show_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
         self.media = Some(Self::media_panel(w, cx));
@@ -178,6 +173,10 @@ impl Messenger {
             Err(err) => self.error = Some(err),
             Ok(mic) => {
                 self.error = None;
+                self.clear_selection_state();
+                self.thread = None;
+                self.poll_draft = None;
+                self.editing = None;
                 self.focus.focus(w, cx);
                 let panel = self.media.get_or_insert_with(|| Self::media_panel(w, cx));
                 panel.recording = Some(mic);
@@ -244,7 +243,7 @@ impl Messenger {
                 self.error = Some(err);
                 cx.notify()
             }
-            Ok((samples, rate)) => self.run(
+            Ok((samples, rate)) => self.run_from_recorder(
                 w,
                 cx,
                 move || {
@@ -416,6 +415,93 @@ impl Messenger {
         );
     }
 
+    pub(super) fn inline_recording(&self) -> bool {
+        self.media
+            .as_ref()
+            .is_some_and(|p| p.recording.is_some() && p.image.is_none() && p.upload.is_none())
+    }
+
+    pub(super) fn inline_voice_recorder(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let Some(mic) = self.media.as_ref().and_then(|p| p.recording.as_ref()) else {
+            return div().id("inline-voice-recorder");
+        };
+        let limit = mic.seconds();
+        let elapsed = mic.elapsed_seconds();
+        let active = mic.active();
+        div()
+            .id("inline-voice-recorder")
+            .opacity(self.motion.recording)
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .px_4()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(10.))
+                    .rounded_full()
+                    .bg(if active {
+                        rgb(0xd93044)
+                    } else {
+                        tone(0x8496ab)
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tone(0x18191c))
+                    .child(format!(
+                        "{} · {}:{:02} / {}:{:02}",
+                        if !active {
+                            crate::tr::recording_complete()
+                        } else {
+                            crate::tr::recording()
+                        },
+                        elapsed / 60,
+                        elapsed % 60,
+                        limit / 60,
+                        limit % 60
+                    )),
+            )
+            .when(self.player.is_none(), |d| {
+                d.child(
+                    Button::new("review-voice")
+                        .compact()
+                        .label(if active {
+                            tr::stop_and_listen()
+                        } else {
+                            tr::listen()
+                        })
+                        .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
+                )
+            })
+            .child(
+                Button::new("cancel-voice")
+                    .compact()
+                    .label(crate::tr::cancel_recording())
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if !v.busy {
+                            v.leave_viewer(w, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("send-voice")
+                    .compact()
+                    .primary()
+                    .label(crate::tr::send_voice_message())
+                    .on_click(cx.listener(|v, _, w, cx| v.send_voice(w, cx))),
+            )
+    }
+
     pub(super) fn media_view(
         &self,
         p: &Panel,
@@ -467,49 +553,8 @@ impl Messenger {
                     ),
             );
         let root = root.children(self.voice_bar(cx));
-        if let Some(mic) = &p.recording {
-            let limit = mic.seconds();
-            let elapsed = mic.elapsed_seconds();
-            return root
-                .opacity(self.motion.recording)
-                .child(format!(
-                    "{} · {}:{:02} / {}:{:02}",
-                    if !mic.active() {
-                        crate::tr::recording_complete()
-                    } else {
-                        crate::tr::recording()
-                    },
-                    elapsed / 60,
-                    elapsed % 60,
-                    limit / 60,
-                    limit % 60
-                ))
-                .when(self.player.is_none(), |d| {
-                    d.child(
-                        Button::new("review-voice")
-                            .label(if mic.active() {
-                                tr::stop_and_listen()
-                            } else {
-                                tr::listen()
-                            })
-                            .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
-                    )
-                })
-                .child(
-                    Button::new("send-voice")
-                        .primary()
-                        .label(crate::tr::send_voice_message())
-                        .on_click(cx.listener(|v, _, w, cx| v.send_voice(w, cx))),
-                )
-                .child(
-                    Button::new("cancel-voice")
-                        .label(crate::tr::cancel_recording())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            if !v.busy {
-                                v.leave_viewer(w, cx);
-                            }
-                        })),
-                );
+        if self.inline_recording() {
+            return root.child(self.inline_voice_recorder(cx));
         }
         root.child(
             div()
@@ -677,7 +722,7 @@ impl Messenger {
                                                 .truncate()
                                                 .text_xs()
                                                 .text_color(tone(0x56728c))
-                                                .child(post.sender.clone()),
+                                                .child(self.sender_name(&post.sender)),
                                         )
                                         .child(
                                             view::tool(

@@ -93,6 +93,52 @@ impl Messenger {
         false
     }
 
+    pub(super) fn close_window(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if self.in_settings {
+            w.remove_window();
+            return;
+        }
+        if self.desktop.keep_running() {
+            if cfg!(target_os = "macos") {
+                cx.hide();
+            } else {
+                w.minimize_window();
+            }
+        } else {
+            w.remove_window();
+        }
+    }
+
+    pub(super) fn step_chat(&mut self, prev: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.editing.is_some() || self.poll_draft.is_some() || self.thread.is_some()
+        {
+            return;
+        }
+        let rooms: Vec<_> = self
+            .filtered_chats(cx)
+            .enumerate()
+            .filter(|(_, c)| !c.invited)
+            .collect();
+        let index = self
+            .current
+            .as_ref()
+            .and_then(|cur| rooms.iter().position(|(_, c)| c.id == cur.id));
+        let target = match (prev, index) {
+            (true, Some(i)) => i.checked_sub(1),
+            (true, None) => rooms.len().checked_sub(1),
+            (false, Some(i)) => Some(i + 1),
+            (false, None) => Some(0),
+        };
+        if let Some(&(i, chat)) = target.and_then(|i| rooms.get(i)) {
+            self.room_list_scroll(cx)
+                .scroll_to_item(i, ScrollStrategy::Nearest);
+            self.open(chat.clone(), w, cx);
+        }
+    }
+
     pub(super) fn shortcuts(
         &mut self,
         event: &KeyDownEvent,
@@ -100,9 +146,19 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) {
         self.privacy.activity.set(Some(std::time::Instant::now()));
+        let key = &event.keystroke;
+        let m = key.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            m.platform && !m.control
+        } else {
+            m.control && !m.platform
+        };
+        let lower = key.key.to_lowercase();
         if self.privacy.enabled
-            && event.keystroke.key == "l"
-            && (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+            && primary
+            && !m.shift
+            && !m.alt
+            && matches!(lower.as_str(), "l" | "д")
         {
             if self.in_settings {
                 cx.emit(settings::Change::Lock);
@@ -121,12 +177,8 @@ impl Messenger {
             }
             return;
         }
-        if self.in_settings
-            && event.keystroke.key == "w"
-            && event.keystroke.modifiers.platform
-            && !self.busy
-        {
-            w.remove_window();
+        if primary && !m.shift && !m.alt && matches!(lower.as_str(), "w" | "ц") && !self.busy {
+            self.close_window(w, cx);
             cx.stop_propagation();
             w.prevent_default();
             return;
@@ -146,7 +198,22 @@ impl Messenger {
                 "down" | "up" | "tab" | "left" | "right" => {
                     let reverse = matches!(event.keystroke.key.as_str(), "up" | "left")
                         || event.keystroke.modifiers.shift;
-                    if reverse {
+                    let skip_quick = event.keystroke.key == "down"
+                        && self.menu_focus.is_focused(w)
+                        && self.action_menu.is_some()
+                        && self.pending_delete.is_none()
+                        && self.selected_posts.is_empty()
+                        && self.action_menu.as_ref().is_some_and(|(id, _)| {
+                            self.posts
+                                .iter()
+                                .find(|p| &p.id == id)
+                                .is_some_and(|p| !p.undecrypted)
+                        });
+                    if skip_quick {
+                        for _ in 0..8 {
+                            w.focus_next(cx);
+                        }
+                    } else if reverse {
                         w.focus_prev(cx);
                     } else {
                         w.focus_next(cx);
@@ -187,14 +254,7 @@ impl Messenger {
             w.prevent_default();
             return;
         }
-        let key = &event.keystroke;
-        let m = key.modifiers;
-        let primary = if cfg!(target_os = "macos") {
-            m.platform && !m.control
-        } else {
-            m.control && !m.platform
-        };
-        if cfg!(target_os = "windows") && primary && !m.alt && !m.shift && key.key == "q" {
+        if cfg!(target_os = "windows") && primary && !m.alt && !m.shift && lower == "q" {
             cx.quit();
         } else if key.key == "escape" && m == Modifiers::default() {
             // Let the calendar handle Cancel first. A closed picker propagates it.
@@ -213,8 +273,9 @@ impl Messenger {
                 self.escape(w, cx);
             }
         } else if key.key == "enter"
-            && m == Modifiers::default()
-            && self.focus.is_focused(w)
+            && ((m == Modifiers::default() && !self.appearance.modified_enter)
+                || (primary && !m.shift && !m.alt && self.appearance.modified_enter)
+                || (m == Modifiers::default() && self.focus.is_focused(w)))
             && self.media.as_ref().is_some_and(|p| p.upload.is_some())
         {
             if !event.is_held && !self.busy {
@@ -222,13 +283,15 @@ impl Messenger {
             }
         } else if m == Modifiers::default()
             && self.media.as_ref().is_some_and(|p| p.image.is_some())
-            && matches!(key.key.as_str(), "left" | "right" | "f")
+            && matches!(lower.as_str(), "left" | "right" | "f" | "а" | "space")
         {
             if !event.is_held && !self.busy {
-                if key.key == "f" {
+                if lower == "space" {
+                    self.leave_viewer(w, cx);
+                } else if matches!(lower.as_str(), "f" | "а") {
                     self.toggle_photo_fullscreen(w, cx);
                 } else {
-                    self.step_photo(key.key == "right", w, cx);
+                    self.step_photo(lower == "right", w, cx);
                 }
             }
         } else if m == Modifiers::default()
@@ -242,6 +305,30 @@ impl Messenger {
             })
         {
             self.search_posts(key.key == "up", w, cx);
+        } else if m.alt
+            && !m.platform
+            && !m.control
+            && !m.shift
+            && matches!(key.key.as_str(), "up" | "down")
+            && self.session.is_some()
+            && self.panel == Panel::Chats
+            && !self.has_modal_overlay()
+            && self.connection != Some(Connection::Expired)
+        {
+            self.step_chat(key.key == "up", w, cx);
+        } else if primary
+            && !m.alt
+            && self.session.is_some()
+            && !self.in_settings
+            && !self.has_modal_overlay()
+            && self.connection != Some(Connection::Expired)
+            && matches!((lower.as_str(), m.shift), ("," | "б", false) | ("/", false))
+        {
+            if lower == "/" {
+                self.open_settings_at(Panel::Shortcuts, w, cx);
+            } else {
+                self.open_settings(w, cx);
+            }
         } else if primary
             && !m.alt
             && self.session.is_some()
@@ -249,43 +336,14 @@ impl Messenger {
             && !self.has_modal_overlay()
             && self.connection != Some(Connection::Expired)
         {
-            match (key.key.as_str(), m.shift) {
-                ("f", false) if self.current.is_some() && self.thread.is_none() => {
+            match (lower.as_str(), m.shift) {
+                ("f" | "а", false) if self.current.is_some() && self.thread.is_none() => {
                     self.find_messages(w, cx)
                 }
-                ("pageup" | "pagedown", false)
-                    if !self.busy
-                        && self.editing.is_none()
-                        && self.poll_draft.is_none()
-                        && self.thread.is_none() =>
-                {
-                    let rooms: Vec<_> = self
-                        .filtered_chats(cx)
-                        .enumerate()
-                        .filter(|(_, c)| !c.invited)
-                        .collect();
-                    let index = self
-                        .current
-                        .as_ref()
-                        .and_then(|cur| rooms.iter().position(|(_, c)| c.id == cur.id));
-                    let target = match (key.key.as_str(), index) {
-                        ("pageup", Some(i)) => i.checked_sub(1),
-                        ("pageup", None) => rooms.len().checked_sub(1),
-                        (_, Some(i)) => Some(i + 1),
-                        (_, None) => Some(0),
-                    };
-                    if let Some(&(i, chat)) = target.and_then(|i| rooms.get(i)) {
-                        self.room_list_scroll(cx)
-                            .scroll_to_item(i, ScrollStrategy::Nearest);
-                        self.open(chat.clone(), w, cx);
-                    }
-                }
-                ("f", true) => self.show_global(w, cx),
-                ("k", false) | ("f", false) => self.focus_search(w, cx),
-                ("n", false) if !event.is_held => self.new_chat(w, cx),
-                (",", false) => {
-                    self.open_settings(w, cx);
-                }
+                ("pageup" | "pagedown", false) => self.step_chat(lower == "pageup", w, cx),
+                ("f" | "а", true) => self.show_global(w, cx),
+                ("k" | "л", false) | ("f" | "а", false) => self.focus_search(w, cx),
+                ("n" | "т", false) if !event.is_held => self.new_chat(w, cx),
                 _ => return,
             }
         } else {
@@ -321,6 +379,14 @@ impl Messenger {
             cx.notify();
             return;
         }
+        if self.escape_room_settings(w, cx) {
+            return;
+        }
+        if self.inspected_event.take().is_some() {
+            self.focus_composer(w, cx);
+            cx.notify();
+            return;
+        }
         if self.forward.is_some() {
             return self.forward_back(w, cx);
         }
@@ -328,8 +394,28 @@ impl Messenger {
             return self.leave_viewer(w, cx);
         } else {
             match self.panel {
-                Panel::General | Panel::Account if self.in_settings => return w.remove_window(),
+                Panel::Security
+                    if self.in_settings && self.privacy.pending_danger.take().is_some() =>
+                {
+                    cx.notify();
+                    return;
+                }
+                Panel::Devices if self.in_settings && self.devices.has_selection() => {
+                    return self.device_back(w, cx);
+                }
                 Panel::Manage => return self.management_back(w, cx),
+                Panel::General
+                | Panel::Account
+                | Panel::Security
+                | Panel::Shortcuts
+                | Panel::Notifications
+                | Panel::Appearance
+                | Panel::Devices
+                | Panel::Backup
+                    if self.in_settings =>
+                {
+                    return w.remove_window();
+                }
                 Panel::Security | Panel::Shortcuts | Panel::Notifications | Panel::Appearance => {
                     self.panel = Panel::Account
                 }
@@ -362,6 +448,11 @@ impl Messenger {
                         cx.notify();
                         return;
                     }
+                    if self.confirm_bulk_delete {
+                        self.confirm_bulk_delete = false;
+                        cx.notify();
+                        return;
+                    }
                     if !self.selected_posts.is_empty() {
                         return self.end_selection(w, cx);
                     }
@@ -381,12 +472,21 @@ impl Messenger {
                     }
                     if self.search.read(cx).focus_handle(cx).is_focused(w) {
                         self.clear_sidebar_search(w, cx);
-                        self.search_visible = false;
                     } else if self.rooms_only && self.current.is_some() {
                         self.rooms_only = false;
-                    } else if self.reaction_target.take().is_some() {
+                    } else if self.reaction_target.take().is_some()
+                        || self.pins.confirm.take().is_some()
+                        || std::mem::take(&mut self.emoji_picker)
+                    {
+                        self.focus_composer(w, cx);
                         cx.notify();
                         return;
+                    } else if self.pins.expanded {
+                        self.pins.expanded = false;
+                        cx.notify();
+                        return;
+                    } else if self.poll_draft.take().is_some() {
+                        self.error = None;
                     } else if self.global.is_some()
                         && self.archive.is_some()
                         && self.query.is_none()
@@ -446,7 +546,7 @@ mod tests {
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
                 v.escape(w, cx);
-                assert!(!v.search_visible);
+                assert!(v.search_visible);
                 assert!(v.search.read(cx).value().is_empty());
                 assert!(v.query.is_some());
                 v.find_messages(w, cx);

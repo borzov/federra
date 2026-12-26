@@ -1,8 +1,9 @@
 //! Account, recovery and destructive action confirmation panels.
 use super::*;
+use gpui_kit::base::Disableable;
 
 mod deletion;
-mod login;
+pub(crate) mod login;
 
 #[cfg(target_os = "macos")]
 fn write_secret(board: &objc2_app_kit::NSPasteboard, secret: &str) -> bool {
@@ -223,7 +224,7 @@ impl Messenger {
     }
 
     pub(super) fn sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.terms_accepted {
             return;
         }
         let Some(target) = self.target.clone() else {
@@ -250,6 +251,7 @@ impl Messenger {
     fn signed_in(&mut self, session: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
         self.target = None;
         self.registration = None;
+        self.terms_accepted = false;
         self.parked_slot = None;
         self.accounts = None;
         self.manual_server = false;
@@ -269,6 +271,9 @@ impl Messenger {
     }
 
     fn browser_login(&mut self, oidc: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.terms_accepted {
+            return;
+        }
         let Some(target) = self.target.clone() else {
             return;
         };
@@ -339,6 +344,111 @@ impl Messenger {
                 );
             },
         );
+    }
+
+    fn export_room_keys_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let passphrase = self.key_passphrase.read(cx).value().to_string();
+        if passphrase.trim().is_empty() {
+            return;
+        }
+        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            return;
+        };
+        let picker = cx.prompt_for_new_path(&dir, Some("federra-room-keys.txt"));
+        cx.spawn_in(w, async move |this, cx| {
+            let path = picker.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                    return;
+                }
+                let path = match path {
+                    Ok(Ok(Some(path))) => path,
+                    Ok(Ok(None)) => return,
+                    _ => {
+                        v.error = Some(ChatError::Storage);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let pass = v.key_passphrase.read(cx).value().to_string();
+                if pass.trim().is_empty() {
+                    return;
+                }
+                v.key_file_note = None;
+                v.run(
+                    w,
+                    cx,
+                    move || {
+                        session.export_room_keys(path.clone(), pass)?;
+                        Ok(path)
+                    },
+                    |v, path, w, cx| {
+                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_file_note = Some(tr::keys_exported().to_owned());
+                        cx.reveal_path(&path);
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn import_room_keys_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let passphrase = self.key_passphrase.read(cx).value().to_string();
+        if passphrase.trim().is_empty() {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr::import_keys().into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let path = picker.await;
+            let _ = this.update_in(cx, |v, w, cx| {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                    return;
+                }
+                let path = match path {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                    Ok(Ok(None)) | Ok(Ok(Some(_))) => return,
+                    _ => {
+                        v.error = Some(ChatError::Storage);
+                        cx.notify();
+                        return;
+                    }
+                };
+                let pass = v.key_passphrase.read(cx).value().to_string();
+                if pass.trim().is_empty() {
+                    return;
+                }
+                v.key_file_note = None;
+                v.run(
+                    w,
+                    cx,
+                    move || session.import_room_keys(path, pass),
+                    |v, imported, w, cx| {
+                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
+                        v.key_file_note = Some(tr::keys_imported_count(&imported));
+                        v.refresh(w, cx);
+                    },
+                );
+            });
+        })
+        .detach();
     }
 
     pub(super) fn check_backup_status(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -423,7 +533,10 @@ impl Messenger {
         self.show_recovery = false;
         self.local_data = false;
         self.backup_note = None;
+        self.key_file_note = None;
         self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        self.key_passphrase
             .update(cx, |field, cx| field.set_value("", w, cx));
         match self.panel {
             Panel::DeleteAccount => {
@@ -440,16 +553,6 @@ impl Messenger {
         cx.notify();
     }
 
-    pub(super) fn checking_server_form(&self) -> bool {
-        self.restored
-            && self.session.is_none()
-            && self.panel == Panel::Chats
-            && self.target.is_none()
-            && !self.busy
-            && self.sso.is_none()
-            && self.connection != Some(Connection::Expired)
-    }
-
     pub(super) fn account_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card = div()
             .id("account-panel")
@@ -462,7 +565,10 @@ impl Messenger {
                     d.max_h(relative(0.9))
                         .overflow_y_scroll()
                         .w(px(380.))
-                        .rounded_2xl()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(appearance::surface_border())
+                        .shadow_lg()
                         .bg(tone(0xffffff))
                         .p_8()
                 }
@@ -520,25 +626,34 @@ impl Messenger {
                     )
                 })
                 .child(
-                    Button::new("cancel")
-                        .label(tr::cancel())
-                        .on_click(cx.listener(|v, _, w, cx| v.account_back(w, cx))),
-                )
-                .child(
-                    Button::new("confirm")
-                        .danger()
-                        .label(if local {
-                            tr::remove_from_this_computer()
-                        } else {
-                            tr::sign_out_local_action()
-                        })
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if expired {
-                                v.expired_action(true, w, cx)
-                            } else {
-                                v.sign_out(false, w, cx)
-                            }
-                        })),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("cancel")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(|v, _, w, cx| v.account_back(w, cx))),
+                        )
+                        .child(
+                            Button::new("confirm")
+                                .danger()
+                                .disabled(self.busy)
+                                .label(if local {
+                                    tr::remove_from_this_computer()
+                                } else {
+                                    tr::sign_out_local_action()
+                                })
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if expired {
+                                        v.expired_action(true, w, cx)
+                                    } else {
+                                        v.sign_out(false, w, cx)
+                                    }
+                                })),
+                        ),
                 );
         }
         if self.panel == Panel::Recover {
@@ -599,15 +714,27 @@ impl Messenger {
                     .child(
                         div()
                             .bg(tone(0xeaf4ff))
+                            .border_1()
+                            .border_color(appearance::surface_border())
                             .rounded_lg()
                             .p_3()
-                            .child(draft.key()),
+                            .cursor_text()
+                            .font_family(if cfg!(target_os = "macos") {
+                                "Menlo"
+                            } else {
+                                "Consolas"
+                            })
+                            .child(base::SelectableText::new("recovery-key", draft.key())),
                     )
                     .child(
                         Button::new("copy-recovery-key")
                             .compact()
                             .self_start()
-                            .label(crate::tr::copy_key_for_60s())
+                            .label(if self.is_copied("recovery-key") {
+                                format!("✓ {}", crate::tr::copy_key_for_60s())
+                            } else {
+                                crate::tr::copy_key_for_60s().to_owned()
+                            })
                             .on_click(cx.listener(|v, _, _, cx| {
                                 let Some(draft) = &v.backup_draft else {
                                     return;
@@ -618,6 +745,7 @@ impl Messenger {
                                     cx.notify();
                                     return;
                                 }
+                                v.mark_copied("recovery-key", cx);
                                 cx.spawn(async move |_, cx| {
                                     cx.background_executor()
                                         .timer(std::time::Duration::from_secs(60))
@@ -747,6 +875,62 @@ impl Messenger {
                                 .label(tr::recover_or_resume())
                                 .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
                         )
+                })
+                .child({
+                    let has_passphrase = !self.key_passphrase.read(cx).value().trim().is_empty();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(tone(0xeff4f9))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr::manual_key_file()),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(12. / 13.))
+                                .text_color(tone(0x567085))
+                                .child(tr::manual_key_file_help()),
+                        )
+                        .child(
+                            Input::new(&self.key_passphrase).aria_label(tr::key_file_passphrase()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    Button::new("export-room-keys")
+                                        .compact()
+                                        .disabled(self.busy || !has_passphrase)
+                                        .label(tr::export_keys())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.export_room_keys_file(w, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("import-room-keys")
+                                        .compact()
+                                        .disabled(self.busy || !has_passphrase)
+                                        .label(tr::import_keys())
+                                        .on_click(cx.listener(|v, _, w, cx| {
+                                            v.import_room_keys_file(w, cx)
+                                        })),
+                                ),
+                        )
+                        .when_some(self.key_file_note.as_ref(), |d, note| {
+                            d.child(
+                                div()
+                                    .text_size(rems(12. / 13.))
+                                    .text_color(tone(0x1d8a4e))
+                                    .child(note.clone()),
+                            )
+                        })
                 });
         }
         if !self.restored {
@@ -865,15 +1049,6 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, w, cx| v.login_back(w, cx))),
                 );
         }
-        if self.busy {
-            return card.child(if self.registration.is_some() {
-                crate::tr::creating_account()
-            } else if self.target.is_some() {
-                crate::tr::signing_in()
-            } else {
-                crate::tr::checking_server()
-            });
-        }
         let Some(target) = &self.target else {
             return card
                 .child(
@@ -882,7 +1057,11 @@ impl Messenger {
                         .flex_col()
                         .gap_1()
                         .child(div().font_weight(FontWeight::MEDIUM).child("Matrix ID"))
-                        .child(Input::new(&self.account).aria_label("Matrix ID")),
+                        .child(
+                            Input::new(&self.account)
+                                .disabled(self.busy)
+                                .aria_label("Matrix ID"),
+                        ),
                 )
                 .when(!self.manual_server, |d| {
                     d.child(
@@ -895,6 +1074,7 @@ impl Messenger {
                 .child(
                     Button::new("manual-server")
                         .ghost()
+                        .disabled(self.busy)
                         .label(if self.manual_server {
                             tr::detect_server_from_matrix_id()
                         } else {
@@ -912,14 +1092,20 @@ impl Messenger {
                         })),
                 )
                 .when(self.manual_server, |d| {
-                    d.child(tr::matrix_server())
-                        .child(Input::new(&self.server).aria_label(tr::matrix_server()))
+                    d.child(tr::matrix_server()).child(
+                        Input::new(&self.server)
+                            .disabled(self.busy)
+                            .aria_label(tr::matrix_server()),
+                    )
                 })
                 .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .child(
                     Button::new("check-server")
                         .primary()
-                        .label(if self.error.is_some() {
+                        .disabled(self.busy)
+                        .label(if self.busy {
+                            tr::checking_server()
+                        } else if self.error.is_some() {
                             tr::retry()
                         } else {
                             tr::continue_action()
@@ -929,6 +1115,7 @@ impl Messenger {
                 .when(self.parked_slot.is_some(), |d| {
                     d.child(tr::the_previous_profile_is_saved_on_this()).child(
                         Button::new("cancel-relogin")
+                            .disabled(self.busy)
                             .label(tr::cancel_sign_in())
                             .on_click(cx.listener(|v, _, w, cx| v.cancel_relogin(w, cx))),
                     )

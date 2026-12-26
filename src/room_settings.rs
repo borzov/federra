@@ -15,7 +15,37 @@ pub(super) struct RoomSettings {
     adding: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) struct RoomSettingsMenuAction(RoomChange);
+
 impl Messenger {
+    pub(super) fn room_settings_menu_action(
+        &mut self,
+        action: &RoomSettingsMenuAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.busy {
+            self.request_change(action.0.clone(), w, cx);
+        }
+    }
+
+    pub(super) fn escape_room_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(settings) = &mut self.room_settings else {
+            return false;
+        };
+        if settings.pending.take().is_some() {
+            cx.notify();
+        } else if settings.adding {
+            settings.adding = false;
+            cx.notify();
+        } else {
+            w.remove_window();
+        }
+        true
+    }
+
     pub(super) fn open_room_settings(
         &mut self,
         id: String,
@@ -28,69 +58,96 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
+        if let Some((open_id, handle)) = self.room_settings_window.clone() {
+            if open_id == id
+                && handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok()
+            {
+                return;
+            }
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            self.room_settings_window = None;
+        }
         let owner = cx.entity();
-        let task =
-            gpui_kit::open_window(window_size::Kind::Settings.options(cx), cx, move |w, cx| {
-                w.set_window_title(tr::room_settings());
-                cx.new(|cx| {
-                    let mut v = Self::new(w, cx);
-                    v.search = Self::filter_input(w, cx, tr::search_settings());
-                    v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
+        let target_id = id.clone();
+        let kind = window_size::Kind::Settings;
+        let task = gpui_kit::open_window(kind.options(cx), cx, move |w, cx| {
+            w.set_window_title(tr::room_settings());
+            cx.new(|cx| {
+                kind.observe(w, cx);
+                let mut v = Self::new(w, cx);
+                v.search = Self::filter_input(w, cx, tr::search_settings());
+                v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
+                let main = owner.read(cx);
+                v.in_settings = true;
+                v.restored = true;
+                v.appearance = main.appearance.clone();
+                v.privacy.activity = main.privacy.activity.clone();
+                v.session = Some(session.clone());
+                v.rooms = main.rooms.clone();
+                v.room_settings = Some(RoomSettings {
+                    id: id.clone(),
+                    options: None,
+                    section: 0,
+                    pending: None,
+                    adding: false,
+                });
+                let room_id = id.clone();
+                let valid = move |m: &Messenger| {
+                    !m.privacy.locked
+                        && m.connection != Some(Connection::Expired)
+                        && m.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                        && m.rooms.iter().any(|r| r.id == id && !r.invited)
+                };
+                if !valid(main) {
+                    w.remove_window();
+                    return v;
+                }
+                cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
+                    .detach();
+                cx.observe_in(&owner, w, move |child, owner, w, cx| {
                     let main = owner.read(cx);
-                    v.in_settings = true;
-                    v.restored = true;
-                    v.appearance = main.appearance.clone();
-                    v.privacy.activity = main.privacy.activity.clone();
-                    v.session = Some(session.clone());
-                    v.rooms = main.rooms.clone();
-                    v.room_settings = Some(RoomSettings {
-                        id: id.clone(),
-                        options: None,
-                        section: 0,
-                        pending: None,
-                        adding: false,
-                    });
-                    let room_id = id.clone();
-                    let valid = move |m: &Messenger| {
-                        !m.privacy.locked
-                            && m.connection != Some(Connection::Expired)
-                            && m.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
-                            && m.rooms.iter().any(|r| r.id == id && !r.invited)
-                    };
                     if !valid(main) {
                         w.remove_window();
-                        return v;
+                        return;
                     }
-                    cx.observe_release_in(&owner, w, |_, _, w, _| w.remove_window())
-                        .detach();
-                    cx.observe_in(&owner, w, move |child, owner, w, cx| {
-                        let main = owner.read(cx);
-                        if !valid(main) {
-                            w.remove_window();
-                            return;
-                        }
-                        child.rooms.clone_from(&main.rooms);
-                        cx.notify();
-                    })
-                    .detach();
-                    v.load_room_sound(&room_id, cx);
-                    v.change_room(None, None, w, cx);
-                    v
+                    child.rooms.clone_from(&main.rooms);
+                    cx.notify();
                 })
-            });
+                .detach();
+                v.load_room_sound(&room_id, cx);
+                v.change_room(None, None, w, cx);
+                v
+            })
+        });
         cx.spawn_in(w, async move |this, cx| {
             let opened = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                let Ok((_, child)) = opened else {
+                let Ok((window, child)) = opened else {
                     v.error = Some(ChatError::Storage);
                     cx.notify();
                     return;
                 };
-                cx.subscribe_in(&child, w, |v, _, change: &settings::Change, w, cx| {
-                    if matches!(change, settings::Change::OpenNotifications) {
-                        v.open_notification_settings(w, cx);
+                v.room_settings_window = Some((target_id.clone(), window));
+                cx.observe_release_in(&child, w, move |v, _, _, _| {
+                    if v.room_settings_window
+                        .as_ref()
+                        .is_some_and(|(_, h)| *h == window)
+                    {
+                        v.room_settings_window = None;
                     }
                 })
+                .detach();
+                cx.subscribe_in(
+                    &child,
+                    w,
+                    |v, _, change: &settings::Change, w, cx| match change {
+                        settings::Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        settings::Change::RefreshRooms => v.refresh(w, cx),
+                        _ => {}
+                    },
+                )
                 .detach();
             });
         })
@@ -303,7 +360,10 @@ impl Messenger {
                                             w,
                                             cx,
                                             move || s.set_favourite(id, on),
-                                            |v, _, w, cx| v.refresh(w, cx),
+                                            |v, _, w, cx| {
+                                                v.refresh(w, cx);
+                                                cx.emit(settings::Change::RefreshRooms);
+                                            },
                                         );
                                     })),
                             ),
@@ -404,13 +464,27 @@ impl Messenger {
                     div()
                         .flex()
                         .flex_wrap()
+                        .justify_end()
                         .gap_2()
-                        .child(Button::new("cancel-change").label(tr::cancel()).on_click(
-                            cx.listener(move |v, _, _, cx| v.select_room_section(section, cx)),
-                        ))
+                        .child(
+                            Button::new("cancel-change")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.select_room_section(section, cx)
+                                })),
+                        )
                         .child(
                             Button::new("confirm-change")
-                                .when(matches!(change, RemoveLocal { .. }), |b| b.danger())
+                                .disabled(self.busy)
+                                .when(
+                                    matches!(change, RemoveLocal { .. } | Unpublish { .. }),
+                                    |b| b.danger(),
+                                )
+                                .when(
+                                    !matches!(change, RemoveLocal { .. } | Unpublish { .. }),
+                                    |b| b.primary(),
+                                )
                                 .label(label)
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.change_room(Some(change.clone()), None, w, cx)
@@ -418,12 +492,35 @@ impl Messenger {
                         ),
                 );
         }
-        let menu = |id: ElementId, label: String, choices: Vec<(String, RoomChange, bool)>| {
+        let menu = |id: ElementId,
+                    label: String,
+                    choices: Vec<(String, RoomChange, bool)>|
+         -> AnyElement {
             let owner = cx.weak_entity();
-            Button::new(id)
+            let trigger = Button::new(id)
                 .compact()
                 .label(format!("{label} ▾"))
-                .disabled(self.busy)
+                .disabled(self.busy);
+            if cfg!(all(target_os = "macos", not(test))) {
+                return trigger
+                    .on_click(move |event, w, cx| {
+                        let mut native = component::native_menu::NativeMenu::new();
+                        for (i, (title, change, current)) in choices.iter().enumerate() {
+                            if matches!(change, RemoveLocal { .. }) && i > 0 {
+                                native = native.separator();
+                            }
+                            let action = Box::new(RoomSettingsMenuAction(change.clone()));
+                            native = if matches!(change, Access { .. } | History { .. }) {
+                                native.menu_with_check(title.clone(), *current, action)
+                            } else {
+                                native.menu_with_disabled(title.clone(), *current, action)
+                            };
+                        }
+                        native.show(event.position(), w, cx);
+                    })
+                    .into_any_element();
+            }
+            trigger
                 .dropdown_menu(move |mut menu, _, _| {
                     menu = menu.scrollable(true).max_h(px(260.));
                     for (i, (title, change, current)) in choices.clone().into_iter().enumerate() {
@@ -451,6 +548,7 @@ impl Messenger {
                     }
                     menu
                 })
+                .into_any_element()
         };
         let mut form = div().flex().flex_col();
         let denied = tr::you_don_t_have_permission_to_change();
@@ -607,6 +705,33 @@ impl Messenger {
                     .when(!primary, |d| d.child(separator()))
                     .child(row);
             }
+            let share_target = o
+                .main
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&settings.id);
+            if let Some(share_url) = drawer::matrix_to_url(share_target) {
+                let copied = self.is_copied(&share_url);
+                publication = publication.child(separator()).child(
+                    form_row()
+                        .child(form_label(tr::copy_link(), share_url.clone()))
+                        .child(
+                            Button::new("copy-room-link")
+                                .compact()
+                                .label(if copied {
+                                    format!("✓ {}", tr::copy_link())
+                                } else {
+                                    tr::copy_link().to_owned()
+                                })
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        share_url.clone(),
+                                    ));
+                                    v.mark_copied(share_url.clone(), cx);
+                                })),
+                        ),
+                );
+            }
             let directory = tr::list_in_directory();
             let detail = match o.listed {
                 None => tr::directory_unavailable(),
@@ -662,8 +787,18 @@ impl Messenger {
         let join = tr::who_can_join();
         let mut summary = rule_label(&o.access).to_owned();
         if !o.allowed_spaces.is_empty() {
+            let names: Vec<String> = o
+                .allowed_spaces
+                .iter()
+                .map(|id| {
+                    self.rooms
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map_or_else(|| id.clone(), |r| r.title.clone())
+                })
+                .collect();
             summary.push_str(" · ");
-            summary.push_str(&o.allowed_spaces.join(", "));
+            summary.push_str(&names.join(", "));
         }
         let mut access = form_row();
         if o.can_access {

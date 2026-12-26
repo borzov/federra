@@ -2,7 +2,33 @@ use super::*;
 
 pub(super) const WIDTH: f32 = 386.;
 
-pub(super) fn matrix_id(text: String, cx: &Context<Messenger>) -> Div {
+pub(super) fn matrix_to_url(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
+        || !trimmed.contains(':')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 4);
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Some(format!("https://matrix.to/#/{encoded}"))
+}
+
+pub(super) fn matrix_id(
+    text: String,
+    copied: bool,
+    link_copied: bool,
+    cx: &Context<Messenger>,
+) -> Div {
+    let link = matrix_to_url(&text);
     div()
         .flex()
         .items_center()
@@ -10,16 +36,41 @@ pub(super) fn matrix_id(text: String, cx: &Context<Messenger>) -> Div {
         .gap_1()
         .child(div().min_w_0().truncate().child(text.clone()))
         .when(!text.is_empty(), |d| {
+            let copy_text = text.clone();
             d.child(
                 view::tool(
                     "copy-matrix-id",
-                    include_bytes!("icons/copy.svg"),
+                    if copied {
+                        include_bytes!("icons/check.svg")
+                    } else {
+                        include_bytes!("icons/copy.svg")
+                    },
                     tr::copy_matrix_id(),
                 )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                .when(copied, |b| b.text_color(tone(0x1d8a4e)))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                    v.mark_copied(copy_text.clone(), cx);
                 })),
             )
+            .when_some(link, |d, url| {
+                d.child(
+                    view::tool(
+                        "copy-matrix-link",
+                        if link_copied {
+                            include_bytes!("icons/check.svg")
+                        } else {
+                            include_bytes!("icons/link.svg")
+                        },
+                        tr::copy_link(),
+                    )
+                    .when(link_copied, |b| b.text_color(tone(0x1d8a4e)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                        v.mark_copied(url.clone(), cx);
+                    })),
+                )
+            })
         })
 }
 
@@ -166,7 +217,7 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
             linear_color_stop(tone(0xe7ebf3), 1.),
         ))
         .border_r_1()
-        .border_color(rgba(0x00000012))
+        .border_color(appearance::surface_border())
         .px(px(10.))
         .gap(px(2.))
         .text_size(rems(1.))
@@ -183,7 +234,7 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
         .child(
             Messenger::settings_search(search, tr::search_settings(), cx)
                 .mb(px(11.))
-                .bg(rgba(0x00000008)),
+                .bg(appearance::subtle_fill()),
         )
 }
 
@@ -275,7 +326,7 @@ impl Messenger {
             .text_size(rems(1.))
             .bg(tone(0xffffff))
             .border_1()
-            .border_color(rgba(0x00000022))
+            .border_color(appearance::surface_border())
             .in_focus(|d| d.border_color(tone(0x2484e8)).bg(tone(0xffffff)))
             .child(
                 svg()
@@ -328,9 +379,25 @@ impl Messenger {
                 tr::navigation(),
                 &[
                     (tr::new_chat_title(), if mac { "⌘N" } else { "Ctrl+N" }),
-                    (tr::previous_chat(), if mac { "⌘PgUp" } else { "Ctrl+PgUp" }),
-                    (tr::next_chat(), if mac { "⌘PgDn" } else { "Ctrl+PgDn" }),
+                    (
+                        tr::previous_chat(),
+                        if mac {
+                            "⌥↑ / ⌘⇞"
+                        } else {
+                            "Alt+↑ / Ctrl+PgUp"
+                        },
+                    ),
+                    (
+                        tr::next_chat(),
+                        if mac {
+                            "⌥↓ / ⌘⇟"
+                        } else {
+                            "Alt+↓ / Ctrl+PgDn"
+                        },
+                    ),
                     (tr::settings_title(), if mac { "⌘," } else { "Ctrl+," }),
+                    (tr::lock_now(), if mac { "⌘L" } else { "Ctrl+L" }),
+                    (tr::close(), if mac { "⌘W" } else { "Ctrl+W" }),
                     (tr::back_or_close_search(), "Esc"),
                 ][..],
             ),
@@ -341,12 +408,23 @@ impl Messenger {
                     (
                         tr::send_message(),
                         if self.appearance.modified_enter {
-                            if mac { "⌘Enter" } else { "Ctrl+Enter" }
+                            if mac { "⌘↩" } else { "Ctrl+Enter" }
+                        } else if mac {
+                            "↩"
                         } else {
                             "Enter"
                         },
                     ),
-                    (tr::new_line(), if mac { "⇧Enter" } else { "Shift+Enter" }),
+                    (
+                        tr::new_line(),
+                        if self.appearance.modified_enter {
+                            if mac { "↩" } else { "Enter" }
+                        } else if mac {
+                            "⇧↩"
+                        } else {
+                            "Shift+Enter"
+                        },
+                    ),
                 ][..],
             ),
             (tr::formatting(), &formatting[..]),
@@ -391,7 +469,12 @@ impl Messenger {
                                     .px_2()
                                     .py(px(2.))
                                     .min_w(px(28.))
+                                    .rounded(px(6.))
+                                    .bg(tone(0xeff4f9))
+                                    .border_1()
+                                    .border_color(appearance::surface_border())
                                     .text_center()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tone(0x18191c))
                                     .text_size(rems(12. / 13.))
                                     .child(key),
@@ -411,9 +494,13 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sheet = self.in_settings && self.panel == Panel::Manage;
-        let section = if sheet {
+        let profile_modal = self.in_settings && self.panel == Panel::Manage;
+        let account_modal = self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget);
+        let sheet = profile_modal || account_modal;
+        let section = if profile_modal {
             self.manager.from_settings.unwrap_or(Panel::General)
+        } else if account_modal {
+            Panel::Account
         } else {
             self.panel
         };
@@ -501,7 +588,10 @@ impl Messenger {
                     })
                     .max_w_full()
                     .bg(tone(0xffffff))
-                    .when(!self.in_settings, |d| d.shadow_lg())
+                    .when(!self.in_settings && !docked, |d| d.shadow_lg())
+                    .when(!self.in_settings && docked, |d| {
+                        d.border_l_1().border_color(tone(0xe6ecf2))
+                    })
                     .when(self.in_settings, |d| {
                         d.bg(tone(0xf7f7f8))
                             .text_color(tone(0x18191c))
@@ -514,7 +604,7 @@ impl Messenger {
                             .px_4()
                             .when(windowed && !docked, |d| d.pl(view::WINDOW_CONTROLS_INSET))
                             .gap_2()
-                            .h(px(60.))
+                            .h(px(if docked { 54. } else { 60. }))
                             .when(self.in_settings, |d| {
                                 d.h(px(55.))
                                     .px(px(18.))
@@ -583,6 +673,7 @@ impl Messenger {
                             .id(SharedString::from(format!("drawer-content-{title}")))
                             .flex_1()
                             .min_h_0()
+                            .when(self.in_settings, |d| d.max_w(px(620.)))
                             .overflow_y_scroll()
                             .when(section == Panel::Manage, |d| {
                                 d.track_scroll(&self.manager.scroll)
@@ -612,7 +703,23 @@ impl Messenger {
                             ),
                     ),
             )
-            .when(sheet, |d| d.child(self.profile_sheet(cx)))
+            .when(profile_modal, |d| d.child(self.profile_sheet(cx)))
+            .when(account_modal, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .occlude()
+                        .bg(appearance::scrim())
+                        .p_4()
+                        .tab_group()
+                        .child(self.account_panel(cx)),
+                )
+            })
+            .children(self.danger_warning_sheet(cx))
     }
 
     pub(super) fn close_drawer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -661,6 +768,7 @@ impl Messenger {
                 f.set_value("", w, cx);
                 f.focus(w, cx);
             }),
+            Panel::Notifications => self.load_notification_keywords(w, cx),
             Panel::Backup => self.check_backup_status(w, cx),
             _ => {}
         }
@@ -738,7 +846,8 @@ impl Messenger {
             ),
         ] {
             if !self.in_settings && matches!(panel, Panel::Account | Panel::General)
-                || !label.to_lowercase().contains(&query) && !keywords.contains(&query)
+                || !label.to_lowercase().contains(&query)
+                    && !keywords.to_lowercase().contains(&query)
             {
                 continue;
             }
@@ -755,6 +864,7 @@ impl Messenger {
                     Panel::Appearance => 0xaa57df,
                     Panel::Notifications => 0xff5148,
                     Panel::Shortcuts => 0x596579,
+                    Panel::Devices => 0x5856d6,
                     Panel::Backup => 0xe59a25,
                     _ => 0x308be9,
                 };
@@ -882,6 +992,26 @@ impl Messenger {
                 value.format_toolbar = *on;
                 v.change_appearance(value, w, cx)
             }));
+        let typing_label = tr::send_typing_indicator();
+        let typing_switch = Switch::new("send-typing")
+            .color(rgb(0x087aff))
+            .accessibility_label(typing_label)
+            .checked(self.appearance.send_typing)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.send_typing = *on;
+                v.change_appearance(value, w, cx)
+            }));
+        let receipts_label = tr::send_public_read_receipts();
+        let receipts_switch = Switch::new("public-receipts")
+            .color(rgb(0x087aff))
+            .accessibility_label(receipts_label)
+            .checked(self.appearance.public_receipts)
+            .on_change(cx.listener(|v, on: &bool, w, cx| {
+                let mut value = v.appearance.clone();
+                value.public_receipts = *on;
+                v.change_appearance(value, w, cx)
+            }));
         let app = form_group()
             .child(form_row().child(tr::language()).child(language))
             .child(separator());
@@ -889,6 +1019,7 @@ impl Messenger {
         let app = app.child(
             form_row().child(tr::open_at_login()).child(
                 Button::new("login-items")
+                    .compact()
                     .label(tr::set_up_in_macos())
                     .on_click(cx.listener(|v, _, _, cx| {
                         if open::that_detached(
@@ -911,7 +1042,6 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
-            .child(self.profile_card(cx))
             .child(heading(tr::application()))
             .child(app)
             .when(self.appearance.language != self.start_language, |d| {
@@ -939,6 +1069,18 @@ impl Messenger {
                         form_row()
                             .child(div().flex_1().min_w_0().child(toolbar_label))
                             .child(toolbar),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(typing_label))
+                            .child(typing_switch),
+                    )
+                    .child(separator())
+                    .child(
+                        form_row()
+                            .child(div().flex_1().min_w_0().child(receipts_label))
+                            .child(receipts_switch),
                     ),
             )
     }
@@ -958,13 +1100,52 @@ impl Messenger {
             .to_uppercase();
         let page = if self.in_settings {
             div()
+                .flex()
+                .flex_col()
+                .gap_3()
                 .child(self.profile_card(cx))
                 .child(
-                    Button::new("blocked-users")
-                        .label(tr::blocked_users())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.manage(element_native::Manage::BlockedUsers, String::new(), w, cx)
-                        })),
+                    form_group()
+                        .child(
+                            form_row().child(tr::blocked_users()).child(
+                                Button::new("blocked-users")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::blocked_users())
+                                    .on_click(cx.listener(|v, _, w, cx| {
+                                        v.manage(
+                                            element_native::Manage::BlockedUsers,
+                                            String::new(),
+                                            w,
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr::privacy_policy()).child(
+                                Button::new("account-privacy-policy")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::privacy_policy())
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url(crate::account::login::PRIVACY_POLICY_URL)
+                                    }),
+                            ),
+                        )
+                        .child(separator())
+                        .child(
+                            form_row().child(tr::terms_of_use()).child(
+                                Button::new("account-terms-of-use")
+                                    .compact()
+                                    .label(tr::open())
+                                    .accessibility_label(tr::terms_of_use())
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url(crate::account::login::TERMS_OF_USE_URL)
+                                    }),
+                            ),
+                        ),
                 )
                 .child(heading(tr::on_this_computer()))
                 .child(
@@ -982,6 +1163,7 @@ impl Messenger {
                         .child(
                             form_row().child(tr::account()).child(
                                 Button::new("switch")
+                                    .compact()
                                     .label(tr::switch_or_add())
                                     .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
                             ),
@@ -1003,11 +1185,14 @@ impl Messenger {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(matrix_id(user.to_owned(), cx)),
-                                    )
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                        matrix_id(
+                                            user.to_owned(),
+                                            self.is_copied(user),
+                                            matrix_to_url(user).is_some_and(|u| self.is_copied(&u)),
+                                            cx,
+                                        ),
+                                    ))
                                     .child(
                                         div()
                                             .text_size(rems(12. / 13.))
@@ -1094,6 +1279,23 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     use super::matches_shortcut;
+
+    #[test]
+    fn matrix_to_url_encodes_room_alias_and_user_ids() {
+        assert_eq!(
+            super::matrix_to_url("@alice:example.org").as_deref(),
+            Some("https://matrix.to/#/@alice:example.org")
+        );
+        assert_eq!(
+            super::matrix_to_url("#general:example.org").as_deref(),
+            Some("https://matrix.to/#/%23general:example.org")
+        );
+        assert_eq!(
+            super::matrix_to_url("!room123:example.org").as_deref(),
+            Some("https://matrix.to/#/%21room123:example.org")
+        );
+        assert_eq!(super::matrix_to_url("plain text"), None);
+    }
 
     #[test]
     fn settings_shortcuts_match_action_or_combination() {

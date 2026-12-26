@@ -7,6 +7,9 @@ identity=-
 case "${1:-}" in
   "") ;;
   --release|--sandbox) profile=release ;;
+  --appstore)
+    profile=release
+    identity=${MACOS_APPSTORE_IDENTITY:-"Apple Distribution: Maksim Borzov (4C524G83X7)"} ;;
   --signed-local|--distribution)
     profile=release
     identity=${MACOS_SIGN_IDENTITY:?Set a Developer ID Application identity}
@@ -15,19 +18,23 @@ case "${1:-}" in
         : "${BUILD_NUMBER:?Set a new build number for distribution}"
     fi
     [[ "$identity" != "-" ]] || exit 2 ;;
-  *) echo "Usage: $0 [--sandbox|--release|--signed-local|--distribution]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [--sandbox|--appstore|--release|--signed-local|--distribution]" >&2; exit 2 ;;
 esac
 build=${CARGO_TARGET_DIR:-target}
 version=$(cargo pkgid --locked)
 version=${version##*#}
 version=${version##*@}
-number=${BUILD_NUMBER:-31}
+number=${BUILD_NUMBER:-32}
 [[ $number =~ ^[1-9][0-9]*$ ]] || { echo "Invalid BUILD_NUMBER" >&2; exit 2; }
 output="target/$profile"
 if [[ ${1:-} == --sandbox ]]; then
     build=target/sandbox
     output=$build
     scripts/build-sandbox-macos.sh
+elif [[ ${1:-} == --appstore ]]; then
+    build=target/sandbox
+    output=$build
+    scripts/build-sandbox-macos.sh --production
 elif [[ "$profile" = release ]]; then
     cargo build --locked --target-dir "$build" --release --features desktop --bin federra
 else
@@ -93,17 +100,26 @@ plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleExecutable -string federra "$plist"
 plutil -insert CFBundleName -string "Federra" "$plist"
-plutil -insert CFBundleIdentifier -string org.example.ElementNative "$plist"
+plutil -insert CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-org.example.ElementNative}" "$plist"
 plutil -insert CFBundleDevelopmentRegion -string en "$plist"
 plutil -insert CFBundleIconFile -string Federra.icns "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$number" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
+plutil -insert LSApplicationCategoryType -string public.app-category.social-networking "$plist"
+plutil -insert LSMinimumSystemVersion -string 13.0 "$plist"
+plutil -insert NSHumanReadableCopyright -string "Copyright © 2026 Federra" "$plist"
 plutil -insert NSMicrophoneUsageDescription -string "Record voice messages to send in chats." "$plist"
 if [[ ${1:-} == --sandbox ]]; then
     plutil -replace CFBundleIdentifier -string org.federra.sandbox-preview "$plist"
     plutil -replace CFBundleName -string "Federra Sandbox" "$plist"
     install -m 644 "$build/GPUI-LICENSE.txt" "$res/"
+elif [[ ${1:-} == --appstore ]]; then
+    plutil -replace CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-com.borzov.Federra}" "$plist"
+    install -m 644 "$build/GPUI-LICENSE.txt" "$res/"
+    if [[ -n ${MACOS_PROVISIONING_PROFILE:-} ]]; then
+        install -m 644 "$MACOS_PROVISIONING_PROFILE" "$app/Contents/embedded.provisionprofile"
+    fi
 else
     plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"Matrix","CFBundleURLSchemes":["matrix"]}]' "$plist"
 fi
@@ -111,13 +127,29 @@ plutil -lint "$plist"
 if [[ ${1:-} == --sandbox ]]; then
     scripts/check-appkit.sh "$binary" "$auth" "$video"
     scripts/sign-sandbox-macos.sh "$app"
+elif [[ ${1:-} == --appstore ]]; then
+    scripts/check-appkit.sh "$binary" "$auth" "$video"
+    codesign --force --timestamp --options runtime --entitlements packaging/sandbox-helper.entitlements --sign "$identity" "$auth"
+    codesign --force --timestamp --options runtime --entitlements packaging/sandbox-helper.entitlements --sign "$identity" "$video"
+    codesign --force --timestamp --options runtime --entitlements packaging/sandbox.entitlements --sign "$identity" "$app"
+    codesign --verify --deep --strict "$app"
 elif [[ $identity = - ]]; then
     codesign --force --sign - "$app"
 else
     codesign --force --timestamp --options runtime --entitlements packaging/macOS.entitlements --sign "$identity" "$app"
 fi
 codesign --verify --strict "$app"
-if [[ $profile = release && ${1:-} != --sandbox ]]; then
+if [[ ${1:-} == --appstore ]]; then
+    mkdir -p target/dist
+    pkg="target/dist/Federra-$version-$number-macappstore.pkg"
+    if [[ -n ${MACOS_INSTALLER_IDENTITY:-} ]]; then
+        productbuild --component "$app" /Applications --sign "$MACOS_INSTALLER_IDENTITY" "$pkg"
+    else
+        productbuild --component "$app" /Applications "$pkg"
+    fi
+    shasum -a 256 "$pkg"
+fi
+if [[ $profile = release && ${1:-} != --sandbox && ${1:-} != --appstore ]]; then
     mkdir -p target/dist
     ln -s /Applications "$work/image/Applications"
     image="Federra-$version-$number-$(uname -m)"

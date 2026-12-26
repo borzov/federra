@@ -63,7 +63,7 @@ pub(super) fn commands() -> [Command; 13] {
             "Ctrl+Shift+P",
             "cmd-shift-p",
         ),
-        command(Link, tr::link(), "", "⌘K", "Ctrl+K", "cmd-k"),
+        command(Link, tr::link(), "", "⌘⇧K", "Ctrl+Shift+K", "cmd-shift-k"),
         command(
             Quote,
             tr::quote(),
@@ -116,6 +116,11 @@ pub(super) fn commands() -> [Command; 13] {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn plain_paste_item() -> MenuItem {
+    MenuItem::action(tr::paste_as_plain_text(), ApplyFormat(Format::PlainPaste))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn menu(cx: &mut App) -> Menu {
     cx.bind_keys(commands().map(|cmd| {
         if cmd.action == Format::Link {
@@ -128,13 +133,24 @@ pub(super) fn menu(cx: &mut App) -> Menu {
             )
         }
     }));
-    Menu::new(tr::format()).items(commands().map(|cmd| {
-        if cmd.action == Format::Link {
+    let mut items = Vec::with_capacity(16);
+    for cmd in commands() {
+        if cmd.action == Format::PlainPaste {
+            continue;
+        }
+        if matches!(
+            cmd.action,
+            Format::Link | Format::Quote | Format::Ordered | Format::Clear
+        ) {
+            items.push(MenuItem::separator());
+        }
+        items.push(if cmd.action == Format::Link {
             MenuItem::action(cmd.label, EditLink)
         } else {
             MenuItem::action(cmd.label, ApplyFormat(cmd.action))
-        }
-    }))
+        });
+    }
+    Menu::new(tr::format()).items(items)
 }
 
 pub(super) fn field(input: &Entity<TextareaState>, cx: &Context<Messenger>) -> Textarea {
@@ -214,7 +230,11 @@ impl Messenger {
             .test_support()
             .occlude()
             .flex()
-            .rounded_lg()
+            .items_center()
+            .gap(px(2.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(appearance::surface_border())
             .shadow_lg()
             .p_1()
             .bg(tone(0xffffff));
@@ -222,6 +242,18 @@ impl Messenger {
             let action = cmd.action;
             if action == Format::PlainPaste {
                 continue;
+            }
+            if matches!(
+                action,
+                Format::Code | Format::Link | Format::Quote | Format::Ordered | Format::Clear
+            ) {
+                panel = panel.child(
+                    div()
+                        .w(px(1.))
+                        .h(px(16.))
+                        .mx(px(1.))
+                        .bg(appearance::surface_border()),
+                );
             }
             let active = self.format_active(&input, action, cx);
             panel = panel.child(
@@ -237,7 +269,7 @@ impl Messenger {
                     .justify_center()
                     .rounded_md()
                     .text_color(tone(0x18191c))
-                    .when(active, |d| d.bg(tone(0xe6f2ff)).text_color(rgb(0x087aff)))
+                    .when(active, |d| d.bg(tone(0xe6f2ff)).text_color(tone(0x146fc8)))
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .when(action == Format::Bold, |d| d.font_weight(FontWeight::BOLD))
                     .when(action == Format::Italic, |d| d.italic())
@@ -250,7 +282,7 @@ impl Messenger {
                                 .data(include_bytes!("icons/link.svg"))
                                 .size(px(15.))
                                 .text_color(if active {
-                                    rgb(0x087aff)
+                                    tone(0x146fc8)
                                 } else {
                                     tone(0x18191c)
                                 }),

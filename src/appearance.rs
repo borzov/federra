@@ -1,5 +1,6 @@
 use super::*;
 use component::{Theme, ThemeMode};
+use gpui_kit::base::Disableable;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -12,7 +13,7 @@ pub(super) enum Readers {
     Boundary,
 }
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Mode {
+pub(super) enum Mode {
     #[default]
     System,
     Light,
@@ -29,6 +30,8 @@ pub(super) struct Appearance {
     pub(super) hide_preview: bool,
     pub(super) modified_enter: bool,
     pub(super) format_toolbar: bool,
+    pub(super) send_typing: bool,
+    pub(super) public_receipts: bool,
     pub(super) language: Option<String>,
     sidebar: SidebarWidth,
     pattern: Pattern,
@@ -79,8 +82,8 @@ pub(super) enum Pattern {
     Solid,
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Palette {
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Palette {
     Sky,
     Mint,
     Sage,
@@ -150,6 +153,23 @@ fn color(light: u32, night: bool, contrast: bool) -> u32 {
     }
 }
 
+pub(super) fn surface_border() -> Rgba {
+    rgba(match (dark(), CONTRAST.get()) {
+        (true, true) => 0xffffff38,
+        (true, false) => 0xffffff1a,
+        (false, true) => 0x0000002c,
+        (false, false) => 0x00000014,
+    })
+}
+
+pub(super) fn subtle_fill() -> Rgba {
+    rgba(if dark() { 0xffffff0d } else { 0x00000008 })
+}
+
+pub(super) fn media_outline() -> Rgba {
+    rgba(if dark() { 0xffffff1a } else { 0x00000014 })
+}
+
 pub(super) fn tone(light: u32) -> Rgba {
     rgb(color(light, dark(), CONTRAST.get()))
 }
@@ -166,10 +186,16 @@ fn dark_color(light: u32) -> u32 {
         0xffffff => 0x292a30,
         0xdeecf6 | 0xe4eff8 | 0xf1f5fa | 0xf5f5f7 => 0x101a24,
         0x0064ce => 0x0759b6,
+        0x0057ad => 0x0b4fa3,
         0x000000 => 0xffffff,
         0xfff8e6 => 0x44351e,
         0x8a5300 => 0xffdc90,
-        0xfff0ee => 0x49232c,
+        0xfff0ee | 0xfff5f4 => 0x49232c,
+        0xf5c2bb => 0x7a343d,
+        0xf0d58c => 0x6b5324,
+        0x1d8a4e => 0x4cd98b,
+        0xc27803 => 0xf5b841,
+        0xabc7de => 0x4a6078,
         0x62758c => 0xb8bec9,
         0xb7dcff => 0x1d527e,
         0xe6ecf2 | 0xe4e9ef => 0x35485d,
@@ -212,6 +238,7 @@ pub(super) enum Preference {
     Family(bool, String),
     Size(bool, u8),
     Wallpaper(Pattern),
+    WallpaperColor(bool, Palette),
     Language(Option<String>),
     Send(bool),
     Receipts(Readers),
@@ -431,7 +458,11 @@ impl Appearance {
         CONTRAST.set(contrast);
     }
 
-    fn apply(&self, w: &mut Window, cx: &mut App) {
+    pub(super) fn follows_system(&self) -> bool {
+        self.mode == Mode::System
+    }
+
+    pub(super) fn apply(&self, w: &mut Window, cx: &mut App) {
         self.display_options();
         let mode = match self.mode {
             Mode::Light => ThemeMode::Light,
@@ -447,8 +478,22 @@ impl Appearance {
             colors.popover_foreground = tone(0x18191c).into();
             colors.popover = tone(0xf7f7f8).into();
             colors.button_primary = tone(0x0064ce).into();
-            colors.button_primary_hover = rgb(0x146fc8).into();
-            colors.button_primary_active = rgb(0x125faa).into();
+            colors.button_primary_hover = rgb(if dark() {
+                0x1671d8
+            } else if CONTRAST.get() {
+                0x003d80
+            } else {
+                0x146fc8
+            })
+            .into();
+            colors.button_primary_active = rgb(if dark() {
+                0x0d5bb5
+            } else if CONTRAST.get() {
+                0x003166
+            } else {
+                0x125faa
+            })
+            .into();
             colors.button_primary_foreground = rgb(0xffffff).into();
         });
         w.refresh();
@@ -529,6 +574,13 @@ impl Messenger {
             Preference::Family(m, family) => value.typeface_mut(m).family = family,
             Preference::Size(m, points) => value.typeface_mut(m).points = points,
             Preference::Wallpaper(pattern) => value.pattern = pattern,
+            Preference::WallpaperColor(ink, color) => {
+                if ink {
+                    value.ink = color;
+                } else {
+                    value.background = color;
+                }
+            }
             Preference::Language(lang) => value.language = lang,
             Preference::Send(modified) => value.modified_enter = modified,
             Preference::Receipts(style) => value.readers = style,
@@ -678,11 +730,28 @@ impl Messenger {
                 .find(|(color, _)| *color == selected)
                 .unwrap()
                 .1;
-            appearance_row().child(label).child(
-                Button::new(id)
-                    .compact()
-                    .accessibility_label(format!("{label} · {name}"))
-                    .child(swatch(selected, name).child("▾"))
+            let trigger = Button::new(id)
+                .compact()
+                .accessibility_label(format!("{label} · {name}"))
+                .child(swatch(selected, name).child("▾"));
+            let control: AnyElement = if cfg!(all(target_os = "macos", not(test))) {
+                trigger
+                    .on_click(move |event, w, cx| {
+                        let menu = colors.into_iter().fold(
+                            component::native_menu::NativeMenu::new(),
+                            |menu, (color, name)| {
+                                menu.menu_with_check(
+                                    name,
+                                    selected == color,
+                                    Box::new(Preference::WallpaperColor(ink, color)),
+                                )
+                            },
+                        );
+                        menu.show(event.position(), w, cx);
+                    })
+                    .into_any_element()
+            } else {
+                trigger
                     .dropdown_menu(move |mut menu, _, _| {
                         for (i, (color, name)) in colors.into_iter().enumerate() {
                             let owner = owner.clone();
@@ -706,8 +775,10 @@ impl Messenger {
                             );
                         }
                         menu
-                    }),
-            )
+                    })
+                    .into_any_element()
+            };
+            appearance_row().child(label).child(control)
         };
         drawer::form_group()
             .child(appearance_row().child(tr::pattern()).child(preference_menu(
@@ -739,7 +810,8 @@ impl Messenger {
                             .children(choices.iter().map(|&(label, _)| {
                                 Tab::new()
                                     .label(label)
-                                    .w(px(72.))
+                                    .min_w(px(68.))
+                                    .px_2()
                                     .text_size(rems(12. / 13.))
                             }))
                             .selected_index(selected)
@@ -749,10 +821,18 @@ impl Messenger {
                     ),
                 )
             };
+        let default_fonts =
+            current.interface == Typeface::default() && current.messages == Typeface::default();
         div()
             .flex()
             .flex_col()
-            .child(self.message_preview(cx).rounded(px(12.)).py(px(4.)))
+            .child(
+                self.message_preview(cx)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(appearance::surface_border())
+                    .py(px(4.)),
+            )
             .child(
                 drawer::form_group()
                     .mt(px(6.))
@@ -825,6 +905,7 @@ impl Messenger {
                         Button::new("reset-fonts")
                             .ghost()
                             .compact()
+                            .disabled(default_fonts)
                             .label(tr::reset_fonts())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.change_appearance(
@@ -853,6 +934,7 @@ impl Messenger {
                     .child(
                         appearance_row().child(contrast).child(
                             component::switch::Switch::new("high-contrast")
+                                .color(rgb(0x087aff))
                                 .accessibility_label(contrast)
                                 .checked(current.high_contrast)
                                 .on_change(cx.listener(|v, on: &bool, w, cx| {
@@ -964,6 +1046,8 @@ mod tests {
             motion: crate::motion::Mode::Expressive,
             readers: super::Readers::Boundary,
             format_toolbar: true,
+            send_typing: true,
+            public_receipts: true,
             hide_preview: true,
             modified_enter: true,
             language: Some("ru".into()),
@@ -1020,10 +1104,16 @@ mod tests {
             (0x718196, 0xffffff),
             (0x101010, 0xb7dcff),
             (0x146fc8, 0xb7dcff),
+            (0x146fc8, 0xe6f2ff),
             (0xa93324, 0xffede9),
+            (0xa93324, 0xfff5f4),
+            (0x18191c, 0xfff5f4),
+            (0x1d8a4e, 0xffffff),
+            (0xc27803, 0xffffff),
         ] {
             assert!(
-                (luminance(dark_color(text)) + 0.05) / (luminance(dark_color(bg)) + 0.05) > 4.5
+                (luminance(dark_color(text)) + 0.05) / (luminance(dark_color(bg)) + 0.05) > 4.5,
+                "{text:x} on {bg:x}"
             );
         }
     }

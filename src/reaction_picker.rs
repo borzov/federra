@@ -31,82 +31,237 @@ impl Messenger {
         blue: bool,
         changes: Option<&(Vec<element_native::Reaction>, f32)>,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
         let target = post.id.clone();
-        let label = tr::reaction();
-        let button = if post.reactions.is_empty() {
-            actions::menu_item(
+        if post.reactions.is_empty() {
+            return actions::menu_item(
                 ("reactions", index),
                 include_bytes!("icons/smile.svg"),
-                label,
+                tr::reaction(),
             )
-        } else {
-            Button::new(("reactions", index))
-                .ghost()
-                .compact()
-                .px_0()
-                .min_w_0()
-                .flex_shrink_1()
-                .accessibility_label(tr::choose_reaction())
-                // Show only whole chips in one row. The picker still lists every reaction.
-                .child(
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.clear_popups();
+                v.reaction_target = Some(target.clone());
+                cx.notify();
+            }))
+            .into_any_element();
+        }
+        let open_target = target.clone();
+        let extra = post.reactions.len().saturating_sub(4);
+        div()
+            .id(("reactions", index))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .flex_shrink_1()
+            .h_6()
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.clear_popups();
+                v.reaction_target = Some(open_target.clone());
+                cx.notify();
+            }))
+            .children(post.reactions.iter().take(4).enumerate().map(|(j, r)| {
+                let chip_target = target.clone();
+                let emoji = r.key.clone();
+                let mine = r.mine;
+                let tip = if mine {
+                    tr::remove_reaction_key(&emoji)
+                } else {
+                    tr::react_with_key(&emoji)
+                };
+                div()
+                    .id(SharedString::from(format!("reaction-chip-{index}-{j}")))
+                    .role(Role::Button)
+                    .aria_label(tip.clone())
+                    .tooltip(move |w, cx| {
+                        component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .h_6()
+                    .flex_none()
+                    .gap_1()
+                    .items_center()
+                    .rounded_full()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .bg(if blue {
+                        if mine {
+                            rgb(0xffffff)
+                        } else {
+                            rgba(0xffffff29)
+                        }
+                    } else {
+                        tone(if mine { 0x0057ad } else { 0xe7f1fa })
+                    })
+                    .text_color(if blue {
+                        if mine { rgb(0x0057ad) } else { rgb(0xffffff) }
+                    } else if mine {
+                        rgb(0xffffff)
+                    } else {
+                        tone(0x205d92)
+                    })
+                    .child(
+                        div()
+                            .max_w(px(54.))
+                            .truncate()
+                            .when_some(changes, |d, (previous, t)| {
+                                d.when(*t < 1. && !previous.contains(r), |d| {
+                                    d.relative()
+                                        .top(px(-1.5 * (1. - *t)))
+                                        .opacity(0.65 + 0.35 * t)
+                                })
+                            })
+                            .child(r.key.clone()),
+                    )
+                    .child(r.count.to_string())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        cx.stop_propagation();
+                        if v.busy {
+                            return;
+                        }
+                        let Some(c) = &v.current else {
+                            return;
+                        };
+                        if let Some(s) = v.session.clone() {
+                            let (room, event, key) =
+                                (c.id.clone(), chip_target.clone(), emoji.clone());
+                            v.run(
+                                w,
+                                cx,
+                                move || s.set_reaction(room, event, key, !mine),
+                                |v, _, w, cx| v.refresh(w, cx),
+                            );
+                        } else {
+                            v.clear_popups();
+                            v.reaction_target = Some(chip_target.clone());
+                            cx.notify();
+                        }
+                    }))
+            }))
+            .when(extra > 0, |d| {
+                d.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .min_w_0()
                         .h_6()
-                        .overflow_hidden()
-                        .gap_2()
-                        .children(post.reactions.iter().take(4).map(|r| {
-                            div()
-                                .flex()
-                                .h_6()
-                                .flex_none()
-                                .gap_1()
-                                .items_center()
-                                .rounded_full()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .bg(tone(if r.mine { 0x0057ad } else { 0xe7f1fa }))
-                                .text_color(if r.mine {
-                                    rgb(0xffffff)
-                                } else {
-                                    tone(0x205d92)
-                                })
-                                .child(
-                                    div()
-                                        .max_w(px(54.))
-                                        .truncate()
-                                        .when_some(changes, |d, (previous, t)| {
-                                            d.when(*t < 1. && !previous.contains(r), |d| {
-                                                d.relative()
-                                                    .top(px(-1.5 * (1. - *t)))
-                                                    .opacity(0.65 + 0.35 * t)
-                                            })
-                                        })
-                                        .child(r.key.clone()),
-                                )
-                                .child(r.count.to_string())
-                        })),
+                        .flex_none()
+                        .items_center()
+                        .rounded_full()
+                        .px(px(6.))
+                        .text_xs()
+                        .bg(if blue {
+                            rgba(0xffffff22)
+                        } else {
+                            tone(0xe7f1fa)
+                        })
+                        .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
+                        .child(format!("+{extra}")),
                 )
-                .child(div().when(blue, |d| d.text_color(rgb(0xffffff))).child("+"))
-        };
-        button.on_click(cx.listener(move |v, _, _, cx| {
-            v.clear_popups();
-            v.reaction_target = Some(target.clone());
-            cx.notify();
-        }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .size(px(22.))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(if blue {
+                        rgba(0xffffff22)
+                    } else {
+                        tone(0xe7f1fa)
+                    })
+                    .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
+                    .text_xs()
+                    .child("+"),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn composer_emoji_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let keys = picker_keys(&[]);
+        div()
+            .id("composer-emoji-picker")
+            .test_support()
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .px_3()
+            .py_2()
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.emoji_picker = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("composer-emoji-grid")
+                    .max_h(px(196.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(keys.into_iter().enumerate().map(|(i, emoji)| {
+                        let insert = emoji.clone();
+                        Button::new(("composer-emoji-item", i))
+                            .ghost()
+                            .compact()
+                            .min_w(px(34.))
+                            .h(px(34.))
+                            .px_1()
+                            .accessibility_label(emoji.clone())
+                            .child(div().text_size(px(21.)).child(emoji))
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.emoji_picker = false;
+                                v.composer().update(cx, |field, cx| {
+                                    field.replace(insert.clone(), w, cx);
+                                    field.focus(w, cx);
+                                });
+                                v.composer_changed(cx);
+                            }))
+                    })),
+            )
     }
 
     pub(super) fn quick_reactions(&self, post: &Post, cx: &Context<Self>) -> Div {
-        div().flex().justify_between().children(
-            element_native::reaction_choices()
-                .into_iter()
-                .take(6)
-                .enumerate()
-                .map(|(i, key)| self.reaction_option(post, i, key, true, cx)),
-        )
+        let target = post.id.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(2.))
+            .children(
+                element_native::reaction_choices()
+                    .into_iter()
+                    .take(6)
+                    .enumerate()
+                    .map(|(i, key)| self.reaction_option(post, i, key, true, cx)),
+            )
+            .child(
+                Button::new("more-reactions")
+                    .ghost()
+                    .compact()
+                    .min_w_0()
+                    .w(px(28.))
+                    .px_0()
+                    .accessibility_label(tr::choose_reaction())
+                    .tooltip(tr::choose_reaction())
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(tone(0x536980))
+                            .child("+"),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.clear_popups();
+                        v.reaction_target = Some(target.clone());
+                        cx.notify();
+                    })),
+            )
     }
 
     fn reaction_option(
@@ -127,7 +282,7 @@ impl Messenger {
         };
         Button::new((if quick { "quick-reaction" } else { "react" }, index))
             .compact()
-            .when(quick, |b| b.min_w_0().w(px(34.)).px_0())
+            .when(quick, |b| b.min_w_0().w(px(32.)).px_0())
             .when(!quick, |b| b.min_w(px(34.)).h(px(34.)).px_1())
             .child(
                 div()
@@ -182,10 +337,18 @@ impl Messenger {
             .id("reactions")
             .flex()
             .flex_col()
-            .p_2()
+            .px_3()
+            .py_2()
             .gap_1()
             .bg(tone(0xf7f7f8))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .shadow_md()
             .max_h(px(210.))
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                v.reaction_target = None;
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()

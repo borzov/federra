@@ -4,8 +4,32 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-26
+
+### Added
+
+- Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
+- Configure privacy-by-default toggles in General settings for sending typing indicators and publishing public read receipts on auto-read, and mark chats as unread (`m.marked_unread`) from the sidebar right-click or chat header menus.
+- Copy canonical `matrix.to` share links for rooms, member profiles, and your own account, with instant visual confirmation feedback across Matrix IDs, recovery keys, messages, and room IDs.
+- Open native macOS menus (`NativeMenu`) uniformly across chat headers, sidebar chat right-clicks, global search scope, Security, Room Settings, notification sounds, and wallpaper color pickers.
+- Record voice messages inline in the composer bar without hiding the conversation, scrub voice playback by clicking or dragging across the waveform, and see descriptive captions below SAS verification emojis on desktop.
+- View a strictly single-line pinned message bar that loads cached and remote pinned previews without showing `0 of N`, jumps directly to remote pinned messages, and shows unread counts on the jump-to-bottom button.
+- Verify contacts interactively with SAS emojis directly from their Member Profile, and manage synced custom notification keyword rules (`m.rule.keyword`) in Notifications settings.
+- Select contiguous message ranges with `Shift+Click` and bulk-delete selected own messages with inline confirmation, inspect message edit history and raw event JSON source, export chat history as TXT, HTML, or JSON, and manually export or import passphrase-protected E2EE room key files in Key Backup settings.
+
+### Changed
+
+- Replace the mobile bottom tab bar in the desktop sidebar with a compact macOS profile footer, surface custom chat folders directly in the sidebar tab strip, and enforce a `420×480` minimum main window size.
+- Redesign file attachment bubbles with compact Telegram-style spacing, human-readable file sizes, and guaranteed visible file extensions even when long filenames truncate.
+- Improve macOS dark mode and outgoing bubble contrast across polls (with inline End Poll confirmation), location cards, thread reply pills, undecrypted notices, and elevated popovers, menus, modals, bubbles, and avatars.
+- Separate Quick Search (`⌘K`) from Insert Link (`⌘⇧K`), expand the macOS menu bar (`⌘L`, `⌘W`, `⌥↑`/`⌥↓`, `⌘/`), add Cyrillic shortcut fallbacks, match Global Search (`⌘⇧F`) typography to the chat list, and unify Escape/Enter focus behavior across dialogs and overlays.
+- Present Sign Out and Danger Zone confirmations as centered sheets over Settings, enforce destructive styling with Cancel across confirmation dialogs, keep Lock Screen edits when system authentication is cancelled, and preserve Login form state on inline errors.
+- Refine the Chat Info inspector alignment and quick actions, Thread panel header and composer, Mention Picker avatars without debounce flicker, Photo Lightbox macOS chrome and Quick Look (`Space`) dismiss, voice playback stability, Forward and Poll sheets, Global Search filter indicators, Settings appearance live-sync, and smooth mid-flight hover transitions.
+
 ### Fixed
 
+- Pressing `Enter` in the `@mention` autocomplete inserts the selected mention without sending the message.
+- Multiline pinned messages stay compact on a single line in the pinned bar without overlapping the timeline or getting stuck expanded.
 - Cancelling account deletion on desktop returns to the Account section of the Settings window.
 - Retry profile cleanup on startup if Windows kept database files open when you removed the device.
 
@@ -184,7 +208,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/borzov/federra/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7

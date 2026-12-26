@@ -10,6 +10,19 @@ struct GroupEditor {
     photo: Option<Arc<Image>>,
 }
 
+struct ContactCheck {
+    user: String,
+    flow: Arc<element_native::DeviceCheck>,
+    state: element_native::CheckState,
+    _watch: Task<()>,
+}
+
+impl Drop for ContactCheck {
+    fn drop(&mut self) {
+        self.flow.answer(element_native::CheckAnswer::Cancel);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Manager {
     pages: Vec<(Manage, Management)>,
@@ -23,6 +36,8 @@ pub(super) struct Manager {
     contacts: Option<Vec<element_native::InviteContact>>,
     pub(super) invite_sent: Option<std::time::Instant>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
+    contact_verified: Option<(String, bool)>,
+    contact_check: Option<ContactCheck>,
 }
 
 impl Manager {
@@ -255,6 +270,9 @@ impl Messenger {
                 match result {
                     Ok(()) => {
                         v.cancel_group_edit(w, cx);
+                        if v.in_settings {
+                            cx.emit(settings::Change::RefreshRooms);
+                        }
                     }
                     Err(err) => v.error = Some(err),
                 }
@@ -266,6 +284,18 @@ impl Messenger {
     pub(super) fn group_editor(&self, cx: &Context<Self>) -> Option<Div> {
         let editor = self.manager.editor.as_ref()?;
         let description = tr::group_description();
+        let name_val = editor
+            .name
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        let name_valid = name_val.as_deref().is_none_or(|v| !v.is_empty());
+        let dirty = name_val
+            .as_deref()
+            .is_some_and(|v| v != editor.chat.title.trim())
+            || editor.photo.is_some()
+            || editor.topic.as_ref().is_some_and(|input| {
+                input.read(cx).value().as_ref() != editor.chat.topic.as_deref().unwrap_or_default()
+            });
         let body = div()
             .id("group-editor")
             .test_support()
@@ -278,7 +308,9 @@ impl Messenger {
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded_xl()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(appearance::surface_border())
             .shadow_lg()
             .bg(tone(0xffffff))
             .child(
@@ -346,7 +378,7 @@ impl Messenger {
                         Button::new("save-group")
                             .primary()
                             .label(tr::save())
-                            .disabled(self.busy)
+                            .disabled(self.busy || !dirty || !name_valid)
                             .on_click(cx.listener(|v, _, w, cx| v.save_group(w, cx))),
                     ),
             );
@@ -482,7 +514,99 @@ impl Messenger {
                     v.manager.history.clear();
                     v.refresh(w, cx);
                 }
+                let member_user = match &route {
+                    Manage::Member { user, .. } => Some(user.clone()),
+                    _ => None,
+                };
+                v.manager.contact_check = None;
+                v.manager.contact_verified = None;
                 v.manager.pages.push((route, page));
+                if let Some(user) = member_user {
+                    v.load_contact_verified(user, w, cx);
+                }
+            },
+        );
+    }
+
+    fn load_contact_verified(&mut self, user: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let expected_session = session.clone();
+        let target = user.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let verified = cx
+                .background_spawn(async move { session.user_verified(user) })
+                .await;
+            if let Some(verified) = verified {
+                let _ = this.update_in(cx, |v, _, cx| {
+                    if v.session
+                        .as_ref()
+                        .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
+                        && v.manager.pages.last().is_some_and(
+                            |(r, _)| matches!(r, Manage::Member { user, .. } if user == &target),
+                        )
+                    {
+                        v.manager.contact_verified = Some((target, verified));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_contact_verification(&mut self, user: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let target = user.clone();
+        self.manager.contact_check = None;
+        self.run(
+            w,
+            cx,
+            move || session.verify_user(user),
+            move |v, flow, w, cx| {
+                let watcher = flow.clone();
+                let watched_user = target.clone();
+                let watch = cx.spawn_in(w, async move |this, cx| {
+                    while let Some(state) = watcher.next().await {
+                        let done = matches!(
+                            state,
+                            element_native::CheckState::Done
+                                | element_native::CheckState::Cancelled
+                                | element_native::CheckState::Failed
+                        );
+                        let is_verified = matches!(state, element_native::CheckState::Done);
+                        let keep = this.update_in(cx, |v, w, cx| {
+                            if let Some(check) = &mut v.manager.contact_check
+                                && Arc::ptr_eq(&check.flow, &watcher)
+                            {
+                                check.state = state;
+                                if is_verified {
+                                    v.manager.contact_verified = Some((watched_user.clone(), true));
+                                    v.refresh(w, cx);
+                                }
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if done || !matches!(keep, Ok(true)) {
+                            break;
+                        }
+                    }
+                });
+                v.manager.contact_check = Some(ContactCheck {
+                    user: target,
+                    flow,
+                    state: element_native::CheckState::Waiting,
+                    _watch: watch,
+                });
             },
         );
     }
@@ -555,13 +679,36 @@ impl Messenger {
     }
 
     pub(super) fn chat_info_open(&self) -> bool {
+        let root_is_room = matches!(
+            self.manager.pages.first(),
+            Some((
+                Manage::Room { .. }
+                    | Manage::Member { .. }
+                    | Manage::Members { .. }
+                    | Manage::Message { .. },
+                _
+            ))
+        );
         matches!(
             self.manager.pages.last(),
             Some((
-                Manage::Room { .. } | Manage::Member { .. } | Manage::Members { .. },
+                Manage::Room { .. }
+                    | Manage::Member { .. }
+                    | Manage::Members { .. }
+                    | Manage::Message { .. },
                 _
             ))
-        )
+        ) || (root_is_room
+            && matches!(
+                self.manager.pages.last(),
+                Some((
+                    Manage::Integrations { .. }
+                        | Manage::Invite { .. }
+                        | Manage::Children { .. }
+                        | Manage::Candidates { .. },
+                    _
+                ))
+            ))
     }
 
     pub(super) fn management_title(&self) -> &'static str {
@@ -770,7 +917,9 @@ impl Messenger {
                     .max_h_full()
                     .overflow_y_scroll()
                     .bg(tone(0xffffff))
-                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(appearance::surface_border())
+                    .rounded(px(14.))
                     .shadow_lg()
                     .p_4()
                     .children(self.error_banner())
@@ -870,12 +1019,15 @@ impl Messenger {
                                     .child(title),
                             )
                             .when_some(subtitle, |d, text| {
+                                let copied = self.is_copied(&text);
+                                let link_copied = drawer::matrix_to_url(&text)
+                                    .is_some_and(|u| self.is_copied(&u));
                                 d.child(
                                     div()
                                         .max_w_full()
                                         .text_sm()
                                         .text_color(tone(0x718196))
-                                        .child(drawer::matrix_id(text, cx)),
+                                        .child(drawer::matrix_id(text, copied, link_copied, cx)),
                                 )
                             })
                             .when_some(room, |d, c| {
@@ -892,13 +1044,229 @@ impl Messenger {
                                         .filter(|s| !s.is_empty())
                                         .map(|s| div().text_sm().text_center().child(s)),
                                 )
-                            }),
+                            })
+                            .when_some(
+                                match route {
+                                    Member { user, .. } => Some(user.clone()),
+                                    _ => None,
+                                },
+                                |d, member_id| {
+                                    let active_check = self
+                                        .manager
+                                        .contact_check
+                                        .as_ref()
+                                        .filter(|c| c.user == member_id);
+                                    let verified = self
+                                        .manager
+                                        .contact_verified
+                                        .as_ref()
+                                        .filter(|(u, _)| u == &member_id)
+                                        .map(|(_, ok)| *ok);
+                                    d.when_some(active_check, |d, check| {
+                                        use element_native::{CheckAnswer, CheckState};
+                                        let yes = check.flow.clone();
+                                        let no = check.flow.clone();
+                                        let cancel = check.flow.clone();
+                                        let retry_user = member_id.clone();
+                                        let box_el = div()
+                                            .w_full()
+                                            .mt_2()
+                                            .p_3()
+                                            .rounded(px(12.))
+                                            .border_1()
+                                            .border_color(appearance::surface_border())
+                                            .bg(tone(0xeff4f9))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2();
+                                        d.child(match &check.state {
+                                            CheckState::Waiting => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0x536980))
+                                                        .child(tr::waiting_for_the_other_device()),
+                                                )
+                                                .child(
+                                                    Button::new("cancel-contact-verify")
+                                                        .compact()
+                                                        .label(tr::cancel())
+                                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                                            cancel.answer(CheckAnswer::Cancel);
+                                                            v.manager.contact_check = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                            CheckState::Compare {
+                                                symbols,
+                                                descriptions,
+                                            } => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0x536980))
+                                                        .child(tr::compare_all_seven_emoji_in_order_on()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .justify_center()
+                                                        .gap_2()
+                                                        .children(symbols.iter().enumerate().map(|(i, glyph)| {
+                                                            let desc = descriptions.get(i).cloned().unwrap_or_default();
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .items_center()
+                                                                .min_w(px(56.))
+                                                                .child(div().text_xl().child(glyph.clone()))
+                                                                .when(!desc.is_empty(), |d| {
+                                                                    d.child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_center()
+                                                                            .text_color(tone(0x536980))
+                                                                            .child(desc),
+                                                                    )
+                                                                })
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .justify_end()
+                                                        .gap_2()
+                                                        .child(
+                                                            Button::new("contact-mismatch")
+                                                                .compact()
+                                                                .danger()
+                                                                .label(tr::they_do_not_match())
+                                                                .on_click(move |_, _, _| {
+                                                                    no.answer(CheckAnswer::Mismatch);
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            Button::new("contact-match")
+                                                                .compact()
+                                                                .primary()
+                                                                .label(tr::they_match())
+                                                                .on_click(move |_, _, _| {
+                                                                    yes.answer(CheckAnswer::Match);
+                                                                }),
+                                                        ),
+                                                ),
+                                            CheckState::Confirmed => box_el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(tone(0x536980))
+                                                    .child(tr::waiting_for_the_other_device()),
+                                            ),
+                                            CheckState::Done => box_el.child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(tone(0x1d8a4e))
+                                                    .child(format!("✓ {}", tr::contact_verified())),
+                                            ),
+                                            CheckState::Cancelled | CheckState::Failed => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0xc43749))
+                                                        .child(tr::verification_canceled()),
+                                                )
+                                                .child(
+                                                    Button::new("retry-contact-verify")
+                                                        .compact()
+                                                        .label(tr::verify_contact())
+                                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                                            v.start_contact_verification(
+                                                                retry_user.clone(),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                ),
+                                            _ => box_el,
+                                        })
+                                    })
+                                    .when(active_check.is_none(), |d| {
+                                        let verify_user = member_id.clone();
+                                        d.when_some(verified, |d, ok| {
+                                            if ok {
+                                                d.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(tone(0x1d8a4e))
+                                                        .child(format!("✓ {}", tr::contact_verified())),
+                                                )
+                                            } else {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .pt_1()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(tone(0x718196))
+                                                                .child(tr::contact_not_verified()),
+                                                        )
+                                                        .child(
+                                                            Button::new("verify-contact")
+                                                                .compact()
+                                                                .label(tr::verify_contact())
+                                                                .disabled(self.busy)
+                                                                .on_click(cx.listener(
+                                                                    move |v, _, w, cx| {
+                                                                        v.start_contact_verification(
+                                                                            verify_user.clone(),
+                                                                            w,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                            }
+                                        })
+                                    })
+                                },
+                            ),
                     )
                 });
         if let Some((item, input)) = &self.manager.pending {
+            let destructive = matches!(
+                item.action,
+                Leave { .. }
+                    | Moderate {
+                        operation: element_native::Moderation::Kick
+                            | element_native::Moderation::Ban,
+                        ..
+                    }
+                    | Block { blocked: true, .. }
+                    | Redact { .. }
+                    | Report { .. }
+                    | ReportUser { .. }
+                    | ReportMessage { .. }
+                    | RemoveAvatar
+                    | RemoveWidget { .. }
+                    | Link { add: false, .. }
+            );
             return card
-                .child(item.label.clone())
-                .children(item.confirmation.clone())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(item.label.clone()),
+                )
+                .children(
+                    item.confirmation
+                        .clone()
+                        .map(|text| div().text_sm().text_color(tone(0x536980)).child(text)),
+                )
                 .when_some(input.as_ref(), |d, input| {
                     d.child(
                         Input::new(input)
@@ -911,18 +1279,18 @@ impl Messenger {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .when(self.in_settings, |d| {
-                            d.child(
-                                Button::new("profile-cancel")
-                                    .disabled(self.busy)
-                                    .label(tr::cancel())
-                                    .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
-                            )
-                        })
+                        .pt_1()
+                        .child(
+                            Button::new("profile-cancel")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
+                        )
                         .child(
                             Button::new("apply")
                                 .disabled(self.busy)
-                                .primary()
+                                .when(destructive, |b| b.danger())
+                                .when(!destructive, |b| b.primary())
                                 .label(match item.action {
                                     RenameProfile => tr::save(),
                                     Avatar => tr::choose_photo_dialog(),
@@ -939,37 +1307,130 @@ impl Messenger {
         }
         if room.is_some() {
             rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. }));
+        } else if matches!(route, Members { .. }) {
+            rows.sort_by_key(|(_, r)| match &r.action {
+                Members { .. } if r.prompt.is_some() => 0u8,
+                Invite { .. } => 1,
+                _ => 2,
+            });
         }
-        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
-            let id = chat.id.clone();
-            d.child(
-                drawer::row(
-                    "room-options",
-                    include_bytes!("icons/settings.svg"),
-                    tr::room_settings(),
-                    false,
+        let pill = |id: &'static str, icon: &'static [u8], label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .py_2()
+                .px_1()
+                .rounded(px(10.))
+                .bg(tone(0xeff4f9))
+                .border_1()
+                .border_color(appearance::surface_border())
+                .cursor_pointer()
+                .hover(|d| d.bg(tone(0xe6f2ff)))
+                .focus_visible(|d| d.border_color(tone(0x2484e8)))
+                .child(svg().data(icon).size(px(16.)).text_color(tone(0x146fc8)))
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(rems(11. / 13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tone(0x146fc8))
+                        .child(label),
                 )
-                .test_support()
-                .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
+        };
+        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
+            let muted = chat.alerts == element_native::Alerts::Silent;
+            let mute_id = chat.id.clone();
+            let settings_id = chat.id.clone();
+            let edit_chat = chat.clone();
+            let can_edit = self.can_edit_group(chat);
+            let show_media = active.is_some() && self.timeline.is_some();
+            d.child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .px_2()
+                    .pb_2()
+                    .child(
+                        pill(
+                            "info-mute",
+                            if muted {
+                                include_bytes!("icons/bell.svg")
+                            } else {
+                                include_bytes!("icons/bell-off.svg")
+                            },
+                            if muted {
+                                tr::unmute()
+                            } else {
+                                tr::mute_chat_action()
+                            },
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if v.busy {
+                                return;
+                            }
+                            let next = if muted {
+                                element_native::Alerts::Default
+                            } else {
+                                element_native::Alerts::Silent
+                            };
+                            if let Some(s) = v.session.clone() {
+                                let id = mute_id.clone();
+                                v.run(
+                                    w,
+                                    cx,
+                                    move || s.set_alerts(id, next),
+                                    |v, _, w, cx| v.refresh(w, cx),
+                                );
+                            }
+                        })),
+                    )
+                    .when(can_edit, |d| {
+                        d.child(
+                            pill("info-edit", include_bytes!("icons/pencil.svg"), tr::edit())
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.edit_group(edit_chat.clone(), w, cx);
+                                })),
+                        )
+                    })
+                    .when(show_media, |d| {
+                        d.child(
+                            pill(
+                                "room-media",
+                                include_bytes!("icons/layers.svg"),
+                                tr::media_and_files(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if !v.busy {
+                                    v.close_drawer(w, cx);
+                                    v.show_media(w, cx);
+                                }
+                            })),
+                        )
+                    })
+                    .child(
+                        pill(
+                            "room-options",
+                            include_bytes!("icons/settings.svg"),
+                            tr::settings_title(),
+                        )
+                        .test_support()
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.open_room_settings(settings_id.clone(), w, cx)
+                        })),
+                    ),
             )
         });
-        card.when(active.is_some() && self.timeline.is_some(), |d| {
-            d.child(
-                drawer::row(
-                    "room-media",
-                    include_bytes!("icons/paperclip.svg"),
-                    tr::media_and_files(),
-                    false,
-                )
-                .on_click(cx.listener(|v, _, w, cx| {
-                    if !v.busy {
-                        v.close_drawer(w, cx);
-                        v.show_media(w, cx);
-                    }
-                })),
-            )
-        })
-        .child(div().children(rows.into_iter().map(|(i, row)| {
+        card.child(div().children(rows.into_iter().map(|(i, row)| {
             if active.is_some() && matches!(row.action, Open { .. }) {
                 return div().into_any_element();
             }

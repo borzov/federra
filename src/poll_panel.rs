@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::Disableable;
 
 pub(super) struct PollDraft {
     question: Entity<InputState>,
@@ -6,20 +7,28 @@ pub(super) struct PollDraft {
     answers: Vec<Entity<InputState>>,
 }
 
-fn input(label: &'static str, w: &mut Window, cx: &mut Context<Messenger>) -> Entity<InputState> {
+fn input(
+    label: impl Into<SharedString>,
+    w: &mut Window,
+    cx: &mut Context<Messenger>,
+) -> Entity<InputState> {
+    let label = label.into();
     cx.new(|cx| InputState::new(w, cx).placeholder(label))
 }
 
 impl Messenger {
     pub(super) fn new_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recording() {
+            return;
+        }
         let question = input(crate::tr::question(), w, cx);
         question.update(cx, |f, cx| f.focus(w, cx));
         self.poll_draft = Some(PollDraft {
             question,
             hide_results: false,
             answers: vec![
-                input(crate::tr::option(), w, cx),
-                input(crate::tr::option(), w, cx),
+                input(format!("{} 1", crate::tr::option()), w, cx),
+                input(format!("{} 2", crate::tr::option()), w, cx),
             ],
         });
         cx.notify();
@@ -27,49 +36,75 @@ impl Messenger {
 
     pub(super) fn poll_editor(&self, cx: &Context<Self>) -> impl IntoElement {
         let draft = self.poll_draft.as_ref().expect("active poll draft");
+        let valid_question = !draft.question.read(cx).value().trim().is_empty();
+        let valid_answers = draft
+            .answers
+            .iter()
+            .filter(|f| !f.read(cx).value().trim().is_empty())
+            .count()
+            >= 2;
         div()
             .id("poll-editor")
             .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
             .flex()
             .flex_col()
             .p_3()
             .gap_2()
             .max_h(px(320.))
             .overflow_y_scroll()
-            .child(crate::tr::single_choice_votes_are_public())
             .child(
-                Button::new("poll-visibility")
-                    .compact()
-                    .label(if draft.hide_results {
-                        crate::tr::results_when_closed()
-                    } else {
-                        crate::tr::results_immediately()
-                    })
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if !v.busy
-                            && let Some(d) = &mut v.poll_draft
-                        {
-                            d.hide_results = !d.hide_results;
-                            cx.notify();
-                        }
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tone(0x536980))
+                            .child(crate::tr::single_choice_votes_are_public()),
+                    )
+                    .child(
+                        Button::new("poll-visibility")
+                            .compact()
+                            .label(if draft.hide_results {
+                                crate::tr::results_when_closed()
+                            } else {
+                                crate::tr::results_immediately()
+                            })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if !v.busy
+                                    && let Some(d) = &mut v.poll_draft
+                                {
+                                    d.hide_results = !d.hide_results;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             )
             .child(Input::new(&draft.question).aria_label(crate::tr::question()))
             .children(draft.answers.iter().enumerate().map(|(i, field)| {
                 div()
                     .flex()
-                    .gap_2()
+                    .items_center()
+                    .gap_1()
                     .child(
                         Input::new(field)
                             .aria_label(crate::tr::answer_option())
-                            .flex_1(),
+                            .flex_1()
+                            .min_w_0(),
                     )
                     .when(draft.answers.len() > 2, |d| {
                         d.child(
-                            Button::new(("remove-answer", i))
-                                .compact()
-                                .label(crate::tr::remove())
-                                .on_click(cx.listener(move |v, _, _, cx| {
+                            view::tool(
+                                ("remove-answer", i),
+                                include_bytes!("icons/x.svg"),
+                                crate::tr::remove(),
+                            )
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
                                     if !v.busy
                                         && let Some(d) = &mut v.poll_draft
                                         && d.answers.len() > 2
@@ -78,14 +113,17 @@ impl Messenger {
                                         d.answers.remove(i);
                                         cx.notify();
                                     }
-                                })),
+                                },
+                            )),
                         )
                     })
             }))
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
+                    .pt_1()
                     .when(draft.answers.len() < 20, |d| {
                         d.child(
                             Button::new("add-answer")
@@ -104,13 +142,15 @@ impl Messenger {
                                 })),
                         )
                     })
+                    .child(div().flex_1())
                     .child(
                         Button::new("cancel-poll")
                             .compact()
                             .label(crate::tr::cancel())
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.busy {
                                     v.poll_draft = None;
+                                    v.focus_composer(w, cx);
                                     cx.notify();
                                 }
                             })),
@@ -119,6 +159,7 @@ impl Messenger {
                         Button::new("publish-poll")
                             .primary()
                             .compact()
+                            .disabled(self.busy || !valid_question || !valid_answers)
                             .label(crate::tr::create_poll())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 let (Some(s), Some(c), Some(d)) =
@@ -152,48 +193,262 @@ impl Messenger {
         &self,
         post: &Post,
         index: usize,
+        outgoing: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let poll = post.poll.as_ref().expect("poll card");
         let target = post.id.clone();
+        let total: u64 = poll.choices.iter().map(|c| c.votes).sum();
+        let confirming = self.confirm_end_poll.as_deref() == Some(post.id.as_str());
+        let subtitle_color = if outgoing {
+            rgb(0xffffff)
+        } else {
+            tone(0x536980)
+        };
+        let track_bg = rgba(if outgoing { 0x001b4444 } else { 0x2484e822 });
+        let fill_bg = if outgoing {
+            rgb(0xffffff)
+        } else {
+            tone(0x2484e8)
+        };
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(div().text_xs().child(if poll.closed {
-                crate::tr::poll_closed()
-            } else if poll.hidden {
-                crate::tr::results_when_closed()
-            } else {
-                crate::tr::poll_members_can_see_votes()
-            }))
+            .min_w(px(236.))
+            .mt(px(4.))
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(subtitle_color)
+                    .child(if poll.closed {
+                        crate::tr::poll_closed()
+                    } else if poll.hidden {
+                        crate::tr::results_when_closed()
+                    } else {
+                        crate::tr::poll_members_can_see_votes()
+                    }),
+            )
             .children(poll.choices.iter().enumerate().map(|(i, choice)| {
                 let event = post.id.clone();
                 let answer = choice.id.clone();
+                let pct = if !poll.hidden && total > 0 {
+                    ((choice.votes as f32 / total as f32) * 100.).round() as u32
+                } else {
+                    0
+                };
                 let mark = if choice.selected { "✓ " } else { "" };
-                let mut label = format!("{mark}{}", choice.text);
-                if !poll.hidden {
-                    label.push_str(&format!(" · {}", choice.votes));
-                }
-                Button::new(("poll-choice", index * 20 + i))
-                    .compact()
-                    .label(label)
-                    .when(!poll.closed, |b| {
-                        b.on_click(cx.listener(move |v, _, w, cx| {
-                            v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
-                        }))
+                let row_bg = if outgoing {
+                    if choice.selected {
+                        rgba(0x001b4452)
+                    } else {
+                        rgba(0x001b442b)
+                    }
+                } else if choice.selected {
+                    rgba(0x2484e822)
+                } else {
+                    appearance::subtle_fill()
+                };
+                let row_hover = if outgoing {
+                    rgba(0x001b4466)
+                } else {
+                    rgba(0x2484e81a)
+                };
+                let row_border = if outgoing {
+                    if choice.selected {
+                        rgba(0xffffffcc)
+                    } else {
+                        rgba(0xffffff44)
+                    }
+                } else if choice.selected {
+                    tone(0x2484e8)
+                } else {
+                    appearance::surface_border()
+                };
+                let label_color = if outgoing {
+                    rgb(0xffffff)
+                } else {
+                    tone(0x18191c)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id(("poll-choice", index * 20 + i))
+                            .role(Role::Button)
+                            .aria_label(format!("{mark}{}", choice.text))
+                            .when(!poll.closed, |d| {
+                                d.tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(row_hover))
+                                    .focus_visible(move |d| d.bg(row_hover))
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.submit_poll(event.clone(), Some(answer.clone()), w, cx)
+                                    }))
+                            })
+                            .w_full()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(row_border)
+                            .bg(row_bg)
+                            .px(px(10.))
+                            .py(px(7.))
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .text_color(label_color)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_left()
+                                    .font_weight(if choice.selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .child(format!("{mark}{}", choice.text)),
+                            )
+                            .when(!poll.hidden, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(subtitle_color)
+                                        .child(format!("{} · {pct}%", choice.votes)),
+                                )
+                            }),
+                    )
+                    .when(!poll.hidden && total > 0, |d| {
+                        d.child(
+                            div().h(px(4.)).w_full().rounded_full().bg(track_bg).child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .w(relative(choice.votes as f32 / total as f32))
+                                    .bg(fill_bg),
+                            ),
+                        )
                     })
             }))
             .when(post.mine && !poll.closed, |d| {
-                d.child(
-                    Button::new(("poll-end", index))
-                        .ghost()
-                        .compact()
-                        .label(crate::tr::end_poll())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.submit_poll(target.clone(), None, w, cx)
-                        })),
-                )
+                if confirming {
+                    let cancel_bg = if outgoing {
+                        rgba(0x001b442b)
+                    } else {
+                        appearance::subtle_fill()
+                    };
+                    let cancel_hover = if outgoing {
+                        rgba(0x001b4448)
+                    } else {
+                        tone(0xeff4f9)
+                    };
+                    let cancel_fg = if outgoing {
+                        rgb(0xffffff)
+                    } else {
+                        tone(0x18191c)
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt(px(2.))
+                            .child(
+                                div()
+                                    .id(("poll-end-cancel", index))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .rounded(px(8.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .bg(cancel_bg)
+                                    .text_color(cancel_fg)
+                                    .hover(move |d| d.bg(cancel_hover))
+                                    .child(crate::tr::cancel())
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.confirm_end_poll = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("poll-end-confirm", index))
+                                    .role(Role::Button)
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .rounded(px(8.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(0xd93044))
+                                    .text_color(rgb(0xffffff))
+                                    .hover(|d| d.bg(rgb(0xb82436)))
+                                    .child(crate::tr::end_poll())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.confirm_end_poll = None;
+                                        v.submit_poll(target.clone(), None, w, cx);
+                                    })),
+                            ),
+                    )
+                } else {
+                    let end_bg = if outgoing {
+                        rgba(0x001b442b)
+                    } else {
+                        appearance::subtle_fill()
+                    };
+                    let end_hover = if outgoing {
+                        rgba(0x001b4448)
+                    } else {
+                        rgba(0x2484e81a)
+                    };
+                    let end_border = if outgoing {
+                        rgba(0xffffff55)
+                    } else {
+                        appearance::surface_border()
+                    };
+                    let end_fg = if outgoing {
+                        rgb(0xffffff)
+                    } else {
+                        tone(0x146fc8)
+                    };
+                    d.child(
+                        div()
+                            .id(("poll-end", index))
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .mt(px(2.))
+                            .w_full()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(end_border)
+                            .bg(end_bg)
+                            .px(px(10.))
+                            .py(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(end_fg)
+                            .hover(move |d| d.bg(end_hover))
+                            .focus_visible(move |d| d.bg(end_hover))
+                            .child(crate::tr::end_poll())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.confirm_end_poll = Some(target.clone());
+                                cx.notify();
+                            })),
+                    )
+                }
             })
     }
 

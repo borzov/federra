@@ -52,19 +52,18 @@ impl Messenger {
     }
 
     pub(super) fn link_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.formatting.link.is_none() || !matches!(key, "enter" | "escape") {
+        let Some(dialog) = self.formatting.link.as_ref() else {
             return false;
+        };
+        if key == "escape" {
+            self.finish_link(Finish::Cancel, w, cx);
+            return true;
         }
-        self.finish_link(
-            if key == "enter" {
-                Finish::Save
-            } else {
-                Finish::Cancel
-            },
-            w,
-            cx,
-        );
-        true
+        if key == "enter" && dialog.address.read(cx).focus_handle(cx).is_focused(w) {
+            self.finish_link(Finish::Save, w, cx);
+            return true;
+        }
+        false
     }
 
     fn finish_link(&mut self, action: Finish, w: &mut Window, cx: &mut Context<Self>) {
@@ -131,16 +130,19 @@ impl Messenger {
             .p_4()
             .w(px(408.))
             .max_w_full()
-            .rounded_lg()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(appearance::surface_border())
             .shadow_lg()
             .bg(tone(0xffffff))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().font_weight(FontWeight::MEDIUM).child(label))
             .child(Input::new(&dialog.address).aria_label(label))
             .when(!valid && !address.is_empty(), |d| {
                 d.child(
                     div()
                         .text_sm()
-                        .text_color(tone(0x536980))
+                        .text_color(tone(0xc43749))
                         .child(tr::enter_an_https_http_or_mailto_address()),
                 )
             })
@@ -155,6 +157,10 @@ impl Messenger {
                 .occlude()
                 .tab_group()
                 .bg(appearance::scrim())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, w, cx| v.finish_link(Finish::Cancel, w, cx)),
+                )
                 .child(body)
                 .into_any_element(),
         )

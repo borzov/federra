@@ -29,7 +29,7 @@ pub struct RoomOptions {
     pub can_history: bool,
 }
 
-#[derive(Clone, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum RoomChange {
     AddLocal { address: String },
     RemoveLocal { address: String },

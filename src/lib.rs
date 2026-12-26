@@ -10,6 +10,8 @@ mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
+#[cfg(feature = "desktop")]
+pub use edits::{EditVersion, EventInspection};
 pub use edits::{MessageProtection, message_warning};
 mod mentions;
 pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
@@ -73,6 +75,8 @@ pub use store::{
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
+#[cfg(feature = "desktop")]
+pub use timeline::ExportedRoom;
 pub use timeline::{History, RoomPeople, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -116,6 +120,8 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
+    #[cfg(feature = "desktop")]
+    pub marked_unread: bool,
     pub mentioned: bool,
     pub invited: bool,
     pub encrypted: bool,
@@ -151,6 +157,7 @@ pub struct Post {
     pub duration_ms: Option<u64>,
     pub coordinates: Option<String>,
     pub filename: Option<String>,
+    pub file_size: Option<u64>,
     pub timestamp: u64,
     pub reply_to: Option<String>,
     pub thread_root: Option<String>,
@@ -172,6 +179,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     let mut thread_root = None;
     let mut forwardable = false;
     let mut filename = None;
+    let mut file_size = None;
     let mut media = None;
     let mut duration_ms = None;
     let mut coordinates = None;
@@ -195,6 +203,14 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                 .map(|name| security::sanitize_display_text(&name));
             media = media::kind(&original.content.msgtype);
             use ruma::events::room::message::MessageType;
+            file_size = match &original.content.msgtype {
+                MessageType::File(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Audio(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Video(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Image(m) => m.info.as_ref().and_then(|i| i.size),
+                _ => None,
+            }
+            .map(u64::from);
             duration_ms = match &original.content.msgtype {
                 MessageType::Audio(m) => m.info.as_ref().and_then(|i| i.duration),
                 MessageType::Video(m) => m.info.as_ref().and_then(|i| i.duration),
@@ -254,6 +270,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         edited: false,
         reactions: Vec::new(),
         filename,
+        file_size,
         media,
         duration_ms,
         coordinates,
@@ -516,6 +533,8 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
+                        #[cfg(feature = "desktop")]
+                        marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
@@ -604,6 +623,8 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
+                        #[cfg(feature = "desktop")]
+                        marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),

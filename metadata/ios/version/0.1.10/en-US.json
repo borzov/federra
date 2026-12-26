@@ -1,0 +1,8 @@
+{
+  "description": "Federra is a fast, native Matrix messenger for iOS built with SwiftUI and the Matrix Rust SDK. Sign in with your existing Matrix account on your own homeserver, a community server, or a public server.\n\nMESSAGING & ORGANIZATION\n• End-to-end encrypted direct and group chats powered by Olm and Megolm.\n• Threads, replies, polls, emoji reactions, message editing, and pinned messages.\n• Voice messages, photos, files, and optional one-time location sharing.\n• Organize chats with Direct, Groups, Unread, Favorites, folders, Spaces, and Archive.\n\nPRIVACY & SECURITY\n• Verify your devices with SAS emojis or QR code scanning.\n• Encrypted server key backup and recovery.\n• App Lock with Face ID, Touch ID, or device passcode plus privacy cover.\n• Block users, report abuse to server administrators, and request permanent account deletion directly in-app.",
+  "keywords": "chat,encrypted,e2ee,federated,privacy,teams,swiftui,secure,spaces,voice,polls",
+  "marketingUrl": "https://borzov.github.io/FederraApp/",
+  "promotionalText": "Fast, native Matrix messaging for iOS with end-to-end encryption, QR and emoji device verification, Face ID lock, and Spaces.",
+  "supportUrl": "https://borzov.github.io/FederraApp/support.html",
+  "whatsNew": "What's new in 0.1.10:\n• Improved SAS emoji verification layout with separate symbol and description sizing.\n• Stability, localization, and shared Matrix SDK core improvements."
+}

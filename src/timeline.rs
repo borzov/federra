@@ -29,6 +29,12 @@ pub struct History {
     pub has_older: bool,
     pub can_pin: bool,
     pub pin_count: u64,
+    #[cfg(feature = "desktop")]
+    pub pinned_ids: Vec<String>,
+    #[cfg(feature = "desktop")]
+    pub pinned_posts: Vec<Post>,
+    #[cfg(feature = "desktop")]
+    pub pinned_remote: Vec<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -140,11 +146,8 @@ async fn snapshot(
             .map_err(|_| ChatError::Storage)?
             .unwrap_or(0);
     }
-    let pinned: std::collections::HashSet<_> = room
-        .pinned_event_ids()
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let pinned_ids = room.pinned_event_ids().unwrap_or_default();
+    let pinned: std::collections::HashSet<_> = pinned_ids.iter().cloned().collect();
     let mut posts = Vec::new();
     let blocked = organize::blocked_users(&room.client());
     let mut edits = edits::Edits::new(&blocked);
@@ -215,6 +218,40 @@ async fn snapshot(
     });
     posts.reverse();
     receipts::thread_counts(room, me, &mut posts).await;
+    #[cfg(feature = "desktop")]
+    let mut pinned_posts = Vec::new();
+    #[cfg(feature = "desktop")]
+    let mut pinned_remote = Vec::new();
+    #[cfg(feature = "desktop")]
+    if !pinned_ids.is_empty() {
+        let encrypted = room.encryption_state().is_encrypted();
+        for pin_id in pinned_ids.iter().rev().take(25) {
+            if posts.iter().any(|p| p.id == pin_id.as_str()) {
+                continue;
+            }
+            match cache.find_event_with_relations(pin_id, None).await {
+                Ok(Some((event, relations))) => {
+                    if let Some(original) = edits::CachedEvent::read(&event, encrypted)
+                        && !blocked.contains(original.event.sender())
+                    {
+                        let mut pin_edits = edits::Edits::new(&blocked);
+                        for rel in relations {
+                            if let Some(rel) = edits::CachedEvent::read(&rel, encrypted) {
+                                pin_edits.cached(rel, me);
+                            }
+                        }
+                        if let Some(mut item) = pin_edits.cached(original, me) {
+                            item.pinned = true;
+                            pinned_posts.push(item);
+                        }
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    pinned_remote.push(pin_id.to_string());
+                }
+            }
+        }
+    }
     let has_older = more_cached.unwrap_or_else(|| {
         !matches!(
             cache.pagination().status().get(),
@@ -235,6 +272,12 @@ async fn snapshot(
             has_older,
             can_pin: pins::allowed(room, me).await,
             pin_count: pinned.len() as u64,
+            #[cfg(feature = "desktop")]
+            pinned_ids: pinned_ids.iter().map(ToString::to_string).collect(),
+            #[cfg(feature = "desktop")]
+            pinned_posts,
+            #[cfg(feature = "desktop")]
+            pinned_remote,
             pending: Vec::new(),
         },
         limit,
@@ -292,5 +335,54 @@ impl Timeline {
                 people.online = Some(known.filter(|&&online| online).count() as u64);
             }
         }
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub struct ExportedRoom {
+    pub posts: Vec<Post>,
+    pub names: std::collections::HashMap<String, String>,
+    pub has_older: bool,
+}
+
+#[cfg(feature = "desktop")]
+impl Session {
+    /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
+    pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {
+        let mut delivered = std::collections::HashSet::new();
+        let page = self.runtime.block_on(read(
+            &self.client,
+            &id,
+            usize::MAX / 2,
+            false,
+            None,
+            &mut delivered,
+        ))?;
+        let room = self.room(&id)?;
+        let names = self.runtime.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            for post in &page.posts {
+                if map.contains_key(&post.sender) {
+                    continue;
+                }
+                let Ok(user) = <&UserId>::try_from(post.sender.as_str()) else {
+                    continue;
+                };
+                let name = match room.get_member_no_sync(user).await {
+                    Ok(Some(m)) if m.name_ambiguous() => post.sender.clone(),
+                    Ok(Some(m)) if !m.name().trim().is_empty() => {
+                        crate::security::sanitize_display_text(m.name())
+                    }
+                    _ => user.localpart().to_owned(),
+                };
+                map.insert(post.sender.clone(), name);
+            }
+            map
+        });
+        Ok(ExportedRoom {
+            posts: page.posts,
+            names,
+            has_older: page.has_older,
+        })
     }
 }

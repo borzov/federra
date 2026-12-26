@@ -8,6 +8,7 @@ pub(super) struct Suggestions {
     text: String,
     cursor: usize,
     selected: usize,
+    just_accepted: Option<std::time::Instant>,
 }
 
 impl Messenger {
@@ -44,26 +45,46 @@ impl Messenger {
 
     pub(super) fn suggest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.suggestions.task = None;
-        self.suggestions.options.clear();
-        cx.notify();
         let (Some(s), Some(chat)) = (self.session.clone(), &self.current) else {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         };
         let input = self.composer().clone();
         let value = input.read(cx).value();
         let cursor = input.read(cx).cursor();
         if !input.read(cx).selected_range().is_empty() {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         }
         let Some(query) = mention_query(value[..cursor].to_owned()) else {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         };
         let text = value.to_string();
+        // Keep matching options visible during debounce so typing @name never flickers.
+        let lower_q = query.to_lowercase();
+        self.suggestions.options.retain(|m| {
+            lower_q.is_empty()
+                || m.name.to_lowercase().contains(&lower_q)
+                || m.id.to_lowercase().contains(&lower_q)
+        });
+        if !self.suggestions.options.is_empty() {
+            self.suggestions.cursor = cursor;
+            self.suggestions.text = text.clone();
+            self.suggestions.selected = self
+                .suggestions
+                .selected
+                .min(self.suggestions.options.len() - 1);
+            cx.notify();
+        }
         let id = chat.id.clone();
         let room = id.clone();
         let delay = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(150));
+            .timer(std::time::Duration::from_millis(120));
         self.suggestions.task = Some(cx.spawn_in(w, async move |this, cx| {
             delay.await;
             let options = cx
@@ -122,6 +143,34 @@ impl Messenger {
         self.composer_changed(cx);
     }
 
+    pub(super) fn consume_mention_enter(&mut self) -> bool {
+        self.suggestions
+            .just_accepted
+            .take()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(120))
+    }
+
+    pub(super) fn mention_action(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel != Panel::Chats
+            || self.connection == Some(Connection::Expired)
+            || self.has_modal_overlay()
+            || self.inline_recording()
+            || !self.selected_posts.is_empty()
+        {
+            return false;
+        }
+        let field = self.composer().read(cx);
+        if !field.focus_handle(cx).is_focused(w) || !field.selected_range().is_empty() {
+            return false;
+        }
+        self.mention_key(key, w, cx)
+    }
+
     pub(super) fn mention_key(
         &mut self,
         key: &str,
@@ -139,6 +188,9 @@ impl Messenger {
             "enter" | "tab" => {
                 let i = s.selected;
                 self.choose_mention(i, w, cx);
+                if key == "enter" {
+                    self.suggestions.just_accepted = Some(std::time::Instant::now());
+                }
             }
             "escape" => self.suggestions = Default::default(),
             _ => return false,
@@ -159,7 +211,9 @@ impl Messenger {
             .occlude()
             .flex()
             .flex_col()
-            .rounded_lg()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(appearance::surface_border())
             .shadow_lg()
             .w(px(272.))
             .p_1()
@@ -169,30 +223,50 @@ impl Messenger {
                 cx.notify()
             }))
             .children(self.suggestions.options.iter().enumerate().map(|(i, m)| {
+                let room_id = self
+                    .current
+                    .as_ref()
+                    .map(|c| c.id.as_str())
+                    .unwrap_or_default();
+                let display = if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                };
                 div()
                     .id(("mention-suggestion", i))
+                    .role(Role::Button)
+                    .aria_selected(i == self.suggestions.selected)
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .rounded_md()
                     .px_2()
                     .py_1()
                     .when(i == self.suggestions.selected, |d| d.bg(tone(0xe6f2ff)))
                     .hover(|d| d.bg(tone(0xeff4f9)))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(
-                        if m.name.is_empty() {
-                            m.id.clone()
-                        } else {
-                            m.name.clone()
-                        },
-                    ))
-                    .when(!m.name.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(tone(0x536980))
-                                .truncate()
-                                .child(m.id.clone()),
-                        )
-                    })
+                    .child(self.member_photo(room_id, &m.id, &display, 26., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(display),
+                            )
+                            .when(!m.name.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x536980))
+                                        .truncate()
+                                        .child(m.id.clone()),
+                                )
+                            }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, _, w, cx| {
@@ -256,6 +330,69 @@ mod tests {
             assert_eq!(
                 view.read(cx).draft.read(cx).cursor(),
                 "До @anna:test ".len()
+            );
+        });
+    }
+
+    #[test]
+    fn enter_on_mention_inserts_without_sending() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.draft.update(cx, |field, cx| {
+                field.set_value("Привет @an", w, cx);
+                let pos = "Привет @an".len();
+                field.set_selected_range(pos..pos, cx);
+                field.focus(w, cx);
+            });
+            v
+        });
+        let entered = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        cx.update(|w, cx| {
+            let draft = view.read(cx).draft.clone();
+            let flag = entered.clone();
+            cx.subscribe(
+                &draft,
+                move |_, event: &gpui_kit::component::input::InputEvent, _| {
+                    if matches!(
+                        event,
+                        gpui_kit::component::input::InputEvent::PressEnter { .. }
+                    ) {
+                        flag.set(flag.get() + 1);
+                    }
+                },
+            )
+            .detach();
+            w.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.suggestions.text = "Привет @an".into();
+                v.suggestions.cursor = "Привет @an".len();
+                v.suggestions.options = vec![
+                    MentionOption {
+                        id: "@alex:test".into(),
+                        name: "Alex".into(),
+                    },
+                    MentionOption {
+                        id: "@anna:test".into(),
+                        name: "Anna".into(),
+                    },
+                ];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "Привет @anna:test "
+            );
+            assert_eq!(
+                entered.get(),
+                0,
+                "Enter on mention must not emit PressEnter"
             );
         });
     }
