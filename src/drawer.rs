@@ -621,6 +621,7 @@ impl Messenger {
                             .id(SharedString::from(format!("drawer-content-{title}")))
                             .flex_1()
                             .min_h_0()
+                            .when(self.in_settings, |d| d.max_w(px(620.)))
                             .overflow_y_scroll()
                             .when(section == Panel::Manage, |d| {
                                 d.track_scroll(&self.manager.scroll)
@@ -968,7 +969,6 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
-            .child(self.profile_card(cx))
             .child(heading(tr::application()))
             .child(app)
             .when(self.appearance.language != self.start_language, |d| {

@@ -567,7 +567,7 @@ impl Messenger {
     }
 
     fn has_modal_overlay(&self) -> bool {
-        self.media.is_some() || self.forward.is_some()
+        (self.media.is_some() && !self.inline_recording()) || self.forward.is_some()
     }
 
     fn timeline_obscured(&self) -> bool {

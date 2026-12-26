@@ -280,8 +280,21 @@ impl Messenger {
                                 .h(px(32.))
                                 .flex_1()
                                 .px(px(0.5))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some(player) = &v.player {
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |v, _, _, cx| {
+                                        if let Some(player) = &v.player {
+                                            player
+                                                .progress
+                                                .seek_to(target.min(player.length - 1));
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                                    if e.pressed_button == Some(MouseButton::Left)
+                                        && let Some(player) = &v.player
+                                    {
                                         player.progress.seek_to(target.min(player.length - 1));
                                         cx.notify();
                                     }

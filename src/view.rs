@@ -2051,6 +2051,12 @@ impl Messenger {
                         |d, (_, t)| d.relative().top(px(4. * (1. - *t))).opacity(*t),
                     )
                     .test_support()
+                    .when(selecting && !post.undecrypted, |d| {
+                        let pick_id = post.id.clone();
+                        d.cursor_pointer().on_click(cx.listener(move |v, _, w, cx| {
+                            v.toggle_post(&pick_id, w, cx);
+                        }))
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |v, e: &MouseDownEvent, _, cx| {
@@ -2620,6 +2626,8 @@ impl Messenger {
             .map(|d| {
                 if !self.selected_posts.is_empty() {
                     d.child(self.selection_bar(cx))
+                } else if self.inline_recording() {
+                    d.child(self.inline_voice_recorder(cx))
                 } else if self.poll_draft.is_some() {
                     d.child(self.poll_editor(cx))
                 } else {
@@ -2754,7 +2762,7 @@ impl Render for Messenger {
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed
-            && (self.media.is_some()
+            && ((self.media.is_some() && !self.inline_recording())
                 || compact && self.thread.is_some()
                 || notice.is_some()
                 || error.is_some()
@@ -2879,7 +2887,9 @@ impl Render for Messenger {
                 .justify_center()
                 .child(self.expired_panel(cx));
         }
-        if let Some(panel) = &self.media {
+        if let Some(panel) = &self.media
+            && !self.inline_recording()
+        {
             return root
                 .child(self.media_view(panel, window.is_fullscreen(), cx))
                 .children(self.format_toolbar(window, cx))

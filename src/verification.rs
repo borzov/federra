@@ -267,7 +267,10 @@ async fn run(
                             return Ok(CheckState::Cancelled);
                         };
                         tx.send_replace(CheckState::Compare {
-                            symbols: emoji.iter().map(|e| e.symbol.to_owned()).collect(),
+                            symbols: emoji
+                                .iter()
+                                .map(|e| format!("{} {}", e.symbol, e.description))
+                                .collect(),
                         });
                         presented = Some(flow);
                     }

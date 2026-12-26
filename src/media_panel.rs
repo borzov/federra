@@ -411,6 +411,93 @@ impl Messenger {
         );
     }
 
+    pub(super) fn inline_recording(&self) -> bool {
+        self.media
+            .as_ref()
+            .is_some_and(|p| p.recording.is_some() && p.image.is_none() && p.upload.is_none())
+    }
+
+    pub(super) fn inline_voice_recorder(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let Some(mic) = self.media.as_ref().and_then(|p| p.recording.as_ref()) else {
+            return div().id("inline-voice-recorder");
+        };
+        let limit = mic.seconds();
+        let elapsed = mic.elapsed_seconds();
+        let active = mic.active();
+        div()
+            .id("inline-voice-recorder")
+            .opacity(self.motion.recording)
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .px_4()
+            .py(px(10.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(10.))
+                    .rounded_full()
+                    .bg(if active {
+                        rgb(0xd93044)
+                    } else {
+                        tone(0x8496ab)
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tone(0x18191c))
+                    .child(format!(
+                        "{} · {}:{:02} / {}:{:02}",
+                        if !active {
+                            crate::tr::recording_complete()
+                        } else {
+                            crate::tr::recording()
+                        },
+                        elapsed / 60,
+                        elapsed % 60,
+                        limit / 60,
+                        limit % 60
+                    )),
+            )
+            .when(self.player.is_none(), |d| {
+                d.child(
+                    Button::new("review-voice")
+                        .compact()
+                        .label(if active {
+                            tr::stop_and_listen()
+                        } else {
+                            tr::listen()
+                        })
+                        .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
+                )
+            })
+            .child(
+                Button::new("cancel-voice")
+                    .compact()
+                    .label(crate::tr::cancel_recording())
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        if !v.busy {
+                            v.leave_viewer(w, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("send-voice")
+                    .compact()
+                    .primary()
+                    .label(crate::tr::send_voice_message())
+                    .on_click(cx.listener(|v, _, w, cx| v.send_voice(w, cx))),
+            )
+    }
+
     pub(super) fn media_view(
         &self,
         p: &Panel,
@@ -462,49 +549,8 @@ impl Messenger {
                     ),
             );
         let root = root.children(self.voice_bar(cx));
-        if let Some(mic) = &p.recording {
-            let limit = mic.seconds();
-            let elapsed = mic.elapsed_seconds();
-            return root
-                .opacity(self.motion.recording)
-                .child(format!(
-                    "{} · {}:{:02} / {}:{:02}",
-                    if !mic.active() {
-                        crate::tr::recording_complete()
-                    } else {
-                        crate::tr::recording()
-                    },
-                    elapsed / 60,
-                    elapsed % 60,
-                    limit / 60,
-                    limit % 60
-                ))
-                .when(self.player.is_none(), |d| {
-                    d.child(
-                        Button::new("review-voice")
-                            .label(if mic.active() {
-                                tr::stop_and_listen()
-                            } else {
-                                tr::listen()
-                            })
-                            .on_click(cx.listener(|v, _, w, cx| v.review_voice(w, cx))),
-                    )
-                })
-                .child(
-                    Button::new("send-voice")
-                        .primary()
-                        .label(crate::tr::send_voice_message())
-                        .on_click(cx.listener(|v, _, w, cx| v.send_voice(w, cx))),
-                )
-                .child(
-                    Button::new("cancel-voice")
-                        .label(crate::tr::cancel_recording())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            if !v.busy {
-                                v.leave_viewer(w, cx);
-                            }
-                        })),
-                );
+        if self.inline_recording() {
+            return root.child(self.inline_voice_recorder(cx));
         }
         root.child(
             div()
