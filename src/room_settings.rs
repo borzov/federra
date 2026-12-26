@@ -718,8 +718,18 @@ impl Messenger {
         let join = tr::who_can_join();
         let mut summary = rule_label(&o.access).to_owned();
         if !o.allowed_spaces.is_empty() {
+            let names: Vec<String> = o
+                .allowed_spaces
+                .iter()
+                .map(|id| {
+                    self.rooms
+                        .iter()
+                        .find(|r| &r.id == id)
+                        .map_or_else(|| id.clone(), |r| r.title.clone())
+                })
+                .collect();
             summary.push_str(" · ");
-            summary.push_str(&o.allowed_spaces.join(", "));
+            summary.push_str(&names.join(", "));
         }
         let mut access = form_row();
         if o.can_access {

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::Disableable;
 use component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -12,7 +13,7 @@ pub(super) enum Readers {
     Boundary,
 }
 #[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Mode {
+pub(super) enum Mode {
     #[default]
     System,
     Light,
@@ -454,7 +455,11 @@ impl Appearance {
         CONTRAST.set(contrast);
     }
 
-    fn apply(&self, w: &mut Window, cx: &mut App) {
+    pub(super) fn follows_system(&self) -> bool {
+        self.mode == Mode::System
+    }
+
+    pub(super) fn apply(&self, w: &mut Window, cx: &mut App) {
         self.display_options();
         let mode = match self.mode {
             Mode::Light => ThemeMode::Light,
@@ -776,7 +781,8 @@ impl Messenger {
                             .children(choices.iter().map(|&(label, _)| {
                                 Tab::new()
                                     .label(label)
-                                    .w(px(72.))
+                                    .min_w(px(68.))
+                                    .px_2()
                                     .text_size(rems(12. / 13.))
                             }))
                             .selected_index(selected)
@@ -786,10 +792,18 @@ impl Messenger {
                     ),
                 )
             };
+        let default_fonts = current.interface == Typeface::default()
+            && current.messages == Typeface::default();
         div()
             .flex()
             .flex_col()
-            .child(self.message_preview(cx).rounded(px(12.)).py(px(4.)))
+            .child(
+                self.message_preview(cx)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(appearance::surface_border())
+                    .py(px(4.)),
+            )
             .child(
                 drawer::form_group()
                     .mt(px(6.))
@@ -862,6 +876,7 @@ impl Messenger {
                         Button::new("reset-fonts")
                             .ghost()
                             .compact()
+                            .disabled(default_fonts)
                             .label(tr::reset_fonts())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 v.change_appearance(
@@ -890,6 +905,7 @@ impl Messenger {
                     .child(
                         appearance_row().child(contrast).child(
                             component::switch::Switch::new("high-contrast")
+                                .color(rgb(0x087aff))
                                 .accessibility_label(contrast)
                                 .checked(current.high_contrast)
                                 .on_change(cx.listener(|v, on: &bool, w, cx| {

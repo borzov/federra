@@ -27,7 +27,10 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
 
 impl Messenger {
     pub(super) fn apply_enter_mode(&self, cx: &mut Context<Self>) {
-        for input in std::iter::once(&self.draft).chain(self.thread.as_ref().map(|t| &t.input)) {
+        for input in std::iter::once(&self.draft)
+            .chain(self.thread.as_ref().map(|t| &t.input))
+            .chain(self.editing.as_ref().map(|(_, i)| i))
+        {
             input.update(cx, |field, cx| {
                 field.set_submit_on_enter(!self.appearance.modified_enter, cx)
             });
@@ -122,6 +125,13 @@ impl Messenger {
                     v.preview = main.preview;
                 }
                 v.appearance = main.appearance.clone();
+                cx.observe_window_appearance(w, |v, w, cx| {
+                    if v.appearance.follows_system() {
+                        v.appearance.apply(w, cx);
+                        cx.notify();
+                    }
+                })
+                .detach();
                 v.start_language = main.start_language.clone();
                 v.desktop.ready = main.desktop.ready;
                 v.desktop.settings.delivery = main.desktop.settings.delivery;

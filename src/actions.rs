@@ -226,7 +226,7 @@ impl Messenger {
             )
     }
 
-    pub(super) fn editor(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn editor(&self, cx: &Context<Self>) -> AnyElement {
         let row = div()
             .id("composer-row")
             .test_support()
@@ -236,8 +236,10 @@ impl Messenger {
             .items_end()
             .px(px(12.))
             .py(px(8.))
-            .bg(tone(0xffffff));
-        let Some((_, input)) = &self.editing else {
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2));
+        let Some((edit_id, input)) = &self.editing else {
             return row
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
@@ -260,11 +262,14 @@ impl Messenger {
                 .child(self.attachment_menu())
                 .child(
                     div()
+                        .id("composer-pill")
+                        .track_focus(&self.draft.read(cx).focus_handle(cx))
                         .flex_1()
                         .min_w_0()
                         .rounded(px(16.))
                         .border_1()
                         .border_color(tone(0xe4e9ef))
+                        .in_focus(|d| d.border_color(tone(0x2484e8)))
                         .bg(tone(0xf7f7f8))
                         .px_2()
                         .child(
@@ -297,6 +302,7 @@ impl Messenger {
                             .size(px(32.))
                             .p_0()
                             .rounded_full()
+                            .disabled(self.busy)
                             .accessibility_label(label)
                             .tooltip(label)
                             .child(
@@ -304,6 +310,7 @@ impl Messenger {
                                     .data(icon)
                                     .size(px(17.25 * (0.9 + 0.1 * self.motion.send)))
                                     .opacity(self.motion.send)
+                                    .when(!mic, |s| s.relative().left(px(1.)))
                                     .text_color(rgb(0xffffff)),
                             )
                             .on_click(cx.listener(move |v, _, w, cx| {
@@ -311,33 +318,121 @@ impl Messenger {
                             }))
                     }
                     .primary(),
-                );
+                )
+                .into_any_element();
         };
-        row.child(
-            format_ui::field(input, cx)
-                .text_size(rems(1.))
-                .aria_label(crate::tr::edit_message())
-                .flex_1(),
-        )
-        .child(
-            Button::new("cancel-edit")
-                .label(crate::tr::cancel())
-                .on_click(cx.listener(|v, _, w, cx| {
-                    if !v.busy {
-                        v.editing = None;
-                        v.focus_composer(w, cx);
-                        cx.notify();
-                    }
-                })),
-        )
-        .child(
-            Button::new("save-edit")
-                .primary()
-                .label(crate::tr::save())
-                .on_click(cx.listener(|v, _, w, cx| {
-                    v.save_edit(w, cx);
-                })),
-        )
+        let original = self
+            .posts
+            .iter()
+            .find(|p| &p.id == edit_id)
+            .map(|p| p.body.clone())
+            .unwrap_or_default();
+        let current_val = input.read(cx).value();
+        let can_save =
+            !self.busy && !current_val.trim().is_empty() && current_val.as_ref() != original;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(tone(0xffffff))
+            .border_t_1()
+            .border_color(tone(0xe6ecf2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(12.))
+                    .pt(px(6.))
+                    .child(
+                        svg()
+                            .data(include_bytes!("icons/pencil.svg"))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(tone(0x146fc8)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .border_l(px(2.))
+                            .border_color(tone(0x2484e8))
+                            .pl_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tone(0x146fc8))
+                                    .child(crate::tr::edit_message()),
+                            )
+                            .when(!original.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x536980))
+                                        .truncate()
+                                        .child(original),
+                                )
+                            }),
+                    )
+                    .child(
+                        view::tool(
+                            "cancel-edit",
+                            include_bytes!("icons/x.svg"),
+                            crate::tr::cancel(),
+                        )
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            if !v.busy {
+                                v.editing = None;
+                                v.focus_composer(w, cx);
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                row.border_t_0()
+                    .child(
+                        div()
+                            .id("edit-pill")
+                            .track_focus(&input.read(cx).focus_handle(cx))
+                            .flex_1()
+                            .min_w_0()
+                            .rounded(px(16.))
+                            .border_1()
+                            .border_color(tone(0x2484e8))
+                            .bg(tone(0xf7f7f8))
+                            .px_2()
+                            .child(
+                                format_ui::field(input, cx)
+                                    .text_size(rems(1.))
+                                    .appearance(false)
+                                    .aria_label(crate::tr::edit_message())
+                                    .w_full(),
+                            ),
+                    )
+                    .child(
+                        Button::new("save-edit")
+                            .primary()
+                            .compact()
+                            .size(px(32.))
+                            .p_0()
+                            .rounded_full()
+                            .disabled(!can_save)
+                            .accessibility_label(crate::tr::save())
+                            .tooltip(crate::tr::save())
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/check.svg"))
+                                    .size(px(16.))
+                                    .text_color(rgb(0xffffff)),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.save_edit(w, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn begin_edit(

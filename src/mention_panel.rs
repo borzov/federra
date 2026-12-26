@@ -44,26 +44,46 @@ impl Messenger {
 
     pub(super) fn suggest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.suggestions.task = None;
-        self.suggestions.options.clear();
-        cx.notify();
         let (Some(s), Some(chat)) = (self.session.clone(), &self.current) else {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         };
         let input = self.composer().clone();
         let value = input.read(cx).value();
         let cursor = input.read(cx).cursor();
         if !input.read(cx).selected_range().is_empty() {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         }
         let Some(query) = mention_query(value[..cursor].to_owned()) else {
+            self.suggestions.options.clear();
+            cx.notify();
             return;
         };
         let text = value.to_string();
+        // Keep matching options visible during debounce so typing @name never flickers.
+        let lower_q = query.to_lowercase();
+        self.suggestions.options.retain(|m| {
+            lower_q.is_empty()
+                || m.name.to_lowercase().contains(&lower_q)
+                || m.id.to_lowercase().contains(&lower_q)
+        });
+        if !self.suggestions.options.is_empty() {
+            self.suggestions.cursor = cursor;
+            self.suggestions.text = text.clone();
+            self.suggestions.selected = self
+                .suggestions
+                .selected
+                .min(self.suggestions.options.len() - 1);
+            cx.notify();
+        }
         let id = chat.id.clone();
         let room = id.clone();
         let delay = cx
             .background_executor()
-            .timer(std::time::Duration::from_millis(150));
+            .timer(std::time::Duration::from_millis(120));
         self.suggestions.task = Some(cx.spawn_in(w, async move |this, cx| {
             delay.await;
             let options = cx
@@ -171,30 +191,45 @@ impl Messenger {
                 cx.notify()
             }))
             .children(self.suggestions.options.iter().enumerate().map(|(i, m)| {
+                let room_id = self
+                    .current
+                    .as_ref()
+                    .map(|c| c.id.as_str())
+                    .unwrap_or_default();
+                let display = if m.name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.name.clone()
+                };
                 div()
                     .id(("mention-suggestion", i))
+                    .role(Role::Button)
+                    .aria_selected(i == self.suggestions.selected)
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .rounded_md()
                     .px_2()
                     .py_1()
                     .when(i == self.suggestions.selected, |d| d.bg(tone(0xe6f2ff)))
                     .hover(|d| d.bg(tone(0xeff4f9)))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(
-                        if m.name.is_empty() {
-                            m.id.clone()
-                        } else {
-                            m.name.clone()
-                        },
-                    ))
-                    .when(!m.name.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(tone(0x536980))
-                                .truncate()
-                                .child(m.id.clone()),
-                        )
-                    })
+                    .child(self.member_photo(room_id, &m.id, &display, 26., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(display))
+                            .when(!m.name.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x536980))
+                                        .truncate()
+                                        .child(m.id.clone()),
+                                )
+                            }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |v, _, w, cx| {

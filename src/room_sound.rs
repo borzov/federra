@@ -361,7 +361,8 @@ mod mac {
                                     ),
                                     tr::duration_16_bit_pcm_wav_8_48_khz(),
                                 )
-                                .min_w(px(175.)),
+                                .min_w_0()
+                                .flex_1(),
                             )
                             .child(
                                 Button::new("pick-sound")

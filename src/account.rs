@@ -602,9 +602,17 @@ impl Messenger {
                     .child(
                         div()
                             .bg(tone(0xeaf4ff))
+                            .border_1()
+                            .border_color(appearance::surface_border())
                             .rounded_lg()
                             .p_3()
-                            .child(draft.key()),
+                            .cursor_text()
+                            .font_family(if cfg!(target_os = "macos") {
+                                "Menlo"
+                            } else {
+                                "Consolas"
+                            })
+                            .child(base::SelectableText::new("recovery-key", draft.key())),
                     )
                     .child(
                         Button::new("copy-recovery-key")

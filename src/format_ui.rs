@@ -237,6 +237,8 @@ impl Messenger {
             .test_support()
             .occlude()
             .flex()
+            .items_center()
+            .gap(px(2.))
             .rounded(px(10.))
             .border_1()
             .border_color(appearance::surface_border())
@@ -247,6 +249,18 @@ impl Messenger {
             let action = cmd.action;
             if action == Format::PlainPaste {
                 continue;
+            }
+            if matches!(
+                action,
+                Format::Code | Format::Link | Format::Quote | Format::Ordered | Format::Clear
+            ) {
+                panel = panel.child(
+                    div()
+                        .w(px(1.))
+                        .h(px(16.))
+                        .mx(px(1.))
+                        .bg(appearance::surface_border()),
+                );
             }
             let active = self.format_active(&input, action, cx);
             panel = panel.child(

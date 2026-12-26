@@ -803,6 +803,8 @@ impl Messenger {
             .when(self.search_visible, |d| {
                 d.child(
                     div()
+                        .id("sidebar-search-pill")
+                        .track_focus(&self.search.read(cx).focus_handle(cx))
                         .mx(px(13.))
                         .mt(px(2.))
                         .px(px(10.))
@@ -812,6 +814,9 @@ impl Messenger {
                         .items_center()
                         .gap_2()
                         .rounded_xl()
+                        .border_1()
+                        .border_color(rgba(0))
+                        .in_focus(|d| d.border_color(tone(0x2484e8)))
                         .bg(tone(0xeff4f9))
                         .capture_action(cx.listener(|v, _: &component::input::MoveUp, _, cx| {
                             v.move_result(false, cx);
@@ -2122,11 +2127,22 @@ impl Messenger {
                             .relative()
                             .top(px(3. * (1. - self.motion.reply)))
                             .opacity(self.motion.reply)
-                            .bg(tone(0xeff6ff))
-                            .p_2()
+                            .bg(tone(0xffffff))
+                            .border_t_1()
+                            .border_color(tone(0xe6ecf2))
+                            .px(px(12.))
+                            .pt(px(6.))
+                            .pb(px(2.))
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/reply.svg"))
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(tone(0x146fc8)),
+                            )
                             .child(div().flex_1().min_w_0().child(self.quote_card(
                                 false,
                                 id,

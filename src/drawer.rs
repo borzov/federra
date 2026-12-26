@@ -786,7 +786,8 @@ impl Messenger {
             ),
         ] {
             if !self.in_settings && matches!(panel, Panel::Account | Panel::General)
-                || !label.to_lowercase().contains(&query) && !keywords.contains(&query)
+                || !label.to_lowercase().contains(&query)
+                    && !keywords.to_lowercase().contains(&query)
             {
                 continue;
             }
@@ -803,6 +804,7 @@ impl Messenger {
                     Panel::Appearance => 0xaa57df,
                     Panel::Notifications => 0xff5148,
                     Panel::Shortcuts => 0x596579,
+                    Panel::Devices => 0x5856d6,
                     Panel::Backup => 0xe59a25,
                     _ => 0x308be9,
                 };
@@ -937,6 +939,7 @@ impl Messenger {
         let app = app.child(
             form_row().child(tr::open_at_login()).child(
                 Button::new("login-items")
+                    .compact()
                     .label(tr::set_up_in_macos())
                     .on_click(cx.listener(|v, _, _, cx| {
                         if open::that_detached(
@@ -1006,13 +1009,27 @@ impl Messenger {
             .to_uppercase();
         let page = if self.in_settings {
             div()
+                .flex()
+                .flex_col()
+                .gap_3()
                 .child(self.profile_card(cx))
                 .child(
-                    Button::new("blocked-users")
-                        .label(tr::blocked_users())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.manage(element_native::Manage::BlockedUsers, String::new(), w, cx)
-                        })),
+                    form_group().child(
+                        form_row().child(tr::blocked_users()).child(
+                            Button::new("blocked-users")
+                                .compact()
+                                .label(tr::open())
+                                .accessibility_label(tr::blocked_users())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.manage(
+                                        element_native::Manage::BlockedUsers,
+                                        String::new(),
+                                        w,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                    ),
                 )
                 .child(heading(tr::on_this_computer()))
                 .child(
@@ -1030,6 +1047,7 @@ impl Messenger {
                         .child(
                             form_row().child(tr::account()).child(
                                 Button::new("switch")
+                                    .compact()
                                     .label(tr::switch_or_add())
                                     .on_click(cx.listener(|v, _, w, cx| v.sign_out(true, w, cx))),
                             ),
