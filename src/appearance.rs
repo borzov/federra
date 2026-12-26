@@ -80,8 +80,8 @@ pub(super) enum Pattern {
     Solid,
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
-enum Palette {
+#[derive(Debug, Default, Copy, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) enum Palette {
     Sky,
     Mint,
     Sage,
@@ -236,6 +236,7 @@ pub(super) enum Preference {
     Family(bool, String),
     Size(bool, u8),
     Wallpaper(Pattern),
+    WallpaperColor(bool, Palette),
     Language(Option<String>),
     Send(bool),
     Receipts(Readers),
@@ -571,6 +572,13 @@ impl Messenger {
             Preference::Family(m, family) => value.typeface_mut(m).family = family,
             Preference::Size(m, points) => value.typeface_mut(m).points = points,
             Preference::Wallpaper(pattern) => value.pattern = pattern,
+            Preference::WallpaperColor(ink, color) => {
+                if ink {
+                    value.ink = color;
+                } else {
+                    value.background = color;
+                }
+            }
             Preference::Language(lang) => value.language = lang,
             Preference::Send(modified) => value.modified_enter = modified,
             Preference::Receipts(style) => value.readers = style,
@@ -720,11 +728,28 @@ impl Messenger {
                 .find(|(color, _)| *color == selected)
                 .unwrap()
                 .1;
-            appearance_row().child(label).child(
-                Button::new(id)
-                    .compact()
-                    .accessibility_label(format!("{label} · {name}"))
-                    .child(swatch(selected, name).child("▾"))
+            let trigger = Button::new(id)
+                .compact()
+                .accessibility_label(format!("{label} · {name}"))
+                .child(swatch(selected, name).child("▾"));
+            let control: AnyElement = if cfg!(all(target_os = "macos", not(test))) {
+                trigger
+                    .on_click(move |event, w, cx| {
+                        let menu = colors.into_iter().fold(
+                            component::native_menu::NativeMenu::new(),
+                            |menu, (color, name)| {
+                                menu.menu_with_check(
+                                    name,
+                                    selected == color,
+                                    Box::new(Preference::WallpaperColor(ink, color)),
+                                )
+                            },
+                        );
+                        menu.show(event.position(), w, cx);
+                    })
+                    .into_any_element()
+            } else {
+                trigger
                     .dropdown_menu(move |mut menu, _, _| {
                         for (i, (color, name)) in colors.into_iter().enumerate() {
                             let owner = owner.clone();
@@ -748,8 +773,10 @@ impl Messenger {
                             );
                         }
                         menu
-                    }),
-            )
+                    })
+                    .into_any_element()
+            };
+            appearance_row().child(label).child(control)
         };
         drawer::form_group()
             .child(appearance_row().child(tr::pattern()).child(preference_menu(

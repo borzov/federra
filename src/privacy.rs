@@ -48,6 +48,32 @@ fn authenticate(reason: &'static str) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) enum PrivacyMenuAction {
+    Background(u32),
+    Idle(u32),
+    Erasure(u32),
+}
+
+impl Messenger {
+    pub(super) fn privacy_menu_action(
+        &mut self,
+        action: &PrivacyMenuAction,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match *action {
+            PrivacyMenuAction::Background(n) => self.privacy.editing.away = n,
+            PrivacyMenuAction::Idle(n) => self.privacy.editing.idle = n,
+            PrivacyMenuAction::Erasure(n) => self.privacy.editing.limit = n as u8,
+        }
+        self.privacy.invalid = false;
+        self.privacy.confirmed = false;
+        cx.notify();
+    }
+}
+
 impl Messenger {
     pub(super) fn init_privacy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         match start_lock() {
@@ -488,18 +514,36 @@ impl Messenger {
                       title: &'static str,
                       values: Vec<(u32, &'static str)>,
                       selected: u32,
-                      set: fn(&mut Options, u32)| {
+                      set: fn(&mut Options, u32),
+                      make_action: fn(u32) -> PrivacyMenuAction| {
             let owner = cx.weak_entity();
             let caption = values
                 .iter()
                 .find(|(n, _)| *n == selected)
                 .unwrap_or(&values[0])
                 .1;
-            drawer::form_row().child(title).child(
-                Button::new(id)
-                    .compact()
-                    .accessibility_label(format!("{title} · {caption}"))
-                    .label(format!("{caption}  ▾"))
+            let trigger = Button::new(id)
+                .compact()
+                .accessibility_label(format!("{title} · {caption}"))
+                .label(format!("{caption}  ▾"));
+            let control: AnyElement = if cfg!(all(target_os = "macos", not(test))) {
+                trigger
+                    .on_click(move |event, w, cx| {
+                        let menu = values.iter().fold(
+                            component::native_menu::NativeMenu::new(),
+                            |menu, &(n, name)| {
+                                menu.menu_with_check(
+                                    name,
+                                    selected == n,
+                                    Box::new(make_action(n)),
+                                )
+                            },
+                        );
+                        menu.show(event.position(), w, cx);
+                    })
+                    .into_any_element()
+            } else {
+                trigger
                     .dropdown_menu(move |mut menu, _, _| {
                         for &(n, name) in &values {
                             let owner = owner.clone();
@@ -517,8 +561,10 @@ impl Messenger {
                             );
                         }
                         menu
-                    }),
-            )
+                    })
+                    .into_any_element()
+            };
+            drawer::form_row().child(title).child(control)
         };
         let help = |s: &'static str| {
             div()
@@ -585,6 +631,7 @@ impl Messenger {
                         minutes(tr::immediately()),
                         o.away,
                         |o, n| o.away = n,
+                        PrivacyMenuAction::Background,
                     ))
                     .child(drawer::separator())
                     .child(choice(
@@ -593,6 +640,7 @@ impl Messenger {
                         minutes(tr::never()),
                         o.idle,
                         |o, n| o.idle = n,
+                        PrivacyMenuAction::Idle,
                     )),
             )
             .child(
@@ -632,6 +680,7 @@ impl Messenger {
                             vec![(0, tr::off_short()), (3, "3"), (5, "5")],
                             o.limit.into(),
                             |o, n| o.limit = n as u8,
+                            PrivacyMenuAction::Erasure,
                         ))
                         .when(o.limit != 0, |d| {
                             d.child(drawer::separator())

@@ -15,7 +15,22 @@ pub(super) struct RoomSettings {
     adding: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) struct RoomSettingsMenuAction(RoomChange);
+
 impl Messenger {
+    pub(super) fn room_settings_menu_action(
+        &mut self,
+        action: &RoomSettingsMenuAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.busy {
+            self.request_change(action.0.clone(), w, cx);
+        }
+    }
+
     pub(super) fn escape_room_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(settings) = &mut self.room_settings else {
             return false;
@@ -474,12 +489,32 @@ impl Messenger {
                         ),
                 );
         }
-        let menu = |id: ElementId, label: String, choices: Vec<(String, RoomChange, bool)>| {
+        let menu = |id: ElementId, label: String, choices: Vec<(String, RoomChange, bool)>| -> AnyElement {
             let owner = cx.weak_entity();
-            Button::new(id)
+            let trigger = Button::new(id)
                 .compact()
                 .label(format!("{label} ▾"))
-                .disabled(self.busy)
+                .disabled(self.busy);
+            if cfg!(all(target_os = "macos", not(test))) {
+                return trigger
+                    .on_click(move |event, w, cx| {
+                        let mut native = component::native_menu::NativeMenu::new();
+                        for (i, (title, change, current)) in choices.iter().enumerate() {
+                            if matches!(change, RemoveLocal { .. }) && i > 0 {
+                                native = native.separator();
+                            }
+                            let action = Box::new(RoomSettingsMenuAction(change.clone()));
+                            native = if matches!(change, Access { .. } | History { .. }) {
+                                native.menu_with_check(title.clone(), *current, action)
+                            } else {
+                                native.menu_with_disabled(title.clone(), *current, action)
+                            };
+                        }
+                        native.show(event.position(), w, cx);
+                    })
+                    .into_any_element();
+            }
+            trigger
                 .dropdown_menu(move |mut menu, _, _| {
                     menu = menu.scrollable(true).max_h(px(260.));
                     for (i, (title, change, current)) in choices.clone().into_iter().enumerate() {
@@ -507,6 +542,7 @@ impl Messenger {
                     }
                     menu
                 })
+                .into_any_element()
         };
         let mut form = div().flex().flex_col();
         let denied = tr::you_don_t_have_permission_to_change();

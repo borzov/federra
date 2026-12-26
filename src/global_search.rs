@@ -5,14 +5,18 @@ use element_native::{MediaKind, SearchHit, SearchIndex};
 use gpui_kit::base::Disableable;
 use std::collections::BTreeSet;
 
-#[derive(Clone, PartialEq)]
-enum Scope {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Scope {
     All,
     Archive,
     Room(String),
     Folder(String),
     Space(String, String),
 }
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) struct SearchScopeAction(Scope);
 
 impl Scope {
     fn includes(&self, room: &Chat) -> bool {
@@ -535,14 +539,23 @@ impl Messenger {
         }
     }
 
-    fn scope_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn search_scope_action(
+        &mut self,
+        action: &SearchScopeAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_scope(action.0.clone(), w, cx);
+    }
+
+    fn scope_choices(&self) -> Vec<Scope> {
         let folders = self
             .rooms
             .iter()
             .filter(|r| !r.invited && !r.space)
             .flat_map(|r| r.folders.iter())
             .collect::<BTreeSet<_>>();
-        let choices = [Scope::All, Scope::Archive]
+        [Scope::All, Scope::Archive]
             .into_iter()
             .chain(folders.into_iter().cloned().map(Scope::Folder))
             .chain(
@@ -550,12 +563,17 @@ impl Messenger {
                     .iter()
                     .filter(|r| r.space && !r.invited)
                     .map(|r| Scope::Space(r.id.clone(), r.title.clone())),
-            );
+            )
+            .collect()
+    }
+
+    fn scope_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let choices = self.scope_choices();
         div()
             .id("search-scopes")
             .max_h(px(180.))
             .overflow_y_scroll()
-            .children(choices.enumerate().map(|(i, scope)| {
+            .children(choices.into_iter().enumerate().map(|(i, scope)| {
                 let label = if self.global.as_ref().is_some_and(|g| g.scope == scope) {
                     format!("✓ {}", scope.label())
                 } else {
@@ -591,18 +609,40 @@ impl Messenger {
             .flex()
             .flex_wrap()
             .gap_1()
-            .child(
-                Button::new("choose-scope")
+            .child({
+                let trigger = Button::new("choose-scope")
                     .compact()
                     .label(format!("{} ▾", g.scope.label()))
-                    .when(!matches!(g.scope, Scope::Room(_)), |b| b.primary())
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if let Some(g) = &mut v.global {
-                            g.choosing = !g.choosing;
-                            cx.notify();
-                        }
-                    })),
-            )
+                    .when(!matches!(g.scope, Scope::Room(_)), |b| b.primary());
+                if cfg!(all(target_os = "macos", not(test))) {
+                    let choices = self.scope_choices();
+                    let active = g.scope.clone();
+                    trigger
+                        .on_click(move |event, w, cx| {
+                            let menu = choices.iter().fold(
+                                component::native_menu::NativeMenu::new(),
+                                |menu, scope| {
+                                    menu.menu_with_check(
+                                        scope.label(),
+                                        *scope == active,
+                                        Box::new(SearchScopeAction(scope.clone())),
+                                    )
+                                },
+                            );
+                            menu.show(event.position(), w, cx);
+                        })
+                        .into_any_element()
+                } else {
+                    trigger
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(g) = &mut v.global {
+                                g.choosing = !g.choosing;
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                }
+            })
             .when_some(
                 self.current.as_ref().filter(|r| Scope::All.includes(r)),
                 |d, room| {

@@ -3,7 +3,61 @@ use component::menu::{DropdownMenu, PopupMenuItem};
 use element_native::Alerts;
 use gpui_kit::base::Disableable;
 
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) enum RoomSoundMenuAction {
+    Alert(String, Alerts),
+    ResetSound(String, bool),
+    CustomSound,
+}
+
 impl Messenger {
+    pub(super) fn room_sound_menu_action(
+        &mut self,
+        action: &RoomSoundMenuAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        match action {
+            RoomSoundMenuAction::Alert(room_id, mode) => {
+                let current = self.rooms.iter().find(|r| r.id == *room_id).map(|r| r.alerts);
+                if current == Some(*mode) {
+                    return;
+                }
+                let Some(s) = self.session.clone() else { return };
+                let room = room_id.clone();
+                let mode = *mode;
+                self.run(
+                    w,
+                    cx,
+                    move || {
+                        s.set_alerts(room.clone(), mode)?;
+                        Ok(room)
+                    },
+                    move |v, room, _, cx| {
+                        if let Some(chat) = v.rooms.iter_mut().find(|c| c.id == room) {
+                            chat.alerts = mode;
+                        }
+                        cx.emit(settings::Change::RefreshRooms);
+                    },
+                );
+            }
+            RoomSoundMenuAction::ResetSound(room, saved) => {
+                #[cfg(target_os = "macos")]
+                self.reset_sound_choice(room.clone(), *saved, w, cx);
+                #[cfg(not(target_os = "macos"))]
+                let _ = (room, saved);
+            }
+            RoomSoundMenuAction::CustomSound => {
+                #[cfg(target_os = "macos")]
+                self.choose_custom_sound(cx);
+            }
+        }
+    }
+
     pub(super) fn room_notification_controls(
         &self,
         id: &str,
@@ -23,56 +77,76 @@ impl Messenger {
             .map_or("—", |(_, label)| *label);
         let owner = cx.weak_entity();
         let room_id = id.to_owned();
+        let trigger = Button::new("room-alert-mode")
+            .compact()
+            .disabled(self.busy || current.is_none())
+            .label(format!("{caption}  ▾"))
+            .accessibility_label(format!("{title} · {caption}"));
+        let control: AnyElement = if cfg!(all(target_os = "macos", not(test))) {
+            let room_for_menu = room_id.clone();
+            trigger
+                .on_click(move |event, w, cx| {
+                    let menu = modes.into_iter().fold(
+                        component::native_menu::NativeMenu::new(),
+                        |menu, (mode, label)| {
+                            menu.menu_with_check(
+                                label,
+                                current == Some(mode),
+                                Box::new(RoomSoundMenuAction::Alert(room_for_menu.clone(), mode)),
+                            )
+                        },
+                    );
+                    menu.show(event.position(), w, cx);
+                })
+                .into_any_element()
+        } else {
+            trigger
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (i, (mode, label)) in modes.into_iter().enumerate() {
+                        let owner = owner.clone();
+                        let id = room_id.clone();
+                        menu = menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                appearance::menu_label()
+                                    .id(("room-alert", i))
+                                    .test_support()
+                                    .child(label)
+                            })
+                            .accessibility_label(label)
+                            .checked(current == Some(mode))
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |v, cx| {
+                                    if v.busy || current == Some(mode) {
+                                        return;
+                                    }
+                                    let Some(s) = v.session.clone() else { return };
+                                    let room = id.clone();
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || {
+                                            s.set_alerts(room.clone(), mode)?;
+                                            Ok(room)
+                                        },
+                                        move |v, room, _, cx| {
+                                            if let Some(chat) =
+                                                v.rooms.iter_mut().find(|c| c.id == room)
+                                            {
+                                                chat.alerts = mode;
+                                            }
+                                            cx.emit(settings::Change::RefreshRooms);
+                                        },
+                                    );
+                                });
+                            }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        };
         let controls = drawer::form_group().child(
-            drawer::form_row().child(title).child(
-                Button::new("room-alert-mode")
-                    .compact()
-                    .disabled(self.busy || current.is_none())
-                    .label(format!("{caption}  ▾"))
-                    .accessibility_label(format!("{title} · {caption}"))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (i, (mode, label)) in modes.into_iter().enumerate() {
-                            let owner = owner.clone();
-                            let id = room_id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    appearance::menu_label()
-                                        .id(("room-alert", i))
-                                        .test_support()
-                                        .child(label)
-                                })
-                                .accessibility_label(label)
-                                .checked(current == Some(mode))
-                                .on_click(move |_, w, cx| {
-                                    let _ = owner.update(cx, |v, cx| {
-                                        if v.busy || current == Some(mode) {
-                                            return;
-                                        }
-                                        let Some(s) = v.session.clone() else { return };
-                                        let room = id.clone();
-                                        v.run(
-                                            w,
-                                            cx,
-                                            move || {
-                                                s.set_alerts(room.clone(), mode)?;
-                                                Ok(room)
-                                            },
-                                            move |v, room, _, cx| {
-                                                if let Some(chat) =
-                                                    v.rooms.iter_mut().find(|c| c.id == room)
-                                                {
-                                                    chat.alerts = mode;
-                                                }
-                                                cx.emit(settings::Change::RefreshRooms);
-                                            },
-                                        );
-                                    });
-                                }),
-                            );
-                        }
-                        menu
-                    }),
-            ),
+            drawer::form_row().child(title).child(control),
         );
         #[cfg(target_os = "macos")]
         let controls = controls
@@ -290,8 +364,8 @@ mod mac {
                 .flex()
                 .flex_col()
                 .child(
-                    drawer::form_row().child(title).child(
-                        Button::new("room-sound")
+                    drawer::form_row().child(title).child({
+                        let trigger = Button::new("room-sound")
                             .compact()
                             .disabled(self.busy)
                             .accessibility_label(format!("{title} · {caption}"))
@@ -303,50 +377,76 @@ mod mac {
                                     .max_w(px(190.))
                                     .child(div().min_w_0().truncate().child(caption))
                                     .child("▾"),
-                            )
-                            .dropdown_menu(move |menu, _, _| {
-                                let reset = owner.clone();
-                                let room = room.clone();
-                                let custom = owner.clone();
-                                menu.item(
-                                    PopupMenuItem::element(move |_, _| {
-                                        appearance::menu_label()
-                                            .id("reset-sound")
-                                            .test_support()
-                                            .child(default)
-                                    })
-                                    .accessibility_label(default)
-                                    .checked(!saved)
-                                    .on_click(
-                                        move |_, w, cx| {
-                                            let _ = reset.update(cx, |v, cx| {
-                                                if v.busy {
-                                                    return;
-                                                }
-                                                if saved {
-                                                    v.set_sound(room.clone(), None, w, cx);
-                                                } else {
-                                                    v.desktop.sound.custom = false;
-                                                    v.desktop.sound.pending = None;
+                            );
+                        if cfg!(all(target_os = "macos", not(test))) {
+                            let room_for_menu = room.clone();
+                            trigger
+                                .on_click(move |event, w, cx| {
+                                    component::native_menu::NativeMenu::new()
+                                        .menu_with_check(
+                                            default,
+                                            !saved,
+                                            Box::new(RoomSoundMenuAction::ResetSound(
+                                                room_for_menu.clone(),
+                                                saved,
+                                            )),
+                                        )
+                                        .separator()
+                                        .menu_with_check(
+                                            tr::custom_sound(),
+                                            saved,
+                                            Box::new(RoomSoundMenuAction::CustomSound),
+                                        )
+                                        .show(event.position(), w, cx);
+                                })
+                                .into_any_element()
+                        } else {
+                            trigger
+                                .dropdown_menu(move |menu, _, _| {
+                                    let reset = owner.clone();
+                                    let room = room.clone();
+                                    let custom = owner.clone();
+                                    menu.item(
+                                        PopupMenuItem::element(move |_, _| {
+                                            appearance::menu_label()
+                                                .id("reset-sound")
+                                                .test_support()
+                                                .child(default)
+                                        })
+                                        .accessibility_label(default)
+                                        .checked(!saved)
+                                        .on_click(
+                                            move |_, w, cx| {
+                                                let _ = reset.update(cx, |v, cx| {
+                                                    if v.busy {
+                                                        return;
+                                                    }
+                                                    if saved {
+                                                        v.set_sound(room.clone(), None, w, cx);
+                                                    } else {
+                                                        v.desktop.sound.custom = false;
+                                                        v.desktop.sound.pending = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                        ),
+                                    )
+                                    .separator()
+                                    .item(
+                                        appearance::menu_choice(tr::custom_sound()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = custom.update(cx, |v, cx| {
+                                                    v.desktop.sound.custom = true;
                                                     cx.notify();
-                                                }
-                                            });
-                                        },
-                                    ),
-                                )
-                                .separator()
-                                .item(
-                                    appearance::menu_choice(tr::custom_sound()).on_click(
-                                        move |_, _, cx| {
-                                            let _ = custom.update(cx, |v, cx| {
-                                                v.desktop.sound.custom = true;
-                                                cx.notify();
-                                            });
-                                        },
-                                    ),
-                                )
-                            }),
-                    ),
+                                                });
+                                            },
+                                        ),
+                                    )
+                                })
+                                .into_any_element()
+                        }
+                    }),
                 )
                 .when(sound.custom, |d| {
                     let id = id.to_owned();
@@ -395,6 +495,27 @@ mod mac {
                             ),
                     )
                 })
+        }
+
+        pub(super) fn reset_sound_choice(
+            &mut self,
+            room: String,
+            saved: bool,
+            w: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if saved {
+                self.set_sound(room, None, w, cx);
+            } else {
+                self.desktop.sound.custom = false;
+                self.desktop.sound.pending = None;
+                cx.notify();
+            }
+        }
+
+        pub(super) fn choose_custom_sound(&mut self, cx: &mut Context<Self>) {
+            self.desktop.sound.custom = true;
+            cx.notify();
         }
 
         fn set_sound(

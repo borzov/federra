@@ -486,29 +486,206 @@ impl Messenger {
                 let key_target = target.clone();
                 d.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
                     if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
-                        v.clear_popups();
-                        v.room_menu = Some((key_target.clone(), w.viewport_size().center()));
-                        v.load_menu_rights(key_target.clone(), w, cx);
+                        v.open_room_menu(key_target.clone(), w.viewport_size().center(), w, cx);
                         cx.stop_propagation();
-                        cx.notify();
                     }
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                         if v.panel == Panel::Chats && !v.busy {
-                            v.clear_popups();
-                            v.room_menu = Some((target.clone(), e.position));
-                            v.load_menu_rights(target.clone(), w, cx);
+                            v.open_room_menu(target.clone(), e.position, w, cx);
                             cx.stop_propagation();
-                            cx.notify();
                         }
                     }),
                 )
             })
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
     }
+}
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RoomMenuCmd {
+    Info,
+    Favourite,
+    Mute,
+    Edit,
+    Archive,
+    CopyId,
+    Leave,
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+struct RoomMenuAction(String, RoomMenuCmd);
+
+impl Messenger {
+    fn open_room_menu(
+        &mut self,
+        id: String,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_popups();
+        self.load_menu_rights(id.clone(), w, cx);
+        if cfg!(all(target_os = "macos", not(test))) {
+            let Some(chat) = self
+                .rooms
+                .iter()
+                .find(|r| r.id == id && !r.invited && !r.space)
+            else {
+                return;
+            };
+            let muted = chat.alerts == element_native::Alerts::Silent;
+            let mut menu = component::native_menu::NativeMenu::new()
+                .menu_with_icon(
+                    tr::chat_information(),
+                    component::Icon::default().data(include_bytes!("icons/users.svg").as_slice()),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Info)),
+                )
+                .menu_with_icon(
+                    if chat.favourite {
+                        tr::remove_from_favorites()
+                    } else {
+                        tr::add_to_favorites()
+                    },
+                    component::Icon::default().data(include_bytes!("icons/star.svg").as_slice()),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Favourite)),
+                )
+                .menu_with_icon(
+                    if muted {
+                        tr::unmute()
+                    } else {
+                        tr::mute_chat_action()
+                    },
+                    component::Icon::default().data(if muted {
+                        include_bytes!("icons/bell.svg").as_slice()
+                    } else {
+                        include_bytes!("icons/bell-off.svg").as_slice()
+                    }),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Mute)),
+                )
+                .separator();
+            if self.can_edit_group(chat) {
+                menu = menu.menu_with_icon(
+                    tr::edit_chat(),
+                    component::Icon::default().data(include_bytes!("icons/pencil.svg").as_slice()),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Edit)),
+                );
+            }
+            menu = menu
+                .menu_with_icon(
+                    if chat.archived {
+                        tr::unarchive()
+                    } else {
+                        tr::archive_chat()
+                    },
+                    component::Icon::default().data(include_bytes!("icons/archive.svg").as_slice()),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Archive)),
+                )
+                .menu_with_icon(
+                    tr::copy_room_id(),
+                    component::Icon::default().data(include_bytes!("icons/copy.svg").as_slice()),
+                    Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::CopyId)),
+                )
+                .separator()
+                .menu_with_icon(
+                    tr::leave(),
+                    component::Icon::default().data(include_bytes!("icons/log-out.svg").as_slice()),
+                    Box::new(RoomMenuAction(id, RoomMenuCmd::Leave)),
+                );
+            menu.show(position, w, cx);
+            return;
+        }
+        self.room_menu = Some((id, position));
+        cx.notify();
+    }
+
+    fn room_menu_action(
+        &mut self,
+        action: &RoomMenuAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use element_native::{Alerts, Manage};
+        if self.privacy.locked
+            || self.panel != Panel::Chats
+            || self.busy
+            || self.has_modal_overlay()
+            || self.connection == Some(Connection::Expired)
+        {
+            return;
+        }
+        let Some(chat) = self
+            .rooms
+            .iter()
+            .find(|r| r.id == action.0 && !r.invited && !r.space)
+            .cloned()
+        else {
+            return;
+        };
+        match action.1 {
+            RoomMenuCmd::Info => {
+                self.manage(Manage::Room { id: chat.id }, String::new(), w, cx);
+            }
+            RoomMenuCmd::Favourite => {
+                if let Some(s) = self.session.clone() {
+                    self.run(
+                        w,
+                        cx,
+                        move || s.set_favourite(chat.id, !chat.favourite),
+                        |v, _, w, cx| v.refresh(w, cx),
+                    );
+                }
+            }
+            RoomMenuCmd::Mute => {
+                let mode = if chat.alerts == Alerts::Silent {
+                    Alerts::Default
+                } else {
+                    Alerts::Silent
+                };
+                if let Some(s) = self.session.clone() {
+                    self.run(
+                        w,
+                        cx,
+                        move || s.set_alerts(chat.id, mode),
+                        |v, _, w, cx| v.refresh(w, cx),
+                    );
+                }
+            }
+            RoomMenuCmd::Edit => self.edit_group(chat, w, cx),
+            RoomMenuCmd::Archive => {
+                if let Some(s) = self.session.clone() {
+                    self.run(
+                        w,
+                        cx,
+                        move || {
+                            s.manage(
+                                Manage::Archive {
+                                    id: chat.id,
+                                    enabled: !chat.archived,
+                                },
+                                String::new(),
+                            )
+                            .map(|_| ())
+                        },
+                        |v, _, w, cx| v.refresh(w, cx),
+                    );
+                }
+            }
+            RoomMenuCmd::CopyId => {
+                cx.write_to_clipboard(ClipboardItem::new_string(chat.id));
+                self.mark_copied("toast-copy", cx);
+            }
+            RoomMenuCmd::Leave => {
+                self.manage(Manage::Leave { id: chat.id }, String::new(), w, cx);
+            }
+        }
+    }
+}
+
+impl Messenger {
     fn room_actions(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         use element_native::{Alerts, Manage};
         let (id, position) = self.room_menu.as_ref()?;
@@ -2290,7 +2467,12 @@ impl Render for Messenger {
         let root = self
             .format_actions(div(), window, cx)
             .on_action(cx.listener(Self::toolbar_action))
-            .on_action(cx.listener(Self::pick_preference));
+            .on_action(cx.listener(Self::pick_preference))
+            .on_action(cx.listener(Self::room_menu_action))
+            .on_action(cx.listener(Self::search_scope_action))
+            .on_action(cx.listener(Self::privacy_menu_action))
+            .on_action(cx.listener(Self::room_settings_menu_action))
+            .on_action(cx.listener(Self::room_sound_menu_action));
         #[cfg(target_os = "macos")]
         let root = self.menu_actions(root, cx);
         let restoring = !self.restored && self.panel == Panel::Chats && self.session.is_none();
