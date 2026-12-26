@@ -9,13 +9,17 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Added
 
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, and see favorite indicators and muted badge styling in the chat list.
-- Open native macOS submenus for chat Notifications and Mark as Read, view a live pinned message bar with jump-to-message support, and see unread counts on the jump-to-bottom button.
+- Open native macOS menus (`NativeMenu`) uniformly across chat headers, sidebar chat right-clicks, global search scope, Security, Room Settings, notification sounds, and wallpaper color pickers.
+- Record voice messages inline in the composer bar without hiding the conversation, scrub voice playback by clicking or dragging across the waveform, and see descriptive captions below SAS verification emojis on desktop.
+- View a live pinned message bar that loads cached and remote pinned previews without showing `0 of N`, jump directly to remote pinned messages, and see unread counts on the jump-to-bottom button.
 - Copy Matrix IDs, recovery keys, messages, and room IDs with instant visual confirmation feedback.
 
 ### Changed
 
-- Improve macOS dark mode contrast and add hairline borders across elevated popovers, menus, modals, bubbles, and avatars.
-- Separate Quick Search (`⌘K`) from Insert Link (`⌘⇧K`), expand the macOS menu bar (`⌘L`, `⌘W`, `⌥↑`/`⌥↓`, `⌘/`), add Cyrillic shortcut fallbacks, and unify Escape/Enter focus behavior across dialogs and overlays.
+- Replace the mobile bottom tab bar in the desktop sidebar with a compact macOS profile footer, surface custom chat folders directly in the sidebar tab strip, and enforce a `420×480` minimum main window size.
+- Redesign file attachment bubbles with compact Telegram-style spacing, human-readable file sizes, and guaranteed visible file extensions even when long filenames truncate.
+- Improve macOS dark mode and outgoing bubble contrast across polls (with inline End Poll confirmation), location cards, thread reply pills, undecrypted notices, and elevated popovers, menus, modals, bubbles, and avatars.
+- Separate Quick Search (`⌘K`) from Insert Link (`⌘⇧K`), expand the macOS menu bar (`⌘L`, `⌘W`, `⌥↑`/`⌥↓`, `⌘/`), add Cyrillic shortcut fallbacks, match Global Search (`⌘⇧F`) typography to the chat list, and unify Escape/Enter focus behavior across dialogs and overlays.
 - Present Sign Out and Danger Zone confirmations as centered sheets over Settings, enforce destructive styling with Cancel across confirmation dialogs, keep Lock Screen edits when system authentication is cancelled, and preserve Login form state on inline errors.
 - Refine the Chat Info inspector alignment and quick actions, Thread panel header and composer, Mention Picker avatars without debounce flicker, Photo Lightbox macOS chrome and Quick Look (`Space`) dismiss, voice playback stability, Forward and Poll sheets, Global Search filter indicators, Settings appearance live-sync, and smooth mid-flight hover transitions.
 
