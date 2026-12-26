@@ -137,6 +137,9 @@ impl Messenger {
     }
 
     pub(super) fn toggle_post(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recording() {
+            return;
+        }
         self.action_menu = None;
         base::TextSelection::clear(w, cx);
         if !self.selected_posts.remove(id) {

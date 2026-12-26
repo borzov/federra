@@ -124,6 +124,7 @@ struct Messenger {
     backup_status: Option<Result<bool, ChatError>>,
     backup_note: Option<&'static str>,
     filter: usize,
+    selected_folder: Option<String>,
     show_alerts: bool,
     archive_task: Option<Task<()>>,
     query: Option<chat_header::ChatQuery>,
@@ -303,6 +304,7 @@ impl Messenger {
             search_scroll: Default::default(),
             positions: HashMap::new(),
             filter: 0,
+            selected_folder: None,
             show_alerts: false,
             archive_task: None,
             query: None,
@@ -516,7 +518,7 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
         self.backup_note = None;
@@ -688,6 +690,7 @@ impl Messenger {
         self.drafts.clear();
         self.formatting = Default::default();
         self.filter = 0;
+        self.selected_folder = None;
         self.reply = None;
         self.restored = true;
         self.draft
@@ -731,7 +734,7 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
         self.busy = true;
@@ -893,7 +896,7 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
         base::TextSelection::clear(window, cx);

@@ -26,6 +26,9 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.inline_recording() {
+            return;
+        }
         let (Some(s), Some(c)) = (self.session.clone(), &self.current) else {
             return;
         };

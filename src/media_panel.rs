@@ -173,6 +173,10 @@ impl Messenger {
             Err(err) => self.error = Some(err),
             Ok(mic) => {
                 self.error = None;
+                self.selected_posts.clear();
+                self.thread = None;
+                self.poll_draft = None;
+                self.editing = None;
                 self.focus.focus(w, cx);
                 let panel = self.media.get_or_insert_with(|| Self::media_panel(w, cx));
                 panel.recording = Some(mic);

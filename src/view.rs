@@ -944,7 +944,15 @@ impl Messenger {
             self.desktop.update_dock(&rooms);
         }
         self.rooms = rooms;
-        if self.filter >= 5 + self.sidebar_folders().len() {
+        let folders = self.sidebar_folders();
+        if let Some(folder) = &self.selected_folder {
+            if let Some(pos) = folders.iter().position(|f| f == folder) {
+                self.filter = 5 + pos;
+            } else {
+                self.selected_folder = None;
+                self.filter = 0;
+            }
+        } else if self.filter >= 5 + folders.len() {
             self.filter = 0;
         }
         self.sidebar_cache.take();
@@ -1152,7 +1160,7 @@ impl Messenger {
                         SharedString::from(tr::favorites()),
                     ]
                     .into_iter()
-                    .chain(folders.into_iter().map(SharedString::from));
+                    .chain(folders.iter().cloned().map(SharedString::from));
                     d.child(
                         div()
                             .id("sidebar-tabs-scroll")
@@ -1164,11 +1172,13 @@ impl Messenger {
                                     self.filter,
                                 )
                                 .children(tab_labels.enumerate().map(|(i, name)| {
+                                    let folder_name = (i >= 5).then(|| folders[i - 5].clone());
                                     sidebar_tab(("filter", i), name, self.filter == i)
                                         .test_support()
                                         .on_click(cx.listener(move |v, _, _, cx| {
                                             v.search_choice = None;
                                             v.filter = i;
+                                            v.selected_folder = folder_name.clone();
                                             v.search_scroll
                                                 .scroll_to_item_strict(0, ScrollStrategy::Top);
                                             cx.notify()
@@ -2673,10 +2683,10 @@ impl Messenger {
                 d.children(self.suggestions(cx))
             })
             .map(|d| {
-                if !self.selected_posts.is_empty() {
-                    d.child(self.selection_bar(cx))
-                } else if self.inline_recording() {
+                if self.inline_recording() {
                     d.child(self.inline_voice_recorder(cx))
+                } else if !self.selected_posts.is_empty() {
+                    d.child(self.selection_bar(cx))
                 } else if self.poll_draft.is_some() {
                     d.child(self.poll_editor(cx))
                 } else {

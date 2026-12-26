@@ -127,6 +127,7 @@ pub(super) struct Player {
     length: usize,
     peaks: Vec<f32>,
     paused: bool,
+    scrubbing: bool,
     _timer: Task<()>,
 }
 
@@ -192,6 +193,7 @@ impl Messenger {
             length,
             peaks,
             paused: false,
+            scrubbing: false,
             _timer,
         });
         Ok(())
@@ -270,6 +272,22 @@ impl Messenger {
                         .min_w_0()
                         .max_w(px(280.))
                         .items_center()
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, _| {
+                                if let Some(player) = &mut v.player {
+                                    player.scrubbing = false;
+                                }
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|v, _, _, _| {
+                                if let Some(player) = &mut v.player {
+                                    player.scrubbing = false;
+                                }
+                            }),
+                        )
                         .children(p.peaks.iter().enumerate().map(|(i, peak)| {
                             let target = i * p.length.div_ceil(48);
                             div()
@@ -283,7 +301,8 @@ impl Messenger {
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |v, _, _, cx| {
-                                        if let Some(player) = &v.player {
+                                        if let Some(player) = &mut v.player {
+                                            player.scrubbing = true;
                                             player
                                                 .progress
                                                 .seek_to(target.min(player.length - 1));
@@ -292,11 +311,17 @@ impl Messenger {
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
-                                    if e.pressed_button == Some(MouseButton::Left)
-                                        && let Some(player) = &v.player
-                                    {
-                                        player.progress.seek_to(target.min(player.length - 1));
-                                        cx.notify();
+                                    if let Some(player) = &mut v.player {
+                                        if player.scrubbing
+                                            && e.pressed_button == Some(MouseButton::Left)
+                                        {
+                                            player
+                                                .progress
+                                                .seek_to(target.min(player.length - 1));
+                                            cx.notify();
+                                        } else if e.pressed_button != Some(MouseButton::Left) {
+                                            player.scrubbing = false;
+                                        }
                                     }
                                 }))
                                 .child(
