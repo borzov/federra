@@ -296,7 +296,9 @@ impl Messenger {
             .when(chat.unread > 0, |d| {
                 d.aria_description(crate::tr::unread_messages(chat.unread))
             })
-            .focus_visible(|s| s.border_2().border_color(tone(0x174c86)))
+            .border_2()
+            .border_color(rgba(0))
+            .focus_visible(|s| s.border_color(tone(0x174c86)))
             .flex()
             .items_center()
             .gap(px(11.))
@@ -655,8 +657,9 @@ impl Messenger {
                             "room-copy",
                             include_bytes!("icons/copy.svg"),
                             tr::copy_room_id(),
-                            |_, r, _, cx| {
+                            |v, r, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(r.id));
+                                v.mark_copied("toast-copy", cx);
                             },
                         ))
                         .child(drawer::separator().my(px(2.)))
@@ -2528,12 +2531,43 @@ impl Render for Messenger {
                                 .id("invite-sent")
                                 .test_support()
                                 .rounded_full()
+                                .border_1()
+                                .border_color(appearance::surface_border())
                                 .shadow_md()
                                 .px_4()
                                 .py_2()
                                 .bg(tone(0xffffff))
                                 .text_color(tone(0x187751))
                                 .child(tr::invitation_sent()),
+                        ),
+                )
+            },
+        )
+        .when(
+            self.is_copied("toast-copy")
+                && self.manager.invite_sent.is_none()
+                && self.panel == Panel::Chats,
+            |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(68.))
+                        .left_0()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("copied-toast")
+                                .rounded_full()
+                                .border_1()
+                                .border_color(appearance::surface_border())
+                                .shadow_md()
+                                .px_4()
+                                .py_2()
+                                .bg(tone(0xffffff))
+                                .text_color(tone(0x1d8a4e))
+                                .child(format!("✓ {}", tr::copy())),
                         ),
                 )
             },

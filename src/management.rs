@@ -912,12 +912,13 @@ impl Messenger {
                                     .child(title),
                             )
                             .when_some(subtitle, |d, text| {
+                                let copied = self.is_copied(&text);
                                 d.child(
                                     div()
                                         .max_w_full()
                                         .text_sm()
                                         .text_color(tone(0x718196))
-                                        .child(drawer::matrix_id(text, cx)),
+                                        .child(drawer::matrix_id(text, copied, cx)),
                                 )
                             })
                             .when_some(room, |d, c| {

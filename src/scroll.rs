@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn new() -> ListState {
-    let list = ListState::new(0, ListAlignment::Bottom, px(200.));
+    let list = ListState::new(0, ListAlignment::Bottom, px(480.));
     list.set_follow_mode(FollowMode::Tail);
     list
 }

@@ -138,6 +138,8 @@ struct Messenger {
     action_menu: Option<(String, Point<Pixels>)>,
     pending_delete: Option<String>,
     reaction_target: Option<String>,
+    copied_tag: Option<(String, u64)>,
+    copied_seq: u64,
     archive: Option<element_native::ArchiveHit>,
     suggestions: mention_panel::Suggestions,
     space_key: Option<(std::time::Instant, EntityId, usize)>,
@@ -314,6 +316,8 @@ impl Messenger {
             room_menu: None,
             pending_delete: None,
             reaction_target: None,
+            copied_tag: None,
+            copied_seq: 0,
             archive: None,
             suggestions: Default::default(),
             space_key: None,
@@ -578,6 +582,29 @@ impl Messenger {
         self.read_target = None;
         self.pins.expanded = false;
         self.pins.confirm = None;
+    }
+
+    fn mark_copied(&mut self, tag: impl Into<String>, cx: &mut Context<Self>) {
+        self.copied_seq = self.copied_seq.wrapping_add(1);
+        let seq = self.copied_seq;
+        self.copied_tag = Some((tag.into(), seq));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.copied_tag.as_ref().is_some_and(|(_, s)| *s == seq) {
+                    v.copied_tag = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn is_copied(&self, tag: &str) -> bool {
+        self.copied_tag.as_ref().is_some_and(|(t, _)| t == tag)
     }
 
     fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {

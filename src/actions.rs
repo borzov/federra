@@ -803,7 +803,7 @@ impl Messenger {
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         v.action_menu = None;
-                        cx.notify();
+                        v.mark_copied("toast-copy", cx);
                     })),
                 )
                 .when(post.forwardable || post.filename.is_some(), |d| {

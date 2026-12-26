@@ -618,7 +618,11 @@ impl Messenger {
                         Button::new("copy-recovery-key")
                             .compact()
                             .self_start()
-                            .label(crate::tr::copy_key_for_60s())
+                            .label(if self.is_copied("recovery-key") {
+                                format!("✓ {}", crate::tr::copy_key_for_60s())
+                            } else {
+                                crate::tr::copy_key_for_60s().to_owned()
+                            })
                             .on_click(cx.listener(|v, _, _, cx| {
                                 let Some(draft) = &v.backup_draft else {
                                     return;
@@ -629,6 +633,7 @@ impl Messenger {
                                     cx.notify();
                                     return;
                                 }
+                                v.mark_copied("recovery-key", cx);
                                 cx.spawn(async move |_, cx| {
                                     cx.background_executor()
                                         .timer(std::time::Duration::from_secs(60))

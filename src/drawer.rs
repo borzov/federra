@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const WIDTH: f32 = 386.;
 
-pub(super) fn matrix_id(text: String, cx: &Context<Messenger>) -> Div {
+pub(super) fn matrix_id(text: String, copied: bool, cx: &Context<Messenger>) -> Div {
     div()
         .flex()
         .items_center()
@@ -13,11 +13,17 @@ pub(super) fn matrix_id(text: String, cx: &Context<Messenger>) -> Div {
             d.child(
                 view::tool(
                     "copy-matrix-id",
-                    include_bytes!("icons/copy.svg"),
+                    if copied {
+                        include_bytes!("icons/check.svg")
+                    } else {
+                        include_bytes!("icons/copy.svg")
+                    },
                     tr::copy_matrix_id(),
                 )
-                .on_click(cx.listener(move |_, _, _, cx| {
+                .when(copied, |b| b.text_color(tone(0x1d8a4e)))
+                .on_click(cx.listener(move |v, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    v.mark_copied(text.clone(), cx);
                 })),
             )
         })
@@ -1072,7 +1078,11 @@ impl Messenger {
                                     .child(
                                         div()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(matrix_id(user.to_owned(), cx)),
+                                            .child(matrix_id(
+                                                user.to_owned(),
+                                                self.is_copied(user),
+                                                cx,
+                                            )),
                                     )
                                     .child(
                                         div()
