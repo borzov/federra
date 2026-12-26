@@ -176,6 +176,147 @@ impl Session {
     }
 }
 
+#[cfg(feature = "desktop")]
+impl Session {
+    pub fn user_verified(&self, user_id: String) -> Option<bool> {
+        let uid = UserId::parse(&user_id).ok()?;
+        if self.client.user_id() == Some(uid.as_ref()) {
+            return None;
+        }
+        self.runtime.block_on(async {
+            let identity = self
+                .client
+                .encryption()
+                .get_user_identity(&uid)
+                .await
+                .ok()??;
+            Some(identity.is_verified())
+        })
+    }
+
+    pub fn verify_user(&self, user_id: String) -> Result<Arc<DeviceCheck>, ChatError> {
+        let uid = UserId::parse(&user_id).map_err(|_| ChatError::Verification)?;
+        if self.client.user_id() == Some(uid.as_ref()) {
+            return Err(ChatError::Verification);
+        }
+        let request = self.runtime.block_on(async {
+            let identity = self
+                .client
+                .encryption()
+                .get_user_identity(&uid)
+                .await
+                .map_err(|_| ChatError::Verification)?
+                .ok_or(ChatError::Verification)?;
+            identity
+                .request_verification_with_methods(vec![VerificationMethod::SasV1])
+                .await
+                .map_err(|_| ChatError::Verification)
+        })?;
+        let (tx, updates) = watch::channel(CheckState::Waiting);
+        let (answer, rx) = mpsc::channel(1);
+        let flow_id = request.flow_id().to_owned();
+        let expected_user = uid.clone();
+        self.runtime.spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(300),
+                run_user(&request, &expected_user, &tx, rx),
+            )
+            .await;
+            if let Ok(Ok(state)) = result {
+                tx.send_replace(state);
+            } else {
+                tx.send_replace(CheckState::Failed);
+                let _ = request.cancel().await;
+            }
+        });
+        Ok(Arc::new(DeviceCheck {
+            flow_id,
+            scanning: AtomicBool::new(false),
+            comparing: AtomicBool::new(false),
+            updates: Mutex::new(updates),
+            answer,
+        }))
+    }
+}
+
+#[cfg(feature = "desktop")]
+async fn run_user(
+    request: &VerificationRequest,
+    user: &UserId,
+    tx: &watch::Sender<CheckState>,
+    mut rx: mpsc::Receiver<Input>,
+) -> matrix_sdk::Result<CheckState> {
+    let mut presented = None;
+    let mut confirmed = false;
+    loop {
+        match request.state() {
+            Request::Cancelled(_) => return Ok(CheckState::Cancelled),
+            Request::Done => {
+                return Ok(if confirmed {
+                    CheckState::Done
+                } else {
+                    CheckState::Failed
+                });
+            }
+            Request::Ready { their_methods, .. } => {
+                if request.other_user_id() != user || !their_methods.contains(&VerificationMethod::SasV1) {
+                    request.cancel().await?;
+                    return Ok(CheckState::Cancelled);
+                }
+                if request.we_started() {
+                    request.start_sas().await?;
+                }
+            }
+            Request::Transitioned { verification } => {
+                let Some(flow) = verification.sas() else {
+                    request.cancel().await?;
+                    return Ok(CheckState::Cancelled);
+                };
+                if flow.other_user_id() != user {
+                    flow.cancel().await?;
+                    return Ok(CheckState::Cancelled);
+                }
+                match flow.state() {
+                    SasState::Started { .. } => flow.accept().await?,
+                    SasState::KeysExchanged { .. } if presented.is_none() && !confirmed => {
+                        let Some(emoji) = flow.emoji() else {
+                            flow.cancel().await?;
+                            return Ok(CheckState::Cancelled);
+                        };
+                        tx.send_replace(CheckState::Compare {
+                            symbols: emoji.iter().map(|e| e.symbol.to_owned()).collect(),
+                            descriptions: emoji.iter().map(|e| e.description.to_owned()).collect(),
+                        });
+                        presented = Some(flow);
+                    }
+                    SasState::Cancelled(_) => return Ok(CheckState::Cancelled),
+                    SasState::Done { .. } if confirmed => return Ok(CheckState::Done),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let Ok(answer) = tokio::time::timeout(Duration::from_millis(250), rx.recv()).await else {
+            continue;
+        };
+        match (answer, presented.take()) {
+            (Some(Input::Answer(CheckAnswer::Match)), Some(flow)) => {
+                flow.confirm().await?;
+                confirmed = true;
+                tx.send_replace(CheckState::Confirmed);
+            }
+            (Some(Input::Answer(CheckAnswer::Mismatch)), Some(flow)) => {
+                flow.mismatch().await?;
+                return Ok(CheckState::Cancelled);
+            }
+            _ => {
+                request.cancel().await?;
+                return Ok(CheckState::Cancelled);
+            }
+        }
+    }
+}
+
 #[uniffi::export]
 impl DeviceCheck {
     pub async fn next(&self) -> Option<CheckState> {

@@ -10,6 +10,19 @@ struct GroupEditor {
     photo: Option<Arc<Image>>,
 }
 
+struct ContactCheck {
+    user: String,
+    flow: Arc<element_native::DeviceCheck>,
+    state: element_native::CheckState,
+    _watch: Task<()>,
+}
+
+impl Drop for ContactCheck {
+    fn drop(&mut self) {
+        self.flow.answer(element_native::CheckAnswer::Cancel);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Manager {
     pages: Vec<(Manage, Management)>,
@@ -23,6 +36,8 @@ pub(super) struct Manager {
     contacts: Option<Vec<element_native::InviteContact>>,
     pub(super) invite_sent: Option<std::time::Instant>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
+    contact_verified: Option<(String, bool)>,
+    contact_check: Option<ContactCheck>,
 }
 
 impl Manager {
@@ -499,7 +514,105 @@ impl Messenger {
                     v.manager.history.clear();
                     v.refresh(w, cx);
                 }
+                let member_user = match &route {
+                    Manage::Member { user, .. } => Some(user.clone()),
+                    _ => None,
+                };
+                v.manager.contact_check = None;
+                v.manager.contact_verified = None;
                 v.manager.pages.push((route, page));
+                if let Some(user) = member_user {
+                    v.load_contact_verified(user, w, cx);
+                }
+            },
+        );
+    }
+
+    fn load_contact_verified(&mut self, user: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let expected_session = session.clone();
+        let target = user.clone();
+        cx.spawn_in(w, async move |this, cx| {
+            let verified = cx
+                .background_spawn(async move { session.user_verified(user) })
+                .await;
+            if let Some(verified) = verified {
+                let _ = this.update_in(cx, |v, _, cx| {
+                    if v.session
+                        .as_ref()
+                        .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
+                        && v.manager
+                            .pages
+                            .last()
+                            .is_some_and(|(r, _)| matches!(r, Manage::Member { user, .. } if user == &target))
+                    {
+                        v.manager.contact_verified = Some((target, verified));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_contact_verification(
+        &mut self,
+        user: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let target = user.clone();
+        self.manager.contact_check = None;
+        self.run(
+            w,
+            cx,
+            move || session.verify_user(user),
+            move |v, flow, w, cx| {
+                let watcher = flow.clone();
+                let watched_user = target.clone();
+                let watch = cx.spawn_in(w, async move |this, cx| {
+                    while let Some(state) = watcher.next().await {
+                        let done = matches!(
+                            state,
+                            element_native::CheckState::Done
+                                | element_native::CheckState::Cancelled
+                                | element_native::CheckState::Failed
+                        );
+                        let is_verified = matches!(state, element_native::CheckState::Done);
+                        let keep = this.update_in(cx, |v, w, cx| {
+                            if let Some(check) = &mut v.manager.contact_check
+                                && Arc::ptr_eq(&check.flow, &watcher)
+                            {
+                                check.state = state;
+                                if is_verified {
+                                    v.manager.contact_verified = Some((watched_user.clone(), true));
+                                    v.refresh(w, cx);
+                                }
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if done || !matches!(keep, Ok(true)) {
+                            break;
+                        }
+                    }
+                });
+                v.manager.contact_check = Some(ContactCheck {
+                    user: target,
+                    flow,
+                    state: element_native::CheckState::Waiting,
+                    _watch: watch,
+                });
             },
         );
     }
@@ -937,7 +1050,198 @@ impl Messenger {
                                         .filter(|s| !s.is_empty())
                                         .map(|s| div().text_sm().text_center().child(s)),
                                 )
-                            }),
+                            })
+                            .when_some(
+                                match route {
+                                    Member { user, .. } => Some(user.clone()),
+                                    _ => None,
+                                },
+                                |d, member_id| {
+                                    let active_check = self
+                                        .manager
+                                        .contact_check
+                                        .as_ref()
+                                        .filter(|c| c.user == member_id);
+                                    let verified = self
+                                        .manager
+                                        .contact_verified
+                                        .as_ref()
+                                        .filter(|(u, _)| u == &member_id)
+                                        .map(|(_, ok)| *ok);
+                                    d.when_some(active_check, |d, check| {
+                                        use element_native::{CheckAnswer, CheckState};
+                                        let yes = check.flow.clone();
+                                        let no = check.flow.clone();
+                                        let cancel = check.flow.clone();
+                                        let retry_user = member_id.clone();
+                                        let box_el = div()
+                                            .w_full()
+                                            .mt_2()
+                                            .p_3()
+                                            .rounded(px(12.))
+                                            .border_1()
+                                            .border_color(appearance::surface_border())
+                                            .bg(tone(0xeff4f9))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2();
+                                        d.child(match &check.state {
+                                            CheckState::Waiting => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0x536980))
+                                                        .child(tr::waiting_for_the_other_device()),
+                                                )
+                                                .child(
+                                                    Button::new("cancel-contact-verify")
+                                                        .compact()
+                                                        .label(tr::cancel())
+                                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                                            cancel.answer(CheckAnswer::Cancel);
+                                                            v.manager.contact_check = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                            CheckState::Compare {
+                                                symbols,
+                                                descriptions,
+                                            } => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0x536980))
+                                                        .child(tr::compare_all_seven_emoji_in_order_on()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .justify_center()
+                                                        .gap_2()
+                                                        .children(symbols.iter().enumerate().map(|(i, glyph)| {
+                                                            let desc = descriptions.get(i).cloned().unwrap_or_default();
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .items_center()
+                                                                .min_w(px(56.))
+                                                                .child(div().text_xl().child(glyph.clone()))
+                                                                .when(!desc.is_empty(), |d| {
+                                                                    d.child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_center()
+                                                                            .text_color(tone(0x536980))
+                                                                            .child(desc),
+                                                                    )
+                                                                })
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .justify_end()
+                                                        .gap_2()
+                                                        .child(
+                                                            Button::new("contact-mismatch")
+                                                                .compact()
+                                                                .danger()
+                                                                .label(tr::they_do_not_match())
+                                                                .on_click(move |_, _, _| {
+                                                                    no.answer(CheckAnswer::Mismatch);
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            Button::new("contact-match")
+                                                                .compact()
+                                                                .primary()
+                                                                .label(tr::they_match())
+                                                                .on_click(move |_, _, _| {
+                                                                    yes.answer(CheckAnswer::Match);
+                                                                }),
+                                                        ),
+                                                ),
+                                            CheckState::Confirmed => box_el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(tone(0x536980))
+                                                    .child(tr::waiting_for_the_other_device()),
+                                            ),
+                                            CheckState::Done => box_el.child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(tone(0x1d8a4e))
+                                                    .child(format!("✓ {}", tr::contact_verified())),
+                                            ),
+                                            CheckState::Cancelled | CheckState::Failed => box_el
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(tone(0xc43749))
+                                                        .child(tr::verification_canceled()),
+                                                )
+                                                .child(
+                                                    Button::new("retry-contact-verify")
+                                                        .compact()
+                                                        .label(tr::verify_contact())
+                                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                                            v.start_contact_verification(
+                                                                retry_user.clone(),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                ),
+                                            _ => box_el,
+                                        })
+                                    })
+                                    .when(active_check.is_none(), |d| {
+                                        let verify_user = member_id.clone();
+                                        d.when_some(verified, |d, ok| {
+                                            if ok {
+                                                d.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(tone(0x1d8a4e))
+                                                        .child(format!("✓ {}", tr::contact_verified())),
+                                                )
+                                            } else {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .pt_1()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(tone(0x718196))
+                                                                .child(tr::contact_not_verified()),
+                                                        )
+                                                        .child(
+                                                            Button::new("verify-contact")
+                                                                .compact()
+                                                                .label(tr::verify_contact())
+                                                                .disabled(self.busy)
+                                                                .on_click(cx.listener(
+                                                                    move |v, _, w, cx| {
+                                                                        v.start_contact_verification(
+                                                                            verify_user.clone(),
+                                                                            w,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
+                                                )
+                                            }
+                                        })
+                                    })
+                                },
+                            ),
                     )
                 });
         if let Some((item, input)) = &self.manager.pending {
