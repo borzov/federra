@@ -5,7 +5,7 @@ pub(super) struct Pins {
     pub(super) allowed: bool,
     pub(super) total: u64,
     pub(super) expanded: bool,
-    confirm: Option<(String, bool)>,
+    pub(super) confirm: Option<(String, bool)>,
 }
 
 impl Messenger {

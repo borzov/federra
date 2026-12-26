@@ -78,7 +78,7 @@ impl Messenger {
             && handle
                 .update(cx, |_, window, cx| {
                     window.activate_window();
-                    if section == Panel::Notifications
+                    if matches!(section, Panel::Notifications | Panel::Shortcuts)
                         && let Some(view) = &self.settings_view
                     {
                         let _ = view.update(cx, |v, cx| {

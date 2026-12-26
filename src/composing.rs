@@ -375,7 +375,7 @@ impl Messenger {
             ("b" | "и", false) => Bold,
             ("i" | "ш", false) => Italic,
             ("u" | "г", false) => Underline,
-            ("k" | "л", false) if !selection.is_empty() => Link,
+            ("k" | "л", true) if !selection.is_empty() => Link,
             ("x" | "ч", true) => Strike,
             ("m" | "ь", true) => Code,
             ("p" | "з", true) => Spoiler,

@@ -16,6 +16,21 @@ pub(super) struct RoomSettings {
 }
 
 impl Messenger {
+    pub(super) fn escape_room_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(settings) = &mut self.room_settings else {
+            return false;
+        };
+        if settings.pending.take().is_some() {
+            cx.notify();
+        } else if settings.adding {
+            settings.adding = false;
+            cx.notify();
+        } else {
+            w.remove_window();
+        }
+        true
+    }
+
     pub(super) fn open_room_settings(
         &mut self,
         id: String,

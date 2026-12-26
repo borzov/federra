@@ -63,7 +63,14 @@ pub(super) fn commands() -> [Command; 13] {
             "Ctrl+Shift+P",
             "cmd-shift-p",
         ),
-        command(Link, tr::link(), "", "⌘K", "Ctrl+K", "cmd-k"),
+        command(
+            Link,
+            tr::link(),
+            "",
+            "⌘⇧K",
+            "Ctrl+Shift+K",
+            "cmd-shift-k",
+        ),
         command(
             Quote,
             tr::quote(),
@@ -116,6 +123,11 @@ pub(super) fn commands() -> [Command; 13] {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn plain_paste_item() -> MenuItem {
+    MenuItem::action(tr::paste_as_plain_text(), ApplyFormat(Format::PlainPaste))
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn menu(cx: &mut App) -> Menu {
     cx.bind_keys(commands().map(|cmd| {
         if cmd.action == Format::Link {
@@ -128,13 +140,24 @@ pub(super) fn menu(cx: &mut App) -> Menu {
             )
         }
     }));
-    Menu::new(tr::format()).items(commands().map(|cmd| {
-        if cmd.action == Format::Link {
+    let mut items = Vec::with_capacity(16);
+    for cmd in commands() {
+        if cmd.action == Format::PlainPaste {
+            continue;
+        }
+        if matches!(
+            cmd.action,
+            Format::Link | Format::Quote | Format::Ordered | Format::Clear
+        ) {
+            items.push(MenuItem::separator());
+        }
+        items.push(if cmd.action == Format::Link {
             MenuItem::action(cmd.label, EditLink)
         } else {
             MenuItem::action(cmd.label, ApplyFormat(cmd.action))
-        }
-    }))
+        });
+    }
+    Menu::new(tr::format()).items(items)
 }
 
 pub(super) fn field(input: &Entity<TextareaState>, cx: &Context<Messenger>) -> Textarea {

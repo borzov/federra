@@ -2308,7 +2308,10 @@ impl Render for Messenger {
                 .child(self.expired_panel(cx));
         }
         if let Some(panel) = &self.media {
-            return root.child(self.media_view(panel, window.is_fullscreen(), cx));
+            return root
+                .child(self.media_view(panel, window.is_fullscreen(), cx))
+                .children(self.format_toolbar(window, cx))
+                .children(self.link_dialog(cx));
         }
         let width = f32::from(window.viewport_size().width);
         let sidebar = self.appearance.sidebar_width(width);

@@ -328,9 +328,17 @@ impl Messenger {
                 tr::navigation(),
                 &[
                     (tr::new_chat_title(), if mac { "⌘N" } else { "Ctrl+N" }),
-                    (tr::previous_chat(), if mac { "⌘PgUp" } else { "Ctrl+PgUp" }),
-                    (tr::next_chat(), if mac { "⌘PgDn" } else { "Ctrl+PgDn" }),
+                    (
+                        tr::previous_chat(),
+                        if mac { "⌥↑ / ⌘⇞" } else { "Alt+↑ / Ctrl+PgUp" },
+                    ),
+                    (
+                        tr::next_chat(),
+                        if mac { "⌥↓ / ⌘⇟" } else { "Alt+↓ / Ctrl+PgDn" },
+                    ),
                     (tr::settings_title(), if mac { "⌘," } else { "Ctrl+," }),
+                    (tr::lock_now(), if mac { "⌘L" } else { "Ctrl+L" }),
+                    (tr::close(), if mac { "⌘W" } else { "Ctrl+W" }),
                     (tr::back_or_close_search(), "Esc"),
                 ][..],
             ),
@@ -341,12 +349,23 @@ impl Messenger {
                     (
                         tr::send_message(),
                         if self.appearance.modified_enter {
-                            if mac { "⌘Enter" } else { "Ctrl+Enter" }
+                            if mac { "⌘↩" } else { "Ctrl+Enter" }
+                        } else if mac {
+                            "↩"
                         } else {
                             "Enter"
                         },
                     ),
-                    (tr::new_line(), if mac { "⇧Enter" } else { "Shift+Enter" }),
+                    (
+                        tr::new_line(),
+                        if self.appearance.modified_enter {
+                            if mac { "↩" } else { "Enter" }
+                        } else if mac {
+                            "⇧↩"
+                        } else {
+                            "Shift+Enter"
+                        },
+                    ),
                 ][..],
             ),
             (tr::formatting(), &formatting[..]),
@@ -391,7 +410,12 @@ impl Messenger {
                                     .px_2()
                                     .py(px(2.))
                                     .min_w(px(28.))
+                                    .rounded(px(6.))
+                                    .bg(tone(0xeff4f9))
+                                    .border_1()
+                                    .border_color(appearance::surface_border())
                                     .text_center()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tone(0x18191c))
                                     .text_size(rems(12. / 13.))
                                     .child(key),

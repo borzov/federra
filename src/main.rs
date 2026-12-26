@@ -432,6 +432,12 @@ impl Messenger {
                 {
                     v.recover(w, cx)
                 }
+                Panel::Devices if *source == v.password && v.devices.awaiting_password() => {
+                    v.revoke(w, cx)
+                }
+                Panel::DeleteAccount if *source == v.password && v.deletion.is_some() => {
+                    v.delete_account(w, cx)
+                }
                 Panel::Chats if v.session.is_none() && v.restored && v.sso.is_none() => {
                     if v.target.is_none() && (*source == v.account || *source == v.server) {
                         v.check_server(w, cx);
@@ -566,6 +572,10 @@ impl Messenger {
         self.room_menu = None;
         self.pending_delete = None;
         self.reaction_target = None;
+        self.show_alerts = false;
+        self.read_target = None;
+        self.pins.expanded = false;
+        self.pins.confirm = None;
     }
 
     fn clear_transient_state(&mut self, w: &mut Window, cx: &mut Context<Self>) {

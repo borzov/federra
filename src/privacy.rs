@@ -13,7 +13,7 @@ pub(super) struct Privacy {
     pub options: Options,
     pub deferred: bool,
     pub danger: element_native::DangerZoneSettings,
-    pending_danger: Option<element_native::DangerOption>,
+    pub(super) pending_danger: Option<element_native::DangerOption>,
     editing: Options,
     confirmed: bool,
     invalid: bool,
@@ -102,9 +102,23 @@ impl Messenger {
         });
     }
 
+    fn focus_lock_input(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.privacy.locked && self.privacy.options.pin && !self.privacy.unavailable {
+            self.pin.update(cx, |field, cx| field.focus(w, cx));
+        } else {
+            self.focus.focus(w, cx);
+        }
+    }
+
     fn prompt_if_active(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.privacy.take_system_prompt(w.is_window_active()) {
             self.unlock(w, cx);
+        } else if w.is_window_active()
+            && self.privacy.locked
+            && self.privacy.options.pin
+            && !self.privacy.unavailable
+        {
+            self.pin.update(cx, |field, cx| field.focus(w, cx));
         }
     }
 
@@ -150,7 +164,7 @@ impl Messenger {
             let _ = window.update(cx, |_, w, _| w.remove_window());
         }
         base::TextSelection::clear(w, cx);
-        self.focus.focus(w, cx);
+        self.focus_lock_input(w, cx);
         self.prompt_after_frame(w, cx);
         cx.notify();
     }

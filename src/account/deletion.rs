@@ -37,7 +37,7 @@ impl Messenger {
             )
     }
 
-    fn delete_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy
             || self.panel != Panel::DeleteAccount
             || self.connection == Some(Connection::Expired)

@@ -24,6 +24,10 @@ impl DevicePanel {
     pub(super) fn has_selection(&self) -> bool {
         self.selected.is_some()
     }
+
+    pub(super) fn awaiting_password(&self) -> bool {
+        matches!(self.removal, Removal::Password(_))
+    }
 }
 fn activity(last: Option<u64>, now: u64) -> String {
     let Some(last) = last else {
@@ -124,7 +128,7 @@ impl Messenger {
         );
     }
 
-    fn revoke(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn revoke(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(session), Some(device)) = (self.session.clone(), self.devices.selected.as_ref())
         else {
             return;
