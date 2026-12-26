@@ -25,9 +25,9 @@ You can chat in encrypted rooms, send voice messages, run polls and find shared 
 
 The macOS windows below use a fictional account and sample conversations. Open any screenshot to see it at full resolution.
 
-| Select messages in dark mode | Appearance in the Settings window |
-| --- | --- |
-| [![A shared file and a reply selected for copying in a dark chat](docs/screenshots/selection.png)](docs/screenshots/selection.png) | [![Separate Settings window with Appearance selected and controls for read receipts, fonts and chat colors](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
+| Dark mode & multi-select | Global search | Appearance settings |
+| --- | --- | --- |
+| [![A shared file and a reply selected for copying or deletion in a dark chat](docs/screenshots/selection.png)](docs/screenshots/selection.png) | [![Global search across chats and messages in the left sidebar](docs/screenshots/search.png)](docs/screenshots/search.png) | [![Separate Settings window with Appearance selected and controls for read receipts, fonts and chat colors](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) |
 
 On desktop, drag over text to copy part of a message. To copy several messages in conversation order, hover over a bubble, choose **… → Select**, mark the messages and click **Copy**.
 
@@ -123,7 +123,8 @@ Refresh the three screenshots on macOS after changing the interface and before t
 
 ```sh
 cargo run --locked --features desktop-tests --bin federra -- --screenshots
-sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,appearance}.png
+sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,search,appearance}.png
+swift scripts/compose-appstore-screenshots.swift
 ```
 
 The second command converts the PNGs to sRGB for the web. Review each image at full resolution before committing.
