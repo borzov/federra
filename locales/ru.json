@@ -521,6 +521,7 @@
   "manage": "Управление",
   "map_point": "Карта · {point}",
   "mark_as_read": "Отметить прочитанным",
+  "mark_as_unread": "Пометить непрочитанным",
   "mark_chat_as_read": "Отметить чат прочитанным…",
   "mark_chat_read_action": "Отметить чат прочитанным",
   "mark_read_action": "Прочитано",

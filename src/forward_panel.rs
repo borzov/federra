@@ -384,6 +384,7 @@ mod tests {
                 id: format!("!{id}:localhost"),
                 title: "Тест".into(),
                 unread: 0,
+                marked_unread: false,
                 mentioned: false,
                 invited,
                 encrypted: true,

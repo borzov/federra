@@ -521,6 +521,7 @@
   "manage": "Gérer",
   "map_point": "Carte · {point}",
   "mark_as_read": "Marquer comme lu",
+  "mark_as_unread": "Marquer comme non lu",
   "mark_chat_as_read": "Marquer la discussion comme lue…",
   "mark_chat_read_action": "Marquer la discussion comme lue",
   "mark_read_action": "Marquer comme lu",

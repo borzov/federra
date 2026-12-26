@@ -9,6 +9,7 @@ pub(super) enum Command {
     SetAlert(element_native::Alerts),
     Read,
     MarkRead(bool),
+    SetUnread(bool),
     Settings,
     File,
     Sticker,
@@ -158,6 +159,16 @@ impl Messenger {
                         element_native::ReadVisibility::Public
                     };
                     self.confirm_read(visibility, w, cx);
+                }
+            }
+            SetUnread(unread) => {
+                if let Some(s) = self.session.clone() {
+                    self.run(
+                        w,
+                        cx,
+                        move || s.set_unread(id, unread),
+                        |v, _, w, cx| v.refresh(w, cx),
+                    );
                 }
             }
             Settings => self.open_room_settings(id, w, cx),

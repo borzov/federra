@@ -116,6 +116,8 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
+    #[cfg(feature = "desktop")]
+    pub marked_unread: bool,
     pub mentioned: bool,
     pub invited: bool,
     pub encrypted: bool,
@@ -527,6 +529,8 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
+                        #[cfg(feature = "desktop")]
+                        marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),
@@ -615,6 +619,8 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
+                        #[cfg(feature = "desktop")]
+                        marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
                         encrypted: room.encryption_state().is_encrypted(),

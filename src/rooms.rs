@@ -40,6 +40,21 @@ impl Session {
     }
 }
 
+#[cfg(feature = "desktop")]
+impl Session {
+    pub fn set_unread(&self, id: String, unread: bool) -> Result<(), ChatError> {
+        let room = self.joined(&id)?;
+        let result = self
+            .runtime
+            .block_on(room.set_unread_flag(unread))
+            .map_err(|_| ChatError::Network);
+        if result.is_ok() {
+            self.invalidate_room(&id);
+        }
+        result
+    }
+}
+
 #[uniffi::export]
 impl Session {
     pub fn set_favourite(&self, id: String, enabled: bool) -> Result<(), ChatError> {

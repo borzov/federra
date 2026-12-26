@@ -266,7 +266,7 @@ impl Messenger {
                         c.space,
                         c.archived,
                         c.direct,
-                        c.unread,
+                        c.unread.max(u64::from(c.marked_unread)),
                         c.favourite,
                     )
                 }
@@ -507,6 +507,26 @@ impl Messenger {
                                         .text_color(badge_fg)
                                         .child(count.to_string()),
                                 )
+                            })
+                            .when(count == 0 && chat.marked_unread, |d| {
+                                let muted = chat.alerts == element_native::Alerts::Silent;
+                                let dot_bg = if active {
+                                    rgb(0xffffff)
+                                } else if muted {
+                                    rgb(if appearance::dark() { 0x4b5563 } else { 0x9aa8b8 })
+                                } else {
+                                    rgb(0x2484e8)
+                                };
+                                d.child(
+                                    div()
+                                        .id("marked-unread-dot")
+                                        .self_end()
+                                        .mb(px(3.))
+                                        .size(px(10.))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(dot_bg),
+                                )
                             }),
                     ),
             )
@@ -535,6 +555,7 @@ impl Messenger {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RoomMenuCmd {
     Info,
+    ToggleUnread,
     Favourite,
     Mute,
     Edit,
@@ -568,6 +589,19 @@ impl Messenger {
                 tr::chat_information(),
                 component::Icon::default().data(include_bytes!("icons/users.svg").as_slice()),
                 Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::Info)),
+            )
+            .menu_with_icon(
+                if chat.marked_unread {
+                    tr::mark_chat_as_read()
+                } else {
+                    tr::mark_as_unread()
+                },
+                component::Icon::default().data(if chat.marked_unread {
+                    include_bytes!("icons/check-check.svg").as_slice()
+                } else {
+                    include_bytes!("icons/message-circle.svg").as_slice()
+                }),
+                Box::new(RoomMenuAction(id.clone(), RoomMenuCmd::ToggleUnread)),
             )
             .menu_with_icon(
                 if chat.favourite {
@@ -706,6 +740,17 @@ impl Messenger {
             RoomMenuCmd::Info => {
                 self.manage(Manage::Room { id: chat.id }, String::new(), w, cx);
             }
+            RoomMenuCmd::ToggleUnread => {
+                if let Some(s) = self.session.clone() {
+                    let unread = !chat.marked_unread;
+                    self.run(
+                        w,
+                        cx,
+                        move || s.set_unread(chat.id, unread),
+                        |v, _, w, cx| v.refresh(w, cx),
+                    );
+                }
+            }
             RoomMenuCmd::Favourite => {
                 if let Some(s) = self.session.clone() {
                     self.run(
@@ -821,6 +866,30 @@ impl Messenger {
                             tr::chat_information(),
                             |v, r, w, cx| {
                                 v.manage(Manage::Room { id: r.id }, String::new(), w, cx);
+                            },
+                        ))
+                        .child(item(
+                            "room-unread",
+                            if chat.marked_unread {
+                                include_bytes!("icons/check-check.svg")
+                            } else {
+                                include_bytes!("icons/message-circle.svg")
+                            },
+                            if chat.marked_unread {
+                                tr::mark_chat_as_read()
+                            } else {
+                                tr::mark_as_unread()
+                            },
+                            |v, r, w, cx| {
+                                if let Some(s) = v.session.clone() {
+                                    let unread = !r.marked_unread;
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || s.set_unread(r.id, unread),
+                                        |v, _, w, cx| v.refresh(w, cx),
+                                    );
+                                }
                             },
                         ))
                         .child(item(
@@ -3169,6 +3238,7 @@ pub(crate) mod tests {
             id: "!one:example.org".into(),
             title: "Room".into(),
             unread: 0,
+            marked_unread: false,
             mentioned: false,
             invited: false,
             encrypted: true,

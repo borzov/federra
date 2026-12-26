@@ -521,6 +521,7 @@
   "manage": "Gestionar",
   "map_point": "Mapa · {point}",
   "mark_as_read": "Marcar como leído",
+  "mark_as_unread": "Marcar como no leído",
   "mark_chat_as_read": "Marcar chat como leído…",
   "mark_chat_read_action": "Marcar chat como leído",
   "mark_read_action": "Marcar como leído",

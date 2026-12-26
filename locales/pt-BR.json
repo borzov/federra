@@ -521,6 +521,7 @@
   "manage": "Gerenciar",
   "map_point": "Mapa · {point}",
   "mark_as_read": "Marcar como lida",
+  "mark_as_unread": "Marcar como não lida",
   "mark_chat_as_read": "Marcar conversa como lida…",
   "mark_chat_read_action": "Marcar conversa como lida",
   "mark_read_action": "Marcar como lida",

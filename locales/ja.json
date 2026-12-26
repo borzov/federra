@@ -521,6 +521,7 @@
   "manage": "管理",
   "map_point": "地図 · {point}",
   "mark_as_read": "既読にする",
+  "mark_as_unread": "未読にする",
   "mark_chat_as_read": "チャットを既読にする…",
   "mark_chat_read_action": "チャットを既読にする",
   "mark_read_action": "既読にする",

@@ -567,6 +567,18 @@ impl Messenger {
                     (tr::notify_members(), false, MarkRead(false)),
                 ],
             ));
+        } else if chat.marked_unread {
+            items.push(Item::Action(
+                tr::mark_chat_as_read(),
+                include_bytes!("icons/check-check.svg"),
+                SetUnread(false),
+            ));
+        } else {
+            items.push(Item::Action(
+                tr::mark_as_unread(),
+                include_bytes!("icons/message-circle.svg"),
+                SetUnread(true),
+            ));
         }
         items.push(Item::Separator);
         items.push(Item::Action(

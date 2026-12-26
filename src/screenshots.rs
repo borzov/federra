@@ -31,6 +31,7 @@ fn populate(view: &mut Messenger, cx: &mut App) {
             id: format!("!demo{n}:example.org"),
             title: title.into(),
             unread: if n == 2 || n == 1 { 3 } else { 0 },
+            marked_unread: false,
             mentioned: n == 2,
             invited: false,
             encrypted: true,

@@ -521,6 +521,7 @@
   "manage": "Beheren",
   "map_point": "Kaart · {point}",
   "mark_as_read": "Markeren als gelezen",
+  "mark_as_unread": "Markeren als ongelezen",
   "mark_chat_as_read": "Chat markeren als gelezen…",
   "mark_chat_read_action": "Chat markeren als gelezen",
   "mark_read_action": "Markeren als gelezen",
