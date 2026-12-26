@@ -255,6 +255,9 @@ impl Messenger {
                 match result {
                     Ok(()) => {
                         v.cancel_group_edit(w, cx);
+                        if v.in_settings {
+                            cx.emit(settings::Change::RefreshRooms);
+                        }
                     }
                     Err(err) => v.error = Some(err),
                 }
@@ -266,6 +269,18 @@ impl Messenger {
     pub(super) fn group_editor(&self, cx: &Context<Self>) -> Option<Div> {
         let editor = self.manager.editor.as_ref()?;
         let description = tr::group_description();
+        let name_val = editor
+            .name
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        let name_valid = name_val.as_deref().is_none_or(|v| !v.is_empty());
+        let dirty = name_val
+            .as_deref()
+            .is_some_and(|v| v != editor.chat.title.trim())
+            || editor.photo.is_some()
+            || editor.topic.as_ref().is_some_and(|input| {
+                input.read(cx).value().as_ref() != editor.chat.topic.as_deref().unwrap_or_default()
+            });
         let body = div()
             .id("group-editor")
             .test_support()
@@ -348,7 +363,7 @@ impl Messenger {
                         Button::new("save-group")
                             .primary()
                             .label(tr::save())
-                            .disabled(self.busy)
+                            .disabled(self.busy || !dirty || !name_valid)
                             .on_click(cx.listener(|v, _, w, cx| v.save_group(w, cx))),
                     ),
             );
@@ -900,9 +915,31 @@ impl Messenger {
                     )
                 });
         if let Some((item, input)) = &self.manager.pending {
+            let destructive = matches!(
+                item.action,
+                Leave { .. }
+                    | Moderate {
+                        operation: element_native::Moderation::Kick
+                            | element_native::Moderation::Ban,
+                        ..
+                    }
+                    | Block { blocked: true, .. }
+                    | Redact { .. }
+                    | Report { .. }
+                    | ReportUser { .. }
+                    | ReportMessage { .. }
+                    | RemoveAvatar
+                    | RemoveWidget { .. }
+                    | Link { add: false, .. }
+            );
             return card
-                .child(item.label.clone())
-                .children(item.confirmation.clone())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(item.label.clone()))
+                .children(item.confirmation.clone().map(|text| {
+                    div()
+                        .text_sm()
+                        .text_color(tone(0x536980))
+                        .child(text)
+                }))
                 .when_some(input.as_ref(), |d, input| {
                     d.child(
                         Input::new(input)
@@ -915,18 +952,18 @@ impl Messenger {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .when(self.in_settings, |d| {
-                            d.child(
-                                Button::new("profile-cancel")
-                                    .disabled(self.busy)
-                                    .label(tr::cancel())
-                                    .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
-                            )
-                        })
+                        .pt_1()
+                        .child(
+                            Button::new("profile-cancel")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
+                        )
                         .child(
                             Button::new("apply")
                                 .disabled(self.busy)
-                                .primary()
+                                .when(destructive, |b| b.danger())
+                                .when(!destructive, |b| b.primary())
                                 .label(match item.action {
                                     RenameProfile => tr::save(),
                                     Avatar => tr::choose_photo_dialog(),

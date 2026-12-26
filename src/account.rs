@@ -1,5 +1,6 @@
 //! Account, recovery and destructive action confirmation panels.
 use super::*;
+use gpui_kit::base::Disableable;
 
 mod deletion;
 mod login;
@@ -440,16 +441,6 @@ impl Messenger {
         cx.notify();
     }
 
-    pub(super) fn checking_server_form(&self) -> bool {
-        self.restored
-            && self.session.is_none()
-            && self.panel == Panel::Chats
-            && self.target.is_none()
-            && !self.busy
-            && self.sso.is_none()
-            && self.connection != Some(Connection::Expired)
-    }
-
     pub(super) fn account_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card = div()
             .id("account-panel")
@@ -462,7 +453,10 @@ impl Messenger {
                     d.max_h(relative(0.9))
                         .overflow_y_scroll()
                         .w(px(380.))
-                        .rounded_2xl()
+                        .rounded(px(16.))
+                        .border_1()
+                        .border_color(appearance::surface_border())
+                        .shadow_lg()
                         .bg(tone(0xffffff))
                         .p_8()
                 }
@@ -520,25 +514,34 @@ impl Messenger {
                     )
                 })
                 .child(
-                    Button::new("cancel")
-                        .label(tr::cancel())
-                        .on_click(cx.listener(|v, _, w, cx| v.account_back(w, cx))),
-                )
-                .child(
-                    Button::new("confirm")
-                        .danger()
-                        .label(if local {
-                            tr::remove_from_this_computer()
-                        } else {
-                            tr::sign_out_local_action()
-                        })
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if expired {
-                                v.expired_action(true, w, cx)
-                            } else {
-                                v.sign_out(false, w, cx)
-                            }
-                        })),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("cancel")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(|v, _, w, cx| v.account_back(w, cx))),
+                        )
+                        .child(
+                            Button::new("confirm")
+                                .danger()
+                                .disabled(self.busy)
+                                .label(if local {
+                                    tr::remove_from_this_computer()
+                                } else {
+                                    tr::sign_out_local_action()
+                                })
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if expired {
+                                        v.expired_action(true, w, cx)
+                                    } else {
+                                        v.sign_out(false, w, cx)
+                                    }
+                                })),
+                        ),
                 );
         }
         if self.panel == Panel::Recover {
@@ -865,15 +868,6 @@ impl Messenger {
                         .on_click(cx.listener(|v, _, w, cx| v.login_back(w, cx))),
                 );
         }
-        if self.busy {
-            return card.child(if self.registration.is_some() {
-                crate::tr::creating_account()
-            } else if self.target.is_some() {
-                crate::tr::signing_in()
-            } else {
-                crate::tr::checking_server()
-            });
-        }
         let Some(target) = &self.target else {
             return card
                 .child(
@@ -882,7 +876,11 @@ impl Messenger {
                         .flex_col()
                         .gap_1()
                         .child(div().font_weight(FontWeight::MEDIUM).child("Matrix ID"))
-                        .child(Input::new(&self.account).aria_label("Matrix ID")),
+                        .child(
+                            Input::new(&self.account)
+                                .disabled(self.busy)
+                                .aria_label("Matrix ID"),
+                        ),
                 )
                 .when(!self.manual_server, |d| {
                     d.child(
@@ -895,6 +893,7 @@ impl Messenger {
                 .child(
                     Button::new("manual-server")
                         .ghost()
+                        .disabled(self.busy)
                         .label(if self.manual_server {
                             tr::detect_server_from_matrix_id()
                         } else {
@@ -912,14 +911,20 @@ impl Messenger {
                         })),
                 )
                 .when(self.manual_server, |d| {
-                    d.child(tr::matrix_server())
-                        .child(Input::new(&self.server).aria_label(tr::matrix_server()))
+                    d.child(tr::matrix_server()).child(
+                        Input::new(&self.server)
+                            .disabled(self.busy)
+                            .aria_label(tr::matrix_server()),
+                    )
                 })
                 .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .child(
                     Button::new("check-server")
                         .primary()
-                        .label(if self.error.is_some() {
+                        .disabled(self.busy)
+                        .label(if self.busy {
+                            tr::checking_server()
+                        } else if self.error.is_some() {
                             tr::retry()
                         } else {
                             tr::continue_action()
@@ -929,6 +934,7 @@ impl Messenger {
                 .when(self.parked_slot.is_some(), |d| {
                     d.child(tr::the_previous_profile_is_saved_on_this()).child(
                         Button::new("cancel-relogin")
+                            .disabled(self.busy)
                             .label(tr::cancel_sign_in())
                             .on_click(cx.listener(|v, _, w, cx| v.cancel_relogin(w, cx))),
                     )

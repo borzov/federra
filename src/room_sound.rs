@@ -57,12 +57,13 @@ impl Messenger {
                                                 s.set_alerts(room.clone(), mode)?;
                                                 Ok(room)
                                             },
-                                            move |v, room, _, _| {
+                                            move |v, room, _, cx| {
                                                 if let Some(chat) =
                                                     v.rooms.iter_mut().find(|c| c.id == room)
                                                 {
                                                     chat.alerts = mode;
                                                 }
+                                                cx.emit(settings::Change::RefreshRooms);
                                             },
                                         );
                                     });

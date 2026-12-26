@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::base::Disableable;
 use component::Sizable;
 use element_native::QueueAction;
 
@@ -546,46 +547,65 @@ impl Messenger {
         }
         if self.pending_delete.as_ref() == Some(&id) {
             return row
+                .p_1()
+                .gap_2()
                 .child(
-                    Button::new(("cancel-delete", index))
-                        .compact()
-                        .label(crate::tr::cancel())
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.pending_delete = None;
-                            cx.notify();
-                        })),
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tone(0x18191c))
+                        .child(crate::tr::delete_for_everyone()),
                 )
                 .child(
-                    Button::new(("confirm-delete", index))
-                        .compact()
-                        .label(crate::tr::delete_for_everyone())
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.busy || v.pending_delete.as_ref() != Some(&id) {
-                                return;
-                            }
-                            let (Some(session), Some(chat)) = (v.session.clone(), &v.current)
-                            else {
-                                return;
-                            };
-                            let room = chat.id.clone();
-                            let target = id.clone();
-                            v.pending_delete = None;
-                            v.action_menu = None;
-                            v.run(
-                                w,
-                                cx,
-                                move || {
-                                    session.delete_message(room, target.clone())?;
-                                    Ok(target)
-                                },
-                                |v, deleted, _, cx| {
-                                    if v.reply.as_ref() == Some(&deleted) {
-                                        v.reply = None;
-                                        v.save_draft(cx);
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new(("cancel-delete", index))
+                                .compact()
+                                .disabled(self.busy)
+                                .label(crate::tr::cancel())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.pending_delete = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("confirm-delete", index))
+                                .compact()
+                                .danger()
+                                .disabled(self.busy)
+                                .label(crate::tr::delete())
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if v.busy || v.pending_delete.as_ref() != Some(&id) {
+                                        return;
                                     }
-                                },
-                            );
-                        })),
+                                    let (Some(session), Some(chat)) =
+                                        (v.session.clone(), &v.current)
+                                    else {
+                                        return;
+                                    };
+                                    let room = chat.id.clone();
+                                    let target = id.clone();
+                                    v.pending_delete = None;
+                                    v.action_menu = None;
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || {
+                                            session.delete_message(room, target.clone())?;
+                                            Ok(target)
+                                        },
+                                        |v, deleted, _, cx| {
+                                            if v.reply.as_ref() == Some(&deleted) {
+                                                v.reply = None;
+                                                v.save_draft(cx);
+                                            }
+                                        },
+                                    );
+                                })),
+                        ),
                 );
         }
         let row = row.when(!post.undecrypted && self.selected_posts.is_empty(), |d| {

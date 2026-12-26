@@ -435,9 +435,14 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sheet = self.in_settings && self.panel == Panel::Manage;
-        let section = if sheet {
+        let profile_modal = self.in_settings && self.panel == Panel::Manage;
+        let account_modal =
+            self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget);
+        let sheet = profile_modal || account_modal;
+        let section = if profile_modal {
             self.manager.from_settings.unwrap_or(Panel::General)
+        } else if account_modal {
+            Panel::Account
         } else {
             self.panel
         };
@@ -636,7 +641,23 @@ impl Messenger {
                             ),
                     ),
             )
-            .when(sheet, |d| d.child(self.profile_sheet(cx)))
+            .when(profile_modal, |d| d.child(self.profile_sheet(cx)))
+            .when(account_modal, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .occlude()
+                        .bg(appearance::scrim())
+                        .p_4()
+                        .tab_group()
+                        .child(self.account_panel(cx)),
+                )
+            })
+            .children(self.danger_warning_sheet(cx))
     }
 
     pub(super) fn close_drawer(&mut self, w: &mut Window, cx: &mut Context<Self>) {

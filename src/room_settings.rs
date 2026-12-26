@@ -43,12 +43,25 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
+        if let Some((open_id, handle)) = self.room_settings_window.clone() {
+            if open_id == id
+                && handle
+                    .update(cx, |_, window, _| window.activate_window())
+                    .is_ok()
+            {
+                return;
+            }
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            self.room_settings_window = None;
+        }
         let owner = cx.entity();
-        let task =
-            gpui_kit::open_window(window_size::Kind::Settings.options(cx), cx, move |w, cx| {
-                w.set_window_title(tr::room_settings());
-                cx.new(|cx| {
-                    let mut v = Self::new(w, cx);
+        let target_id = id.clone();
+        let kind = window_size::Kind::Settings;
+        let task = gpui_kit::open_window(kind.options(cx), cx, move |w, cx| {
+            w.set_window_title(tr::room_settings());
+            cx.new(|cx| {
+                kind.observe(w, cx);
+                let mut v = Self::new(w, cx);
                     v.search = Self::filter_input(w, cx, tr::search_settings());
                     v.address = Self::filter_input(w, cx, tr::name_or_alias_server());
                     let main = owner.read(cx);
@@ -96,14 +109,26 @@ impl Messenger {
         cx.spawn_in(w, async move |this, cx| {
             let opened = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                let Ok((_, child)) = opened else {
+                let Ok((window, child)) = opened else {
                     v.error = Some(ChatError::Storage);
                     cx.notify();
                     return;
                 };
+                v.room_settings_window = Some((target_id.clone(), window));
+                cx.observe_release_in(&child, w, move |v, _, _, _| {
+                    if v.room_settings_window
+                        .as_ref()
+                        .is_some_and(|(_, h)| *h == window)
+                    {
+                        v.room_settings_window = None;
+                    }
+                })
+                .detach();
                 cx.subscribe_in(&child, w, |v, _, change: &settings::Change, w, cx| {
-                    if matches!(change, settings::Change::OpenNotifications) {
-                        v.open_notification_settings(w, cx);
+                    match change {
+                        settings::Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        settings::Change::RefreshRooms => v.refresh(w, cx),
+                        _ => {}
                     }
                 })
                 .detach();
@@ -318,7 +343,10 @@ impl Messenger {
                                             w,
                                             cx,
                                             move || s.set_favourite(id, on),
-                                            |v, _, w, cx| v.refresh(w, cx),
+                                            |v, _, w, cx| {
+                                                v.refresh(w, cx);
+                                                cx.emit(settings::Change::RefreshRooms);
+                                            },
                                         );
                                     })),
                             ),
@@ -419,13 +447,26 @@ impl Messenger {
                     div()
                         .flex()
                         .flex_wrap()
+                        .justify_end()
                         .gap_2()
-                        .child(Button::new("cancel-change").label(tr::cancel()).on_click(
-                            cx.listener(move |v, _, _, cx| v.select_room_section(section, cx)),
-                        ))
+                        .child(
+                            Button::new("cancel-change")
+                                .disabled(self.busy)
+                                .label(tr::cancel())
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.select_room_section(section, cx)
+                                })),
+                        )
                         .child(
                             Button::new("confirm-change")
-                                .when(matches!(change, RemoveLocal { .. }), |b| b.danger())
+                                .disabled(self.busy)
+                                .when(matches!(change, RemoveLocal { .. } | Unpublish { .. }), |b| {
+                                    b.danger()
+                                })
+                                .when(
+                                    !matches!(change, RemoveLocal { .. } | Unpublish { .. }),
+                                    |b| b.primary(),
+                                )
                                 .label(label)
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.change_room(Some(change.clone()), None, w, cx)

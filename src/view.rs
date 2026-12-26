@@ -2107,7 +2107,7 @@ impl Render for Messenger {
         }
         if self.privacy.locked {
             self.motion = Default::default();
-            return self.lock_view(cx).when(cfg!(target_os = "macos"), |d| {
+            let locked = self.lock_view(cx).when(cfg!(target_os = "macos"), |d| {
                 d.child(
                     div()
                         .absolute()
@@ -2117,17 +2117,45 @@ impl Render for Messenger {
                         .child(drawer::title_row(px(54.))),
                 )
             });
+            #[cfg(target_os = "macos")]
+            let locked = self.menu_actions(locked, cx);
+            return locked;
         }
         if self.room_settings.is_some() {
-            return self
+            let room = self
                 .render_room_settings(window, cx)
                 .track_focus(&self.focus)
                 .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| {
                     v.privacy.activity.set(Some(std::time::Instant::now()));
-                    if e.keystroke.key == "escape" && v.cancel_group_edit(w, cx) {
+                    let key = &e.keystroke;
+                    let m = key.modifiers;
+                    let primary = if cfg!(target_os = "macos") {
+                        m.platform && !m.control
+                    } else {
+                        m.control && !m.platform
+                    };
+                    if primary
+                        && !m.shift
+                        && !m.alt
+                        && matches!(key.key.to_lowercase().as_str(), "w" | "ц")
+                        && !v.busy
+                    {
+                        w.remove_window();
                         cx.stop_propagation();
+                        w.prevent_default();
+                        return;
+                    }
+                    if key.key == "escape"
+                        && !e.is_held
+                        && (v.cancel_group_edit(w, cx) || v.escape_room_settings(w, cx))
+                    {
+                        cx.stop_propagation();
+                        w.prevent_default();
                     }
                 }));
+            #[cfg(target_os = "macos")]
+            let room = self.menu_actions(room, cx);
+            return room;
         }
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
@@ -2168,7 +2196,7 @@ impl Render for Messenger {
                 | Panel::Appearance
                 | Panel::Devices
                 | Panel::Backup
-        );
+        ) || (self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget));
         self.update_motion(drawer, window, cx);
         let root = self
             .format_actions(div(), window, cx)
@@ -2184,7 +2212,7 @@ impl Render for Messenger {
         let notice = self.notice_banner(cx);
         let error = self
             .error_banner()
-            .filter(|_| !drawer && !restoring && !self.checking_server_form());
+            .filter(|_| !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats);
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed

@@ -377,6 +377,8 @@ impl Messenger {
                     .max_w_full()
                     .p_6()
                     .rounded(px(24.))
+                    .border_1()
+                    .border_color(appearance::surface_border())
                     .shadow_md()
                     .bg(tone(0xffffff))
                     .flex()
@@ -403,7 +405,7 @@ impl Messenger {
                     .child(
                         div()
                             .text_center()
-                            .text_color(tone(if p.failed || p.unavailable {
+                            .text_color(tone(if p.failed || p.unavailable || p.invalid {
                                 0xa93324
                             } else {
                                 0x536980
@@ -412,7 +414,8 @@ impl Messenger {
                     )
                     .when(pin && p.options.limit > 0, |d| {
                         let left = p.options.limit.saturating_sub(p.failures);
-                        d.child(div().text_center().text_color(tone(0xa93324)).child(
+                        let color = if p.failures > 0 { 0xa93324 } else { 0x536980 };
+                        d.child(div().text_center().text_color(tone(color)).child(
                             if left == 1 {
                                 tr::last_attempt_an_incorrect_pin_or_passphrase().to_owned()
                             } else {
@@ -432,11 +435,15 @@ impl Messenger {
                             .primary()
                             .w_full()
                             .label(if p.unavailable {
-                                tr::restart()
-                            } else if p.until.is_some() {
-                                tr::please_wait()
+                                tr::restart().to_owned()
+                            } else if let Some(until) = p.until {
+                                let secs = until
+                                    .saturating_duration_since(Instant::now())
+                                    .as_secs()
+                                    .max(1);
+                                format!("{} ({secs}s)", tr::please_wait())
                             } else {
-                                tr::unlock()
+                                tr::unlock().to_owned()
                             })
                             .disabled(p.checking || p.until.is_some())
                             .on_click(cx.listener(|v, _, w, cx| v.unlock(w, cx))),
@@ -460,7 +467,8 @@ impl Messenger {
                 return;
             }
         }
-        self.reset_lock_form(w, cx);
+        self.privacy.invalid = false;
+        self.privacy.failed = false;
         if self.in_settings {
             cx.emit(settings::Change::ConfigureLock(next, code))
         } else {
@@ -552,12 +560,12 @@ impl Messenger {
                         ),
                     )
                     .when(o.pin, |d| {
-                        d.child(
+                        d.child(drawer::separator()).child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .pb_2()
+                                .py_2()
                                 .child(Input::new(&self.pin).aria_label(tr::pin_or_passphrase()))
                                 .child(
                                     Input::new(&self.pin_confirm)
@@ -626,25 +634,29 @@ impl Messenger {
                             |o, n| o.limit = n as u8,
                         ))
                         .when(o.limit != 0, |d| {
-                            d.child(
-                                div()
-                                    .text_color(tone(0xa93324))
-                                    .child(tr::anyone_entering_wrong_pins_or_passphrases_can()),
-                            )
-                            .child(
-                                drawer::form_row()
-                                    .child(div().min_w_0().flex_1().child(label))
-                                    .child(
-                                        Switch::new("confirm-erase")
-                                            .color(rgb(0x087aff))
-                                            .accessibility_label(label)
-                                            .checked(p.confirmed)
-                                            .on_change(cx.listener(|v, b: &bool, _, cx| {
-                                                v.privacy.confirmed = *b;
-                                                cx.notify()
-                                            })),
-                                    ),
-                            )
+                            d.child(drawer::separator())
+                                .child(
+                                    div()
+                                        .py_2()
+                                        .text_sm()
+                                        .text_color(tone(0xa93324))
+                                        .child(tr::anyone_entering_wrong_pins_or_passphrases_can()),
+                                )
+                                .child(drawer::separator())
+                                .child(
+                                    drawer::form_row()
+                                        .child(div().min_w_0().flex_1().child(label))
+                                        .child(
+                                            Switch::new("confirm-erase")
+                                                .color(rgb(0x087aff))
+                                                .accessibility_label(label)
+                                                .checked(p.confirmed)
+                                                .on_change(cx.listener(|v, b: &bool, _, cx| {
+                                                    v.privacy.confirmed = *b;
+                                                    cx.notify()
+                                                })),
+                                        ),
+                                )
                         })
                     }),
             )
@@ -660,9 +672,27 @@ impl Messenger {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .justify_end()
                     .gap_2()
                     .py_2()
+                    .when(p.enabled, |d| {
+                        d.child(
+                            Button::new("disable-lock")
+                                .danger()
+                                .disabled(p.checking)
+                                .label(tr::disable())
+                                .on_click(cx.listener(|v, _, w, cx| v.save_security(false, w, cx))),
+                        )
+                        .child(Button::new("lock-now").label(tr::lock_now()).on_click(
+                            cx.listener(|v, _, w, cx| {
+                                if v.in_settings {
+                                    cx.emit(settings::Change::Lock)
+                                } else {
+                                    v.lock_screen(w, cx)
+                                }
+                            }),
+                        ))
+                    })
+                    .child(div().flex_1())
                     .child(
                         Button::new("screen-lock")
                             .primary()
@@ -673,24 +703,7 @@ impl Messenger {
                                 tr::enable_lock()
                             })
                             .on_click(cx.listener(|v, _, w, cx| v.save_security(true, w, cx))),
-                    )
-                    .when(p.enabled, |d| {
-                        d.child(Button::new("lock-now").label(tr::lock_now()).on_click(
-                            cx.listener(|v, _, w, cx| {
-                                if v.in_settings {
-                                    cx.emit(settings::Change::Lock)
-                                } else {
-                                    v.lock_screen(w, cx)
-                                }
-                            }),
-                        ))
-                        .child(
-                            Button::new("disable-lock")
-                                .disabled(p.checking)
-                                .label(tr::disable())
-                                .on_click(cx.listener(|v, _, w, cx| v.save_security(false, w, cx))),
-                        )
-                    }),
+                    ),
             )
             .child(
                 drawer::form_group().children(
@@ -777,23 +790,50 @@ impl Messenger {
                             ),
                     ),
             )
-            .when_some(p.pending_danger, |d, option| {
-                let warning = element_native::danger_warning(option);
-                d.child(
+    }
+
+    pub(super) fn danger_warning_sheet(&self, cx: &Context<Self>) -> Option<Div> {
+        let option = self.privacy.pending_danger?;
+        let warning = element_native::danger_warning(option);
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .bg(appearance::scrim())
+                .p_4()
+                .tab_group()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|v, _, _, cx| {
+                        v.privacy.pending_danger = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
                     div()
                         .id("danger-warning")
                         .test_support()
-                        .mt_2()
-                        .p_3()
-                        .rounded_xl()
+                        .w(px(420.))
+                        .max_w_full()
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .p_4()
+                        .rounded(px(14.))
                         .border_1()
                         .border_color(tone(0xa93324))
+                        .shadow_lg()
                         .bg(tone(0xfff5f4))
                         .flex()
                         .flex_col()
                         .gap_2()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
+                                .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(tone(0xa93324))
                                 .child(warning.title),
@@ -810,10 +850,9 @@ impl Messenger {
                                 .flex()
                                 .justify_end()
                                 .gap_2()
-                                .pt_1()
+                                .pt_2()
                                 .child(
                                     Button::new("danger-cancel")
-                                        .compact()
                                         .label(tr::cancel())
                                         .on_click(cx.listener(|v, _, _, cx| {
                                             v.privacy.pending_danger = None;
@@ -822,7 +861,6 @@ impl Messenger {
                                 )
                                 .child(
                                     Button::new("danger-confirm")
-                                        .compact()
                                         .danger()
                                         .label(warning.confirm_label)
                                         .on_click(cx.listener(|v, _, _, cx| {
@@ -830,8 +868,8 @@ impl Messenger {
                                         })),
                                 ),
                         ),
-                )
-            })
+                ),
+        )
     }
 }
 

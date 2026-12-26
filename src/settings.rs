@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) enum Change {
     OpenNotifications,
+    RefreshRooms,
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
@@ -204,6 +205,7 @@ impl Messenger {
                     }
                     match change {
                         Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        Change::RefreshRooms => v.refresh(w, cx),
                         Change::Appearance(value) => {
                             v.reader_list = None;
                             v.appearance = value.clone();
