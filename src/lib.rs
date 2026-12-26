@@ -151,6 +151,7 @@ pub struct Post {
     pub duration_ms: Option<u64>,
     pub coordinates: Option<String>,
     pub filename: Option<String>,
+    pub file_size: Option<u64>,
     pub timestamp: u64,
     pub reply_to: Option<String>,
     pub thread_root: Option<String>,
@@ -172,6 +173,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     let mut thread_root = None;
     let mut forwardable = false;
     let mut filename = None;
+    let mut file_size = None;
     let mut media = None;
     let mut duration_ms = None;
     let mut coordinates = None;
@@ -195,6 +197,14 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                 .map(|name| security::sanitize_display_text(&name));
             media = media::kind(&original.content.msgtype);
             use ruma::events::room::message::MessageType;
+            file_size = match &original.content.msgtype {
+                MessageType::File(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Audio(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Video(m) => m.info.as_ref().and_then(|i| i.size),
+                MessageType::Image(m) => m.info.as_ref().and_then(|i| i.size),
+                _ => None,
+            }
+            .map(u64::from);
             duration_ms = match &original.content.msgtype {
                 MessageType::Audio(m) => m.info.as_ref().and_then(|i| i.duration),
                 MessageType::Video(m) => m.info.as_ref().and_then(|i| i.duration),
@@ -254,6 +264,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         edited: false,
         reactions: Vec::new(),
         filename,
+        file_size,
         media,
         duration_ms,
         coordinates,

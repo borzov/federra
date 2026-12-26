@@ -73,6 +73,7 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
             edited: false,
             reactions: Vec::new(),
             filename: None,
+            file_size: None,
             media: None,
             duration_ms: None,
             coordinates: None,

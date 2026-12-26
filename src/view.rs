@@ -2106,6 +2106,8 @@ impl Messenger {
                                     element_native::MediaKind::Document
                                         | element_native::MediaKind::Audio
                                         | element_native::MediaKind::Voice
+                                        | element_native::MediaKind::Photo
+                                        | element_native::MediaKind::Sticker
                                 )
                             ),
                         |d| {
