@@ -194,7 +194,7 @@ impl Global {
 }
 impl Messenger {
     pub(super) fn show_global(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.connection == Some(Connection::Expired) {
+        if self.connection == Some(Connection::Expired) || self.inline_recording() {
             return;
         }
         self.focus_search(w, cx);

@@ -133,6 +133,7 @@ impl Messenger {
         if self.privacy.locked
             || self.panel != Panel::Chats
             || self.busy
+            || self.inline_recording()
             || self.has_modal_overlay()
             || self.connection == Some(Connection::Expired)
             || self.current.as_ref().is_none_or(|c| &c.id != id)

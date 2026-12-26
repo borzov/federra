@@ -18,6 +18,9 @@ fn input(
 
 impl Messenger {
     pub(super) fn new_poll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recording() {
+            return;
+        }
         let question = input(crate::tr::question(), w, cx);
         question.update(cx, |f, cx| f.focus(w, cx));
         self.poll_draft = Some(PollDraft {

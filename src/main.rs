@@ -765,7 +765,17 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.run_guarded(false, window, cx, job, done);
+        self.run_guarded(false, false, window, cx, job, done);
+    }
+
+    fn run_from_recorder<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.run_guarded(false, true, window, cx, job, done);
     }
 
     fn run_account_change<T: Send + 'static>(
@@ -775,18 +785,19 @@ impl Messenger {
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.run_guarded(true, window, cx, job, done);
+        self.run_guarded(true, false, window, cx, job, done);
     }
 
     fn run_guarded<T: Send + 'static>(
         &mut self,
         allow_expired: bool,
+        allow_recording: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         job: impl FnOnce() -> Result<T, ChatError> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.busy || self.inline_recording() {
+        if self.busy || (!allow_recording && self.inline_recording()) {
             return;
         }
         self.clear_typing(cx);
@@ -860,10 +871,10 @@ impl Messenger {
             self.pins.cached.clear();
             self.pins.fetched_key = None;
         } else {
-            let valid_ids = &self.pins.ids;
+            let remote_ids = &page.pinned_remote;
             let mut merged = page.pinned_posts;
             for existing in self.pins.cached.drain(..) {
-                if valid_ids.iter().any(|id| id == &existing.id)
+                if remote_ids.iter().any(|id| id == &existing.id)
                     && !page.posts.iter().any(|p| p.id == existing.id)
                     && !merged.iter().any(|p| p.id == existing.id)
                 {
@@ -871,7 +882,8 @@ impl Messenger {
                 }
             }
             merged.retain(|p| {
-                valid_ids.iter().any(|id| id == &p.id) && !page.posts.iter().any(|q| q.id == p.id)
+                self.pins.ids.iter().any(|id| id == &p.id)
+                    && !page.posts.iter().any(|q| q.id == p.id)
             });
             self.pins.cached = merged;
         }
@@ -1165,7 +1177,7 @@ impl Messenger {
                     .spawn(async move { session.fetch_pinned_posts(room_id) })
                     .await;
                 match fetched {
-                    Ok(mut posts) => {
+                    Ok((mut posts, incomplete)) => {
                         let _ = this.update(cx, |v, cx| {
                             if v.session
                                 .as_ref()
@@ -1182,6 +1194,16 @@ impl Messenger {
                                 cx.notify();
                             }
                         });
+                        if incomplete {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(5))
+                                .await;
+                            let _ = this.update(cx, |v, _| {
+                                if v.pins.fetch_gen == generation {
+                                    v.pins.fetched_key = None;
+                                }
+                            });
+                        }
                     }
                     Err(_) => {
                         cx.background_executor()

@@ -80,11 +80,18 @@ pub(super) fn format_chat_export(
     room_id: &str,
     posts: &[Post],
     names: &HashMap<String, String>,
+    has_older: bool,
     format: ChatExportFormat,
 ) -> String {
     match format {
         ChatExportFormat::Txt => {
-            let mut out = format!("{title} ({room_id})\n{}\n\n", "=".repeat(40));
+            let mut out = format!("{title} ({room_id})\n{}\n", "=".repeat(40));
+            if has_older {
+                out.push_str(
+                    "[Note: Contains locally cached messages. Load older history in chat to include earlier messages.]\n",
+                );
+            }
+            out.push('\n');
             for post in posts {
                 let ts = export_timestamp(post.timestamp);
                 let sender = export_sender(&post.sender, names);
@@ -107,8 +114,13 @@ pub(super) fn format_chat_export(
         ChatExportFormat::Html => {
             let esc_title = escape_html(title);
             let esc_room = escape_html(room_id);
+            let partial_note = if has_older {
+                " · partial local cache (load older messages in chat for full history)"
+            } else {
+                ""
+            };
             let mut out = format!(
-                "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{esc_title}</title>\n<style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#f7f7f8;color:#18191c}}h1{{font-size:20px;margin-bottom:4px}}.meta{{color:#62758c;font-size:12px;margin-bottom:20px}}.msg{{background:#fff;border:1px solid #e6ecf2;border-radius:10px;padding:10px 14px;margin-bottom:10px}}.hdr{{display:flex;justify-content:space-between;font-size:12px;color:#62758c;margin-bottom:4px}}.sender{{font-weight:600;color:#146fc8}}.body{{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.45}}.file{{font-size:12px;color:#62758c;margin-top:4px}}@media(prefers-color-scheme:dark){{body{{background:#191c22;color:#f4f5f6}}.meta,.hdr,.file{{color:#b8bec9}}.msg{{background:#292a30;border-color:#35485d}}.sender{{color:#8dd2ff}}}}</style>\n</head>\n<body>\n<h1>{esc_title}</h1>\n<div class=\"meta\">{esc_room}</div>\n"
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{esc_title}</title>\n<style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#f7f7f8;color:#18191c}}h1{{font-size:20px;margin-bottom:4px}}.meta{{color:#62758c;font-size:12px;margin-bottom:20px}}.msg{{background:#fff;border:1px solid #e6ecf2;border-radius:10px;padding:10px 14px;margin-bottom:10px}}.hdr{{display:flex;justify-content:space-between;font-size:12px;color:#62758c;margin-bottom:4px}}.sender{{font-weight:600;color:#146fc8}}.body{{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.45}}.file{{font-size:12px;color:#62758c;margin-top:4px}}@media(prefers-color-scheme:dark){{body{{background:#191c22;color:#f4f5f6}}.meta,.hdr,.file{{color:#b8bec9}}.msg{{background:#292a30;border-color:#35485d}}.sender{{color:#8dd2ff}}}}</style>\n</head>\n<body>\n<h1>{esc_title}</h1>\n<div class=\"meta\">{esc_room}{partial_note}</div>\n"
             );
             for post in posts {
                 let ts = escape_html(&export_timestamp(post.timestamp));
@@ -158,6 +170,7 @@ pub(super) fn format_chat_export(
             let payload = serde_json::json!({
                 "room_id": room_id,
                 "title": title,
+                "complete_history": !has_older,
                 "exported_messages": messages.len(),
                 "messages": messages,
             });
@@ -218,7 +231,7 @@ impl Messenger {
         let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
             return;
         };
-        if self.busy || self.connection == Some(Connection::Expired) {
+        if self.busy || self.inline_recording() || self.connection == Some(Connection::Expired) {
             return;
         }
         let room = chat.id.clone();
@@ -293,8 +306,10 @@ impl Messenger {
             return;
         };
         let suggested = sanitize_export_filename(&chat.title, format.extension());
-        let posts = self.posts.clone();
-        let names = self.people.names.clone();
+        let session = self.session.clone();
+        let fallback_posts = self.posts.clone();
+        let fallback_names = self.people.names.clone();
+        let fallback_older = self.older;
         let title = chat.title.clone();
         let room_id = chat.id.clone();
         let picker = cx.prompt_for_new_path(&dir, Some(&suggested));
@@ -317,8 +332,16 @@ impl Messenger {
                     w,
                     cx,
                     move || {
-                        let content =
-                            format_chat_export(&title, &room_id, &posts, &names, format);
+                        let (posts, names, has_older) = match session
+                            .as_ref()
+                            .and_then(|s| s.export_room_posts(room_id.clone()).ok())
+                        {
+                            Some(full) => (full.posts, full.names, full.has_older),
+                            None => (fallback_posts, fallback_names, fallback_older),
+                        };
+                        let content = format_chat_export(
+                            &title, &room_id, &posts, &names, has_older, format,
+                        );
                         let mut file =
                             std::fs::File::create(&path).map_err(|_| ChatError::Attachment)?;
                         file.write_all(content.as_bytes())
@@ -469,17 +492,20 @@ mod paste_tests {
             "!room:example.org",
             std::slice::from_ref(&post),
             &names,
+            true,
             super::ChatExportFormat::Txt,
         );
         assert!(txt.contains("Alice <Admin>: Hello <script>"));
         assert!(txt.contains("[file: report <1>.pdf]"));
         assert!(txt.contains("(edited)"));
+        assert!(txt.contains("locally cached messages"));
 
         let html = super::format_chat_export(
             "Team <1>",
             "!room:example.org",
             std::slice::from_ref(&post),
             &names,
+            false,
             super::ChatExportFormat::Html,
         );
         assert!(!html.contains("<script>"));
@@ -492,10 +518,12 @@ mod paste_tests {
             "!room:example.org",
             &[post],
             &names,
+            false,
             super::ChatExportFormat::Json,
         );
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed["room_id"], "!room:example.org");
+        assert_eq!(parsed["complete_history"], true);
         assert_eq!(parsed["exported_messages"], 1);
         assert_eq!(parsed["messages"][0]["event_id"], "$e1");
         assert_eq!(parsed["messages"][0]["edited"], true);

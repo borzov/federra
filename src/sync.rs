@@ -125,6 +125,9 @@ pub struct SyncFeed {
     pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
     pending: watch::Receiver<Option<VerificationRequest>>,
+    #[cfg(feature = "desktop")]
+    pending_users:
+        Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>>,
     updates: Mutex<watch::Receiver<Connection>>,
     wake: Arc<Notify>,
     worker: std::sync::Mutex<Option<JoinHandle<()>>>,
@@ -143,6 +146,8 @@ impl SyncFeed {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
         let (requests, pending) = watch::channel(None);
+        #[cfg(feature = "desktop")]
+        let pending_users = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
         let room_cache = Arc::new(std::sync::Mutex::new(RoomMetaCache::default()));
@@ -154,6 +159,8 @@ impl SyncFeed {
             sender,
             wake.clone(),
             requests,
+            #[cfg(feature = "desktop")]
+            pending_users.clone(),
             notices.clone(),
         ));
         Self {
@@ -161,6 +168,8 @@ impl SyncFeed {
             room_cache,
             notices,
             pending,
+            #[cfg(feature = "desktop")]
+            pending_users,
             updates: Mutex::new(receiver),
             wake,
             worker: std::sync::Mutex::new(Some(worker)),
@@ -183,6 +192,17 @@ impl SyncFeed {
 
     pub(super) fn pending(&self) -> Option<VerificationRequest> {
         self.pending.borrow().clone()
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn pending_user(&self, user: &UserId) -> Option<VerificationRequest> {
+        let mut guard = self.pending_users.lock().unwrap_or_else(|e| e.into_inner());
+        let req = guard.get(user).cloned()?;
+        if req.is_done() || req.is_cancelled() || req.is_passive() {
+            guard.remove(user);
+            return None;
+        }
+        Some(req)
     }
 
     pub(super) fn abort(&self) {
@@ -276,6 +296,9 @@ async fn listen(
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
     requests: watch::Sender<Option<VerificationRequest>>,
+    #[cfg(feature = "desktop")] pending_users: Arc<
+        std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>,
+    >,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
 ) {
     let mut delay = Duration::from_secs(1);
@@ -416,6 +439,36 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
+                    #[cfg(feature = "desktop")]
+                    for room in response.rooms.joined.values() {
+                        for item in &room.timeline.events {
+                            if let Ok(AnySyncTimelineEvent::MessageLike(
+                                AnySyncMessageLikeEvent::RoomMessage(
+                                    SyncRoomMessageEvent::Original(ev),
+                                ),
+                            )) = item.raw().deserialize()
+                                && ev.sender != me
+                                && matches!(
+                                    ev.content.msgtype,
+                                    ruma::events::room::message::MessageType::VerificationRequest(
+                                        _
+                                    )
+                                )
+                                && let Some(req) = client
+                                    .encryption()
+                                    .get_verification_request(&ev.sender, &ev.event_id)
+                                    .await
+                                && !req.is_done()
+                                && !req.is_cancelled()
+                                && !req.is_passive()
+                            {
+                                pending_users
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(ev.sender.clone(), req);
+                            }
+                        }
+                    }
                     {
                         let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, room) in &response.rooms.joined {

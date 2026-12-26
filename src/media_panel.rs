@@ -126,7 +126,7 @@ impl Messenger {
     }
 
     pub(super) fn show_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.inline_recording() {
             return;
         }
         self.media = Some(Self::media_panel(w, cx));
@@ -243,7 +243,7 @@ impl Messenger {
                 self.error = Some(err);
                 cx.notify()
             }
-            Ok((samples, rate)) => self.run(
+            Ok((samples, rate)) => self.run_from_recorder(
                 w,
                 cx,
                 move || {

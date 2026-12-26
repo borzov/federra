@@ -75,6 +75,8 @@ pub use store::{
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
+#[cfg(feature = "desktop")]
+pub use timeline::ExportedRoom;
 pub use timeline::{History, RoomPeople, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;

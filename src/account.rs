@@ -531,7 +531,10 @@ impl Messenger {
         self.show_recovery = false;
         self.local_data = false;
         self.backup_note = None;
+        self.key_file_note = None;
         self.recovery
+            .update(cx, |field, cx| field.set_value("", w, cx));
+        self.key_passphrase
             .update(cx, |field, cx| field.set_value("", w, cx));
         match self.panel {
             Panel::DeleteAccount => {

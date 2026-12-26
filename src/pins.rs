@@ -44,7 +44,8 @@ impl Session {
 #[cfg(feature = "desktop")]
 impl Session {
     /// Load pinned event previews from local cache or the homeserver so older pins remain readable.
-    pub fn fetch_pinned_posts(&self, id: String) -> Result<Vec<Post>, ChatError> {
+    /// Returns `(posts, incomplete)` where `incomplete` is true when at least one remote lookup failed.
+    pub fn fetch_pinned_posts(&self, id: String) -> Result<(Vec<Post>, bool), ChatError> {
         let room = self.joined(&id)?;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         self.runtime.block_on(async {
@@ -56,11 +57,12 @@ impl Session {
                 .or_else(|| room.pinned_event_ids())
                 .unwrap_or_default();
             if pins.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             let encrypted = room.encryption_state().is_encrypted();
             let blocked = organize::blocked_users(&self.client);
             let mut result = Vec::new();
+            let mut incomplete = false;
             for pin_id in pins.into_iter().rev().take(25) {
                 if let Ok((original, related)) = self.cached_events(&room, &pin_id).await {
                     let mut pin_edits = edits::Edits::new(&blocked);
@@ -73,18 +75,24 @@ impl Session {
                         continue;
                     }
                 }
-                if let Ok(event) = room.event(&pin_id, None).await
-                    && let Some(original) = edits::CachedEvent::read(&event, encrypted)
-                    && !blocked.contains(original.event.sender())
-                {
-                    let mut pin_edits = edits::Edits::new(&blocked);
-                    if let Some(mut item) = pin_edits.cached(original, me) {
-                        item.pinned = true;
-                        result.push(item);
+                match room.event(&pin_id, None).await {
+                    Ok(event) => {
+                        if let Some(original) = edits::CachedEvent::read(&event, encrypted)
+                            && !blocked.contains(original.event.sender())
+                        {
+                            let mut pin_edits = edits::Edits::new(&blocked);
+                            if let Some(mut item) = pin_edits.cached(original, me) {
+                                item.pinned = true;
+                                result.push(item);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        incomplete = true;
                     }
                 }
             }
-            Ok(result)
+            Ok((result, incomplete))
         })
     }
 }

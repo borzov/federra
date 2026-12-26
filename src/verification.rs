@@ -199,7 +199,21 @@ impl Session {
         if self.client.user_id() == Some(uid.as_ref()) {
             return Err(ChatError::Verification);
         }
+        let pending = self.sync_feed().pending_user(&uid);
         let request = self.runtime.block_on(async {
+            if let Some(request) = pending
+                && matches!(
+                    request.state(),
+                    Request::Requested { ref their_methods, .. }
+                        if their_methods.contains(&VerificationMethod::SasV1)
+                )
+            {
+                request
+                    .accept_with_methods(vec![VerificationMethod::SasV1])
+                    .await
+                    .map_err(|_| ChatError::Verification)?;
+                return Ok(request);
+            }
             let identity = self
                 .client
                 .encryption()
