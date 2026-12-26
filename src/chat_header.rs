@@ -128,13 +128,37 @@ impl Messenger {
             );
             return;
         }
+        let fallback = self
+            .pins
+            .cached
+            .iter()
+            .find(|post| post.id == event)
+            .cloned();
         let Some(timeline) = self.timeline.clone() else {
+            if let Some(post) = fallback {
+                self.show_hit(
+                    element_native::ArchiveHit {
+                        target: event,
+                        posts: vec![post],
+                    },
+                    cx,
+                );
+            }
             return;
         };
         self.run(
             w,
             cx,
-            move || timeline.archive_event(event),
+            move || match timeline.archive_event(event.clone()) {
+                Ok(hit) => Ok(hit),
+                Err(ChatError::Archive) => fallback
+                    .map(|post| element_native::ArchiveHit {
+                        target: event,
+                        posts: vec![post],
+                    })
+                    .ok_or(ChatError::Archive),
+                Err(err) => Err(err),
+            },
             |v, hit, _, cx| v.show_hit(hit, cx),
         );
     }

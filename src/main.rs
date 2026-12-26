@@ -794,14 +794,30 @@ impl Messenger {
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
-        if !page.pinned_posts.is_empty() {
-            for post in page.pinned_posts {
-                if !self.pins.cached.iter().any(|p| p.id == post.id) {
-                    self.pins.cached.push(post);
+        if self.pins.ids != page.pinned_ids {
+            self.pins.fetch_gen = self.pins.fetch_gen.wrapping_add(1);
+            self.pins.fetched_key = None;
+            self.pins.ids = page.pinned_ids;
+        }
+        if page.pin_count == 0 {
+            self.pins.ids.clear();
+            self.pins.cached.clear();
+            self.pins.fetched_key = None;
+        } else {
+            let valid_ids = &self.pins.ids;
+            let mut merged = page.pinned_posts;
+            for existing in self.pins.cached.drain(..) {
+                if valid_ids.iter().any(|id| id == &existing.id)
+                    && !page.posts.iter().any(|p| p.id == existing.id)
+                    && !merged.iter().any(|p| p.id == existing.id)
+                {
+                    merged.push(existing);
                 }
             }
-        } else if page.pin_count == 0 {
-            self.pins.cached.clear();
+            merged.retain(|p| {
+                valid_ids.iter().any(|id| id == &p.id) && !page.posts.iter().any(|q| q.id == p.id)
+            });
+            self.pins.cached = merged;
         }
         if !self.selected_posts.is_empty() {
             self.selected_posts = page
@@ -1012,24 +1028,51 @@ impl Messenger {
         let Some(room_id) = self.current.as_ref().map(|c| c.id.clone()) else {
             return;
         };
+        let key = (room_id.clone(), self.pins.ids.clone());
         if self.pins.total > loaded_pins as u64
             && let Some(session) = self.session.clone()
-            && self.pins.fetched_room.as_deref() != Some(room_id.as_str())
+            && self.pins.fetched_key.as_ref() != Some(&key)
         {
-            self.pins.fetched_room = Some(room_id.clone());
+            self.pins.fetched_key = Some(key);
+            self.pins.fetch_gen = self.pins.fetch_gen.wrapping_add(1);
+            let generation = self.pins.fetch_gen;
+            let expected_session = session.clone();
             let target_room = room_id.clone();
+            let expected_ids = self.pins.ids.clone();
             cx.spawn(async move |this, cx| {
                 let fetched = cx
                     .background_executor()
                     .spawn(async move { session.fetch_pinned_posts(room_id) })
                     .await;
-                if let Ok(posts) = fetched {
-                    let _ = this.update(cx, |v, cx| {
-                        if v.current.as_ref().is_some_and(|c| c.id == target_room) {
-                            v.pins.cached = posts;
-                            cx.notify();
-                        }
-                    });
+                match fetched {
+                    Ok(mut posts) => {
+                        let _ = this.update(cx, |v, cx| {
+                            if v.session
+                                .as_ref()
+                                .is_some_and(|s| Arc::ptr_eq(s, &expected_session))
+                                && v.current.as_ref().is_some_and(|c| c.id == target_room)
+                                && v.pins.fetch_gen == generation
+                                && v.pins.ids == expected_ids
+                            {
+                                posts.retain(|p| {
+                                    v.pins.ids.iter().any(|id| id == &p.id)
+                                        && !v.posts.iter().any(|q| q.id == p.id)
+                                });
+                                v.pins.cached = posts;
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(_) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(5))
+                            .await;
+                        let _ = this.update(cx, |v, _| {
+                            if v.pins.fetch_gen == generation {
+                                v.pins.fetched_key = None;
+                            }
+                        });
+                    }
                 }
             })
             .detach();

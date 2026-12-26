@@ -30,6 +30,8 @@ pub struct History {
     pub can_pin: bool,
     pub pin_count: u64,
     #[cfg(feature = "desktop")]
+    pub pinned_ids: Vec<String>,
+    #[cfg(feature = "desktop")]
     pub pinned_posts: Vec<Post>,
 }
 
@@ -260,6 +262,8 @@ async fn snapshot(
             has_older,
             can_pin: pins::allowed(room, me).await,
             pin_count: pinned.len() as u64,
+            #[cfg(feature = "desktop")]
+            pinned_ids: pinned_ids.iter().map(ToString::to_string).collect(),
             #[cfg(feature = "desktop")]
             pinned_posts,
             pending: Vec::new(),

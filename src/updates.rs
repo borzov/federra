@@ -405,6 +405,7 @@ impl Messenger {
                             request.cancel();
                         }
                         view.poll_draft = None;
+                        view.pins = Default::default();
                         view.close_search();
                         view.suggestions = Default::default();
                         view.thread = None;

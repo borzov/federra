@@ -6,8 +6,10 @@ pub(super) struct Pins {
     pub(super) total: u64,
     pub(super) expanded: bool,
     pub(super) confirm: Option<(String, bool)>,
+    pub(super) ids: Vec<String>,
     pub(super) cached: Vec<Post>,
-    pub(super) fetched_room: Option<String>,
+    pub(super) fetched_key: Option<(String, Vec<String>)>,
+    pub(super) fetch_gen: u64,
 }
 
 impl Messenger {
