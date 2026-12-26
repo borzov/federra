@@ -467,7 +467,7 @@ mod paste_tests {
         let txt = super::format_chat_export(
             "Team / Chat",
             "!room:example.org",
-            &[post.clone()],
+            std::slice::from_ref(&post),
             &names,
             super::ChatExportFormat::Txt,
         );
@@ -478,7 +478,7 @@ mod paste_tests {
         let html = super::format_chat_export(
             "Team <1>",
             "!room:example.org",
-            &[post.clone()],
+            std::slice::from_ref(&post),
             &names,
             super::ChatExportFormat::Html,
         );
