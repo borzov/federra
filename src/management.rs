@@ -572,13 +572,36 @@ impl Messenger {
     }
 
     pub(super) fn chat_info_open(&self) -> bool {
+        let root_is_room = matches!(
+            self.manager.pages.first(),
+            Some((
+                Manage::Room { .. }
+                    | Manage::Member { .. }
+                    | Manage::Members { .. }
+                    | Manage::Message { .. },
+                _
+            ))
+        );
         matches!(
             self.manager.pages.last(),
             Some((
-                Manage::Room { .. } | Manage::Member { .. } | Manage::Members { .. },
+                Manage::Room { .. }
+                    | Manage::Member { .. }
+                    | Manage::Members { .. }
+                    | Manage::Message { .. },
                 _
             ))
-        )
+        ) || (root_is_room
+            && matches!(
+                self.manager.pages.last(),
+                Some((
+                    Manage::Integrations { .. }
+                        | Manage::Invite { .. }
+                        | Manage::Children { .. }
+                        | Manage::Candidates { .. },
+                    _
+                ))
+            ))
     }
 
     pub(super) fn management_title(&self) -> &'static str {
@@ -980,37 +1003,135 @@ impl Messenger {
         }
         if room.is_some() {
             rows.sort_by_key(|(_, r)| !matches!(r.action, Members { .. }));
+        } else if matches!(route, Members { .. }) {
+            rows.sort_by_key(|(_, r)| match &r.action {
+                Members { .. } if r.prompt.is_some() => 0u8,
+                Invite { .. } => 1,
+                _ => 2,
+            });
         }
-        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
-            let id = chat.id.clone();
-            d.child(
-                drawer::row(
-                    "room-options",
-                    include_bytes!("icons/settings.svg"),
-                    tr::room_settings(),
-                    false,
+        let pill = |id: &'static str, icon: &'static [u8], label: &'static str| {
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .py_2()
+                .px_1()
+                .rounded(px(10.))
+                .bg(tone(0xeff4f9))
+                .border_1()
+                .border_color(appearance::surface_border())
+                .cursor_pointer()
+                .hover(|d| d.bg(tone(0xe6f2ff)))
+                .focus_visible(|d| d.border_color(tone(0x2484e8)))
+                .child(
+                    svg()
+                        .data(icon)
+                        .size(px(16.))
+                        .text_color(tone(0x146fc8)),
                 )
-                .test_support()
-                .on_click(cx.listener(move |v, _, w, cx| v.open_room_settings(id.clone(), w, cx))),
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(rems(11. / 13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tone(0x146fc8))
+                        .child(label),
+                )
+        };
+        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
+            let muted = chat.alerts == element_native::Alerts::Silent;
+            let mute_id = chat.id.clone();
+            let settings_id = chat.id.clone();
+            let edit_chat = chat.clone();
+            let can_edit = self.can_edit_group(chat);
+            let show_media = active.is_some() && self.timeline.is_some();
+            d.child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .px_2()
+                    .pb_2()
+                    .child(
+                        pill(
+                            "info-mute",
+                            if muted {
+                                include_bytes!("icons/bell.svg")
+                            } else {
+                                include_bytes!("icons/bell-off.svg")
+                            },
+                            if muted {
+                                tr::unmute()
+                            } else {
+                                tr::mute_chat_action()
+                            },
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            if v.busy {
+                                return;
+                            }
+                            let next = if muted {
+                                element_native::Alerts::Default
+                            } else {
+                                element_native::Alerts::Silent
+                            };
+                            if let Some(s) = v.session.clone() {
+                                let id = mute_id.clone();
+                                v.run(
+                                    w,
+                                    cx,
+                                    move || s.set_alerts(id, next),
+                                    |v, _, w, cx| v.refresh(w, cx),
+                                );
+                            }
+                        })),
+                    )
+                    .when(can_edit, |d| {
+                        d.child(
+                            pill("info-edit", include_bytes!("icons/pencil.svg"), tr::edit())
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.edit_group(edit_chat.clone(), w, cx);
+                                })),
+                        )
+                    })
+                    .when(show_media, |d| {
+                        d.child(
+                            pill(
+                                "room-media",
+                                include_bytes!("icons/layers.svg"),
+                                tr::media_and_files(),
+                            )
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                if !v.busy {
+                                    v.close_drawer(w, cx);
+                                    v.show_media(w, cx);
+                                }
+                            })),
+                        )
+                    })
+                    .child(
+                        pill(
+                            "room-options",
+                            include_bytes!("icons/settings.svg"),
+                            tr::settings_title(),
+                        )
+                        .test_support()
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.open_room_settings(settings_id.clone(), w, cx)
+                        })),
+                    ),
             )
         });
-        card.when(active.is_some() && self.timeline.is_some(), |d| {
-            d.child(
-                drawer::row(
-                    "room-media",
-                    include_bytes!("icons/paperclip.svg"),
-                    tr::media_and_files(),
-                    false,
-                )
-                .on_click(cx.listener(|v, _, w, cx| {
-                    if !v.busy {
-                        v.close_drawer(w, cx);
-                        v.show_media(w, cx);
-                    }
-                })),
-            )
-        })
-        .child(div().children(rows.into_iter().map(|(i, row)| {
+        card.child(div().children(rows.into_iter().map(|(i, row)| {
             if active.is_some() && matches!(row.action, Open { .. }) {
                 return div().into_any_element();
             }

@@ -181,87 +181,134 @@ impl Messenger {
             return div().into_any_element();
         };
         let target = post.id.clone();
-        self.appearance
-            .message_style(div())
-            .p_3()
-            .bg(tone(if i == 0 { 0xe3f0ff } else { 0xffffff }))
-            .mb_1()
+        let sender = self.sender_name(&post.sender);
+        let time = view::time(post.timestamp, false);
+        div()
+            .px_3()
+            .py(px(3.))
             .child(
-                div()
-                    .text_size(self.appearance.message_caption())
-                    .text_color(tone(0x14689e))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().truncate().child(self.sender_name(&post.sender)))
-                    .children(self.unsigned_badge(&post.sender, ("thread-warning", i))),
-            )
-            .when_some(post.protection.warning(), |d, warning| {
-                d.child(
-                    div()
-                        .text_sm()
-                        .text_color(tone(0xa93324))
-                        .child(format!("⚠ {warning}")),
-                )
-            })
-            .when_some(post.reply_to.as_ref(), |d, id| {
-                let event = id.clone();
-                d.child(
-                    div()
-                        .id(("thread-quote", i))
-                        .my(px(3.))
-                        .cursor_pointer()
-                        .truncate()
-                        .text_size(self.appearance.message_caption())
-                        .child(quote(&t.posts, id))
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            if let Some(t) = &v.thread
-                                && let Some(item_ix) = t.posts.iter().position(|p| p.id == event)
-                            {
-                                t.list.scroll_to(ListOffset {
-                                    item_ix,
-                                    offset_in_item: px(0.),
-                                });
-                                cx.notify();
-                            }
-                        })),
-                )
-            })
-            .children(self.inline_media(post, cx))
-            .when(post.filename.as_ref() != Some(&post.body), |d| {
-                d.child(rich_text::body(
-                    post,
-                    Some(cx.weak_entity()),
-                    self.revealed_spoilers.contains(&post.id),
-                ))
-            })
-            .when(!post.mine, |d| d.child(self.mention_button(post, i, cx)))
-            .when(post.edited, |d| {
-                d.child(
-                    div()
-                        .text_size(self.appearance.message_caption())
-                        .child(crate::tr::edited()),
-                )
-            })
-            .child(
-                Button::new(("thread-reply", i))
-                    .compact()
-                    .ghost()
-                    .label(crate::tr::reply())
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if !v.busy
-                            && let Some(t) = &mut v.thread
-                        {
-                            t.reply = Some(target.clone());
-                            t.input.update(cx, |f, cx| f.focus(w, cx));
-                            v.save_discussion(cx);
-                        }
-                    })),
+                self.appearance
+                    .message_style(div())
+                    .p_3()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(appearance::surface_border())
+                    .bg(tone(if i == 0 { 0xe3f0ff } else { 0xffffff }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .mb_1()
+                            .child(self.member_photo(&t.room, &post.sender, &sender, 24., cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(self.appearance.message_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tone(0x14689e))
+                                    .child(div().truncate().child(sender))
+                                    .children(
+                                        self.unsigned_badge(&post.sender, ("thread-warning", i)),
+                                    ),
+                            )
+                            .when(!time.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(tone(0x718196))
+                                        .child(time),
+                                )
+                            }),
+                    )
+                    .when_some(post.protection.warning(), |d, warning| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .text_color(tone(0xa93324))
+                                .child(format!("⚠ {warning}")),
+                        )
+                    })
+                    .when_some(post.reply_to.as_ref(), |d, id| {
+                        let event = id.clone();
+                        d.child(
+                            div()
+                                .id(("thread-quote", i))
+                                .my(px(4.))
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_l(px(3.))
+                                .border_color(tone(0x2484e8))
+                                .bg(tone(0xeff4f9))
+                                .cursor_pointer()
+                                .truncate()
+                                .text_size(self.appearance.message_caption())
+                                .child(quote(&t.posts, id))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if let Some(t) = &v.thread
+                                        && let Some(item_ix) =
+                                            t.posts.iter().position(|p| p.id == event)
+                                    {
+                                        t.list.scroll_to(ListOffset {
+                                            item_ix,
+                                            offset_in_item: px(0.),
+                                        });
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
+                    .children(self.inline_media(post, cx))
+                    .when(post.filename.as_ref() != Some(&post.body), |d| {
+                        d.child(rich_text::body(
+                            post,
+                            Some(cx.weak_entity()),
+                            self.revealed_spoilers.contains(&post.id),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pt_1()
+                            .when(post.edited, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(self.appearance.message_caption())
+                                        .text_color(tone(0x718196))
+                                        .child(crate::tr::edited()),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .when(!post.mine, |d| d.child(self.mention_button(post, i, cx)))
+                            .child(
+                                Button::new(("thread-reply", i))
+                                    .compact()
+                                    .ghost()
+                                    .label(crate::tr::reply())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        if !v.busy
+                                            && let Some(t) = &mut v.thread
+                                        {
+                                            t.reply = Some(target.clone());
+                                            t.input.update(cx, |f, cx| f.focus(w, cx));
+                                            v.save_discussion(cx);
+                                        }
+                                    })),
+                            ),
+                    ),
             )
             .into_any_element()
     }
 
-    pub(super) fn discussion(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn discussion(&self, lights: bool, cx: &Context<Self>) -> impl IntoElement {
         let t = self.thread.as_ref().expect("active discussion");
         let unread = t.posts.first().map_or(0, |p| p.thread_unread);
         div()
@@ -271,26 +318,45 @@ impl Messenger {
             .min_w_0()
             .children(self.voice_bar(cx))
             .child(
-                div()
-                    .p_3()
-                    .flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .items_center()
-                    .bg(tone(0xffffff))
+                view::window_header(lights)
+                    .border_b_1()
+                    .border_color(tone(0xe6ecf2))
                     .child(
-                        Button::new("thread-back")
-                            .label(crate::tr::back())
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                if !v.busy {
-                                    v.thread = None;
-                                    cx.notify();
-                                }
-                            })),
+                        view::toolbar_button(
+                            "thread-back",
+                            include_bytes!("icons/arrow-left.svg"),
+                            crate::tr::back(),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if !v.busy {
+                                v.thread = None;
+                                cx.notify();
+                            }
+                        })),
                     )
-                    .child(crate::tr::thread_replies_loaded(
-                        t.posts.len().saturating_sub(1),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(rems(14. / 13.))
+                                    .truncate()
+                                    .child(crate::tr::thread_title()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tone(0x536980))
+                                    .truncate()
+                                    .child(crate::tr::thread_replies_loaded(
+                                        t.posts.len().saturating_sub(1),
+                                    )),
+                            ),
+                    )
                     .when(unread > 0, |d| {
                         let target = t.posts.last().unwrap().id.clone();
                         let room = t.room.clone();
@@ -331,7 +397,8 @@ impl Messenger {
                         t.list.clone(),
                         cx.processor(|v, i, _, cx| v.discussion_row(i, cx)),
                     )
-                    .size_full(),
+                    .size_full()
+                    .py_2(),
                 ),
             )
             .child(self.pending_messages(cx))
@@ -341,37 +408,79 @@ impl Messenger {
                     div()
                         .flex()
                         .items_center()
-                        .p_2()
-                        .child(div().flex_1().truncate().child(quote(&t.posts, id)))
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .bg(tone(0xffffff))
+                        .border_t_1()
+                        .border_color(tone(0xe6ecf2))
                         .child(
-                            Button::new("thread-cancel")
-                                .compact()
-                                .label(crate::tr::cancel_reply())
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    if let Some(t) = &mut v.thread {
-                                        t.reply = None;
-                                        v.save_discussion(cx);
-                                    }
-                                })),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .border_l(px(3.))
+                                .border_color(tone(0x2484e8))
+                                .pl_2()
+                                .truncate()
+                                .text_sm()
+                                .child(quote(&t.posts, id)),
+                        )
+                        .child(
+                            view::tool(
+                                "thread-cancel",
+                                include_bytes!("icons/x.svg"),
+                                crate::tr::cancel_reply(),
+                            )
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if let Some(t) = &mut v.thread {
+                                    t.reply = None;
+                                    v.save_discussion(cx);
+                                }
+                            })),
                         ),
                 )
             })
             .child(
                 div()
                     .flex()
-                    .p_3()
+                    .items_end()
+                    .px(px(12.))
+                    .py(px(8.))
                     .gap_2()
                     .bg(tone(0xffffff))
+                    .border_t_1()
+                    .border_color(tone(0xe6ecf2))
                     .child(
-                        format_ui::field(&t.input, cx)
-                            .text_size(rems(1.))
-                            .aria_label(crate::tr::message_in_thread())
-                            .flex_1(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .rounded(px(16.))
+                            .border_1()
+                            .border_color(tone(0xe4e9ef))
+                            .bg(tone(0xf7f7f8))
+                            .px_2()
+                            .child(
+                                format_ui::field(&t.input, cx)
+                                    .appearance(false)
+                                    .text_size(self.appearance.message_size())
+                                    .aria_label(crate::tr::message_in_thread()),
+                            ),
                     )
                     .child(
                         Button::new("thread-send")
                             .primary()
-                            .label(crate::tr::send())
+                            .size(px(32.))
+                            .rounded_full()
+                            .p_0()
+                            .accessibility_label(crate::tr::send())
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/send-horizontal.svg"))
+                                    .size(px(17.))
+                                    .relative()
+                                    .left(px(1.))
+                                    .text_color(rgb(0xffffff)),
+                            )
                             .on_click(cx.listener(|v, _, w, cx| v.send_discussion(w, cx))),
                     ),
             )

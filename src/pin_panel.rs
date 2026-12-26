@@ -40,10 +40,41 @@ impl Messenger {
             && let Some(post) = self.posts.iter().find(|p| p.id == id && p.pinned != enable)
         {
             return pane
-                .p_2()
-                .child(div().truncate().child(post.protection.preview(&post.body)))
+                .border_b_1()
+                .border_color(tone(0xe6ecf2))
+                .px_4()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h(px(26.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(tone(0x2484e8)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(post.protection.preview(&post.body)),
+                )
+                .child(
+                    Button::new("cancel-pin")
+                        .compact()
+                        .label(crate::tr::cancel())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.pins.confirm = None;
+                            cx.notify();
+                        })),
+                )
                 .child(
                     Button::new("confirm-pin")
+                        .compact()
                         .primary()
                         .label(if enable {
                             crate::tr::pin_for_everyone()
@@ -66,81 +97,149 @@ impl Messenger {
                                 |v, _, w, cx| v.refresh(w, cx),
                             );
                         })),
-                )
-                .child(
-                    Button::new("cancel-pin")
-                        .label(crate::tr::cancel())
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.pins.confirm = None;
-                            cx.notify();
-                        })),
                 );
         }
-        let pins = self
+        let pins: Vec<_> = self
             .posts
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, p)| p.pinned);
-        let count = pins.clone().count();
+            .filter(|(_, p)| p.pinned)
+            .collect();
+        let count = pins.len();
         if self.pins.total == 0 {
             return pane;
         }
-        pane.child(
-            Button::new("pins")
-                .compact()
-                .label(crate::tr::pinned_count_of(&count, self.pins.total))
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.pins.expanded = !v.pins.expanded;
-                    cx.notify();
-                })),
-        )
-        .when(self.pins.expanded, |d| {
-            d.child(
-                div()
-                    .id("pinned-posts")
-                    .opacity(self.motion.pins)
-                    .max_h(px(150.))
-                    .overflow_y_scroll()
-                    .when(self.pins.total > count as u64, |d| {
-                        if self.older {
-                            d.child(
-                                Button::new("earlier-pins")
-                                    .compact()
-                                    .label(crate::tr::load_another_page_of_history())
-                                    .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx))),
-                            )
-                        } else {
-                            d.child(crate::tr::some_pinned_messages_are_unavailable())
-                        }
-                    })
-                    .children(pins.map(|(i, post)| {
-                        let target = post.id.clone();
-                        div().child(
-                            Button::new(("jump-pin", i))
-                                .ghost()
-                                .label(
-                                    post.protection
-                                        .preview(&post.body)
-                                        .chars()
-                                        .take(50)
-                                        .collect::<String>(),
-                                )
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some(index) =
-                                        v.posts.iter().position(|p| p.id == target && p.pinned)
-                                    {
-                                        v.scroll.scroll_to(ListOffset {
-                                            item_ix: index + usize::from(v.older),
-                                            offset_in_item: px(0.),
-                                        });
-                                    }
-                                    v.pins.expanded = false;
-                                    cx.notify();
-                                })),
-                        )
-                    })),
+        let latest = pins.first().map(|(_, p)| {
+            (
+                p.id.clone(),
+                p.protection.preview(&rich_text::displayed(p)),
             )
-        })
+        });
+        pane.border_b_1()
+            .border_color(tone(0xe6ecf2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py(px(6.))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .h(px(28.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(tone(0x2484e8)),
+                    )
+                    .child(
+                        div()
+                            .id("pinned-preview")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when_some(latest, |d, (target, preview)| {
+                                d.cursor_pointer()
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.jump_to_event(target.clone(), w, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tone(0x146fc8))
+                                            .child(crate::tr::pinned_count_of(
+                                                &count,
+                                                self.pins.total,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .truncate()
+                                            .text_color(tone(0x18191c))
+                                            .child(preview),
+                                    )
+                            })
+                            .when(count == 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tone(0x146fc8))
+                                        .child(crate::tr::pinned_count_of(&count, self.pins.total)),
+                                )
+                            }),
+                    )
+                    .child(
+                        view::tool(
+                            "pins",
+                            if self.pins.expanded {
+                                include_bytes!("icons/chevron-up.svg")
+                            } else {
+                                include_bytes!("icons/chevron-down.svg")
+                            },
+                            crate::tr::pin(),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.pins.expanded = !v.pins.expanded;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(self.pins.expanded, |d| {
+                d.child(
+                    div()
+                        .id("pinned-posts")
+                        .opacity(self.motion.pins)
+                        .border_t_1()
+                        .border_color(tone(0xe6ecf2))
+                        .px_3()
+                        .py_1()
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .when(self.pins.total > count as u64, |d| {
+                            if self.older {
+                                d.child(
+                                    Button::new("earlier-pins")
+                                        .compact()
+                                        .label(crate::tr::load_another_page_of_history())
+                                        .on_click(cx.listener(|v, _, w, cx| v.load_older(w, cx))),
+                                )
+                            } else {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tone(0x536980))
+                                        .py_1()
+                                        .child(crate::tr::some_pinned_messages_are_unavailable()),
+                                )
+                            }
+                        })
+                        .children(pins.into_iter().map(|(i, post)| {
+                            let target = post.id.clone();
+                            let preview = post.protection.preview(&rich_text::displayed(post));
+                            div().child(
+                                Button::new(("jump-pin", i))
+                                    .ghost()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_left()
+                                            .truncate()
+                                            .child(preview),
+                                    )
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.pins.expanded = false;
+                                        v.jump_to_event(target.clone(), w, cx);
+                                    })),
+                            )
+                        })),
+                )
+            })
     }
 }

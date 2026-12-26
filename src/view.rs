@@ -2404,7 +2404,9 @@ impl Render for Messenger {
                     d.child(self.sidebar(px(if compact { width } else { sidebar }), lights, cx))
                 })
                 .when(!list_only, |d| match &self.current {
-                    Some(_) if self.thread.is_some() => d.child(self.discussion(cx)),
+                    Some(_) if self.thread.is_some() => {
+                        d.child(self.discussion(lights && compact, cx))
+                    }
                     Some(chat) => d.child(self.conversation(
                         chat,
                         window.viewport_size(),

@@ -623,8 +623,16 @@ impl Messenger {
                     .child(
                         div()
                             .id("chat-title")
+                            .role(Role::Button)
+                            .aria_label(chat.title.clone())
+                            .tab_index(0)
                             .occlude()
                             .cursor_pointer()
+                            .rounded_lg()
+                            .px(px(4.))
+                            .py(px(2.))
+                            .hover(|d| d.bg(tone(0xf4f8fc)))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)))
                             .on_click(open_info())
                             .min_w_0()
                             .flex_shrink(1.)
@@ -642,19 +650,45 @@ impl Messenger {
                                     )
                                     .when(chat.encrypted, |d| {
                                         use element_native::TrustShield;
-                                        let shield_color = match self.people.trust.shield {
-                                            TrustShield::Verified => 0x1d8a4e,
-                                            TrustShield::UnverifiedDevices => 0xc27803,
-                                            TrustShield::IdentityChanged
-                                            | TrustShield::PinChanged => 0xa93324,
-                                            TrustShield::Incomplete
-                                            | TrustShield::CrossSigned
-                                            | TrustShield::Unencrypted => 0x718196,
-                                        };
+                                        let (shield_color, icon): (u32, &'static [u8]) =
+                                            match self.people.trust.shield {
+                                                TrustShield::Verified => (
+                                                    0x1d8a4e,
+                                                    include_bytes!("icons/circle-check.svg"),
+                                                ),
+                                                TrustShield::UnverifiedDevices => {
+                                                    (0xc27803, include_bytes!("icons/flag.svg"))
+                                                }
+                                                TrustShield::IdentityChanged
+                                                | TrustShield::PinChanged => {
+                                                    (0xa93324, include_bytes!("icons/flag.svg"))
+                                                }
+                                                TrustShield::Incomplete
+                                                | TrustShield::CrossSigned
+                                                | TrustShield::Unencrypted => (
+                                                    0x718196,
+                                                    include_bytes!("icons/lock-keyhole.svg"),
+                                                ),
+                                            };
                                         let tip = self.people.trust.detail.clone();
+                                        let aria = if tip.is_empty() {
+                                            tr::encrypted_chat().to_owned()
+                                        } else {
+                                            tip.clone()
+                                        };
+                                        let has_unsigned =
+                                            !self.people.trust.unsigned_users.is_empty();
+                                        let info_room = chat.id.clone();
                                         d.child(
                                             div()
                                                 .id("room-trust-shield")
+                                                .role(Role::Button)
+                                                .aria_label(aria)
+                                                .tab_index(0)
+                                                .cursor_pointer()
+                                                .rounded(px(4.))
+                                                .p(px(2.))
+                                                .focus_visible(|d| d.bg(tone(0xe6f2ff)))
                                                 .when(!tip.is_empty(), |el| {
                                                     el.tooltip(move |w, cx| {
                                                         component::tooltip::Tooltip::new(
@@ -663,11 +697,24 @@ impl Messenger {
                                                         .build(w, cx)
                                                     })
                                                 })
+                                                .on_click(cx.listener(move |v, _, w, cx| {
+                                                    cx.stop_propagation();
+                                                    if has_unsigned {
+                                                        v.unsigned_members(w, cx);
+                                                    } else {
+                                                        v.manage(
+                                                            element_native::Manage::Room {
+                                                                id: info_room.clone(),
+                                                            },
+                                                            String::new(),
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    }
+                                                }))
                                                 .child(
                                                     svg()
-                                                        .data(include_bytes!(
-                                                            "icons/lock-keyhole.svg"
-                                                        ))
+                                                        .data(icon)
                                                         .size(px(14.))
                                                         .flex_none()
                                                         .text_color(tone(shield_color)),
@@ -846,10 +893,19 @@ impl Messenger {
                 self.return_to.is_some() && self.query.is_none() && self.archive.is_none(),
                 |d| {
                     d.child(
-                        Button::new("return-to-reading")
-                            .ghost()
-                            .label(tr::back_to_reading())
-                            .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
+                        div()
+                            .bg(tone(0xeff6ff))
+                            .border_b_1()
+                            .border_color(tone(0xe6ecf2))
+                            .px_4()
+                            .py_1()
+                            .child(
+                                Button::new("return-to-reading")
+                                    .ghost()
+                                    .compact()
+                                    .label(tr::back_to_reading())
+                                    .on_click(cx.listener(|v, _, _, cx| v.return_to_reading(cx))),
+                            ),
                     )
                 },
             )
@@ -885,12 +941,23 @@ impl Messenger {
                             .child(
                                 Input::new(query)
                                     .aria_label(crate::tr::search_this_chat())
-                                    .flex_1(),
+                                    .flex_1()
+                                    .min_w_0(),
                             )
-                            .when(self.archive_task.is_some(), |d| {
-                                d.child(crate::tr::search())
-                            })
-                            .when(self.no_results, |d| d.child(crate::tr::no_results()))
+                            .child(
+                                div()
+                                    .min_w(px(76.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_xs()
+                                    .text_color(tone(0x536980))
+                                    .when(self.archive_task.is_some(), |d| {
+                                        d.child(crate::tr::search())
+                                    })
+                                    .when(self.archive_task.is_none() && self.no_results, |d| {
+                                        d.child(crate::tr::no_results())
+                                    }),
+                            )
                             .child(
                                 Button::new("older-match")
                                     .ghost()
@@ -925,6 +992,8 @@ impl Messenger {
                             .px_4()
                             .pb_2()
                             .bg(tone(0xffffff))
+                            .border_b_1()
+                            .border_color(tone(0xe6ecf2))
                             .child(
                                 Input::new(author)
                                     .aria_label(tr::sender_matrix_id())

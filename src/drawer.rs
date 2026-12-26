@@ -530,7 +530,10 @@ impl Messenger {
                     })
                     .max_w_full()
                     .bg(tone(0xffffff))
-                    .when(!self.in_settings, |d| d.shadow_lg())
+                    .when(!self.in_settings && !docked, |d| d.shadow_lg())
+                    .when(!self.in_settings && docked, |d| {
+                        d.border_l_1().border_color(tone(0xe6ecf2))
+                    })
                     .when(self.in_settings, |d| {
                         d.bg(tone(0xf7f7f8))
                             .text_color(tone(0x18191c))
@@ -543,7 +546,7 @@ impl Messenger {
                             .px_4()
                             .when(windowed && !docked, |d| d.pl(view::WINDOW_CONTROLS_INSET))
                             .gap_2()
-                            .h(px(60.))
+                            .h(px(if docked { 54. } else { 60. }))
                             .when(self.in_settings, |d| {
                                 d.h(px(55.))
                                     .px(px(18.))

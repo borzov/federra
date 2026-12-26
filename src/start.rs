@@ -118,26 +118,68 @@ impl Messenger {
         }
         if self.creating_group {
             let (rows, invite) = self.invitees(cx);
+            let can_remove = self.group_members.len() > 1;
             return card
                 .px_2()
                 .child(drawer::heading(tr::group_name()))
-                .child(Input::new(&self.group_name).aria_label(tr::group_name()))
+                .child(
+                    Input::new(&self.group_name)
+                        .disabled(self.busy)
+                        .aria_label(tr::group_name()),
+                )
                 .child(drawer::heading(tr::members_title()))
-                .children(self.group_members.iter().zip(rows).map(|(field, status)| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(Input::new(field).aria_label(tr::member_matrix_id()))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(tone(if status.is_err() { 0xc43749 } else { 0x718196 }))
-                                .child(status.unwrap_or_else(|error| error)),
-                        )
-                }))
+                .children(self.group_members.iter().zip(rows).enumerate().map(
+                    |(idx, (field, status))| {
+                        let is_err = status.is_err();
+                        let text = status.unwrap_or_else(|error| error);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Input::new(field)
+                                            .disabled(self.busy)
+                                            .aria_label(tr::member_matrix_id())
+                                            .flex_1()
+                                            .min_w_0(),
+                                    )
+                                    .when(can_remove, |d| {
+                                        d.child(
+                                            view::tool(
+                                                SharedString::from(format!("remove-member-{idx}")),
+                                                include_bytes!("icons/x.svg"),
+                                                tr::remove(),
+                                            )
+                                            .disabled(self.busy)
+                                            .on_click(cx.listener(move |v, _, _, cx| {
+                                                if idx < v.group_members.len()
+                                                    && v.group_members.len() > 1
+                                                {
+                                                    v.group_members.remove(idx);
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                    }),
+                            )
+                            .when(!text.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(tone(if is_err { 0xc43749 } else { 0x718196 }))
+                                        .child(text),
+                                )
+                            })
+                    },
+                ))
                 .child(
                     Button::new("add-member")
+                        .disabled(self.busy)
                         .label(tr::add_member())
                         .on_click(cx.listener(|v, _, w, cx| v.add_member(w, cx))),
                 )
@@ -151,7 +193,9 @@ impl Messenger {
                     Button::new("group")
                         .primary()
                         .disabled(
-                            invite.is_none() || self.group_name.read(cx).value().trim().is_empty(),
+                            self.busy
+                                || invite.is_none()
+                                || self.group_name.read(cx).value().trim().is_empty(),
                         )
                         .label(tr::create_group())
                         .on_click(cx.listener(|v, _, w, cx| v.start(true, w, cx))),
@@ -164,18 +208,28 @@ impl Messenger {
                 .child(room.clone())
                 .child(tr::after_joining_members_will_see_your_matrix())
                 .child(
-                    Button::new("join-room")
-                        .primary()
-                        .label(tr::join_room())
-                        .on_click(cx.listener(|v, _, w, cx| v.submit(false, true, w, cx))),
-                )
-                .child(
-                    Button::new("edit-room")
-                        .label(tr::edit_address())
-                        .on_click(cx.listener(|v, _, w, cx| v.escape(w, cx))),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("edit-room")
+                                .disabled(self.busy)
+                                .label(tr::edit_address())
+                                .on_click(cx.listener(|v, _, w, cx| v.escape(w, cx))),
+                        )
+                        .child(
+                            Button::new("join-room")
+                                .primary()
+                                .disabled(self.busy)
+                                .label(tr::join_room())
+                                .on_click(cx.listener(|v, _, w, cx| v.submit(false, true, w, cx))),
+                        ),
                 );
         }
         let value = self.address.read(cx).value();
+        let needle = value.trim().to_lowercase();
         let target = Target::parse(value.trim());
         let (label, hint) = match target {
             Some(Target::Direct) => (tr::open_conversation(), tr::no_message_will_be_sent()),
@@ -189,11 +243,21 @@ impl Messenger {
                 tr::enter_user_server_a_room_address_or(),
             ),
         };
-        let recent = self
+        let recent: Vec<&Chat> = self
             .rooms
             .iter()
-            .filter(|c| c.direct && !c.archived && !c.invited && !c.space)
-            .take(12);
+            .filter(|c| {
+                c.direct
+                    && !c.archived
+                    && !c.invited
+                    && !c.space
+                    && (needle.is_empty()
+                        || c.title.to_lowercase().contains(&needle)
+                        || c.id.to_lowercase().contains(&needle))
+            })
+            .take(12)
+            .collect();
+        let show_err = target.is_none() && !needle.is_empty() && recent.is_empty();
         card.child(
             drawer::row(
                 "new-group",
@@ -241,25 +305,21 @@ impl Messenger {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(tone(if target.is_none() && !value.is_empty() {
-                            0xc43749
-                        } else {
-                            0x718196
-                        }))
+                        .text_color(tone(if show_err { 0xc43749 } else { 0x718196 }))
                         .child(hint),
                 )
                 .child(
                     Button::new("direct")
                         .primary()
-                        .disabled(target.is_none())
+                        .disabled(self.busy || target.is_none())
                         .label(label)
                         .on_click(cx.listener(|v, _, w, cx| v.start(false, w, cx))),
                 ),
         )
-        .when(recent.clone().next().is_some(), |d| {
+        .when(!recent.is_empty(), |d| {
             d.child(drawer::heading(tr::recent_conversations()))
         })
-        .children(recent.map(|chat| {
+        .children(recent.into_iter().map(|chat| {
             let room = chat.clone();
             div()
                 .id(format!("recent-{}", chat.id))
