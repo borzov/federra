@@ -29,6 +29,8 @@ pub struct History {
     pub has_older: bool,
     pub can_pin: bool,
     pub pin_count: u64,
+    #[cfg(feature = "desktop")]
+    pub pinned_posts: Vec<Post>,
 }
 
 #[derive(uniffi::Object)]
@@ -140,11 +142,8 @@ async fn snapshot(
             .map_err(|_| ChatError::Storage)?
             .unwrap_or(0);
     }
-    let pinned: std::collections::HashSet<_> = room
-        .pinned_event_ids()
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let pinned_ids = room.pinned_event_ids().unwrap_or_default();
+    let pinned: std::collections::HashSet<_> = pinned_ids.iter().cloned().collect();
     let mut posts = Vec::new();
     let blocked = organize::blocked_users(&room.client());
     let mut edits = edits::Edits::new(&blocked);
@@ -215,6 +214,32 @@ async fn snapshot(
     });
     posts.reverse();
     receipts::thread_counts(room, me, &mut posts).await;
+    #[cfg(feature = "desktop")]
+    let mut pinned_posts = Vec::new();
+    #[cfg(feature = "desktop")]
+    if !pinned_ids.is_empty() {
+        let encrypted = room.encryption_state().is_encrypted();
+        for pin_id in pinned_ids.iter().rev().take(25) {
+            if posts.iter().any(|p| p.id == pin_id.as_str()) {
+                continue;
+            }
+            if let Ok(Some((event, relations))) = cache.find_event_with_relations(pin_id, None).await
+                && let Some(original) = edits::CachedEvent::read(&event, encrypted)
+                && !blocked.contains(original.event.sender())
+            {
+                let mut pin_edits = edits::Edits::new(&blocked);
+                for rel in relations {
+                    if let Some(rel) = edits::CachedEvent::read(&rel, encrypted) {
+                        pin_edits.cached(rel, me);
+                    }
+                }
+                if let Some(mut item) = pin_edits.cached(original, me) {
+                    item.pinned = true;
+                    pinned_posts.push(item);
+                }
+            }
+        }
+    }
     let has_older = more_cached.unwrap_or_else(|| {
         !matches!(
             cache.pagination().status().get(),
@@ -235,6 +260,8 @@ async fn snapshot(
             has_older,
             can_pin: pins::allowed(room, me).await,
             pin_count: pinned.len() as u64,
+            #[cfg(feature = "desktop")]
+            pinned_posts,
             pending: Vec::new(),
         },
         limit,

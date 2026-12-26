@@ -95,6 +95,8 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
         has_older,
         can_pin: false,
         pin_count: 0,
+        #[cfg(feature = "desktop")]
+        pinned_posts: Vec::new(),
         pending: Vec::new(),
     }
 }

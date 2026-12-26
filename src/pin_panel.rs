@@ -6,6 +6,8 @@ pub(super) struct Pins {
     pub(super) total: u64,
     pub(super) expanded: bool,
     pub(super) confirm: Option<(String, bool)>,
+    pub(super) cached: Vec<Post>,
+    pub(super) fetched_room: Option<String>,
 }
 
 impl Messenger {
@@ -99,18 +101,18 @@ impl Messenger {
                         })),
                 );
         }
-        let pins: Vec<_> = self
-            .posts
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, p)| p.pinned)
-            .collect();
+        let mut pins: Vec<&Post> = self.posts.iter().rev().filter(|p| p.pinned).collect();
+        for cached in &self.pins.cached {
+            if !pins.iter().any(|p| p.id == cached.id) {
+                pins.push(cached);
+            }
+        }
         let count = pins.len();
-        if self.pins.total == 0 {
+        if self.pins.total == 0 && count == 0 {
             return pane;
         }
-        let latest = pins.first().map(|(_, p)| {
+        let total = self.pins.total.max(count as u64);
+        let latest = pins.first().map(|p| {
             (
                 p.id.clone(),
                 p.protection.preview(&rich_text::displayed(p)),
@@ -150,10 +152,7 @@ impl Messenger {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(tone(0x146fc8))
-                                            .child(crate::tr::pinned_count_of(
-                                                &count,
-                                                self.pins.total,
-                                            )),
+                                            .child(crate::tr::pinned_count_of(&count, total)),
                                     )
                                     .child(
                                         div()
@@ -164,12 +163,28 @@ impl Messenger {
                                     )
                             })
                             .when(count == 0, |d| {
-                                d.child(
+                                d.when(self.older, |d| {
+                                    d.cursor_pointer().on_click(
+                                        cx.listener(|v, _, w, cx| v.load_older(w, cx)),
+                                    )
+                                })
+                                .child(
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tone(0x146fc8))
-                                        .child(crate::tr::pinned_count_of(&count, self.pins.total)),
+                                        .child(format!("{} · {total}", crate::tr::pinned())),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(tone(0x536980))
+                                        .child(if self.older {
+                                            crate::tr::load_another_page_of_history()
+                                        } else {
+                                            crate::tr::some_pinned_messages_are_unavailable()
+                                        }),
                                 )
                             }),
                     )
@@ -200,7 +215,7 @@ impl Messenger {
                         .py_1()
                         .max_h(px(160.))
                         .overflow_y_scroll()
-                        .when(self.pins.total > count as u64, |d| {
+                        .when(total > count as u64, |d| {
                             if self.older {
                                 d.child(
                                     Button::new("earlier-pins")
@@ -218,7 +233,7 @@ impl Messenger {
                                 )
                             }
                         })
-                        .children(pins.into_iter().map(|(i, post)| {
+                        .children(pins.into_iter().enumerate().map(|(i, post)| {
                             let target = post.id.clone();
                             let preview = post.protection.preview(&rich_text::displayed(post));
                             div().child(

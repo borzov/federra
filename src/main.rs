@@ -794,6 +794,15 @@ impl Messenger {
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
+        if !page.pinned_posts.is_empty() {
+            for post in page.pinned_posts {
+                if !self.pins.cached.iter().any(|p| p.id == post.id) {
+                    self.pins.cached.push(post);
+                }
+            }
+        } else if page.pin_count == 0 {
+            self.pins.cached.clear();
+        }
         if !self.selected_posts.is_empty() {
             self.selected_posts = page
                 .posts
@@ -980,13 +989,51 @@ impl Messenger {
                         view.revision += 1;
                         view.refresh_history(None, window, cx);
                     }
-                    Ok(page) => view.show(page),
+                    Ok(page) => {
+                        view.show(page);
+                        view.maybe_fetch_pinned(cx);
+                    }
                     Err(error) => view.error = Some(error),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn maybe_fetch_pinned(&mut self, cx: &mut Context<Self>) {
+        let loaded_pins = self.posts.iter().filter(|p| p.pinned).count()
+            + self
+                .pins
+                .cached
+                .iter()
+                .filter(|p| !self.posts.iter().any(|q| q.id == p.id))
+                .count();
+        let Some(room_id) = self.current.as_ref().map(|c| c.id.clone()) else {
+            return;
+        };
+        if self.pins.total > loaded_pins as u64
+            && let Some(session) = self.session.clone()
+            && self.pins.fetched_room.as_deref() != Some(room_id.as_str())
+        {
+            self.pins.fetched_room = Some(room_id.clone());
+            let target_room = room_id.clone();
+            cx.spawn(async move |this, cx| {
+                let fetched = cx
+                    .background_executor()
+                    .spawn(async move { session.fetch_pinned_posts(room_id) })
+                    .await;
+                if let Ok(posts) = fetched {
+                    let _ = this.update(cx, |v, cx| {
+                        if v.current.as_ref().is_some_and(|c| c.id == target_room) {
+                            v.pins.cached = posts;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
 }
 

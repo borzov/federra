@@ -391,6 +391,7 @@ impl Messenger {
                 match history {
                     Ok(page) => {
                         view.show(page);
+                        view.maybe_fetch_pinned(cx);
                         if let Some((id, offset)) = saved {
                             view.return_to = Some(chat_header::ReadingPosition::Event(id, offset));
                             view.return_to_reading(cx);
