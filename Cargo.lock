@@ -2585,7 +2585,7 @@ dependencies = [
  "cpal",
  "dirs 6.0.0",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "gpui-kit",
  "hound",
  "image",
