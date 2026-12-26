@@ -238,6 +238,9 @@ impl Messenger {
                 && view.panel == Panel::Chats
                 && !view.has_modal_overlay()
             {
+                if view.consume_mention_enter() {
+                    return;
+                }
                 view.send(window, cx);
             } else if matches!(event, InputEvent::Change) {
                 view.sync_format(&view.draft.clone(), window, cx);

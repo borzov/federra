@@ -66,7 +66,11 @@ impl Messenger {
                         return;
                     }
                     match event {
-                        _ if view.appearance.sends(event) => view.send_discussion(w, cx),
+                        _ if view.appearance.sends(event) => {
+                            if !view.consume_mention_enter() {
+                                view.send_discussion(w, cx);
+                            }
+                        }
                         InputEvent::Change => {
                             view.sync_format(source, w, cx);
                             view.save_discussion(cx);

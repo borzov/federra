@@ -8,6 +8,7 @@ pub(super) struct Suggestions {
     text: String,
     cursor: usize,
     selected: usize,
+    just_accepted: Option<std::time::Instant>,
 }
 
 impl Messenger {
@@ -142,6 +143,34 @@ impl Messenger {
         self.composer_changed(cx);
     }
 
+    pub(super) fn consume_mention_enter(&mut self) -> bool {
+        self.suggestions
+            .just_accepted
+            .take()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(120))
+    }
+
+    pub(super) fn mention_action(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.panel != Panel::Chats
+            || self.connection == Some(Connection::Expired)
+            || self.has_modal_overlay()
+            || self.inline_recording()
+            || !self.selected_posts.is_empty()
+        {
+            return false;
+        }
+        let field = self.composer().read(cx);
+        if !field.focus_handle(cx).is_focused(w) || !field.selected_range().is_empty() {
+            return false;
+        }
+        self.mention_key(key, w, cx)
+    }
+
     pub(super) fn mention_key(
         &mut self,
         key: &str,
@@ -159,6 +188,9 @@ impl Messenger {
             "enter" | "tab" => {
                 let i = s.selected;
                 self.choose_mention(i, w, cx);
+                if key == "enter" {
+                    self.suggestions.just_accepted = Some(std::time::Instant::now());
+                }
             }
             "escape" => self.suggestions = Default::default(),
             _ => return false,
@@ -293,6 +325,69 @@ mod tests {
             assert_eq!(
                 view.read(cx).draft.read(cx).cursor(),
                 "До @anna:test ".len()
+            );
+        });
+    }
+
+    #[test]
+    fn enter_on_mention_inserts_without_sending() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.draft.update(cx, |field, cx| {
+                field.set_value("Привет @an", w, cx);
+                let pos = "Привет @an".len();
+                field.set_selected_range(pos..pos, cx);
+                field.focus(w, cx);
+            });
+            v
+        });
+        let entered = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        cx.update(|w, cx| {
+            let draft = view.read(cx).draft.clone();
+            let flag = entered.clone();
+            cx.subscribe(
+                &draft,
+                move |_, event: &gpui_kit::component::input::InputEvent, _| {
+                    if matches!(
+                        event,
+                        gpui_kit::component::input::InputEvent::PressEnter { .. }
+                    ) {
+                        flag.set(flag.get() + 1);
+                    }
+                },
+            )
+            .detach();
+            w.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.suggestions.text = "Привет @an".into();
+                v.suggestions.cursor = "Привет @an".len();
+                v.suggestions.options = vec![
+                    MentionOption {
+                        id: "@alex:test".into(),
+                        name: "Alex".into(),
+                    },
+                    MentionOption {
+                        id: "@anna:test".into(),
+                        name: "Anna".into(),
+                    },
+                ];
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+            assert_eq!(
+                view.read(cx).draft.read(cx).value().as_ref(),
+                "Привет @anna:test "
+            );
+            assert_eq!(
+                entered.get(),
+                0,
+                "Enter on mention must not emit PressEnter"
             );
         });
     }

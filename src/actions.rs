@@ -479,6 +479,9 @@ impl Messenger {
                     .as_ref()
                     .is_some_and(|(_, field)| field == source)
             {
+                if view.consume_mention_enter() {
+                    return;
+                }
                 view.save_edit(w, cx);
             }
             if matches!(event, InputEvent::Change) {

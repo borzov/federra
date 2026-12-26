@@ -2840,6 +2840,21 @@ impl Render for Messenger {
                 || pending.is_some());
         let lights = windowed && !separate;
         let root = root
+            .capture_action(cx.listener(|v, e: &component::input::Enter, w, cx| {
+                if !e.shift && !e.secondary && v.mention_action("enter", w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
+                if v.mention_action("up", w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|v, _: &component::input::MoveDown, w, cx| {
+                if v.mention_action("down", w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|v, _: &component::input::Paste, w, cx| {
                 if v.paste_format(false, w, cx) {
                     cx.stop_propagation();
