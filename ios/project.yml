@@ -20,6 +20,7 @@ targets:
       - OrganizationView.swift
       - Notifications.swift
       - MediaView.swift
+      - UploadView.swift
       - PollView.swift
       - MentionPicker.swift
       - ComposerField.swift
