@@ -38,13 +38,16 @@ struct DiscussionView: View {
                     }
                     ForEach(posts, id: \.id) { post in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                            HStack {
+                                Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                                post.keySourceBadge
+                            }
                             if let id = post.replyTo {
                                 Button { bottom = id } label: { quote(id) }
                                     .disabled(!posts.contains { $0.id == id })
                             }
                             RichText(post: post)
-                            post.protectionNotice
+                            post.timelineWarning
                             if post.edited { Text("изменено").font(.caption).foregroundStyle(.secondary) }
                             if !post.mine {
                                 Button("Упомянуть") {

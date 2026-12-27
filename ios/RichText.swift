@@ -2,14 +2,43 @@ import SwiftUI
 
 extension Post {
     var protectedPreview: String {
-        guard let warning = messageWarning(protection: protection) else { return body }
+        guard protection != .insecureSource, let warning = messageWarning(protection: protection) else { return body }
         return "⚠ \(warning) · \(body)"
+    }
+
+    @ViewBuilder var timelineWarning: some View {
+        if protection != .insecureSource { protectionNotice }
+    }
+
+    @ViewBuilder var keySourceBadge: some View {
+        if protection == .insecureSource, let warning = messageWarning(protection: protection) {
+            KeySourceInfo(title: warning)
+        }
     }
 
     @ViewBuilder var protectionNotice: some View {
         if let warning = messageWarning(protection: protection) {
             Label(warning, systemImage: "exclamationmark.triangle")
                 .font(.caption.bold()).foregroundStyle(.primary)
+        }
+    }
+}
+
+private struct KeySourceInfo: View {
+    let title: String
+    @State private var showingDetails = false
+
+    var body: some View {
+        Button { showingDetails = true } label: {
+            Image(systemName: "info.circle").frame(minWidth: 24, minHeight: 24)
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel(Text(verbatim: title))
+        .alert(title, isPresented: $showingDetails) {
+            Button("Готово", role: .cancel) {}
+        } message: {
+            Text("Об источнике ключа сообщения")
         }
     }
 }

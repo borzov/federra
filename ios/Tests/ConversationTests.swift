@@ -16,6 +16,15 @@ final class ConversationTests: XCTestCase {
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
     }
 
+    func testHistoryPreviewKeepsTheBodyAndCriticalWarnings() {
+        var message = post("history", 1)
+        message.protection = .insecureSource
+        XCTAssertEqual(message.protectedPreview, message.body)
+        XCTAssertNotNil(messageWarning(protection: message.protection))
+        message.protection = .mismatchedSender
+        XCTAssertTrue(message.protectedPreview.hasPrefix("⚠ "))
+    }
+
     func testSearchUsesLocalDayAcrossDaylightSaving() throws {
         var local = calendar
         local.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))

@@ -1444,7 +1444,7 @@ struct Conversation: View {
 
     private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            post.protectionNotice
+            post.timelineWarning
             if !post.mine && !layout.continued {
                 Text(verbatim: people?.names[post.sender] ?? post.sender).font(.caption.bold()).foregroundStyle(.blue)
             }

@@ -20,7 +20,10 @@ struct ArchiveView: View {
                 let current = context ?? hit
                 ForEach(current.posts, id: \.id) { post in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                        HStack {
+                            Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                            post.keySourceBadge
+                        }
                         if let reply = post.replyTo {
                             Button("К исходному сообщению") {
                                 Task {
@@ -33,7 +36,7 @@ struct ArchiveView: View {
                                 }
                             }.buttonStyle(.borderless)
                         }
-                        post.protectionNotice
+                        post.timelineWarning
                         RichText(post: post)
                         if post.edited { Text("изменено").font(.caption) }
                     }

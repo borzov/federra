@@ -469,6 +469,7 @@
     "unread_messages_llu": "Непрочитанных сообщений: %llu",
     "unread_messages_title": "Непрочитанные сообщения",
     "unread_new_mark_read_privately": "Новых %llu · Прочитать лично",
+    "unverified_key_explanation": "Об источнике ключа сообщения",
     "use_my_location": "Определить мою геопозицию",
     "verification_canceled": "Проверка отменена",
     "verification_incomplete_make_sure_both_devices_are": "Проверка не завершена. Убедитесь, что оба устройства в сети, и начните заново.",

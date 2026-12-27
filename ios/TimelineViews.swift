@@ -38,6 +38,7 @@ struct MessageStatus: View {
         HStack(spacing: 4) {
             if post.pinned { Image(systemName: "pin.fill").accessibilityLabel("Закреплено") }
             if post.edited { Text("изменено") }
+            post.keySourceBadge
             Text(date, style: .time)
             if post.mine {
                 if post.seen && readers {
