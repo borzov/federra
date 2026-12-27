@@ -898,7 +898,11 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
         files_only: false,
     };
     let page = session
-        .server_history(vec![id, "!unknown:test".into()], query, None)
+        .server_history(
+            vec![id.clone(), "!unknown:test".into()],
+            query.clone(),
+            None,
+        )
         .unwrap();
     assert_eq!(page.next.as_deref(), Some("next"));
     assert_eq!(page.hits.len(), 1);
@@ -907,5 +911,32 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
     let context = &page.contexts["$ok"];
     assert_eq!(context.posts.len(), 2);
     assert_eq!(context.posts[1].id, "$neighbor");
+    // A stale chat list or pagination token must not opt a newly encrypted room back in.
+    session.runtime.block_on(async {
+        server
+            .mock_sync()
+            .ok_json(json!({"next_batch":"encrypted","rooms":{"join":{(id.as_str()):{
+                "state":{"events":[{"type":"m.room.encryption","state_key":"","event_id":"$encrypt",
+                    "sender":"@anna:localhost","origin_server_ts":125,
+                    "content":{"algorithm":"m.megolm.v1.aes-sha2"}}]}
+            }}}}))
+            .mock_once()
+            .mount()
+            .await;
+        session
+            .client
+            .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+    });
+    assert!(
+        session
+            .joined(&id)
+            .unwrap()
+            .encryption_state()
+            .is_encrypted()
+    );
+    let stopped = session.server_history(vec![id], query, page.next).unwrap();
+    assert!(stopped.hits.is_empty() && !stopped.more);
     session.runtime.block_on(server.verify_and_reset());
 }
