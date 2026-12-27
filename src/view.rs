@@ -3038,6 +3038,20 @@ impl Messenger {
 
 impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.current_call().is_none() {
+            self.call_timer = None;
+        } else if self.call_timer.is_none() && !self.in_settings && self.room_settings.is_none() {
+            self.call_timer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         if !self.in_settings {
             self.appearance.motion.apply(cx);
             self.appearance.display_options();
@@ -3346,6 +3360,9 @@ impl Render for Messenger {
                         }
                     })),
             )
+        })
+        .when_some(self.current_call(), |d, call| {
+            d.child(self.call_banner(call, cx))
         })
         .when_some(pending, |d, id| {
             d.child(div().p_2().child(crate::tr::verification_notification(&id)))

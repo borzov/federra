@@ -526,6 +526,7 @@ impl Messenger {
                     v.error = Some(e);
                     return;
                 }
+                v.stop_call();
                 let device = v.desktop.background.swap_remove(i);
                 if let Some(session) = v.session.take()
                     && v.desktop.settings.delivery != Delivery::Off

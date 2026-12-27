@@ -51,6 +51,7 @@ struct Unread {
 }
 
 struct Messenger {
+    call_timer: Option<Task<()>>,
     room_settings: Option<room_settings::RoomSettings>,
     pin: Entity<InputState>,
     pin_confirm: Entity<InputState>,
@@ -428,6 +429,7 @@ impl Messenger {
             draft,
             composer_limit: None,
             search,
+            call_timer: None,
             session: None,
             rooms: vec![],
             sidebar_cache: Default::default(),
@@ -601,6 +603,7 @@ impl Messenger {
             cx.emit(settings::Change::SignOut(pause));
             return;
         }
+        self.stop_call();
         let session = self.session.clone();
         self.run_account_change(
             w,
@@ -1240,6 +1243,7 @@ mod appearance;
 use appearance::tone;
 mod chat_header;
 mod composing;
+mod desktop_calls;
 mod desktop_notifications;
 mod device_panel;
 mod drawer;

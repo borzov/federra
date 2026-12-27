@@ -177,6 +177,7 @@ impl Messenger {
         self.reset_lock_form(w, cx);
         self.revealed_spoilers.clear();
         self.formatting.link = None;
+        self.stop_call();
         self.privacy.locked = true;
         self.privacy.system_prompt_pending = true;
         self.privacy.failed = false;

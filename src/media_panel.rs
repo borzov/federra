@@ -161,7 +161,8 @@ impl Messenger {
     }
 
     pub(super) fn record(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
+        if self.current_call().is_some()
+            || self.busy
             || self.connection == Some(Connection::Expired)
             || self.session.is_none()
             || self.current.is_none()
