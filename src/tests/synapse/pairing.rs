@@ -96,7 +96,15 @@ fn contact_verification() {
         CheckAnswer::Mismatch,
         CheckAnswer::Match,
     ] {
-        let left = a.verify_user(to.clone()).unwrap();
+        // Exercise the same stack budget as an iOS worker calling through UniFFI.
+        let left = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn_scoped(scope, || a.verify_user(to.clone()).unwrap())
+                .unwrap()
+                .join()
+                .unwrap()
+        });
         assert!(!left.answer(CheckAnswer::Match));
         until(|| !b.pending_contacts().is_empty());
         let request = b.pending_contacts().pop().unwrap();

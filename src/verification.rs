@@ -253,7 +253,10 @@ impl Session {
         if expected.is_some() && pending.as_ref().map(|req| req.flow_id()) != expected.as_deref() {
             return Err(ChatError::Verification);
         }
-        let request = self.runtime.block_on(async {
+        // Sending the encrypted request can exceed the stack of a Swift worker.
+        let client = self.client.clone();
+        let expected_user = uid.clone();
+        let start = self.runtime.spawn(async move {
             if let Some(request) = pending {
                 request
                     .accept_with_methods(vec![VerificationMethod::SasV1])
@@ -261,8 +264,7 @@ impl Session {
                     .map_err(|_| ChatError::Verification)?;
                 return Ok(request);
             }
-            let identity = self
-                .client
+            let identity = client
                 .encryption()
                 .get_user_identity(&uid)
                 .await
@@ -272,11 +274,14 @@ impl Session {
                 .request_verification_with_methods(vec![VerificationMethod::SasV1])
                 .await
                 .map_err(|_| ChatError::Verification)
-        })?;
+        });
+        let request = self
+            .runtime
+            .block_on(start)
+            .map_err(|_| ChatError::Verification)??;
         let (tx, updates) = watch::channel(CheckState::Waiting);
         let (answer, rx) = mpsc::channel(1);
         let flow_id = request.flow_id().to_owned();
-        let expected_user = uid.clone();
         self.runtime.spawn(async move {
             let result = tokio::time::timeout(
                 Duration::from_secs(300),
