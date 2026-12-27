@@ -79,7 +79,7 @@ impl Messenger {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .child(one_line(&post.protection.preview(&post.body))),
+                        .child(one_line(&post.protection.chat_preview(&post.body))),
                 )
                 .child(
                     Button::new("cancel-pin")
@@ -131,7 +131,7 @@ impl Messenger {
         let latest = pins.first().map(|p| {
             (
                 p.id.clone(),
-                one_line(&p.protection.preview(&rich_text::displayed(p))),
+                one_line(&p.protection.chat_preview(&rich_text::displayed(p))),
             )
         });
         let expandable = total > 1 || total > count as u64;
@@ -265,8 +265,9 @@ impl Messenger {
                         })
                         .children(pins.into_iter().enumerate().map(|(i, post)| {
                             let target = post.id.clone();
-                            let preview =
-                                one_line(&post.protection.preview(&rich_text::displayed(post)));
+                            let preview = one_line(
+                                &post.protection.chat_preview(&rich_text::displayed(post)),
+                            );
                             div().h(px(34.)).overflow_hidden().child(
                                 Button::new(("jump-pin", i))
                                     .ghost()

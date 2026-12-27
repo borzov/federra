@@ -60,9 +60,10 @@ impl MessageProtection {
         })
     }
 
-    pub(crate) fn chat_preview(self, body: &str) -> String {
+    // Element shows the SDK’s grey shield on the event, outside the message text.
+    pub fn chat_preview(self, body: &str) -> String {
         if self == Self::InsecureSource {
-            format!("ⓘ {body} · {}", tr::unverified_key_source())
+            body.into()
         } else {
             self.preview(body)
         }
@@ -401,6 +402,8 @@ mod tests {
         ] {
             assert!(protection.chat_preview("message").starts_with("⚠ "));
         }
+        assert_eq!(InsecureSource.chat_preview("message"), "message");
+        assert!(InsecureSource.preview("message").starts_with("⚠ "));
         assert_eq!(Signed.chat_preview("message"), "message");
         assert_eq!(Verified.chat_preview("message"), "message");
     }

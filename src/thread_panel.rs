@@ -501,6 +501,6 @@ fn quote(posts: &[Post], id: &str) -> String {
     posts
         .iter()
         .find(|p| p.id == id)
-        .map(|p| format!("↪ {}", p.protection.preview(&p.body)))
+        .map(|p| format!("↪ {}", p.protection.chat_preview(&p.body)))
         .unwrap_or_else(|| crate::tr::message_unavailable().into())
 }

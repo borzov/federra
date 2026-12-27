@@ -787,7 +787,7 @@ fn synapse_encrypted_round_trip() {
     let gallery = archive.gallery(None).unwrap();
     assert_eq!(gallery.len(), 7);
     assert_eq!(gallery[0].id, movie.id);
-    assert!(archive.gallery(Some(movie.id)).unwrap() == gallery[1..]);
+    assert!(archive.gallery(Some(movie.id.clone())).unwrap() == gallery[1..]);
     drop(archive);
     let other = device(
         port,
@@ -1007,26 +1007,49 @@ fn synapse_encrypted_round_trip() {
             break;
         }
     }
-    let recovered = fresh
-        .history(id.clone())
-        .unwrap()
-        .into_iter()
-        .find(|p| p.id == later.id)
-        .unwrap();
-    assert_eq!(recovered.protection, MessageProtection::InsecureSource);
-    assert!(recovered.protection.warning().is_some());
-    assert!(
-        recovered
-            .protection
-            .chat_preview(&recovered.body)
-            .starts_with("ⓘ После обрыва")
-    );
-    assert!(
-        recovered
-            .protection
-            .preview(&recovered.body)
-            .starts_with("⚠ ")
-    );
+    // Compare the cached event with a fresh SDK evaluation, as Element does.
+    use matrix_sdk::deserialized_responses::{ShieldState, ShieldStateCode, TimelineEventKind};
+    pairing::until(|| {
+        fresh.client.encryption().verification_state().get()
+            == matrix_sdk::encryption::VerificationState::Verified
+    });
+    let room = fresh.joined(&id).unwrap();
+    for event_id in [&later.id, &movie.id] {
+        let restored_post = || {
+            fresh
+                .history(id.clone())
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == *event_id && !p.undecrypted)
+        };
+        pairing::until(|| restored_post().is_some());
+        let post = restored_post().unwrap();
+        fresh.runtime.block_on(async {
+            let event = room
+                .event(&ruma::EventId::parse(event_id.as_str()).unwrap(), None)
+                .await
+                .unwrap();
+            let TimelineEventKind::Decrypted(event) = event.kind else {
+                panic!("expected a decrypted event")
+            };
+            let info = &event.encryption_info;
+            let current = room
+                .get_encryption_info(info.session_id().unwrap(), &info.sender)
+                .await
+                .unwrap();
+            assert_eq!(info.verification_state, current.verification_state);
+            assert!(matches!(
+                current.verification_state.to_shield_state_lax(),
+                ShieldState::Grey {
+                    code: ShieldStateCode::AuthenticityNotGuaranteed,
+                    ..
+                }
+            ));
+        });
+        assert_eq!(post.protection, MessageProtection::InsecureSource);
+        assert!(post.protection.warning().is_some());
+        assert_eq!(post.protection.chat_preview(&post.body), post.body);
+    }
     fresh.logout().unwrap();
 }
 

@@ -1508,7 +1508,7 @@ impl Messenger {
                 } else {
                     rich_text::displayed(p).chars().take(120).collect()
                 };
-                p.protection.preview(&body)
+                p.protection.chat_preview(&body)
             })
             .unwrap_or_else(|| tr::original_message().into());
         let target = target.to_owned();
