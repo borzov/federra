@@ -1,0 +1,328 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MatrixLinkButton: View {
+    let id: String
+
+    var body: some View {
+        if let link = matrixToUrl(id: id) {
+            Button("Скопировать ссылку", systemImage: "link") { UIPasteboard.general.string = link }
+        }
+    }
+}
+
+struct RoomAlertsPicker: View {
+    @Binding var selection: Alerts
+
+    var body: some View {
+        Picker("Уведомления", selection: $selection) {
+            Text("По умолчанию").tag(Alerts.default)
+            Text("Все сообщения").tag(Alerts.all)
+            Text("Упоминания и ключевые слова").tag(Alerts.mentions)
+            Text("Отключить").tag(Alerts.silent)
+        }
+    }
+}
+
+struct ChatProfile: View {
+    let session: Session
+    let room: Chat
+    let rooms: [Chat]
+    let online: Bool
+    let openChat: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var gallery = false
+    @State private var destination: OrganizationSelection?
+    @State private var archive: ArchiveHit?
+    @State private var found: String?
+    @State private var timeline: Timeline?
+    @State private var saving = false
+    @State private var failed = false
+    @State private var alerts: Alerts?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                VStack(spacing: 8) {
+                    ChatAvatar(room: room, session: session, online: online,
+                               revision: session.avatarRevision(roomId: room.id))
+                    Text(verbatim: room.title).font(.title2.bold())
+                    if let topic = room.topic { Text(verbatim: topic) }
+                    Label(room.encrypted ? String(localized: "Зашифрованный чат") : String(localized: "Чат без сквозного шифрования"),
+                          systemImage: room.encrypted ? "lock" : "lock.open")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).multilineTextAlignment(.center).listRowBackground(Color.clear)
+
+                Section {
+                    Text(verbatim: room.id).font(.caption).textSelection(.enabled)
+                    MatrixLinkButton(id: room.id)
+                    Button("Медиа и файлы", systemImage: "photo.on.rectangle") { gallery = true }
+                    RoomAlertsPicker(selection: Binding(get: { alerts ?? room.alerts }, set: setAlerts))
+                        .disabled(saving)
+                    if failed { Text("Не удалось изменить настройки чата.").foregroundStyle(.red) }
+                }
+                if let timeline {
+                    MessageSearch(timeline: timeline, show: { archive = $0 }, found: $found)
+                        .listRowInsets(EdgeInsets())
+                }
+                Section {
+                    Button("Участники и роли", systemImage: "person.2") {
+                        destination = OrganizationSelection(action: .members(id: room.id))
+                    }
+                    NavigationLink {
+                        RoomSettingsView(session: session, room: room, rooms: rooms)
+                    } label: { Label("Настройки комнаты", systemImage: "gearshape") }
+                    Button("Пространства", systemImage: "square.grid.2x2") {
+                        destination = OrganizationSelection(action: .spaces)
+                    }
+                    Button("Управление", systemImage: "ellipsis.circle") {
+                        destination = OrganizationSelection(action: .room(id: room.id))
+                    }
+                }
+            }
+            .navigationTitle("Информация о чате").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() } }
+            .onAppear { if timeline == nil { timeline = Timeline(session: session, room: room.id) } }
+            .sheet(isPresented: $gallery) {
+                if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
+            }
+            .sheet(item: $archive) { hit in
+                if let timeline { ArchiveView(hit: hit, timeline: timeline) }
+            }
+            .sheet(item: $destination) { item in
+                OrganizationView(session: session, start: item.action, openChat: openChat)
+            }
+        }
+    }
+
+    private func setAlerts(_ mode: Alerts) {
+        guard !saving else { return }
+        saving = true
+        failed = false
+        Task {
+            defer { saving = false }
+            do {
+                try await Task.detached { [session, room] in try session.setAlerts(id: room.id, alerts: mode) }.value
+                alerts = mode
+            } catch { failed = true }
+        }
+    }
+}
+
+extension RoomOptions {
+    var published: [String] { (main.map { [$0] } ?? []) + self.public }
+    var unpublished: [String] { (local ?? []).filter { !published.contains($0) } }
+
+    func spaceIDs(in rooms: [Chat]) -> [String] {
+        allowedSpaces + rooms.filter { $0.space && !$0.invited && !allowedSpaces.contains($0.id) }.map(\.id)
+    }
+}
+
+private struct RoomSettingsView: View {
+    let session: Session
+    let room: Chat
+    let rooms: [Chat]
+    @State private var options: RoomOptions?
+    @State private var rights: GroupPermissions?
+    @State private var busy = false
+    @State private var failure: String?
+    @State private var address = ""
+    @State private var pending: RoomChange?
+    @State private var warning = ""
+    @State private var confirming = false
+
+    var body: some View {
+        Form {
+            if let failure {
+                Text(failure).foregroundStyle(.red)
+                Button("Обновить") { apply(nil) }
+            }
+            if let options {
+                if let rights, rights.avatar || rights.topic {
+                    GroupDetails(session: session, room: room, rights: rights, denied: resetAccess)
+                }
+                Section("Сквозное шифрование") {
+                    if options.encrypted {
+                        Label("Зашифрованный чат", systemImage: "lock")
+                    } else if options.canEncrypt {
+                        Button("Включить шифрование") { request(.enableEncryption, options) }
+                    } else { Text("Чат без сквозного шифрования") }
+                }
+                access(options)
+                addresses(options)
+            }
+        }
+        .navigationTitle("Настройки комнаты")
+        .disabled(busy)
+        .overlay { if busy { ProgressView() } }
+        .onAppear { if options == nil { apply(nil) } }
+        .alert("Подтвердить", isPresented: $confirming, presenting: pending) { change in
+            Button("Подтвердить") { apply(change) }
+            Button("Отмена", role: .cancel) { pending = nil }
+        } message: { _ in Text(verbatim: warning) }
+    }
+
+    @ViewBuilder private func access(_ o: RoomOptions) -> some View {
+        Section("Доступ") {
+            Picker("Кто может вступить", selection: Binding(get: { o.access }, set: { request(.access(rule: $0), o) })) {
+                Text(verbatim: roomRuleLabel(rule: "invite")).tag("invite")
+                Text(verbatim: roomRuleLabel(rule: "public")).tag("public")
+                if o.access != "invite" && o.access != "public" {
+                    Text(verbatim: roomRuleLabel(rule: o.access)).tag(o.access)
+                }
+            }.disabled(!o.canAccess)
+            Picker("Кто может читать историю?", selection: Binding(get: { o.history }, set: { request(.history(visibility: $0), o) })) {
+                ForEach(["joined", "invited", "shared", "world_readable"], id: \.self) {
+                    Text(verbatim: roomRuleLabel(rule: $0)).tag($0)
+                }
+            }.disabled(!o.canHistory)
+            if let listed = o.listed {
+                Toggle("Показывать в каталоге", isOn: Binding(get: { listed }, set: { apply(.directory(listed: $0)) }))
+                    .disabled(!o.canAddress || (!listed && o.access != "public"))
+                if !listed && o.access != "public" { Text("Для публикации откройте доступ всем.").font(.caption) }
+            } else { Text("Каталог недоступен").foregroundStyle(.secondary) }
+        }
+        let spaces = o.spaceIDs(in: rooms)
+        if !spaces.isEmpty {
+            Section("Участники пространств") {
+                ForEach(spaces, id: \.self) { id in
+                    Toggle(isOn: Binding(get: { o.allowedSpaces.contains(id) },
+                                         set: { request(.space(id: id, allowed: $0), o) })) {
+                        if let space = rooms.first(where: { $0.id == id }) { Text(verbatim: space.title) }
+                        Text(verbatim: id).font(.caption)
+                    }.disabled(!o.canAccess)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func addresses(_ o: RoomOptions) -> some View {
+        Section("Адреса") {
+            LabeledContent("Основной адрес", value: o.main ?? String(localized: "Не указан"))
+            ForEach(o.published, id: \.self) { alias in
+                Menu {
+                    MatrixLinkButton(id: alias)
+                    if o.canAddress {
+                        Button(alias == o.main ? String(localized: "Снять основной") : String(localized: "Сделать основным")) {
+                            apply(.main(address: alias == o.main ? nil : alias))
+                        }
+                        Button("Скрыть") { apply(.unpublish(address: alias)) }
+                    }
+                } label: { Text(verbatim: alias) }
+            }
+            if o.canAddress {
+                TextField("Адрес комнаты", text: $address).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Group {
+                    Button("Добавить локальный") { apply(.addLocal(address: address)) }
+                    Button("Опубликовать существующий") { apply(.publish(address: address)) }
+                }.disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        Section("Локальные адреса") {
+            LabeledContent("Сервер", value: o.server)
+            if o.local == nil { Text("Список недоступен").foregroundStyle(.secondary) }
+            ForEach(o.unpublished, id: \.self) { alias in
+                Menu {
+                    MatrixLinkButton(id: alias)
+                    if o.canAddress {
+                        Button("Опубликовать") { apply(.publish(address: alias)) }
+                        Button("Удалить адрес", role: .destructive) { request(.removeLocal(address: alias), o) }
+                    }
+                } label: { Text(verbatim: alias) }
+            }
+        }
+    }
+
+    private func request(_ change: RoomChange, _ options: RoomOptions) {
+        guard let text = roomChangeWarning(options: options, change: change, title: room.title) else { return }
+        warning = text
+        pending = change
+        confirming = true
+    }
+
+    private func resetAccess() {
+        options = nil
+        rights = nil
+        failure = String(localized: "Проверьте соединение и права доступа к комнате.")
+    }
+
+    private func apply(_ change: RoomChange?) {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        pending = nil
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await Task.detached { [session, room] in
+                    let updated = try session.roomOptions(id: room.id, change: change)
+                    return (updated, try? session.groupPermissions(id: room.id))
+                }.value
+                (options, rights) = result
+                switch change {
+                case .addLocal(let value), .publish(let value):
+                    if address == value { address = "" }
+                default: break
+                }
+            } catch ChatError.Address {
+                failure = String(localized: "Проверьте адрес комнаты")
+            } catch {
+                resetAccess()
+            }
+        }
+    }
+}
+
+private struct GroupDetails: View {
+    let session: Session
+    let room: Chat
+    let rights: GroupPermissions
+    let denied: () -> Void
+    @State private var topic = ""
+    @State private var photo = false
+    @State private var busy = false
+    @State private var status: String?
+
+    var body: some View {
+        Section {
+            if rights.topic {
+                TextField("Описание группы", text: $topic, axis: .vertical)
+                    .onAppear { topic = room.topic ?? "" }
+                    .onChange(of: topic) { status = nil }
+                Button("Сохранить") { update { [session, room, topic] in try session.setGroupTopic(id: room.id, topic: topic) } }
+            }
+            if rights.avatar {
+                Button("Выбрать фото группы") { photo = true }
+                    .fileImporter(isPresented: $photo, allowedContentTypes: [.jpeg, .png, .gif, .webP]) { result in
+                        guard case .success(let url) = result else { return }
+                        update { [session, room] in
+                            let scoped = url.startAccessingSecurityScopedResource()
+                            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                            guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                                  size <= 25 * 1024 * 1024 else { throw ChatError.AttachmentSize }
+                            try session.setGroupPhoto(id: room.id, data: Data(contentsOf: url))
+                        }
+                    }
+            }
+            if let status { Text(status) }
+            if busy { ProgressView() }
+        } header: { Text("Редактировать группу") }
+          footer: { Text("Данные группы не защищены сквозным шифрованием.") }
+        .disabled(busy)
+    }
+
+    private func update(_ work: @escaping @Sendable () throws -> Void) {
+        busy = true
+        status = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await Task.detached(operation: work).value
+                status = String(localized: "Готово")
+            } catch ChatError.Membership, ChatError.MissingRoom { denied() }
+            catch ChatError.AttachmentSize { status = String(localized: "Вложение превышает 25 МиБ.") }
+            catch { status = String(localized: "Не удалось изменить настройки чата.") }
+        }
+    }
+}

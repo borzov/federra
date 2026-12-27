@@ -570,7 +570,7 @@ struct MediaPreview: View {
     }
 }
 
-private struct MediaGallery: View {
+struct MediaGallery: View {
     let session: Session
     let room: String
     let timeline: Timeline

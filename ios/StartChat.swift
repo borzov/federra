@@ -80,7 +80,7 @@ struct StartChat: View {
                         Text(group ? String(localized: "Укажите Matrix ID через запятую. Группа будет закрытой, с шифрованием.") :
                              String(localized: "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат."))
                     }
-                    Button(group ? String(localized: "Создать группу") : String(localized: "Открыть или вступить")) {
+                    Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
                         if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
                         else { start() }
                     }

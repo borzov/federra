@@ -177,11 +177,12 @@ struct Inbox: View {
                 }
                 .sheet(item: $organization) { item in
                     if let session {
-                        OrganizationView(session: session, start: item.action) { id in
-                            organization = nil
-                            if let chat = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
-                                selected = chat
-                            } else { failure = String(localized: "Дождитесь синхронизации чата.") }
+                        if case .room(let id) = item.action,
+                           let room = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
+                            ChatProfile(session: session, room: room, rooms: rooms, online: connection == .online,
+                                        openChat: openManagedChat)
+                        } else {
+                            OrganizationView(session: session, start: item.action, openChat: openManagedChat)
                         }
                     }
                 }
@@ -374,6 +375,13 @@ struct Inbox: View {
                 .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
             }
         }
+    }
+
+    private func openManagedChat(_ id: String) {
+        organization = nil
+        if let chat = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
+            selected = chat
+        } else { failure = String(localized: "Дождитесь синхронизации чата.") }
     }
 
     private func chats(_ session: Session) -> some View {
@@ -632,21 +640,16 @@ struct Inbox: View {
 
     @ViewBuilder
     private func roomSettings(_ room: Chat, _ client: Session) -> some View {
-        Button("Настройки комнаты", systemImage: "gearshape") {
+        Button("Информация о чате", systemImage: "info.circle") {
             organization = OrganizationSelection(action: .room(id: room.id))
         }
         readButton(room, client)
         archiveButton(room, client)
         favouriteButton(room, client)
         Menu("Уведомления", systemImage: "bell") {
-            Picker("Уведомления", selection: Binding(get: { room.alerts }, set: { mode in
+            RoomAlertsPicker(selection: Binding(get: { room.alerts }, set: { mode in
                 updateRoom(client) { try client.setAlerts(id: room.id, alerts: mode) }
-            })) {
-                Text("По умолчанию").tag(Alerts.default)
-                Text("Все сообщения").tag(Alerts.all)
-                Text("Упоминания и ключевые слова").tag(Alerts.mentions)
-                Text("Отключить").tag(Alerts.silent)
-            }
+            }))
         }
     }
 
@@ -843,7 +846,9 @@ struct Conversation: View {
     @State private var pendingRefresh = false
 
     var body: some View {
-        let badge = rooms.first { $0.id == room.id }?.unread ?? 0
+        let current = rooms.first { $0.id == room.id }
+        let title = current?.title ?? room.title
+        let badge = current?.unread ?? 0
         let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
         let away = visibleBottom != nil && visibleBottom != posts.last?.id
         ScrollViewReader { reader in
@@ -983,7 +988,20 @@ struct Conversation: View {
             .background(Color.blue.opacity(0.08))
             .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
-        .navigationTitle(room.title).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Button {
+                    organization = OrganizationSelection(action: .room(id: room.id))
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(verbatim: title)
+                            .font(.headline).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                }.accessibilityHint("Информация о чате")
+            }
+        }
         .sheet(item: $archive) { hit in
             if let timeline { ArchiveView(hit: hit, timeline: timeline) }
         }

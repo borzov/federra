@@ -36,6 +36,9 @@ struct OrganizationView: View {
                     ForEach(Array(page.rows.enumerated()), id: \.offset) { _, choice in
                         if choice.action == .info {
                             Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
+                            if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") {
+                                MatrixLinkButton(id: choice.label)
+                            }
                         } else {
                             Button {
                                 error = nil
@@ -49,7 +52,10 @@ struct OrganizationView: View {
                         }
                     }
                 }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                    if pages.isEmpty { Button("Обновить") { run(start) } }
+                }
             }
             .id(pages.count)
             .navigationTitle(pages.last?.title ?? String(localized: "Организация"))
@@ -107,6 +113,10 @@ struct OrganizationView: View {
             } catch ChatError.Address {
                 self.error = String(localized: "Проверьте имя, Matrix ID или ссылку HTTPS.")
             } catch {
+                if let reason = error as? ChatError, reason == .Membership || reason == .MissingRoom {
+                    pending = nil
+                    pages.removeAll()
+                }
                 self.error = String(localized: "Проверьте соединение и права доступа к комнате.")
             }
         }

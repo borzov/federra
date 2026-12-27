@@ -1,0 +1,33 @@
+import XCTest
+@testable import Federra
+
+final class RoomProfileTests: XCTestCase {
+    private let options = RoomOptions(server: "example.org", local: ["#main:example.org", "#new:example.org"],
+                                      main: "#main:example.org", public: ["#alt:other.org"], listed: false,
+                                      encrypted: false, access: "invite", allowedSpaces: ["!old:other.org"],
+                                      history: "joined", canAddress: true, canEncrypt: true, canAccess: true, canHistory: true)
+
+    func testProtectedChangesAndSpaceRemoval() {
+        for change in [RoomChange.enableEncryption, .history(visibility: "world_readable"),
+                       .access(rule: "public"), .space(id: "!old:other.org", allowed: false),
+                       .removeLocal(address: "#new:example.org")] {
+            XCTAssertFalse(roomChangeWarning(options: options, change: change, title: "Demo")?.isEmpty ?? true)
+        }
+        XCTAssertNil(roomChangeWarning(options: options, change: .addLocal(address: "new"), title: "Demo"))
+        XCTAssertEqual(options.spaceIDs(in: []), ["!old:other.org"])
+    }
+
+    func testPublishedAddressesCannotBeRemovedAsLocal() {
+        XCTAssertEqual(options.published, ["#main:example.org", "#alt:other.org"])
+        XCTAssertEqual(options.unpublished, ["#new:example.org"])
+    }
+
+    func testMatrixLinksOpenOnlyJoinedRoomIDs() throws {
+        let id = "!room:example.org"
+        let link = try XCTUnwrap(matrixToUrl(id: id))
+        XCTAssertEqual(linkedRoom(link: link), id)
+        XCTAssertNil(linkedRoom(link: "https://matrix.to.example/#/!room:example.org"))
+        XCTAssertEqual(linkedEvent(link: link + "/$event"), "$event")
+        XCTAssertEqual(matrixToUrl(id: "#dev:example.org"), "https://matrix.to/#/%23dev:example.org")
+    }
+}
