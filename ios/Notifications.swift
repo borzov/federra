@@ -6,6 +6,58 @@ struct NoticeRoute: Equatable {
     let tag: String?
     var event: String? = nil
     var firstAttempt: Int?
+    var action: NoticeAction? = nil
+
+    static var category: UNNotificationCategory {
+        let options: UNNotificationActionOptions = [.authenticationRequired, .foreground]
+        return UNNotificationCategory(identifier: "FEDERRA_MESSAGE", actions: [
+            UNTextInputNotificationAction(identifier: "reply", title: String(localized: "Ответить"), options: options,
+                                          textInputButtonTitle: String(localized: "Отправить"), textInputPlaceholder: ""),
+            UNNotificationAction(identifier: "read", title: String(localized: "Отметить прочитанным"), options: options),
+            UNNotificationAction(identifier: "mute", title: String(localized: "Отключить уведомления"), options: options)
+        ], intentIdentifiers: [])
+    }
+
+    static func response(_ info: [AnyHashable: Any], identifier: String, reply: String? = nil) -> Self? {
+        guard let room = info["room_id"] as? String, room.first == "!", room.count > 1,
+              let event = info["event_id"] as? String, event.first == "$", event.count > 1,
+              let tag = info["element_device"] as? String, !tag.isEmpty,
+              ![room, event, tag].contains(where: { $0.contains(where: \.isWhitespace) }) else { return nil }
+        var route = Self(room: room, tag: tag, event: event)
+        switch identifier {
+        case UNNotificationDefaultActionIdentifier: break
+        case "reply":
+            guard let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            route.action = .reply(reply)
+        case "read": route.action = .read
+        case "mute": route.action = .mute
+        default: return nil
+        }
+        return route
+    }
+
+    enum Destination: Equatable { case wait, current, confirm(String), reject }
+
+    func destination(_ active: NoticeSettings?, profiles: [String: String], unlocked: Bool) -> Destination {
+        guard unlocked else { return .wait }
+        if let active, matches(active) { return .current }
+        guard let tag else { return .wait }
+        if let label = profiles[tag] { return .confirm(label) }
+        return .reject
+    }
+
+    func content() -> UNNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = "Federra"
+        content.body = String(localized: "Новое сообщение")
+        content.categoryIdentifier = Self.category.identifier
+        content.sound = .default
+        if let tag, let event {
+            content.threadIdentifier = tag + "/" + room
+            content.userInfo = ["room_id": room, "event_id": event, "element_device": tag]
+        }
+        return content
+    }
 
     static func shouldWaitForSync(firstAttempt: Int?, revision: Int) -> Bool {
         firstAttempt == nil || firstAttempt == revision
@@ -13,6 +65,19 @@ struct NoticeRoute: Equatable {
 
     func matches(_ settings: NoticeSettings) -> Bool {
         noticeMatches(tag: tag, active: settings.tag, delivery: settings.delivery)
+    }
+}
+
+struct NoticeHistory {
+    private var seen = [[String]]()
+
+    mutating func insert(_ route: NoticeRoute) -> Bool {
+        guard let tag = route.tag, let event = route.event else { return false }
+        let key = [tag, route.room, event]
+        guard !seen.contains(key) else { return false }
+        if seen.count >= 512 { seen.removeFirst() }
+        seen.append(key)
+        return true
     }
 }
 
