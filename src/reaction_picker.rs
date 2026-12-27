@@ -385,6 +385,34 @@ impl Messenger {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn emoji_button_inserts_into_the_draft() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = super::Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("composer-emoji", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("composer-emoji-picker").is_some());
+            w.click(("composer-emoji-item", 0usize), cx);
+            w.render_frame(cx);
+            let v = view.read(cx);
+            assert_eq!(
+                v.draft.read(cx).value().as_ref(),
+                super::picker_keys(&[])[0]
+            );
+            assert!(!v.emoji_picker);
+        });
+    }
+
     #[test]
     fn existing_reactions_come_first_without_duplicates() {
         let reactions = ["🎉", "👍"].map(|key| element_native::Reaction {
