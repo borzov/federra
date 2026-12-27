@@ -95,6 +95,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn enqueue_thread_rich(
         &self,

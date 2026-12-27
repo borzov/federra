@@ -185,6 +185,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn save_draft_rich(
         &self,

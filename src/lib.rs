@@ -28,7 +28,7 @@ mod pins;
 pub use pins::PinnedPosts;
 mod reactions;
 mod receipts;
-pub use reactions::{Reaction, reaction_choices};
+pub use reactions::{Reaction, emoji_choices, reaction_choices};
 pub use receipts::ReadVisibility;
 mod files;
 pub use files::PreparedFile;

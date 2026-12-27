@@ -203,6 +203,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn edit_message_rich(
         &self,
