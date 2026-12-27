@@ -123,10 +123,12 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     private let center = UNUserNotificationCenter.current()
     private let gateway = Bundle.main.object(forInfoDictionaryKey: "MatrixPushGateway") as? String ?? ""
     private let appID = Bundle.main.object(forInfoDictionaryKey: "MatrixPushAppID") as? String ?? ""
+    private(set) var systemCalls: SystemCalls?
     var hasGateway: Bool { !gateway.isEmpty && !appID.isEmpty }
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        systemCalls = SystemCalls()
         center.delegate = self
         center.setNotificationCategories([NoticeRoute.category])
         return true
@@ -149,6 +151,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         }.value
         guard !Task.isCancelled, client === session else { return }
         settings = saved
+        systemCalls?.attach(session, settings: saved)
         profiles = labels
         ready = true
         if enabled { await activate(session) }
@@ -202,6 +205,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
             guard client === session else { return }
             let previous = settings?.tag
             settings = saved
+            systemCalls?.attach(session, settings: saved)
             preview = nil
             if delivery == .off {
                 status = ""
@@ -268,6 +272,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         } else {
             removeNotifications(tag: settings?.tag)
         }
+        systemCalls?.attach(nil, settings: nil)
         client = nil
         permissionDenied = false
         settings = nil

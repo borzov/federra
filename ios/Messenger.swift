@@ -256,7 +256,7 @@ struct Inbox: View {
                 login.safeAreaInset(edge: .bottom) { statusMessages }
             }
         }
-        .modifier(CallOverlay(session: session, rooms: rooms))
+        .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, _ in followNotice() }
         .onChange(of: phase) { _, phase in

@@ -1,0 +1,159 @@
+import AVFAudio
+import CallKit
+import PushKit
+import UserNotifications
+import UIKit
+
+// A VoIP push is a wake-up hint. Only the matching encrypted room's sync event can open media.
+struct PushCall {
+    let id = UUID()
+    let route: NoticeRoute?
+    var answered = false
+    var matched = false
+
+    func matches(_ call: CallInfo, tag: String) -> Bool {
+        route?.tag == tag && !tag.isEmpty && route?.event == call.id && route?.room == call.room
+    }
+}
+
+@MainActor
+final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @preconcurrency CXProviderDelegate {
+    private let gateway: String
+    private let appID: String
+    private let registry = PKPushRegistry(queue: .main)
+    private let provider: CXProvider
+    private weak var session: Session?
+    private var tag = ""
+    private var current: PushCall?
+    private var declined: PushCall?
+    private var registration: Task<Void, Never>?
+
+    init?(bundle: Bundle = .main) {
+        guard let gateway = bundle.object(forInfoDictionaryKey: "MatrixVoIPGateway") as? String,
+              URL(string: gateway)?.scheme == "https",
+              let appID = bundle.object(forInfoDictionaryKey: "MatrixVoIPAppID") as? String,
+              !appID.isEmpty, appID != bundle.object(forInfoDictionaryKey: "MatrixPushAppID") as? String,
+              let modes = bundle.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
+              modes.contains("voip") else { return nil }
+        self.gateway = gateway
+        self.appID = appID
+        let config = CXProviderConfiguration()
+        config.includesCallsInRecents = false
+        config.maximumCallGroups = 1
+        config.maximumCallsPerCallGroup = 1
+        config.supportsVideo = true
+        provider = CXProvider(configuration: config)
+        super.init()
+        provider.setDelegate(self, queue: .main)
+        registry.delegate = self
+        registry.desiredPushTypes = [.voIP]
+    }
+
+    func attach(_ client: Session?, settings: NoticeSettings?) {
+        if session != nil && session !== client { finish(.remoteEnded) }
+        session = client
+        tag = settings?.delivery == .off ? "" : (settings?.tag ?? "")
+        if let token = registry.pushToken(for: .voIP) { register(token) }
+    }
+
+    private func register(_ token: Data) {
+        guard let session, !tag.isEmpty else { return }
+        let previous = registration
+        registration = Task.detached { [gateway, appID, tag] in
+            await previous?.value
+            try? session.registerVoip(gateway: gateway, appId: appID, token: token.base64EncodedString(), tag: tag)
+        }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        if type == .voIP { register(credentials.token) }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        guard type == .voIP, let session else { return }
+        let previous = registration
+        registration = Task.detached {
+            await previous?.value
+            try? session.removeVoip()
+        }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        let route = NoticeRoute.response(payload.dictionaryPayload, identifier: UNNotificationDefaultActionIdentifier)
+        let duplicate = current != nil && current?.route == route
+        let call = (duplicate ? current : nil) ?? PushCall(route: route)
+        let reject = route == nil || (current != nil && !duplicate) || (session != nil && route?.tag != tag)
+        if !reject { current = call }
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: "Federra")
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        provider.reportNewIncomingCall(with: call.id, update: update) { [weak self] error in
+            DispatchQueue.main.async {
+                defer { completion() }
+                guard let self else { return }
+                if reject && error == nil {
+                    self.provider.reportCall(with: call.id, endedAt: Date(), reason: .failed)
+                } else if error != nil && !duplicate && self.current?.id == call.id {
+                    self.current = nil
+                }
+            }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(25))
+            if current?.id == call.id && current?.matched == false { finish(.unanswered) }
+        }
+    }
+
+    private func finish(_ reason: CXCallEndedReason) {
+        guard let call = current else { return }
+        current = nil
+        provider.reportCall(with: call.id, endedAt: Date(), reason: reason)
+    }
+
+    func reconcile(_ info: CallInfo?, active: Bool, calls: Calls) {
+        if let declined, let info, declined.matches(info, tag: tag) {
+            self.declined = nil
+            if info.phase == .incoming { session?.endCall(id: info.id) }
+        }
+        guard let call = current else { return }
+        guard let info, call.matches(info, tag: tag) else {
+            if call.matched || info != nil { finish(.remoteEnded) }
+            return
+        }
+        if info.phase.finished { finish(.remoteEnded); return }
+        current?.matched = true
+        if active && call.answered && info.phase == .incoming && !calls.recording && !calls.starting {
+            current?.answered = false
+            calls.request = .init(room: info.room, video: info.video, answer: info.id)
+        }
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        if let event = current?.route?.event { session?.endCall(id: event) }
+        current = nil
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        guard action.callUUID == current?.id else { action.fail(); return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            current?.answered = true
+            action.fulfill()
+        } catch {
+            action.fail()
+            finish(.failed)
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        guard let call = current, call.id == action.callUUID else { action.fail(); return }
+        if !call.matched { declined = call }
+        if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: info.id) }
+        current = nil
+        action.fulfill()
+    }
+}

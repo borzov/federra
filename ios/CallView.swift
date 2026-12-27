@@ -87,6 +87,7 @@ final class Calls: ObservableObject {
 struct CallOverlay: ViewModifier {
     let session: Session?
     let rooms: [Chat]
+    let system: SystemCalls?
     @StateObject private var calls = Calls()
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var playback: VoicePlayback
@@ -104,7 +105,7 @@ struct CallOverlay: ViewModifier {
                     CallWindow(url: url, muteCamera: phase == .background || calls.minimized) {
                         calls.stop(session)
                     }
-                    .id(url)
+                    .id(calls.info?.id)
                     .opacity(calls.minimized ? 0 : 1)
                     .allowsHitTesting(!calls.minimized)
                     .accessibilityHidden(calls.minimized)
@@ -125,10 +126,13 @@ struct CallOverlay: ViewModifier {
             } message: { _ in
                 Text("Element Call (call.element.io) будет обрабатывать ваш Matrix ID, данные устройства, комнаты и участников, а также ключи шифрования звонка.")
             }
-            .task(id: session.map(ObjectIdentifier.init)) {
+            .task(id: phase) {
                 guard let session else { return }
                 while !Task.isCancelled {
-                    if !lock.locked { calls.refresh(session) }
+                    if !lock.locked {
+                        calls.refresh(session)
+                        system?.reconcile(calls.info, active: phase == .active, calls: calls)
+                    }
                     try? await Task.sleep(for: .seconds(1))
                 }
             }

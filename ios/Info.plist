@@ -9,6 +9,10 @@
             <key>CFBundleURLSchemes</key><array><string>matrix</string></array>
         </dict>
     </array>
+    <key>UIBackgroundModes</key>
+    <array><string>audio</string><string>voip</string></array>
+    <key>MatrixVoIPGateway</key><string>$(MATRIX_VOIP_GATEWAY)</string>
+    <key>MatrixVoIPAppID</key><string>$(MATRIX_VOIP_APP_ID)</string>
     <key>MatrixPushGateway</key><string>$(MATRIX_PUSH_GATEWAY)</string>
     <key>MatrixPushAppID</key><string>$(MATRIX_PUSH_APP_ID)</string>
     <key>UIApplicationSceneManifest</key>
