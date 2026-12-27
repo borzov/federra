@@ -11,12 +11,11 @@ for i in {1..40}; do
 done
 curl -fsS "http://127.0.0.1:$ELEMENT_TEST_PORT/health" >/dev/null
 ELEMENT_TEST_PASSWORD=$(openssl rand -hex 24)
-for user in alice bob charlie; do
+for user in alice bob charlie dana erin; do
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$container" sh -c 'read -r pass; register_new_matrix_user -c /data/homeserver.yaml -u "$1" -p "$pass" --no-admin http://127.0.0.1:8008' sh "$user"
 done
 export ELEMENT_TEST_PORT ELEMENT_TEST_PASSWORD
 cargo test --locked --lib -- --ignored --exact tests::synapse::synapse_encrypted_round_trip
-unset ELEMENT_TEST_PASSWORD
 docker exec -i "$container" python - <<'PY'
 import sqlite3
 from pathlib import Path
@@ -50,3 +49,5 @@ with sqlite3.connect("file:/data/homeserver.db?mode=ro", uri=True) as db:
     assert not counts.get("m.room.message"), "unexpected plaintext event"
     print("Synapse received twenty-four encrypted events and zero plaintext messages.")
 PY
+cargo test --locked --lib -- --ignored --exact tests::synapse::pairing::contact_verification
+unset ELEMENT_TEST_PASSWORD

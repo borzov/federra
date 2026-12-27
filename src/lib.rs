@@ -5,7 +5,7 @@ mod language;
 pub mod localize;
 pub use language::{desktop_language, initialize_language, tr};
 mod verification;
-pub use verification::{CheckAnswer, CheckMode, CheckState, DeviceCheck};
+pub use verification::{CheckAnswer, CheckMode, CheckState, ContactRequest, DeviceCheck};
 mod backup;
 pub use backup::BackupDraft;
 mod drafts;

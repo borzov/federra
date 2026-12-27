@@ -179,8 +179,35 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[derive(Clone, uniffi::Record)]
+pub struct ContactRequest {
+    pub user_id: String,
+    pub flow_id: String,
+}
+
+fn accepts_emoji(request: &VerificationRequest) -> bool {
+    matches!(request.state(), Request::Requested { ref their_methods, .. }
+        if CheckMode::Emoji.compatible(their_methods))
+}
+
+#[uniffi::export]
 impl Session {
+    pub fn pending_contacts(&self) -> Vec<ContactRequest> {
+        let blocked = organize::blocked_users(&self.client);
+        let mut contacts: Vec<_> = self
+            .sync_feed()
+            .contact_requests()
+            .into_iter()
+            .filter(|req| accepts_emoji(req) && !blocked.contains(req.other_user_id()))
+            .map(|req| ContactRequest {
+                user_id: req.other_user_id().to_string(),
+                flow_id: req.flow_id().to_owned(),
+            })
+            .collect();
+        contacts.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+        contacts
+    }
+
     pub fn user_verified(&self, user_id: String) -> Option<bool> {
         let uid = UserId::parse(&user_id).ok()?;
         if self.client.user_id() == Some(uid.as_ref()) {
@@ -198,19 +225,36 @@ impl Session {
     }
 
     pub fn verify_user(&self, user_id: String) -> Result<Arc<DeviceCheck>, ChatError> {
+        self.contact_check(user_id, None)
+    }
+
+    pub fn accept_contact(&self, request: ContactRequest) -> Result<Arc<DeviceCheck>, ChatError> {
+        self.contact_check(request.user_id, Some(request.flow_id))
+    }
+}
+
+impl Session {
+    fn contact_check(
+        &self,
+        user_id: String,
+        expected: Option<String>,
+    ) -> Result<Arc<DeviceCheck>, ChatError> {
         let uid = UserId::parse(&user_id).map_err(|_| ChatError::Verification)?;
-        if self.client.user_id() == Some(uid.as_ref()) {
+        if self.client.user_id() == Some(uid.as_ref())
+            || organize::blocked_users(&self.client).contains(&uid)
+        {
             return Err(ChatError::Verification);
         }
-        let pending = self.sync_feed().pending_user(&uid);
+        let pending = self
+            .sync_feed()
+            .contact_requests()
+            .into_iter()
+            .find(|req| req.other_user_id() == uid && accepts_emoji(req));
+        if expected.is_some() && pending.as_ref().map(|req| req.flow_id()) != expected.as_deref() {
+            return Err(ChatError::Verification);
+        }
         let request = self.runtime.block_on(async {
-            if let Some(request) = pending
-                && matches!(
-                    request.state(),
-                    Request::Requested { ref their_methods, .. }
-                        if their_methods.contains(&VerificationMethod::SasV1)
-                )
-            {
+            if let Some(request) = pending {
                 request
                     .accept_with_methods(vec![VerificationMethod::SasV1])
                     .await
@@ -256,7 +300,6 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
 async fn run_user(
     request: &VerificationRequest,
     user: &UserId,
@@ -304,6 +347,7 @@ async fn run_user(
                         };
                         tx.send_replace(CheckState::Compare {
                             symbols: emoji.iter().map(|e| e.symbol.to_owned()).collect(),
+                            #[cfg(feature = "desktop")]
                             descriptions: emoji.iter().map(|e| e.description.to_owned()).collect(),
                         });
                         presented = Some(flow);

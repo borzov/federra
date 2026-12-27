@@ -140,7 +140,6 @@ pub struct SyncFeed {
     pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
     pending: watch::Receiver<Option<VerificationRequest>>,
-    #[cfg(feature = "desktop")]
     pending_users:
         Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>>,
     updates: Mutex<watch::Receiver<Connection>>,
@@ -161,7 +160,6 @@ impl SyncFeed {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
         let (requests, pending) = watch::channel(None);
-        #[cfg(feature = "desktop")]
         let pending_users = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
@@ -174,7 +172,6 @@ impl SyncFeed {
             sender,
             wake.clone(),
             requests,
-            #[cfg(feature = "desktop")]
             pending_users.clone(),
             notices.clone(),
         ));
@@ -183,7 +180,6 @@ impl SyncFeed {
             room_cache,
             notices,
             pending,
-            #[cfg(feature = "desktop")]
             pending_users,
             updates: Mutex::new(receiver),
             wake,
@@ -209,15 +205,10 @@ impl SyncFeed {
         self.pending.borrow().clone()
     }
 
-    #[cfg(feature = "desktop")]
-    pub(super) fn pending_user(&self, user: &UserId) -> Option<VerificationRequest> {
+    pub(super) fn contact_requests(&self) -> Vec<VerificationRequest> {
         let mut guard = self.pending_users.lock().unwrap_or_else(|e| e.into_inner());
-        let req = guard.get(user).cloned()?;
-        if req.is_done() || req.is_cancelled() || req.is_passive() {
-            guard.remove(user);
-            return None;
-        }
-        Some(req)
+        guard.retain(|_, req| !req.is_done() && !req.is_cancelled() && !req.is_passive());
+        guard.values().cloned().collect()
     }
 
     pub(super) fn abort(&self) {
@@ -311,7 +302,7 @@ async fn listen(
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
     requests: watch::Sender<Option<VerificationRequest>>,
-    #[cfg(feature = "desktop")] pending_users: Arc<
+    pending_users: Arc<
         std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>,
     >,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
@@ -454,7 +445,6 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
-                    #[cfg(feature = "desktop")]
                     for room in response.rooms.joined.values() {
                         for item in &room.timeline.events {
                             if let Ok(AnySyncTimelineEvent::MessageLike(
