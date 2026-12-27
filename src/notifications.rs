@@ -219,6 +219,7 @@ impl Inbox {
 }
 
 const SETTINGS: &[u8] = b"org.element-native.notices.v1";
+const VOIP: &[u8] = b"io.federra.voip.v1";
 const PUSH: &[u8] = b"org.element-native.apns.v1";
 static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -261,9 +262,10 @@ impl Session {
 
 async fn unregister(
     client: &private::Records<'_>,
+    key: &[u8],
     keep: Option<&PusherIds>,
 ) -> Result<(), ChatError> {
-    let Some(bytes) = client.read(PUSH).await? else {
+    let Some(bytes) = client.read(key).await? else {
         return Ok(());
     };
     let old: PusherIds = serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)?;
@@ -278,7 +280,7 @@ async fn unregister(
     client
         .client
         .state_store()
-        .remove_custom_value(PUSH)
+        .remove_custom_value(key)
         .await
         .map_err(|_| ChatError::Storage)?;
     Ok(())
@@ -291,7 +293,8 @@ async fn configure(
     let _guard = WRITE.lock().await;
     let mut prefs = settings(client).await?;
     if delivery == Delivery::Off {
-        unregister(client, None).await?;
+        unregister(client, VOIP, None).await?;
+        unregister(client, PUSH, None).await?;
         prefs.tag.clear();
     } else if prefs.tag.is_empty() {
         prefs.tag = uuid::Uuid::new_v4().to_string();
@@ -302,7 +305,8 @@ async fn configure(
 
 pub(super) async fn unregister_on_logout(client: &private::Records<'_>) -> Result<(), ChatError> {
     let _guard = WRITE.lock().await;
-    unregister(client, None).await
+    unregister(client, VOIP, None).await?;
+    unregister(client, PUSH, None).await
 }
 
 async fn write_settings(
@@ -328,6 +332,7 @@ fn valid_gateway(value: &str) -> bool {
 
 async fn register(
     client: &private::Records<'_>,
+    key: &[u8],
     gateway: String,
     app_id: String,
     token: String,
@@ -347,23 +352,27 @@ async fn register(
         return Err(ChatError::Notifications);
     }
     let ids = PusherIds::new(token, app_id);
-    unregister(client, Some(&ids)).await?;
+    unregister(client, key, Some(&ids)).await?;
     let mut data = HttpPusherData::new(gateway);
     data.format = Some(PushFormat::EventIdOnly);
     data.data.insert(
         "default_payload".into(),
-        serde_json::json!({
-            "element_device": tag,
-            "aps": {
-                "alert": {"title": "Federra", "body": crate::tr::new_message()},
-                "category": "FEDERRA_MESSAGE",
-                "sound": "default"
-            }
-        }),
+        if key == VOIP {
+            serde_json::json!({"element_device": tag, "aps": {}})
+        } else {
+            serde_json::json!({
+                "element_device": tag,
+                "aps": {
+                    "alert": {"title": "Federra", "body": crate::tr::new_message()},
+                    "category": "FEDERRA_MESSAGE",
+                    "sound": "default"
+                }
+            })
+        },
     );
     // Persist the delete key before sending, even if the server response is lost.
     let bytes = serde_json::to_vec(&ids).map_err(|_| ChatError::Storage)?;
-    client.write(PUSH, &bytes).await?;
+    client.write(key, &bytes).await?;
     let pusher = PusherInit {
         ids,
         kind: PusherKind::Http(data),
@@ -432,6 +441,28 @@ impl Session {
     pub fn set_delivery(&self, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
         self.runtime.block_on(configure(&self.records(), delivery))
     }
+    pub fn register_voip(
+        &self,
+        gateway: String,
+        app_id: String,
+        token: String,
+        tag: String,
+    ) -> Result<(), ChatError> {
+        self.runtime.block_on(register(
+            &self.records(),
+            VOIP,
+            gateway,
+            app_id,
+            token,
+            &tag,
+        ))
+    }
+    pub fn remove_voip(&self) -> Result<(), ChatError> {
+        self.runtime.block_on(async {
+            let _guard = WRITE.lock().await;
+            unregister(&self.records(), VOIP, None).await
+        })
+    }
     pub fn register_apns(
         &self,
         gateway: String,
@@ -439,8 +470,14 @@ impl Session {
         token: String,
         tag: String,
     ) -> Result<(), ChatError> {
-        self.runtime
-            .block_on(register(&self.records(), gateway, app_id, token, &tag))
+        self.runtime.block_on(register(
+            &self.records(),
+            PUSH,
+            gateway,
+            app_id,
+            token,
+            &tag,
+        ))
     }
 }
 
@@ -678,13 +715,22 @@ mod tests {
             let config = configure(&client, Delivery::Hidden).await.unwrap();
             let push = |token: &str| {
                 register(
-                    &client,
+                    &client, PUSH,
                     gateway.into(),
                     app.into(),
                     token.to_owned(),
                     &config.tag,
                 )
             };
+            let voip = "org.example.dev.voip";
+            server.mock_set_pusher().body_matches_partial_json(json!({
+                "kind":"http","app_id":voip,"pushkey":"Y2FsbA==",
+                "data":{"format":"event_id_only","default_payload":{"element_device":config.tag}}
+            })).ok().expect(1).mount().await;
+            register(&client,VOIP,gateway.into(),voip.into(),"Y2FsbA==".into(),&config.tag).await.unwrap();
+            server.mock_set_pusher().body_matches_partial_json(json!({
+                "kind":null,"app_id":voip,"pushkey":"Y2FsbA=="
+            })).ok().expect(1).mount().await;
             for token in ["dGVzdA==", "bmV3"] {
                 server
                     .mock_set_pusher()
@@ -740,6 +786,7 @@ mod tests {
             server.mock_set_pusher().ok().expect(1).mount().await;
             register(
                 &client,
+                PUSH,
                 "https://push.example.org/_matrix/push/v1/notify".into(),
                 "org.example.dev".into(),
                 "dGVzdA==".into(),
