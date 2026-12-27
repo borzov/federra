@@ -31,6 +31,7 @@ struct MediaMenu: View {
     @Binding var sending: Bool
     @Binding var failure: String?
     let reload: () async -> Void
+    @State private var showPoll = false
     @State private var showGallery = false
     @State private var showVoice = false
     @State private var showLocation = false
@@ -45,8 +46,10 @@ struct MediaMenu: View {
             Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
             Button("Голосовое сообщение", systemImage: "mic") { playback.stop(); showVoice = true }
             Button("Геопозиция", systemImage: "mappin") { showLocation = true }
+            Button("Опрос", systemImage: "chart.bar") { showPoll = true }
+            Divider()
             Button("Медиа и файлы", systemImage: "photo.stack") { showGallery = true }
-        } label: { Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly) }
+        } label: { Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44) }
         .photosPicker(isPresented: $showPhotos, selection: $selection,
                       matching: sticker ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
         .onChange(of: selection) { _, item in
@@ -61,6 +64,7 @@ struct MediaMenu: View {
                 else { _ = try session.enqueueFile(id: room.id, path: picked.url.path) }
             }
         }
+        .sheet(isPresented: $showPoll) { PollForm(session: session, room: room.id) }
         .sheet(isPresented: $showLocation) {
             LocationComposer(title: room.title) { point in
                 send { [session, room] in _ = try session.enqueueLocation(id: room.id, point: point) }
@@ -79,6 +83,7 @@ struct MediaMenu: View {
     }
 
     private func send(_ work: @escaping @Sendable () async throws -> Void) {
+        guard !sending else { return }
         sending = true
         Task {
             defer { sending = false }

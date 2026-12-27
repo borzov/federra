@@ -1,20 +1,6 @@
 import SwiftUI
 
-struct PollComposer: View {
-    let session: Session
-    let room: String
-    @State private var presenting = false
-
-    var body: some View {
-        Button("Опрос", systemImage: "chart.bar") { presenting = true }
-            .labelStyle(.iconOnly)
-            .sheet(isPresented: $presenting) {
-                PollForm(session: session, room: room)
-            }
-    }
-}
-
-private struct PollForm: View {
+struct PollForm: View {
     let session: Session
     let room: String
     @Environment(\.dismiss) private var dismiss
@@ -66,6 +52,7 @@ private struct PollForm: View {
     }
 
     private func submit() {
+        guard valid, !busy else { return }
         busy = true
         failed = false
         Task {

@@ -792,7 +792,7 @@ struct Conversation: View {
     private var hasOlder: Bool { history?.hasOlder ?? false }
     @State private var visibleBottom: String?
     @State private var loading = false
-    @FocusState private var composing: Bool
+    @State private var composing = false
     @State private var sending = false
     @State private var editing: String?
     @State private var editDraft = Draft()
@@ -1032,30 +1032,23 @@ struct Conversation: View {
                         Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
                     }
                 }
-                MentionPicker(session: session, room: room.id, text: editing == nil ? $draft.text : $editDraft.text)
-                let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(spacing: 8))
-                layout {
+                let input = editing == nil ? $draft : $editDraft
+                MentionPicker(session: session, room: room.id, text: input.text)
+                HStack(alignment: .bottom, spacing: 2) {
                     if editing == nil {
-                        HStack {
-                            PollComposer(session: session, room: room.id).disabled(sending)
-                            MediaMenu(session: session, room: room, timeline: timeline,
-                                      importing: $importing, sending: $sending, failure: $failure) {
-                                await load(older: false)
-                            }.disabled(sending)
-                        }
+                        MediaMenu(session: session, room: room, timeline: timeline,
+                                  importing: $importing, sending: $sending, failure: $failure) {
+                            await load(older: false)
+                        }.disabled(sending)
                     }
-                    HStack {
-                        TextField("Сообщение", text: editing == nil ? $draft.text : $editDraft.text, axis: .vertical)
-                            .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 5))
-                            .textFieldStyle(.roundedBorder).focused($composing)
-                        Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
-                            .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
-                            .disabled(!canSubmit(body: editing == nil ? draft.text : editDraft.text, busy: sending))
-                    }
+                    ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
+                        .id(editing)
+                    Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),
+                           systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
+                        .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+                        .disabled(!canSubmit(body: input.wrappedValue.text, busy: sending))
                 }
-            }.padding().background(.bar)
+            }.padding(.horizontal, 8).padding(.vertical, 6).background(.bar)
         }
         .task(id: revision) {
             let blocked = session.blockedUserIds()

@@ -25,7 +25,7 @@ struct DiscussionView: View {
     @State private var sending = false
     @State private var failure: String?
     @State private var bottom: String?
-    @FocusState private var composing: Bool
+    @State private var composing = false
 
     var body: some View {
         NavigationStack {
@@ -111,14 +111,13 @@ struct DiscussionView: View {
             }
             let input = Binding(get: { draft }, set: { draft = $0; save() })
             MentionPicker(session: session, room: room, text: input.text)
-            HStack {
-                TextField("Сообщение в ветке", text: input.text, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(1...5).focused($composing)
+            HStack(alignment: .bottom, spacing: 2) {
+                ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение в ветке"))
                 Button("Отправить", systemImage: "arrow.up.circle.fill", action: send)
-                    .labelStyle(.iconOnly).font(.title)
+                    .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
                     .disabled(!canSubmit(body: draft.text, busy: sending))
             }
-        }.disabled(!loaded || posts.isEmpty).padding().background(.bar)
+        }.disabled(!loaded || posts.isEmpty).padding(8).background(.bar)
     }
 
     private func markRead(_ event: String) {

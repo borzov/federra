@@ -116,11 +116,25 @@ final class ConversationTests: XCTestCase {
         var draft = Draft(text: "Привет @АЛЁ", reply: "target")
         draft.document = draft.document.formatted(start: 0, end: 6, action: .bold, url: nil)
         XCTAssertEqual(mentionQuery(text: draft.text), "алё")
+        let cursor = ComposerSelection(document: draft.document, range: NSRange(location: draft.text.utf16.count, length: 0))
         draft.text = completeMention(text: draft.text, sender: "@alyona:example.org")
+        XCTAssertNil(cursor.range(in: draft.document))
         XCTAssertEqual(draft.text, "Привет @alyona:example.org ")
         let restored = Draft(text: draft.text, reply: draft.reply, html: draft.document.draftHtml())
         XCTAssertEqual(restored.reply, "target")
         XCTAssertEqual(restored.document.spans().first?.text, "Привет")
         XCTAssertEqual(restored.document.spans().first?.bold, true)
+    }
+
+    func testEmojiReplacesSelectionAtUTF16CursorAndPreservesStyles() {
+        var draft = Draft(text: "🦀 До конца")
+        draft.document = draft.document.formatted(start: 3, end: 5, action: .italic, url: nil)
+        let next = draft.insert("👩‍💻", at: NSRange(location: 3, length: 2))
+        XCTAssertEqual(draft.text, "🦀 👩‍💻 конца")
+        XCTAssertEqual(draft.document.spans().first(where: { $0.italic })?.text, "👩‍💻")
+        XCTAssertEqual(next.location, "🦀 👩‍💻".utf16.count)
+        _ = draft.insert("🔥", at: next)
+        XCTAssertEqual(draft.text, "🦀 👩‍💻🔥 конца")
+        XCTAssertEqual(Set(emojiChoices()).count, emojiChoices().count)
     }
 }
