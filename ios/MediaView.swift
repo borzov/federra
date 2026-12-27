@@ -315,7 +315,19 @@ struct MediaPreview: View {
                 Text(String(format: "%@ · %llu:%02llu", post.media == .voice ? String(localized: "Голосовое") : String(localized: "Длительность"),
                             ms / 60000, ms / 1000 % 60)).font(.caption).monospacedDigit()
             }
-            if let image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 180) }
+            if post.media == .photo || post.media == .sticker {
+                // Keep the same space while the user requests a thumbnail and after it arrives.
+                ZStack {
+                    if let image {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    } else {
+                        Button("Миниатюра", systemImage: "photo") { download(small: true) }
+                            .disabled(request != nil)
+                    }
+                }
+                .frame(maxWidth: 240).frame(height: 180)
+                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
             if playback.owner == voiceID, let player = playback.player {
                 VoiceControls(player: player)
             } else if let request {
@@ -325,9 +337,6 @@ struct MediaPreview: View {
                     if playback.owner == voiceID { playback.stop() }
                 }
             } else {
-                if image == nil && (post.media == .photo || post.media == .sticker) {
-                    Button("Миниатюра") { download(small: true) }
-                }
                 Button(post.media == .voice || post.media == .audio ? String(localized: "Прослушать") : String(localized: "Открыть")) {
                     download(small: false)
                 }
