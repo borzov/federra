@@ -45,9 +45,34 @@ struct Messenger: App {
     }
 }
 
-struct Draft {
-    var text = ""
+struct Draft: Equatable {
+    var document: Document
     var reply: String?
+
+    init(text: String = "", reply: String? = nil, html: String? = nil) {
+        document = Document(text: text, html: html)
+        self.reply = reply
+    }
+
+    init(editing post: Post) {
+        document = post.spans.isEmpty ? Document(text: post.body, html: nil) : Document.editing(spans: post.spans)
+    }
+
+    var text: String {
+        get { document.text() }
+        set { document = document.updated(text: newValue, caret: UInt64(newValue.utf16.count)) }
+    }
+
+    func beginSend(_ busy: inout Bool) -> Bool {
+        guard canSubmit(body: text, busy: busy) else { return false }
+        busy = true
+        return true
+    }
+
+    // Every edit produces a new immutable document, even when the user retypes the same text.
+    static func == (lhs: Draft, rhs: Draft) -> Bool {
+        lhs.document === rhs.document && lhs.reply == rhs.reply
+    }
 }
 
 // Navigation and keyboard snapshots can outlive a profile. Keep the store owner out of them.
@@ -379,7 +404,7 @@ struct Inbox: View {
                         set: { value in
                             guard self.session === session else { return }
                             drafts[room.id] = value
-                            do { try session.saveDraft(id: room.id, text: value.text, reply: value.reply) }
+                            do { try session.saveDraftRich(id: room.id, text: value.text, reply: value.reply, html: value.document.draftHtml()) }
                             catch { failure = String(localized: "Не удалось сохранить черновик.") }
                         }
                     ))
@@ -422,7 +447,7 @@ struct Inbox: View {
                 let client = try resumeSession()
                 return (client, try client?.cachedChats() ?? [], try client?.savedDrafts() ?? [])
             }.value
-            drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply)) })
+            drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
             rooms = cached
             session = client
             checked = true
@@ -511,7 +536,7 @@ struct Inbox: View {
                     if room.invited {
                         Text("Приглашение").foregroundStyle(.blue)
                     } else if let draft = drafts[room.id], !draft.text.isEmpty {
-                        Text(String(localized: "Черновик · ") + draft.text).foregroundStyle(.orange)
+                        Text(String(localized: "Черновик · ") + draft.document.preview()).foregroundStyle(.orange)
                     } else if let topic = room.preview ?? room.topic {
                         Text(verbatim: topic).foregroundStyle(.secondary)
                     }
@@ -770,7 +795,7 @@ struct Conversation: View {
     @FocusState private var composing: Bool
     @State private var sending = false
     @State private var editing: String?
-    @State private var editText = ""
+    @State private var editDraft = Draft()
     @State private var pendingDelete: String?
     private var canPin: Bool { history?.canPin ?? false }
     @State private var pinTarget: Post?
@@ -998,7 +1023,7 @@ struct Conversation: View {
                     HStack {
                         Text("Редактирование").font(.callout)
                         Spacer()
-                        Button("Отмена") { editing = nil; editText = "" }.disabled(sending)
+                        Button("Отмена") { editing = nil; editDraft = Draft() }.disabled(sending)
                     }
                 } else if let reply = draft.reply {
                     HStack {
@@ -1007,7 +1032,7 @@ struct Conversation: View {
                         Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
                     }
                 }
-                MentionPicker(session: session, room: room.id, text: editing == nil ? $draft.text : $editText)
+                MentionPicker(session: session, room: room.id, text: editing == nil ? $draft.text : $editDraft.text)
                 let layout = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                     : AnyLayout(HStackLayout(spacing: 8))
@@ -1022,12 +1047,12 @@ struct Conversation: View {
                         }
                     }
                     HStack {
-                        TextField("Сообщение", text: editing == nil ? $draft.text : $editText, axis: .vertical)
+                        TextField("Сообщение", text: editing == nil ? $draft.text : $editDraft.text, axis: .vertical)
                             .lineLimit(1...(typeSize.isAccessibilitySize ? 2 : 5))
                             .textFieldStyle(.roundedBorder).focused($composing)
                         Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"), systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
                             .labelStyle(.iconOnly).font(.title).frame(minWidth: 44, minHeight: 44)
-                            .disabled(!canSubmit(body: editing == nil ? draft.text : editText, busy: sending))
+                            .disabled(!canSubmit(body: editing == nil ? draft.text : editDraft.text, busy: sending))
                     }
                 }
             }.padding().background(.bar)
@@ -1150,7 +1175,7 @@ struct Conversation: View {
             if post.editable {
                 Button("Изменить", systemImage: "pencil") {
                     editing = post.id
-                    editText = post.body
+                    editDraft = Draft(editing: post)
                     composing = true
                 }.disabled(sending || editing != nil)
             }
@@ -1351,6 +1376,7 @@ struct Conversation: View {
     }
 
     private func change(_ item: PendingMessage, _ action: QueueAction) {
+        guard !sending else { return }
         sending = true
         Task {
             defer { sending = false }
@@ -1365,22 +1391,26 @@ struct Conversation: View {
     }
 
     private func send() {
-        let text = editing == nil ? draft.text : editText, target = draft.reply, event = editing
-        guard canSubmit(body: text, busy: sending) else { return }
-        sending = true
+        let event = editing
+        let sent = event == nil ? draft : editDraft
+        guard sent.beginSend(&sending) else { return }
         Task {
             defer { sending = false }
             do {
                 try await Task.detached { [session, room] in
-                    if let event { try session.editMessage(id: room.id, eventId: event, body: text) }
-                    else { _ = try session.enqueueMessage(id: room.id, body: text, replyTo: target) }
-                }.value
-                if event != nil {
-                    if submissionMatches(sent: text, target: event, current: editText, selected: editing) {
-                        editing = nil
-                        editText = ""
+                    let html = sent.document.html()
+                    if let event {
+                        try session.editMessageRich(id: room.id, eventId: event, body: sent.text, html: html)
+                    } else {
+                        _ = try session.enqueueMessageRich(id: room.id, body: sent.text, replyTo: sent.reply, html: html)
                     }
-                } else if submissionMatches(sent: text, target: target, current: draft.text, selected: draft.reply) {
+                }.value
+                if let event {
+                    if event == editing && sent == editDraft {
+                        editing = nil
+                        editDraft = Draft()
+                    }
+                } else if sent == draft {
                     draft = Draft()
                 }
                 failure = nil

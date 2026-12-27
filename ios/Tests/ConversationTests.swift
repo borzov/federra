@@ -88,4 +88,39 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(other.visible(local, response: (request, result)).map(\.id), ["new"])
         XCTAssertEqual(request.visible(local, response: nil).map(\.id), ["new"])
     }
+
+    func testSendLocksOnceAndLateCompletionOnlyClearsItsSnapshot() {
+        var busy = false
+        XCTAssertFalse(Draft().beginSend(&busy))
+        var current = Draft(text: "Ответ", reply: "a")
+        let sent = current
+        XCTAssertTrue(sent.beginSend(&busy))
+        XCTAssertFalse(sent.beginSend(&busy))
+        busy = false
+        XCTAssertTrue(sent.beginSend(&busy))
+        XCTAssertEqual(current, sent)
+        current.reply = "b"
+        XCTAssertNotEqual(current, sent)
+        current.reply = "a"
+        current.text = "Другой ответ"
+        XCTAssertNotEqual(current, sent)
+        current.text = "Ответ"
+        XCTAssertNotEqual(current, sent)
+        current = sent
+        current.document = current.document.formatted(start: 0, end: 5, action: .bold, url: nil)
+        XCTAssertNotEqual(current, sent)
+        XCTAssertNil(sent.document.html())
+    }
+
+    func testCyrillicMentionKeepsFormattedDraftAndReply() {
+        var draft = Draft(text: "Привет @АЛЁ", reply: "target")
+        draft.document = draft.document.formatted(start: 0, end: 6, action: .bold, url: nil)
+        XCTAssertEqual(mentionQuery(text: draft.text), "алё")
+        draft.text = completeMention(text: draft.text, sender: "@alyona:example.org")
+        XCTAssertEqual(draft.text, "Привет @alyona:example.org ")
+        let restored = Draft(text: draft.text, reply: draft.reply, html: draft.document.draftHtml())
+        XCTAssertEqual(restored.reply, "target")
+        XCTAssertEqual(restored.document.spans().first?.text, "Привет")
+        XCTAssertEqual(restored.document.spans().first?.bold, true)
+    }
 }

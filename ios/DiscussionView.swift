@@ -21,8 +21,7 @@ struct DiscussionView: View {
     @State private var hasOlder = true
     @State private var loading = false
     @State private var pageFailed = false
-    @State private var bodyText = ""
-    @State private var reply: String?
+    @State private var draft = Draft()
     @State private var sending = false
     @State private var failure: String?
     @State private var bottom: String?
@@ -49,13 +48,13 @@ struct DiscussionView: View {
                             if post.edited { Text("изменено").font(.caption).foregroundStyle(.secondary) }
                             if !post.mine {
                                 Button("Упомянуть") {
-                                    bodyText = appendMention(text: bodyText, sender: post.sender)
+                                    draft.text = appendMention(text: draft.text, sender: post.sender)
                                     save()
                                     composing = true
                                 }.font(.caption).disabled(sending)
                             }
                             Button("Ответить") {
-                                reply = post.id
+                                draft.reply = post.id
                                 save()
                                 composing = true
                             }.font(.caption).disabled(sending)
@@ -100,31 +99,26 @@ struct DiscussionView: View {
                 Text(verbatim: (last.failed ? String(localized: "Ошибка отправки · ") : String(localized: "В очереди · ")) + last.body)
                     .font(.caption).lineLimit(1)
             }
-            if let reply {
+            if let reply = draft.reply {
                 HStack {
                     quote(reply)
                     Spacer()
                     Button("Отменить ответ", systemImage: "xmark") {
-                        self.reply = nil
+                        draft.reply = nil
                         save()
                     }.labelStyle(.iconOnly)
                 }
             }
-            MentionPicker(session: session, room: room, text: Binding(get: { bodyText }, set: {
-                bodyText = $0
-                save()
-            }))
+            let input = Binding(get: { draft }, set: { draft = $0; save() })
+            MentionPicker(session: session, room: room, text: input.text)
             HStack {
-                TextField("Сообщение в ветке", text: Binding(get: { bodyText }, set: {
-                    bodyText = $0
-                    save()
-                }), axis: .vertical)
+                TextField("Сообщение в ветке", text: input.text, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...5).focused($composing)
                 Button("Отправить", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly).font(.title)
-                    .disabled(bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canSubmit(body: draft.text, busy: sending))
             }
-        }.disabled(!loaded || sending || posts.isEmpty).padding().background(.bar)
+        }.disabled(!loaded || posts.isEmpty).padding().background(.bar)
     }
 
     private func markRead(_ event: String) {
@@ -168,8 +162,7 @@ struct DiscussionView: View {
             posts = items
             if follow { bottom = items.last?.id }
             if initial {
-                bodyText = draft?.text ?? ""
-                reply = target.reply ?? draft?.reply
+                self.draft = Draft(text: draft?.text ?? "", reply: target.reply ?? draft?.reply, html: draft?.html)
                 loaded = true
                 if target.reply != nil { save() }
             }
@@ -181,22 +174,26 @@ struct DiscussionView: View {
     }
 
     private func save() {
-        do { try session.saveThreadDraft(id: room, root: target.id, text: bodyText, reply: reply) }
+        do { try session.saveThreadDraftRich(id: room, root: target.id, text: draft.text, reply: draft.reply, html: draft.document.draftHtml()) }
         catch { failure = String(localized: "Не удалось сохранить черновик.") }
     }
 
     private func send() {
-        sending = true
+        let sent = draft
+        guard sent.beginSend(&sending) else { return }
         Task {
             defer { sending = false }
             do {
-                _ = try await Task.detached { [session, room, target, reply, bodyText] in
-                    try session.enqueueThread(id: room, root: target.id, replyTo: reply, body: bodyText)
+                _ = try await Task.detached { [session, room, target] in
+                    try session.enqueueThreadRich(id: room, root: target.id, replyTo: sent.reply,
+                                                  body: sent.text, html: sent.document.html())
                 }.value
                 failure = nil
-                bodyText = ""
-                reply = nil
-                save()
+                if draft == sent {
+                    draft = Draft()
+                    save()
+                }
+                refresh += 1
             } catch { failure = String(localized: "Не удалось добавить ответ в очередь.") }
         }
     }
