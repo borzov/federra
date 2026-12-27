@@ -31,6 +31,7 @@ struct MessageStatus: View {
     let post: Post
     let date: Date
     let people: RoomPeople?
+    @AppStorage("chat.readers") private var readers = true
     @State private var showingReaders = false
 
     var body: some View {
@@ -39,7 +40,7 @@ struct MessageStatus: View {
             if post.edited { Text("изменено") }
             Text(date, style: .time)
             if post.mine {
-                if post.seen {
+                if post.seen && readers {
                     Button {
                         showingReaders = true
                     } label: {

@@ -1,0 +1,210 @@
+import CryptoKit
+import SwiftUI
+
+@Observable
+final class ChatPrivacy {
+    private let defaults: UserDefaults
+    private let key: String?
+    var available: Bool { key != nil }
+
+    var sendTyping: Bool {
+        didSet { if let key { defaults.set(sendTyping, forKey: key + ".typing") } }
+    }
+    var publicReceipts: Bool {
+        didSet { if let key { defaults.set(publicReceipts, forKey: key + ".receipts") } }
+    }
+
+    init(tag: String?, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        // Keep Matrix IDs out of defaults. The notification tag rotates when delivery changes.
+        let key = tag.flatMap { $0.isEmpty ? nil : "chat." + Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() }
+        self.key = key
+        sendTyping = key.map { defaults.bool(forKey: $0 + ".typing") } ?? false
+        publicReceipts = key.map { defaults.bool(forKey: $0 + ".receipts") } ?? false
+    }
+}
+
+enum ChatTheme: String {
+    case system, light, dark
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+enum Wallpaper: String {
+    case sky, mint, gray
+    var color: Color {
+        switch self {
+        case .sky: .blue.opacity(0.08)
+        case .mint: .mint.opacity(0.12)
+        case .gray: Color(.systemGroupedBackground)
+        }
+    }
+}
+
+enum MessageSize: Int, CaseIterable {
+    case small = 16, standard = 17, large = 20
+    var font: Font {
+        switch self {
+        case .small: .callout
+        case .standard: .body
+        case .large: .title3
+        }
+    }
+}
+
+struct AppearanceSettings: View {
+    @AppStorage("chat.theme") private var theme = ChatTheme.system
+    @AppStorage("chat.wallpaper") private var wallpaper = Wallpaper.sky
+    @AppStorage("chat.text") private var size = MessageSize.standard
+    @AppStorage("chat.readers") private var readers = true
+    @AppStorage("chat.showTyping") private var showTyping = true
+
+    var body: some View {
+        Form {
+            Picker("Тема", selection: $theme) {
+                Text("Как в системе").tag(ChatTheme.system)
+                Text("Светлая").tag(ChatTheme.light)
+                Text("Тёмная").tag(ChatTheme.dark)
+            }
+            Picker("Обои чата", selection: $wallpaper) {
+                Text("Голубой").tag(Wallpaper.sky)
+                Text("Мятный").tag(Wallpaper.mint)
+                Text("Серый").tag(Wallpaper.gray)
+            }
+            Section("Размер текста сообщений") {
+                Picker("Размер текста сообщений", selection: $size) {
+                    ForEach(MessageSize.allCases, id: \.self) { size in
+                        Text(verbatim: String(size.rawValue)).tag(size)
+                    }
+                }.pickerStyle(.segmented)
+                Text("Сообщение").font(size.font).padding(10)
+                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .listRowBackground(wallpaper.color)
+            }
+            Toggle("Показывать отметки о прочтении", isOn: $readers)
+            Toggle("Показывать, кто печатает", isOn: $showTyping)
+        }.navigationTitle("Оформление")
+    }
+}
+
+struct PrivacySettings: View {
+    let session: Session
+    @Bindable var privacy: ChatPrivacy
+    @State private var blocked = false
+
+    var body: some View {
+        Form {
+            LockControls()
+            Section {
+                Toggle("Отправлять статус «печатает…»", isOn: $privacy.sendTyping)
+                Toggle("Отправлять публичные отметки о прочтении", isOn: $privacy.publicReceipts)
+            } footer: { Text("Когда конец чата виден полсекунды, Federra отмечает чат прочитанным. По умолчанию отметку видите только вы.") }
+            .disabled(!privacy.available)
+            Button("Заблокированные пользователи") { blocked = true }
+                .sheet(isPresented: $blocked) {
+                    OrganizationView(session: session, start: .blockedUsers) { _ in }
+                }
+        }.navigationTitle("Конфиденциальность")
+    }
+}
+
+struct StorageSettings: View {
+    let session: Session
+    @State private var size: UInt64?
+    @State private var busy = false
+    @State private var status: String?
+    @State private var confirm = false
+
+    var body: some View {
+        Form {
+            LabeledContent("Медиа из истории на устройстве") {
+                if let size { Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) }
+                else if busy { ProgressView() }
+            }
+            if let status { Text(status) }
+            Button("Обновить") { measure(clear: false) }
+            Button("Очистить кэш", role: .destructive) { confirm = true }
+        }
+        .navigationTitle("Данные и хранилище")
+        .disabled(busy)
+        .onAppear { measure(clear: false) }
+        .confirmationDialog("Очистить кэш", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Очистить кэш", role: .destructive) { measure(clear: true) }
+        }
+    }
+
+    private func measure(clear: Bool) {
+        guard !busy else { return }
+        busy = true
+        status = nil
+        size = nil
+        Task {
+            defer { busy = false }
+            if clear {
+                do {
+                    try await Task.detached { [session] in try session.clearMediaCache() }.value
+                    status = String(localized: "Кэш вложений очищен")
+                } catch { status = String(localized: "Не удалось очистить кэш") }
+            }
+            size = try? await Task.detached { [session] in try session.mediaCacheSize() }.value
+            if size == nil { status = String(localized: "Список недоступен") }
+        }
+    }
+}
+
+struct KeywordSettings: View {
+    let session: Session
+    @State private var words: [String] = []
+    @State private var input = ""
+    @State private var failed = false
+    @State private var busy = false
+
+    var body: some View {
+        Section {
+            if words.isEmpty && !busy && !failed { Text("Ключевых слов для уведомлений пока нет.").foregroundStyle(.secondary) }
+            ForEach(words, id: \.self) { word in
+                HStack {
+                    Text(verbatim: word)
+                    Spacer()
+                    Button("Убрать", role: .destructive) {
+                        update { try $0.removeNotificationKeyword(keyword: word) }
+                    }.buttonStyle(.borderless)
+                }
+            }
+            let word = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            TextField("Добавить слово", text: $input)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Добавить слово") {
+                update { try $0.addNotificationKeyword(keyword: word) }
+            }.disabled(word.isEmpty || word.unicodeScalars.count > 120 || words.contains(word))
+            if busy { ProgressView() }
+            if failed { Text("Проверьте соединение и повторите попытку.").foregroundStyle(.red) }
+            Button("Обновить") { reload() }
+        } header: { Text("Ключевые слова") }
+          footer: { Text("Слова сохраняются на сервере и синхронизируются между вашими устройствами.") }
+        .disabled(busy)
+        .onAppear { reload() }
+    }
+
+    private func reload() {
+        update { try $0.notificationKeywords() }
+    }
+
+    private func update(_ action: @escaping @Sendable (Session) throws -> [String]) {
+        guard !busy else { return }
+        busy = true
+        failed = false
+        Task {
+            defer { busy = false }
+            do {
+                words = try await Task.detached { [session] in try action(session) }.value
+                if words.contains(input.trimmingCharacters(in: .whitespacesAndNewlines)) { input = "" }
+            } catch { failed = true }
+        }
+    }
+}

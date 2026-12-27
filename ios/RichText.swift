@@ -20,13 +20,14 @@ func canOpenMessageLink(_ url: URL) -> Bool {
 
 struct RichText: View {
     let post: Post
+    @AppStorage("chat.text") private var size = MessageSize.standard
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @State private var destination: URL?
     @State private var revealed = false
 
     var body: some View {
-        Text(content).textSelection(.enabled)
+        Text(content).font(size.font).textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
                 destination = url
                 return .handled
@@ -67,7 +68,7 @@ struct RichText: View {
             if !span.spoiler, !span.code, let url = span.link {
                 part.link = URL(string: url)
             }
-            var font = span.code ? Font.body.monospaced() : Font.body
+            var font = span.code ? size.font.monospaced() : size.font
             if span.bold { font = font.bold() }
             if span.italic { font = font.italic() }
             part.font = font

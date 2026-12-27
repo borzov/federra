@@ -15,6 +15,7 @@ targets:
       - Messenger.swift
       - ChatList.swift
       - ChatProfile.swift
+      - ChatSettings.swift
       - TimelineViews.swift
       - AppLock.swift
       - AccountDeletion.swift

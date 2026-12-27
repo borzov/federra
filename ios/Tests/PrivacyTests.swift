@@ -141,3 +141,25 @@ final class PrivacyTests: XCTestCase {
         XCTAssertTrue(NoticeRoute(room: route.room, tag: nil).matches(NoticeSettings(delivery: .off, tag: "current")))
     }
 }
+
+extension PrivacyTests {
+    func testSharingIsOptInForEachAccount() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = ChatPrivacy(tag: "one", defaults: defaults)
+        XCTAssertFalse(first.sendTyping)
+        XCTAssertFalse(first.publicReceipts)
+        first.sendTyping = true
+        XCTAssertFalse(first.publicReceipts)
+        first.publicReceipts = true
+        let restored = ChatPrivacy(tag: "one", defaults: defaults)
+        XCTAssertTrue(restored.sendTyping)
+        XCTAssertTrue(restored.publicReceipts)
+        for tag in ["two", "", nil] {
+            let other = ChatPrivacy(tag: tag, defaults: defaults)
+            XCTAssertFalse(other.sendTyping)
+            XCTAssertFalse(other.publicReceipts)
+        }
+    }
+}

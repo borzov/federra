@@ -38,10 +38,11 @@ struct Messenger: App {
     init() {
         initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "en")
     }
+    @AppStorage("chat.theme") private var theme = ChatTheme.system
     @StateObject private var playback = VoicePlayback()
     @UIApplicationDelegateAdaptor(Notifications.self) private var notifications
     var body: some Scene {
-        WindowGroup { ProtectedInbox(notifications: notifications).environmentObject(playback) }
+        WindowGroup { ProtectedInbox(notifications: notifications).environmentObject(playback).preferredColorScheme(theme.scheme) }
     }
 }
 
@@ -104,7 +105,7 @@ struct Inbox: View {
     @State private var invitation: Chat?
     @State private var selected: Chat?
     @State private var showAccount = false
-    @State private var showBlockedUsers = false
+    @State private var privacy = ChatPrivacy(tag: nil)
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
 
@@ -138,24 +139,39 @@ struct Inbox: View {
                     NavigationStack {
                         AccountContent(account: activeAccount) { session in
                             Form {
-                                LockControls()
-                                NoticeControls(notifications: notifications)
+                                Section {
+                                    Button {
+                                        organization = OrganizationSelection(action: .profile)
+                                    } label: {
+                                        Label("Мой профиль", systemImage: "person.crop.circle")
+                                    }
+                                    Text(verbatim: session.deviceLabel()).font(.footnote).foregroundStyle(.secondary)
+                                }
+                                Section {
+                                    NavigationLink { AppearanceSettings() } label: { Label("Оформление", systemImage: "paintbrush") }
+                                    NavigationLink {
+                                        Form {
+                                            NoticeControls(notifications: notifications)
+                                            KeywordSettings(session: session)
+                                        }.navigationTitle("Уведомления")
+                                    } label: { Label("Уведомления", systemImage: "bell") }
+                                    NavigationLink { StorageSettings(session: session) } label: {
+                                        Label("Данные и хранилище", systemImage: "internaldrive")
+                                    }
+                                    NavigationLink { PrivacySettings(session: session, privacy: privacy) } label: {
+                                        Label("Конфиденциальность", systemImage: "lock")
+                                    }
+                                    NavigationLink { DevicesView(session: session) } label: { Label("Устройства", systemImage: "desktopcomputer") }
+                                    NavigationLink { BackupView(session: session) } label: {
+                                        Label("Резервная копия ключей", systemImage: "key")
+                                    }
+                                }.disabled(busy)
                                 Section {
                                     LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                                     Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
                                     Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
                                     Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
                                 }
-                                Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
-                                NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
-                                Button("Заблокированные пользователи") { showBlockedUsers = true }
-                                    .disabled(busy)
-                                    .sheet(isPresented: $showBlockedUsers) {
-                                        OrganizationView(session: session, start: .blockedUsers) { _ in }
-                                    }
-                                NavigationLink("Резервная копия ключей") {
-                                    BackupView(session: session)
-                                }.disabled(busy)
                                 Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
                                 logoutButton(session)
                                 NavigationLink("Удалить аккаунт") {
@@ -240,6 +256,7 @@ struct Inbox: View {
         .task { if !checked { await restore() } }
         .task(id: session != nil) {
             guard let session else { return }
+            privacy = ChatPrivacy(tag: session.deviceLabel())
             await notifications.attach(session)
             guard !Task.isCancelled, self.session === session else { return }
             followNotice()
@@ -742,7 +759,7 @@ struct Inbox: View {
     private func clearAccount() {
         termsAccepted = false
         showSearch = false
-        showBlockedUsers = false
+        privacy = ChatPrivacy(tag: nil)
         organization = nil
         notifications.reset()
         showAccount = false
@@ -822,6 +839,7 @@ struct Conversation: View {
     @Binding var draft: Draft
     @State private var timeline: Timeline?
     private var hasOlder: Bool { history?.hasOlder ?? false }
+    @AppStorage("chat.wallpaper") private var wallpaper = Wallpaper.sky
     @State private var visibleBottom: String?
     @State private var loading = false
     @State private var composing = false
@@ -985,7 +1003,7 @@ struct Conversation: View {
                     found = nil
                 }
             }
-            .background(Color.blue.opacity(0.08))
+            .background(wallpaper.color)
             .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
