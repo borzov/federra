@@ -56,7 +56,7 @@ pub(super) struct Desktop {
     delegate: Option<usernotifications::UserNotificationCenter>,
     #[cfg(target_os = "macos")]
     dock_count: Option<u64>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     access_warning: Option<&'static str>,
     #[cfg(target_os = "windows")]
     clicks: Option<Sender<Request>>,
@@ -209,7 +209,9 @@ fn authorize() -> Result<(), ChatError> {
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-use windows::{authorize, clear};
+use windows::clear;
+#[cfg(target_os = "windows")]
+pub(super) const APP_ID: &str = "org.example.ElementNative";
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn authorize() -> Result<(), ChatError> {
@@ -703,6 +705,15 @@ impl Messenger {
         };
         // A pending batch belongs to exactly one session and privacy setting.
         let generation = Arc::downgrade(&self.desktop.generation);
+        // GPUI initializes COM on its Windows UI thread.
+        #[cfg(target_os = "windows")]
+        let task = cx.spawn(async move |_, _| {
+            items.into_iter().all(|n| {
+                generation.strong_count() == 0
+                    || windows::show(n, tag.clone(), clicks.clone()).is_ok()
+            })
+        });
+        #[cfg(not(target_os = "windows"))]
         let task = cx.background_spawn(async move {
             #[cfg(target_os = "macos")]
             {
@@ -725,13 +736,6 @@ impl Messenger {
                     }
                 }
                 true
-            }
-            #[cfg(target_os = "windows")]
-            {
-                items.into_iter().all(|n| {
-                    generation.strong_count() == 0
-                        || windows::show(n, tag.clone(), clicks.clone()).is_ok()
-                })
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
@@ -875,10 +879,23 @@ impl Messenger {
                                 if !v.desktop.ready || v.desktop.settings.delivery == mode {
                                     return;
                                 }
+                                #[cfg(target_os = "windows")]
+                                {
+                                    v.desktop.access_warning = if mode == Delivery::Off {
+                                        None
+                                    } else {
+                                        windows::authorize().err()
+                                    };
+                                    if v.desktop.access_warning.is_some() {
+                                        cx.notify();
+                                        return;
+                                    }
+                                }
                                 v.run(
                                     w,
                                     cx,
                                     move || {
+                                        #[cfg(not(target_os = "windows"))]
                                         if mode != Delivery::Off {
                                             authorize()?;
                                         }
@@ -927,18 +944,38 @@ impl Messenger {
                 )),
         );
         #[cfg(target_os = "macos")]
-        let controls = controls.child(
-            drawer::form_group().child(drawer::form_row()
-                .child(drawer::form_label(tr::macos_notifications(),self.desktop.access_warning.unwrap_or_default()))
-                .child(Button::new("mac-notification-settings").compact()
-                    .label(tr::configure())
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
-                            v.error = Some(ChatError::Notifications);
-                            cx.notify();
-                        }
-                    }))))
+        let system_settings = (
+            tr::macos_notifications(),
+            "mac-notification-settings",
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative",
         );
+        #[cfg(target_os = "windows")]
+        let system_settings = (
+            tr::general_notification_settings(),
+            "windows-notification-settings",
+            "ms-settings:notifications",
+        );
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let controls = {
+            let (label, id, url) = system_settings;
+            controls.child(
+                drawer::form_group().child(
+                    drawer::form_row()
+                        .child(drawer::form_label(
+                            label,
+                            self.desktop.access_warning.unwrap_or_default(),
+                        ))
+                        .child(Button::new(id).compact().label(tr::configure()).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                if open::that_detached(url).is_err() {
+                                    v.error = Some(ChatError::Notifications);
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                ),
+            )
+        };
         controls
             .child(drawer::heading(tr::on_the_lock_screen()))
             .child(match notice_example(selected) {

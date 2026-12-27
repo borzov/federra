@@ -1357,6 +1357,8 @@ fn main() {
         desktop_notifications::link(&tx, arg)
     }
     application.run(move |cx| {
+        #[cfg(target_os = "windows")]
+        cx.set_app_identity(desktop_notifications::APP_ID, "Federra");
         gpui_kit::init(cx);
         #[cfg(target_os = "macos")]
         app_menu::install(cx);

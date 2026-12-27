@@ -2,7 +2,11 @@ Unicode true
 RequestExecutionLevel user
 !include "WordFunc.nsh"
 !include "x64.nsh"
+!include "Win\COM.nsh"
+!include "Win\Propkey.nsh"
 !define APP "Federra"
+!define APP_ID "org.example.ElementNative"
+!define IDENTITY "Software\Classes\AppUserModelId\${APP_ID}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\ElementNative"
 !define CAP "Software\ElementNative\Capabilities"
 !define CLASS "Software\Classes\ElementNative.Matrix"
@@ -50,6 +54,25 @@ move:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   Delete "$INSTDIR\federra.old"
   CreateShortcut "$SMPROGRAMS\Federra.lnk" "$INSTDIR\federra.exe" "" "$INSTDIR\ElementNative.ico"
+  WriteRegStr HKCU "${IDENTITY}" "DisplayName" "${APP}"
+  ; GPS_READWRITE. Match the Start shortcut to the process and toast notifier.
+  System::Call 'shell32::SHGetPropertyStoreFromParsingName(w "$SMPROGRAMS\Federra.lnk", p 0, i 2, g "${IID_IPropertyStore}", *p .r0) i.r1'
+  ${If} $1 = 0
+    System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r2'
+    System::Call '*(&w${NSIS_MAX_STRLEN} "${APP_ID}")p.r4'
+    System::Call '*${SYSSTRUCT_PROPVARIANT}(${VT_LPWSTR},,p r4)p.r3'
+    ${IPropertyStore::SetValue} $0 '($2,$3).r1'
+    ${If} $1 = 0
+      ${IPropertyStore::Commit} $0 '().r1'
+    ${EndIf}
+    System::Free $3
+    System::Free $4
+    System::Free $2
+    ${IUnknown::Release} $0 ""
+  ${EndIf}
+  ${If} $1 != 0
+    DetailPrint "Could not register the notification shortcut ($1)"
+  ${EndIf}
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\ElementNative.ico"
@@ -93,5 +116,5 @@ Section "Uninstall"
   DeleteRegKey HKCU "${CAP}"
   DeleteRegKey /ifempty HKCU "Software\ElementNative"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${APP}"
-  DeleteRegKey HKCU "Software\Classes\AppUserModelId\org.example.ElementNative"
+  DeleteRegKey HKCU "${IDENTITY}"
 SectionEnd
