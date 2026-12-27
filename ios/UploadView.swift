@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
     let id = UUID()
     let file: PreparedFile
     var caption = Draft()
+    var thumbnail: UIImage?
 
     init(file: PreparedFile) { self.file = file }
 }
@@ -30,6 +31,18 @@ import UniformTypeIdentifiers
     func exceeds(limit: UInt64?) -> Bool {
         guard let limit else { return false }
         return items.contains { $0.file.size() > limit }
+    }
+
+    // Decode one full-size photo at a time, even when every row is visible.
+    @MainActor func loadThumbnails() async {
+        for item in items {
+            guard !Task.isCancelled else { return }
+            let ext = (item.file.filename() as NSString).pathExtension
+            guard UTType(filenameExtension: ext)?.conforms(to: .image) == true else { continue }
+            if let data = await Task.detached(operation: { [file = item.file] in try? file.preview() }).value {
+                item.thumbnail = UIImage(data: data)
+            }
+        }
     }
 
     @MainActor func enqueue(_ submit: (UploadItem) async throws -> Void) async throws {
@@ -93,6 +106,7 @@ struct UploadView: View {
                 }
             }
             .interactiveDismissDisabled(sending)
+            .task { await batch.loadThumbnails() }
             .task {
                 limit = await Task.detached { [session] in session.uploadLimit() }.value
                 checking = false
@@ -124,13 +138,12 @@ private struct UploadRow: View {
     let limit: UInt64?
     let remove: () -> Void
     @State private var focused = false
-    @State private var thumbnail: UIImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Group {
-                    if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                    if let thumbnail = item.thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
                     else { Image(systemName: "doc").font(.title2).foregroundStyle(.secondary) }
                 }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading) {
@@ -143,13 +156,6 @@ private struct UploadRow: View {
                     .labelStyle(.iconOnly).buttonStyle(.borderless).tint(.red).frame(width: 44, height: 44)
             }
             ComposerField(draft: $item.caption, focused: $focused, placeholder: String(localized: "Подпись"))
-        }
-        .task {
-            let ext = (item.file.filename() as NSString).pathExtension
-            guard UTType(filenameExtension: ext)?.conforms(to: .image) == true else { return }
-            if let data = await Task.detached(operation: { [file = item.file] in try? file.preview() }).value {
-                thumbnail = UIImage(data: data)
-            }
         }
     }
 }

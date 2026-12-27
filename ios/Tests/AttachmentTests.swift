@@ -47,12 +47,10 @@ final class AttachmentTests: XCTestCase {
         } catch ChatError.AttachmentBatch {}
     }
 
-    func testPastedImageUsesFileRepresentationAndPreservesItsBytes() async throws {
-        let image = await MainActor.run {
-            UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in
-                UIColor.systemBlue.setFill()
-                context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
-            }
+    @MainActor func testPastedImageUsesFileRepresentationAndPreservesItsBytes() async throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
         }
         let provider = NSItemProvider()
         provider.suggestedName = "Река.png"
@@ -63,7 +61,9 @@ final class AttachmentTests: XCTestCase {
         let pasted = try await MediaMenu.pastedFile(provider)
         XCTAssertEqual(pasted.filename(), "Река.png")
         XCTAssertEqual(pasted.size(), UInt64(image.count))
-        XCTAssertFalse(try pasted.preview().isEmpty)
+        let batch = try await UploadBatch.prepare([pasted, pasted]) { $0 }
+        await batch.loadThumbnails()
+        XCTAssertEqual(batch.items.compactMap(\.thumbnail).count, 2)
     }
 
     @MainActor func testVoiceReviewReadsFinalizedAudioAndRemovesTemporaryFiles() async throws {
