@@ -52,8 +52,7 @@ struct MediaMenu: View {
         Menu {
             Button("Фото или видео", systemImage: "photo") { sticker = false; showPhotos = true }
             Button("Файл", systemImage: "doc") { importing = true }
-            Button("Вставить", systemImage: "doc.on.clipboard") {
-                let providers = UIPasteboard.general.itemProviders
+            PasteButton(supportedContentTypes: [.data]) { providers in
                 prepare { try await UploadBatch.prepare(providers, load: Self.pastedFile) }
             }
             Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
