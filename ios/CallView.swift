@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WebKit
 
@@ -37,6 +38,7 @@ final class Calls: ObservableObject {
     @Published var request: Request?
     @Published private(set) var info: CallInfo?
     @Published private(set) var launch: URL?
+    @Published private(set) var permissionDenied = false
     @Published var minimized = false
     @Published var recording = false
     @Published private(set) var starting = false
@@ -44,6 +46,9 @@ final class Calls: ObservableObject {
 
     func refresh(_ session: Session) {
         let current = session.callInfo()
+        let denied = launch != nil && (AVCaptureDevice.authorizationStatus(for: .audio) == .denied
+            || AVCaptureDevice.authorizationStatus(for: .video) == .denied)
+        if denied != permissionDenied { permissionDenied = denied }
         if let event = request?.answer, current?.id != event || current?.phase != .incoming {
             request = nil
         }
@@ -169,6 +174,11 @@ struct CallOverlay: ViewModifier {
                 Text(verbatim: call.status).font(.subheadline).monospacedDigit()
             }.accessibilityElement(children: .combine)
             Spacer()
+            if calls.launch != nil && calls.permissionDenied && !share.active {
+                Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
+                    Image(systemName: "gearshape").frame(width: 44, height: 44)
+                }.accessibilityLabel("Язык и разрешения")
+            }
             if share.active {
                 Button("Остановить показ", systemImage: "stop.circle.fill") { share.stop() }
                     .foregroundStyle(.red).frame(minHeight: 44)
