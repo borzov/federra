@@ -31,7 +31,7 @@ mod receipts;
 pub use reactions::{Reaction, emoji_choices, reaction_choices};
 pub use receipts::ReadVisibility;
 mod files;
-pub use files::PreparedFile;
+pub use files::{PreparedFile, check_attachment_batch};
 mod audio;
 pub use audio::{decode_opus, encode_wav, opus_to_wav};
 mod media;

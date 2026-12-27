@@ -9,21 +9,15 @@ pub(crate) struct Preview {
 }
 
 fn prepare_files(paths: &[std::path::PathBuf]) -> Result<Vec<Arc<PreparedFile>>, ChatError> {
-    if paths.is_empty() {
-        return Err(ChatError::Attachment);
-    }
-    if paths.len() > 10 {
-        return Err(ChatError::AttachmentBatch);
-    }
+    let count = paths.len() as u64;
+    element_native::check_attachment_batch(count, 0)?;
     let mut total = 0;
     paths
         .iter()
         .map(|path| {
             let file = PreparedFile::from_path(path)?;
-            total += file.byte_count();
-            if total > 100 * 1024 * 1024 {
-                return Err(ChatError::AttachmentBatch);
-            }
+            total += file.size();
+            element_native::check_attachment_batch(count, total)?;
             Ok(Arc::new(file))
         })
         .collect()

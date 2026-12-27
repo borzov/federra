@@ -77,6 +77,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn forward_with_caption(
         &self,
@@ -112,9 +113,45 @@ impl Session {
             None,
         )
     }
+
+    pub fn enqueue_prepared(
+        &self,
+        id: String,
+        file: Arc<PreparedFile>,
+        caption: String,
+        html: Option<String>,
+    ) -> Result<String, ChatError> {
+        file.enqueue_rich(self, &id, &caption, html)
+    }
+
+    /// Offline selection must still work. The SDK also checks the limit at upload time.
+    pub fn upload_limit(&self) -> Option<u64> {
+        self.runtime.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                self.client.load_or_fetch_max_upload_size(),
+            )
+            .await
+            .ok()?
+            .ok()
+            .map(u64::from)
+        })
+    }
+}
+
+#[uniffi::export]
+pub fn check_attachment_batch(count: u64, total: u64) -> Result<(), ChatError> {
+    if count == 0 {
+        return Err(ChatError::Attachment);
+    }
+    if count > 10 || total > 100 * 1024 * 1024 {
+        return Err(ChatError::AttachmentBatch);
+    }
+    Ok(())
 }
 
 /// Keep the exact bytes selected by the user until confirmation.
+#[derive(uniffi::Object)]
 pub struct PreparedFile {
     name: String,
     data: Vec<u8>,
@@ -180,9 +217,6 @@ impl PreparedFile {
     pub fn byte_count(&self) -> usize {
         self.data.len()
     }
-    pub fn preview(&self) -> Result<Vec<u8>, ChatError> {
-        Ok(media::thumbnail(&self.data)?.data)
-    }
 
     pub fn enqueue(&self, session: &Session, id: &str, caption: &str) -> Result<String, ChatError> {
         self.enqueue_rich(session, id, caption, None)
@@ -202,6 +236,48 @@ impl PreparedFile {
             caption,
             html,
         )
+    }
+}
+
+#[uniffi::export]
+impl PreparedFile {
+    #[uniffi::constructor]
+    pub fn new(path: String) -> Result<Self, ChatError> {
+        Self::from_path(Path::new(&path))
+    }
+
+    pub fn filename(&self) -> String {
+        self.name.clone()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    pub fn preview(&self) -> Result<Vec<u8>, ChatError> {
+        Ok(media::thumbnail(&self.data)?.data)
+    }
+}
+
+fn upload_info(kind: &str, bytes: usize) -> matrix_sdk::attachment::AttachmentInfo {
+    use matrix_sdk::attachment::{
+        AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
+    };
+    let size = Some((bytes as u32).into());
+    match kind {
+        "image" => AttachmentInfo::Image(BaseImageInfo {
+            size,
+            ..Default::default()
+        }),
+        "video" => AttachmentInfo::Video(BaseVideoInfo {
+            size,
+            ..Default::default()
+        }),
+        "audio" => AttachmentInfo::Audio(BaseAudioInfo {
+            size,
+            ..Default::default()
+        }),
+        _ => AttachmentInfo::File(BaseFileInfo { size }),
     }
 }
 
@@ -233,7 +309,8 @@ impl Session {
         html: Option<String>,
     ) -> Result<String, ChatError> {
         let mime = mime_guess::from_path(name).first_or_octet_stream();
-        let mut config = attachment_config(caption, html)?;
+        let mut config =
+            attachment_config(caption, html)?.info(upload_info(mime.type_().as_str(), data.len()));
         if mime.type_() == "image" {
             config = config.thumbnail(media::thumbnail(&data).ok());
         }
@@ -344,4 +421,31 @@ fn rich_captions_keep_formatting_and_hide_spoilers_in_plain_text() {
         .unwrap();
     assert!(!caption.body.contains("Фото"));
     assert!(caption.formatted.unwrap().body.contains("Фото"));
+}
+
+#[test]
+fn attachment_limits_and_metadata_match_the_selected_bytes() {
+    use matrix_sdk::attachment::AttachmentInfo;
+    let mib = 1024 * 1024;
+    assert!(check_attachment_batch(10, 100 * mib).is_ok());
+    assert!(check_attachment_batch(11, 0).is_err());
+    assert!(check_attachment_batch(5, 100 * mib + 1).is_err());
+    assert!(check_attachment_batch(0, 0).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Эскиз 2.pdf");
+    std::fs::write(&path, b"fixture").unwrap();
+    let file = PreparedFile::new(path.to_str().unwrap().into()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(file.filename(), "Эскиз 2.pdf");
+    assert_eq!(file.size(), 7);
+    for kind in ["application", "image", "audio", "video"] {
+        let size = match upload_info(kind, file.byte_count()) {
+            AttachmentInfo::File(info) => info.size,
+            AttachmentInfo::Image(info) => info.size,
+            AttachmentInfo::Audio(info) => info.size,
+            AttachmentInfo::Video(info) => info.size,
+            _ => panic!("unexpected attachment type"),
+        };
+        assert_eq!(size.map(u64::from), Some(7));
+    }
 }
