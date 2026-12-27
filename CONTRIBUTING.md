@@ -15,7 +15,9 @@ git merge --ff-only origin/main
 git switch --no-track -c fix/chat-scroll origin/main
 ```
 
-Use a short, descriptive branch name. Choose `feature/` for new functionality,
+For work assigned to a version, use `release/X.Y.Z` from the first task through
+release verification. Reuse the version branch if it already exists.
+For work outside a planned version, choose `feature/` for new functionality,
 `fix/` for bugs, `refactor/` for internal changes, `ci/` for automation and
 `docs/` for documentation. Follow the [release process](docs/releases.md)
 for `release/X.Y.Z`, including the maintainer's approval before any remote work.
