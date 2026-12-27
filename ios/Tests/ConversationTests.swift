@@ -1,0 +1,54 @@
+import XCTest
+@testable import Federra
+
+final class ConversationTests: XCTestCase {
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 3600)!
+        return calendar
+    }
+
+    private func post(_ id: String, _ ms: UInt64, _ sender: String = "a") -> Post {
+        Post(protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
+             seen: false, readers: [], readerCount: 0, pinned: false, edited: false, reactions: [],
+             editable: false, forwardable: false, media: nil, durationMs: nil, coordinates: nil,
+             filename: nil, fileSize: nil, timestamp: ms, replyTo: nil, threadRoot: nil,
+             threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
+    }
+
+    func testMessageGroupsUseLocalDaysAndStrictInterval() {
+        let first = post("1", 1_000)
+        let next = post("2", 300_999)
+        func layout(_ previous: Post?, _ current: Post, unread: Bool = false) -> MessageLayout {
+            MessageLayout(previous: previous, post: current, unread: unread, calendar: calendar)
+        }
+        XCTAssertTrue(layout(nil, first).showDate)
+        XCTAssertTrue(layout(first, next).continued)
+        XCTAssertFalse(layout(first, next, unread: true).continued)
+        XCTAssertFalse(layout(first, post("3", 301_000)).continued)
+        XCTAssertFalse(layout(next, first).continued)
+        XCTAssertFalse(layout(first, post("4", 1_100, "b")).continued)
+        let midnight = layout(post("5", 82_799_999), post("6", 82_800_000))
+        XCTAssertTrue(midnight.showDate)
+        XCTAssertFalse(midnight.continued)
+        var reply = next
+        reply.replyTo = first.id
+        XCTAssertFalse(layout(first, reply).continued)
+        var root = first
+        root.threadReplies = 1
+        XCTAssertFalse(layout(root, next).continued)
+        root.threadReplies = 0
+        root.reactions = [Reaction(key: "👍", count: 1, mine: false)]
+        XCTAssertFalse(layout(root, next).continued)
+    }
+
+    func testReadersUseOnlyThePublicPrefixForThisMessage() {
+        let readers = (0..<23).map { "@r\($0):test" }
+        var item = post("1", 1_000)
+        item.mine = true
+        item.readerCount = 20
+        XCTAssertEqual(Array(item.readBy(readers)), Array(readers.prefix(20)))
+        item.readerCount = 0
+        XCTAssertTrue(item.readBy(readers).isEmpty)
+    }
+}

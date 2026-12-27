@@ -14,6 +14,7 @@ targets:
       - ../target/ios/Localized
       - Messenger.swift
       - ChatList.swift
+      - TimelineViews.swift
       - AppLock.swift
       - AccountDeletion.swift
       - OrganizationView.swift
