@@ -1007,6 +1007,26 @@ fn synapse_encrypted_round_trip() {
             break;
         }
     }
+    let recovered = fresh
+        .history(id.clone())
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == later.id)
+        .unwrap();
+    assert_eq!(recovered.protection, MessageProtection::InsecureSource);
+    assert!(recovered.protection.warning().is_some());
+    assert!(
+        recovered
+            .protection
+            .chat_preview(&recovered.body)
+            .starts_with("ⓘ После обрыва")
+    );
+    assert!(
+        recovered
+            .protection
+            .preview(&recovered.body)
+            .starts_with("⚠ ")
+    );
     fresh.logout().unwrap();
 }
 

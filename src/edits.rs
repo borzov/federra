@@ -60,6 +60,14 @@ impl MessageProtection {
         })
     }
 
+    pub(crate) fn chat_preview(self, body: &str) -> String {
+        if self == Self::InsecureSource {
+            format!("ⓘ {body} · {}", tr::unverified_key_source())
+        } else {
+            self.preview(body)
+        }
+    }
+
     pub fn preview(self, body: &str) -> String {
         match self.warning() {
             Some(warning) => format!("⚠ {warning} · {body}"),
@@ -380,6 +388,22 @@ impl Session {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chat_preview_keeps_other_security_warnings_first() {
+        use MessageProtection::*;
+        for protection in [
+            PlainInEncryptedRoom,
+            MismatchedSender,
+            IdentityChanged,
+            Unsigned,
+            UnknownDevice,
+        ] {
+            assert!(protection.chat_preview("message").starts_with("⚠ "));
+        }
+        assert_eq!(Signed.chat_preview("message"), "message");
+        assert_eq!(Verified.chat_preview("message"), "message");
+    }
 
     #[test]
     fn a_replacement_must_match_the_protection_of_its_original() {

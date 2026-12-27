@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "Новых {unread} · Прочитать лично",
   "unsigned_devices_detected_keys_are_withheld_in": "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
   "unverified_e2ee_devices": "Неверифицированные устройства E2EE",
+  "unverified_key_explanation": "Сообщение расшифровано, но источник ключа не подтверждён. Такое бывает после восстановления истории. Проверка вашего устройства не подтверждает автора старого сообщения.",
   "unverified_key_source": "Источник ключа не подтверждён",
   "use_an_iphone_to_scan": "Для сканирования используйте iPhone.",
   "use_an_iphone_to_scan_the_qr": "Для сканирования QR-кода нужен iPhone.",

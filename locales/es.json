@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "Nuevos: {unread} · Marcar como leído en privado",
   "unsigned_devices_detected_keys_are_withheld_in": "Se detectaron dispositivos sin firmar. En modo estricto no se comparten claves con ellos",
   "unverified_e2ee_devices": "Dispositivos E2EE sin verificar",
+  "unverified_key_explanation": "El mensaje se ha descifrado, pero el origen de la clave no está verificado. Puede ocurrir al restaurar el historial. Verificar tu dispositivo no autentica al remitente original.",
   "unverified_key_source": "Origen de la clave sin verificar",
   "use_an_iphone_to_scan": "Usa un iPhone para escanearlo.",
   "use_an_iphone_to_scan_the_qr": "Usa un iPhone para escanear el código QR.",

@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "Nouveautés : {unread} · Marquer comme lu en privé",
   "unsigned_devices_detected_keys_are_withheld_in": "Appareils non signés détectés. Aucune clé ne leur est transmise en mode strict",
   "unverified_e2ee_devices": "Appareils E2EE non vérifiés",
+  "unverified_key_explanation": "Message déchiffré, mais source de la clé non vérifiée. Cela peut arriver après une restauration. Vérifier votre appareil ne confirme pas l’identité de l’expéditeur initial.",
   "unverified_key_source": "Source de la clé non vérifiée",
   "use_an_iphone_to_scan": "Utilisez un iPhone pour scanner le code.",
   "use_an_iphone_to_scan_the_qr": "Utilisez un iPhone pour scanner le code QR.",

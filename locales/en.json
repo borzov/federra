@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "{unread} new · Mark read privately",
   "unsigned_devices_detected_keys_are_withheld_in": "Unsigned devices detected — keys are withheld in strict mode",
   "unverified_e2ee_devices": "Unverified E2EE devices",
+  "unverified_key_explanation": "The message was decrypted, but the key source is unverified. This can happen after restoring history. Verifying your device does not authenticate the original sender.",
   "unverified_key_source": "Unverified key source",
   "use_an_iphone_to_scan": "Use an iPhone to scan.",
   "use_an_iphone_to_scan_the_qr": "Use an iPhone to scan the QR code.",

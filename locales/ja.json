@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "新着 {unread} · 非公開で既読にする",
   "unsigned_devices_detected_keys_are_withheld_in": "未署名の端末を検出しました。厳格モードではこれらの端末に鍵を共有しません",
   "unverified_e2ee_devices": "未認証のE2EE端末",
+  "unverified_key_explanation": "メッセージは復号されましたが、鍵の入手元は未確認です。履歴の復元後に起きることがあります。自分の端末を認証しても、元の送信者は確認できません。",
   "unverified_key_source": "鍵の提供元が未確認です",
   "use_an_iphone_to_scan": "iPhoneでスキャンしてください。",
   "use_an_iphone_to_scan_the_qr": "iPhoneでQRコードをスキャンしてください。",

@@ -226,6 +226,7 @@ impl Messenger {
                                         self.unsigned_badge(&post.sender, ("thread-warning", i)),
                                     ),
                             )
+                            .children(Self::key_source_badge(post, ("thread-key-source", i)))
                             .when(!time.is_empty(), |d| {
                                 d.child(
                                     div()
@@ -236,14 +237,19 @@ impl Messenger {
                                 )
                             }),
                     )
-                    .when_some(post.protection.warning(), |d, warning| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .text_color(tone(0xa93324))
-                                .child(format!("⚠ {warning}")),
-                        )
-                    })
+                    .when_some(
+                        post.protection.warning().filter(|_| {
+                            post.protection != element_native::MessageProtection::InsecureSource
+                        }),
+                        |d, warning| {
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(tone(0xa93324))
+                                    .child(format!("⚠ {warning}")),
+                            )
+                        },
+                    )
                     .when_some(post.reply_to.as_ref(), |d, id| {
                         let event = id.clone();
                         d.child(

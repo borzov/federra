@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "Nieuw: {unread} · Privé markeren als gelezen",
   "unsigned_devices_detected_keys_are_withheld_in": "Niet-ondertekende apparaten gevonden. In de strikte modus worden geen sleutels met ze gedeeld",
   "unverified_e2ee_devices": "Ongeverifieerde E2EE-apparaten",
+  "unverified_key_explanation": "Het bericht is ontsleuteld, maar de sleutelbron is niet geverifieerd. Dit kan na herstel gebeuren. Je apparaat verifiëren bevestigt de oorspronkelijke afzender niet.",
   "unverified_key_source": "Ongeverifieerde sleutelbron",
   "use_an_iphone_to_scan": "Gebruik een iPhone om te scannen.",
   "use_an_iphone_to_scan_the_qr": "Gebruik een iPhone om de QR-code te scannen.",

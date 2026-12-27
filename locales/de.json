@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "{unread} neu · Privat als gelesen markieren",
   "unsigned_devices_detected_keys_are_withheld_in": "Unsignierte Geräte erkannt · Im strengen Modus erhalten sie keine Schlüssel",
   "unverified_e2ee_devices": "Nicht verifizierte E2EE-Geräte",
+  "unverified_key_explanation": "Die Nachricht wurde entschlüsselt, aber die Schlüsselquelle ist unbestätigt. Das kann nach einer Wiederherstellung vorkommen. Die Geräteprüfung bestätigt den ursprünglichen Absender nicht.",
   "unverified_key_source": "Schlüsselquelle nicht verifiziert",
   "use_an_iphone_to_scan": "Verwende zum Scannen ein iPhone.",
   "use_an_iphone_to_scan_the_qr": "Scanne den QR-Code mit einem iPhone.",

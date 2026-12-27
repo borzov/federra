@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "Nowe: {unread} · Oznacz prywatnie jako przeczytane",
   "unsigned_devices_detected_keys_are_withheld_in": "Wykryto urządzenia bez podpisu — w trybie ścisłym klucze nie są im udostępniane",
   "unverified_e2ee_devices": "Niezweryfikowane urządzenia E2EE",
+  "unverified_key_explanation": "Wiadomość odszyfrowano, ale źródło klucza jest niepotwierdzone. Może się tak zdarzyć po przywróceniu historii. Weryfikacja urządzenia nie potwierdza pierwotnego nadawcy.",
   "unverified_key_source": "Niezweryfikowane źródło klucza",
   "use_an_iphone_to_scan": "Zeskanuj iPhone’em.",
   "use_an_iphone_to_scan_the_qr": "Zeskanuj kod QR iPhone’em.",

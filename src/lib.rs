@@ -612,7 +612,7 @@ impl Session {
                     let latest_event = preview.as_ref().map(|p| p.id.clone());
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
-                            .preview(preview_body(&p.body, p.reply_to.is_some()))
+                            .chat_preview(preview_body(&p.body, p.reply_to.is_some()))
                             .chars()
                             .take(140)
                             .collect()

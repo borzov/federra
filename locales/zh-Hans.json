@@ -1070,6 +1070,7 @@
   "unread_new_mark_read_privately": "{unread} 条新消息 · 私下标为已读",
   "unsigned_devices_detected_keys_are_withheld_in": "检测到未签名设备，严格模式下不会向其提供密钥",
   "unverified_e2ee_devices": "未经验证的端到端加密设备",
+  "unverified_key_explanation": "消息已解密，但密钥来源未经验证。恢复历史记录后可能出现这种情况。验证自己的设备无法确认原始发送者。",
   "unverified_key_source": "密钥来源未经验证",
   "use_an_iphone_to_scan": "请使用 iPhone 扫描。",
   "use_an_iphone_to_scan_the_qr": "请使用 iPhone 扫描二维码。",

@@ -1566,6 +1566,21 @@ impl Messenger {
                 0xffffff
             }))
     }
+    pub(super) fn key_source_badge(
+        post: &Post,
+        id: (&'static str, usize),
+    ) -> Option<impl IntoElement + use<>> {
+        (post.protection == element_native::MessageProtection::InsecureSource).then(|| {
+            let tip = tr::unverified_key_explanation();
+            div()
+                .id(id)
+                .flex_none()
+                .aria_label(tip)
+                .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip).build(w, cx))
+                .child("ⓘ")
+        })
+    }
+
     pub(super) fn unsigned_badge(
         &self,
         user: &str,
@@ -2225,19 +2240,24 @@ impl Messenger {
                                 ),
                         )
                     })
-                    .when_some(post.protection.warning(), |d, warning| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if outgoing {
-                                    rgb(0xffe9a8)
-                                } else {
-                                    tone(0xc27803)
-                                })
-                                .child(format!("⚠ {warning}")),
-                        )
-                    })
+                    .when_some(
+                        post.protection.warning().filter(|_| {
+                            post.protection != element_native::MessageProtection::InsecureSource
+                        }),
+                        |d, warning| {
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if outgoing {
+                                        rgb(0xffe9a8)
+                                    } else {
+                                        tone(0xc27803)
+                                    })
+                                    .child(format!("⚠ {warning}")),
+                            )
+                        },
+                    )
                     .when_some(post.reply_to.as_ref(), |d, id| {
                         d.child(div().py(px(3.)).child(self.quote_card(
                             outgoing,
@@ -2548,6 +2568,7 @@ impl Messenger {
                             .when(post.mine && readers == Readers::Inline, |d| {
                                 d.children(self.reader_badge(i, None, w, cx))
                             })
+                            .children(Self::key_source_badge(post, ("key-source", i)))
                             .child(time(post.timestamp, false))
                             .when(post.mine, |d| {
                                 if matches!(readers, Readers::Checks | Readers::Boundary)
