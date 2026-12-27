@@ -154,7 +154,6 @@ impl Slots {
         }
         self.select(index, id)
     }
-    #[cfg(any(feature = "desktop", test))]
     fn swap(&mut self, index: &Entry, target: Uuid) -> Result<(), ChatError> {
         let parked = self
             .parked
@@ -229,29 +228,52 @@ impl Session {
         self.store.handle_expired(&index()?, forget)
     }
 
-    /// Share the process lock, never the device key, SQLite directory or token callbacks.
     pub fn notification_sessions(&self) -> Result<Vec<(Arc<Session>, NoticeSettings)>, ChatError> {
+        Ok(self
+            .store
+            .notice_profiles()?
+            .into_iter()
+            .map(|p| (p.session, p.settings))
+            .collect())
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct NoticeProfile {
+    pub session: Arc<Session>,
+    pub settings: NoticeSettings,
+}
+
+#[uniffi::export]
+pub fn saved_notice_profiles(
+    active: Option<Arc<Session>>,
+) -> Result<Vec<NoticeProfile>, ChatError> {
+    match active {
+        Some(s) => s.store.notice_profiles(),
+        None => Store::open()?.notice_profiles(),
+    }
+}
+
+impl Store {
+    /// Share the process lock, never the device key, SQLite directory or token callbacks.
+    fn notice_profiles(&self) -> Result<Vec<NoticeProfile>, ChatError> {
         let slots = Slots::read(&index()?)?;
         let mut sessions = Vec::new();
-        let mut seen = std::collections::HashSet::from([self.store.slot]);
+        let mut seen = std::collections::HashSet::from([self.slot]);
         for slot in slots.parked {
             if !seen.insert(slot) {
                 continue;
             }
             let store = Store {
-                danger: self.store.danger,
-                root: self.store.root.clone(),
+                danger: self.danger,
+                root: self.root.clone(),
                 slot,
                 entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
                 record_lock: Default::default(),
                 cipher: Default::default(),
                 retired: Default::default(),
                 revocation_marker: Default::default(),
-                _lock: self
-                    .store
-                    ._lock
-                    .try_clone()
-                    .map_err(|_| ChatError::Storage)?,
+                _lock: self._lock.try_clone().map_err(|_| ChatError::Storage)?,
             };
             // A revoked or missing device must not block other accounts.
             if let Ok(Some(session)) = restore_device(store)
@@ -259,12 +281,14 @@ impl Session {
                 && settings.delivery != Delivery::Off
                 && !settings.tag.is_empty()
             {
-                sessions.push((session, settings));
+                sessions.push(NoticeProfile { session, settings });
             }
         }
         Ok(sessions)
     }
+}
 
+impl Session {
     pub fn switch_device(&self, target: &Session) -> Result<(), ChatError> {
         let index = index()?;
         let mut slots = Slots::read(&index)?;
@@ -313,6 +337,29 @@ pub fn select_account(slot: String) -> Result<(), ChatError> {
 
 #[uniffi::export]
 impl Session {
+    /// Called only after membership and the user's confirmation have been checked.
+    pub fn activate_notice(
+        &self,
+        active: Option<Arc<Session>>,
+        tag: String,
+    ) -> Result<(), ChatError> {
+        self.require_notice_tag(&tag)?;
+        if let Some(current) = active {
+            current.switch_device(self)?;
+            current.stop_sending();
+            Ok(())
+        } else {
+            let index = index()?;
+            let mut slots = Slots::read(&index)?;
+            slots.activate(
+                &index,
+                &device(slots.current)?,
+                &device(self.store.slot)?,
+                self.store.slot,
+            )
+        }
+    }
+
     pub fn pause_account(&self) -> Result<(), ChatError> {
         let index = index()?;
         let mut slots = Slots::read(&index)?;

@@ -154,6 +154,20 @@ fn contact_verification() {
         .unwrap();
     }
     assert_eq!((pushers(&a), pushers(&b)), (1, 1));
+    let tag = b.notice_settings().unwrap().tag;
+    assert!(
+        b.check_notice_target(a.notice_settings().unwrap().tag, room.clone())
+            .is_err()
+    );
+    assert!(
+        b.check_notice_target(tag.clone(), "!absent:localhost".into())
+            .is_err()
+    );
+    b.check_notice_target(tag.clone(), room.clone()).unwrap();
+    assert!(
+        b.apply_notice(&tag, room, "$absent".into(), NoticeAction::Mute)
+            .is_err()
+    );
     a.logout().unwrap();
     let other = device(
         port,

@@ -30,6 +30,7 @@ pub struct Notice {
     pub body: String,
 }
 
+#[derive(uniffi::Enum)]
 pub enum NoticeAction {
     Reply(String),
     Read,
@@ -48,6 +49,38 @@ impl NoticeAction {
 }
 
 impl Session {
+    pub(crate) fn require_notice_tag(&self, tag: &str) -> Result<(), ChatError> {
+        let prefs = self.notice_settings()?;
+        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
+            return Err(ChatError::Notifications);
+        }
+        Ok(())
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn check_notice_target(&self, tag: String, room: String) -> Result<(), ChatError> {
+        use ruma::api::client::membership::joined_rooms::v3::Request;
+        self.require_notice_tag(&tag)?;
+        let id = RoomId::parse(room).map_err(|_| ChatError::MissingRoom)?;
+        let response = self
+            .runtime
+            .block_on(async {
+                self.client
+                    .send(Request::new())
+                    .with_request_config(
+                        matrix_sdk::config::RequestConfig::default().disable_retry(),
+                    )
+                    .await
+            })
+            .map_err(|_| ChatError::Network)?;
+        if !response.joined_rooms.contains(&id) {
+            return Err(ChatError::MissingRoom);
+        }
+        Ok(())
+    }
+
     pub fn apply_notice(
         &self,
         tag: &str,
@@ -55,26 +88,31 @@ impl Session {
         event: String,
         action: NoticeAction,
     ) -> Result<(), ChatError> {
-        let prefs = self.notice_settings()?;
-        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
-            return Err(ChatError::Notifications);
-        }
-        match action {
-            NoticeAction::Reply(text) => {
-                let joined = self.joined(&room)?;
-                let target = EventId::parse(&event).map_err(|_| ChatError::Send)?;
-                let (original, _) = self
-                    .runtime
-                    .block_on(self.cached_events(&joined, &target))?;
-                let me = self.client.user_id().ok_or(ChatError::Login)?;
-                if post(original.event, me).is_none_or(|p| p.mine || p.undecrypted) {
+        self.require_notice_tag(tag)?;
+        let joined = self.joined(&room)?;
+        let target = EventId::parse(&event).map_err(|_| ChatError::Send)?;
+        let (original, _) = self
+            .runtime
+            .block_on(self.cached_events(&joined, &target))?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let message = post(original.event, me)
+            .filter(|p| !p.mine && !p.undecrypted)
+            .ok_or(ChatError::Send)?;
+        match (action, message.thread_root) {
+            (NoticeAction::Reply(text), root) => {
+                if text.trim().is_empty() {
                     return Err(ChatError::Send);
                 }
-                self.enqueue_message(room, text, Some(event))?;
+                if let Some(root) = root {
+                    self.enqueue_thread(room, root, Some(event), text)?;
+                } else {
+                    self.enqueue_message(room, text, Some(event))?;
+                }
                 Ok(())
             }
-            NoticeAction::Read => self.mark_read(room, event, ReadVisibility::Private),
-            NoticeAction::Mute => self.set_alerts(room, Alerts::Silent),
+            (NoticeAction::Read, Some(root)) => self.mark_thread_read(room, root, event),
+            (NoticeAction::Read, None) => self.mark_read(room, event, ReadVisibility::Private),
+            (NoticeAction::Mute, _) => self.set_alerts(room, Alerts::Silent),
         }
     }
 }
