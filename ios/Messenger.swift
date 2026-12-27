@@ -430,7 +430,7 @@ struct Inbox: View {
                         organization = OrganizationSelection(action: .home)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button("Поиск везде", systemImage: "magnifyingglass") { showSearch = true }
                     Button("Новый чат", systemImage: "square.and.pencil") {
                         invitation = nil

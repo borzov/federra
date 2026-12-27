@@ -36,53 +36,69 @@ struct ForwardView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            Group {
                 if let recipient {
-                    Section("Получатель") {
-                        Text(verbatim: recipient.title).font(.headline)
-                        Text(verbatim: recipient.id).font(.caption)
-                        if !recipient.encrypted {
-                            Text("Шифрование не подтверждено. Содержимое может быть видно серверу.").foregroundStyle(.orange)
-                        }
-                    }
-                    Section("От вашего имени, без ссылки на исходный чат") {
-                        ForEach(batch.posts, id: \.id) { post in
-                            VStack(alignment: .leading, spacing: 6) {
-                                post.protectionNotice
-                                Text(verbatim: post.filename ?? post.body)
-                                if batch.posts.prefix(completed).contains(where: { $0.id == post.id }) {
-                                    Label("В очереди на отправку", systemImage: "checkmark").font(.caption)
-                                } else if let name = post.filename, post.body != name, !post.body.isEmpty {
-                                    let omitted = omitCaption.contains(post.id)
-                                    if !omitted { Text(verbatim: post.body).foregroundStyle(.secondary) }
-                                    Button(omitted ? String(localized: "Вернуть подпись") : String(localized: "Убрать подпись")) {
-                                        if omitted { omitCaption.remove(post.id) } else { omitCaption.insert(post.id) }
-                                    }.disabled(busy)
-                                }
-                            }
-                        }
-                    }
-                    if failure { Text("Проверьте исходное сообщение и чат назначения.").foregroundStyle(.red) }
-                    if busy { ProgressView() }
-                    if !sent {
-                        Button("Переслать") { send(to: recipient) }.disabled(busy)
-                    }
+                    preview(recipient)
                 } else {
-                    if choices.isEmpty { Text("Нет доступных чатов") }
-                    ForEach(choices, id: \.id) { chat in
-                        Button { recipient = chat } label: {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: chat.title)
-                                Text(verbatim: chat.id).font(.caption).foregroundStyle(.secondary)
-                            }
+                    recipients.searchable(text: $query, prompt: String(localized: "Название или ID чата"))
+                }
+            }
+            .navigationTitle(title)
+            .toolbar { Button(sent ? String(localized: "Готово") : String(localized: "Отмена")) { dismiss() }.disabled(busy) }
+            .interactiveDismissDisabled(busy)
+        }
+    }
+
+    private var title: String {
+        if batch.posts.count > 1 { return String(localized: "Переслать") }
+        return batch.posts.first?.filename == nil ? String(localized: "Переслать текст") : String(localized: "Переслать файл")
+    }
+
+    private func preview(_ recipient: Chat) -> some View {
+        List {
+            Section("Получатель") {
+                Text(verbatim: recipient.title).font(.headline)
+                Text(verbatim: recipient.id).font(.caption)
+                if !recipient.encrypted {
+                    Text("Шифрование не подтверждено. Содержимое может быть видно серверу.").foregroundStyle(.orange)
+                }
+            }
+            Section("От вашего имени, без ссылки на исходный чат") {
+                ForEach(Array(batch.posts.enumerated()), id: \.element.id) { index, post in
+                    VStack(alignment: .leading, spacing: 6) {
+                        post.protectionNotice
+                        Text(verbatim: post.filename ?? post.body)
+                        if index < completed {
+                            Label("В очереди на отправку", systemImage: "checkmark").font(.caption)
+                        } else if let name = post.filename, post.body != name, !post.body.isEmpty {
+                            let omitted = omitCaption.contains(post.id)
+                            if !omitted { Text(verbatim: post.body).foregroundStyle(.secondary) }
+                            Button(omitted ? String(localized: "Вернуть подпись") : String(localized: "Убрать подпись")) {
+                                if omitted { omitCaption.remove(post.id) } else { omitCaption.insert(post.id) }
+                            }.disabled(busy)
                         }
                     }
                 }
             }
-            .navigationTitle(batch.posts.count > 1 ? String(localized: "Переслать") : batch.posts.first?.filename == nil ? String(localized: "Переслать текст") : String(localized: "Переслать файл"))
-            .searchable(text: $query, prompt: String(localized: "Название или ID чата"))
-            .toolbar { Button(sent ? String(localized: "Готово") : String(localized: "Отмена")) { dismiss() }.disabled(busy) }
-            .interactiveDismissDisabled(busy)
+            if failure { Text("Проверьте исходное сообщение и чат назначения.").foregroundStyle(.red) }
+            if busy { ProgressView() }
+            if !sent {
+                Button("Переслать") { send(to: recipient) }.disabled(busy)
+            }
+        }
+    }
+
+    private var recipients: some View {
+        List {
+            if choices.isEmpty { Text("Нет доступных чатов") }
+            ForEach(choices, id: \.id) { chat in
+                Button { recipient = chat } label: {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: chat.title)
+                        Text(verbatim: chat.id).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 
