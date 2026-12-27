@@ -11,6 +11,29 @@ final class RoomFilterTests: XCTestCase {
         }
     }
 
+    func testNewChatMatchesRoomIDAndTitleWithoutJoiningOrOpeningSpaces() {
+        XCTAssertEqual(ChatPicker.rooms(sampleRooms, matching: "чат").map(\.id), ["A", "B", "C"])
+        XCTAssertEqual(ChatPicker.rooms(sampleRooms, matching: " b ").map(\.id), ["B"])
+        XCTAssertEqual(ChatPicker.rooms(sampleRooms, matching: "").map(\.id), ["A", "B"])
+        XCTAssertTrue(ChatPicker.requiresJoin("#room:server"))
+        XCTAssertTrue(ChatPicker.requiresJoin(" !room:server "))
+        XCTAssertFalse(ChatPicker.requiresJoin("https://matrix.to/#/!room:server"))
+        XCTAssertFalse(ChatPicker.requiresJoin("@anna:server"))
+    }
+
+    func testContactChoiceUsesFullIDsAndKeepsManualEntries() {
+        let a = InviteContact(id: "@a:test", name: "Анна", room: "!a:test", recent: true)
+        let b = InviteContact(id: "@b:test", name: "Анна", room: "!b:test", recent: false)
+        XCTAssertEqual(ChatPicker.contacts([a, b], matching: "АНН"), [a, b])
+        XCTAssertEqual(ChatPicker.contacts([a, b], matching: "@b"), [b])
+        var picked = ChatPicker()
+        picked.toggle(a)
+        picked.toggle(b)
+        XCTAssertEqual(picked.address("@a:test, @c:test"), "@a:test,@b:test,@c:test")
+        picked.toggle(a)
+        XCTAssertEqual(picked.address(""), "@b:test")
+    }
+
     func testOrderedRoomIDs() {
         let rooms = sampleRooms
         for (index, expected) in ["ABE","A","BE","B","B","ABE"].enumerated() {

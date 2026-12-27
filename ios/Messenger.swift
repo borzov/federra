@@ -197,11 +197,22 @@ struct Inbox: View {
                 }
                 .sheet(isPresented: $showStart) {
                     if let session {
-                        StartChat(session: session, invitation: invitation) { target, chats in
+                        StartChat(session: session, invitation: invitation, rooms: rooms) { target, event, chats in
+                            guard self.session === session else { return }
                             showStart = false
                             rooms = chats
                             filter.reset()
-                            selected = chats.first { $0.id == target && !$0.invited && !$0.space }
+                            guard let target else { return }
+                            guard let room = chats.first(where: { $0.id == target && !$0.invited }) else {
+                                failure = String(localized: "Дождитесь синхронизации чата.")
+                                return
+                            }
+                            if room.space {
+                                organization = OrganizationSelection(action: .room(id: room.id))
+                            } else {
+                                notifications.target = event.map { NoticeRoute(room: room.id, tag: nil, event: $0) }
+                                selected = room
+                            }
                         }
                     }
                 }
@@ -668,7 +679,7 @@ struct Inbox: View {
             notifications.route = nil
             return
         }
-        guard let room = rooms.first(where: { $0.id == route.room && !$0.invited && !$0.space }) else {
+        guard let room = rooms.first(where: { $0.id == route.room && !$0.invited }) else {
             if afterOnlineRefresh { notifications.route = nil }
             return
         }
@@ -680,7 +691,10 @@ struct Inbox: View {
         showStart = false
         showSearch = false
         filter.reset()
-        selected = room
+        if room.space {
+            notifications.target = nil
+            organization = OrganizationSelection(action: .room(id: room.id))
+        } else { selected = room }
     }
 
     private func refresh(_ client: Session) async {
