@@ -14,6 +14,33 @@ use matrix_sdk::widget::{
 const ELEMENT: &str = "https://call.element.io";
 const MEMBERS: &str = "org.matrix.msc3401.call.member";
 
+// An events override on /createRoom replaces the entire server policy on Synapse.
+// Extend the generated policy only on creation. A denied change must not duplicate the room.
+pub(crate) async fn enable_group_calls(room: &matrix_sdk::Room) {
+    use ruma::{api::client::state::get_state_event_for_key::v3::Request, events::StateEventType};
+    let request = Request::new(
+        room.room_id().to_owned(),
+        StateEventType::RoomPowerLevels,
+        String::new(),
+    );
+    let Ok(response) = room.client().send(request).await else {
+        return;
+    };
+    let Ok(mut content) =
+        serde_json::from_str::<serde_json::Value>(response.event_or_content.get())
+    else {
+        return;
+    };
+    if let Some(events) = content["events"].as_object_mut()
+        && !events.contains_key(MEMBERS)
+    {
+        events.insert(MEMBERS.into(), serde_json::json!(0));
+        let _ = room
+            .send_state_event_raw("m.room.power_levels", "", content)
+            .await;
+    }
+}
+
 struct Permissions(String);
 
 impl Permissions {

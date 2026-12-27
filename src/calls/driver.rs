@@ -74,6 +74,10 @@ impl Session {
 impl Session {
     async fn prepare_call(&self, room: &Room, video: bool, answer: bool) -> Option<(Bridge, Call)> {
         if room.is_space()
+            || !room.power_levels().await.ok()?.user_can_send_state(
+                room.own_user_id(),
+                ruma::events::StateEventType::from(super::MEMBERS),
+            )
             || !room.latest_encryption_state().await.ok()?.is_encrypted()
             || matches!(
                 crate::security::inspect_room_trust(self, room).await.shield,

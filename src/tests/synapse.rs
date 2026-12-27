@@ -1047,6 +1047,20 @@ fn matrix_rtc() {
     let id = session
         .start_chat(String::new(), Some("Call".into()))
         .unwrap();
+    let room = session.joined(&id).unwrap();
+    let member = ruma::user_id!("@member:localhost");
+    pairing::until(|| {
+        session
+            .runtime
+            .block_on(room.power_levels())
+            .is_ok_and(|power| {
+                power.user_can_send_state(
+                    member,
+                    ruma::events::StateEventType::from("org.matrix.msc3401.call.member"),
+                ) && !power
+                    .user_can_send_state(member, ruma::events::StateEventType::RoomPowerLevels)
+            })
+    });
     let url = session.start_call(id.clone(), false, None).unwrap();
     assert!(url.url.starts_with("http://127.0.0.1:"));
     assert!(session.start_call(id.clone(), true, None).is_err());
