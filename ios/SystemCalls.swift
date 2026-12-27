@@ -17,6 +17,10 @@ struct FinishedCalls {
         guard let route else { return false }
         return recent.contains(route)
     }
+
+    func shouldDecline(_ call: CallInfo, tag: String) -> Bool {
+        call.phase == .incoming && contains(NoticeRoute(room: call.room, tag: tag, event: call.id))
+    }
 }
 
 // A VoIP push is a wake-up hint. Only the matching encrypted room's sync event can open media.
@@ -25,6 +29,10 @@ struct PushCall {
     let route: NoticeRoute?
     var prompted = false
     var matched = false
+
+    func displaced(by other: CallInfo?) -> Bool {
+        matched || other?.phase.finished == false
+    }
 
     func matches(_ call: CallInfo, tag: String) -> Bool {
         route?.tag == tag && !tag.isEmpty && route?.event == call.id && route?.room == call.room
@@ -40,7 +48,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     private weak var session: Session?
     private var tag = ""
     private var current: PushCall?
-    private var declined: PushCall?
+    private var declined = FinishedCalls()
     private var finished = FinishedCalls()
     private var answer: CXAnswerCallAction?
     private var registration: Task<Void, Never>?
@@ -121,8 +129,17 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         }
         Task {
             try? await Task.sleep(for: .seconds(25))
-            if current?.id == call.id && current?.matched == false { finish(.unanswered) }
+            if current?.id == call.id && current?.matched == false {
+                declined.remember(call.route)
+                finish(.unanswered)
+            }
         }
+    }
+
+    func locked() {
+        guard let call = current else { return }
+        declined.remember(call.route)
+        finish(.remoteEnded)
     }
 
     private func finish(_ reason: CXCallEndedReason) {
@@ -140,21 +157,22 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
 
     func cancelAnswer(_ event: String) {
         guard let call = current, call.route?.event == event else { return }
+        declined.remember(call.route)
         if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: event) }
         finish(.unanswered)
     }
 
     func reconcile(_ info: CallInfo?, active: Bool, calls: Calls) {
-        if let declined, let info, declined.matches(info, tag: tag) {
-            self.declined = nil
-            if info.phase == .incoming { session?.endCall(id: info.id) }
+        if let info, declined.shouldDecline(info, tag: tag) {
+            session?.endCall(id: info.id)
+            return
         }
         if let info, info.phase.finished && info.id.first == "$" {
             finished.remember(NoticeRoute(room: info.room, tag: tag, event: info.id))
         }
         guard let call = current else { return }
         guard let info, call.matches(info, tag: tag) else {
-            if call.matched || info != nil { finish(.remoteEnded) }
+            if call.displaced(by: info) { finish(.remoteEnded) }
             return
         }
         if info.phase.finished { finish(.remoteEnded); return }
@@ -193,7 +211,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard let call = current, call.id == action.callUUID else { action.fail(); return }
-        if !call.matched { declined = call }
+        if !call.matched { declined.remember(call.route) }
         if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: info.id) }
         clear()
         action.fulfill()

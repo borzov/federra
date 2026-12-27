@@ -44,6 +44,9 @@ final class Calls: ObservableObject {
 
     func refresh(_ session: Session) {
         let current = session.callInfo()
+        if let event = request?.answer, current?.id != event || current?.phase != .incoming {
+            request = nil
+        }
         if current != info {
             if current?.id != info?.id || current?.phase.finished != false { launch = nil }
             info = current
@@ -143,7 +146,13 @@ struct CallOverlay: ViewModifier {
                 }
             }
             .onDisappear { calls.stop(session) }
-            .onChange(of: lock.locked) { if lock.locked { calls.stop(session) } }
+            .onChange(of: lock.locked) {
+                if lock.locked {
+                    share.stop()
+                    system?.locked()
+                    calls.stop(session)
+                }
+            }
     }
 
     private func controls(_ session: Session, _ call: CallInfo) -> some View {

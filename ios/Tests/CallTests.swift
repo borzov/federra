@@ -62,6 +62,29 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(result as? Bool, true)
     }
 
+    func testOldStatusDoesNotCancelNextPushUntilMatched() {
+        var next = PushCall(route: NoticeRoute(room: "!room:test", tag: "device", event: "$next"))
+        let old = CallInfo(id: "$old", room: "!room:test", phase: .ended, video: false, seconds: 0)
+        XCTAssertFalse(next.displaced(by: old))
+        XCTAssertFalse(next.displaced(by: nil))
+        next.matched = true
+        XCTAssertTrue(next.displaced(by: old))
+        XCTAssertTrue(next.displaced(by: nil))
+    }
+
+    func testLateRingAfterAnswerTimeoutOnlyDeclinesMatchingInvite() {
+        var declined = FinishedCalls()
+        declined.remember(NoticeRoute(room: "!room:test", tag: "device", event: "$late"))
+        var ring = CallInfo(id: "$late", room: "!room:test", phase: .incoming, video: false, seconds: 0)
+        XCTAssertTrue(declined.shouldDecline(ring, tag: "device"))
+        XCTAssertFalse(declined.shouldDecline(ring, tag: "other"))
+        ring.phase = .active
+        XCTAssertFalse(declined.shouldDecline(ring, tag: "device"))
+        ring.phase = .incoming
+        ring.id = "$next"
+        XCTAssertFalse(declined.shouldDecline(ring, tag: "device"))
+    }
+
     func testCallStateAndTimer() {
         let active = CallInfo(id: "test", room: "room", phase: .active, video: true, seconds: 125)
         XCTAssertEqual(active.status, "2:05")
