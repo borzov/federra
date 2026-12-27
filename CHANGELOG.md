@@ -6,6 +6,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call. Use a compatible desktop browser or keep Federra open on iOS. The experimental iOS sharing control shows only the Federra window.
+- Register a separate optional iOS VoIP channel and match CallKit answers to encrypted invitations from the active account.
 - On iOS, keep push notifications enabled for saved accounts and confirm before switching from a notification. Reply, mark a message read privately or mute a chat from a system banner. Message previews stay in the unlocked app.
 - Verify contacts on iOS by comparing seven emoji and transfer encrypted room keys with a passphrase through Files.
 - Customize the iOS theme, chat background, message size and read receipt display. Manage notification keywords and check the size of cached chat media before clearing it.

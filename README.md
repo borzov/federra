@@ -10,7 +10,9 @@
 
 Sign in with your existing [Matrix](https://matrix.org/) account and keep your rooms and contacts. Federra works with your own homeserver, a community server or a public one.
 
-You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development. Live calls aren’t available yet.
+You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development.
+
+**Call preview in the 0.2.0 development branch.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default desktop browser or inside the foreground iOS app. Confirm only if you trust the web client at `call.element.io` with your Matrix ID, device and room information, participant list and call encryption keys. It can update independently of Federra. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
 
 ## What you can do
 
@@ -122,6 +124,8 @@ cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warn
 ```
 
 With Docker running, run `bash scripts/test-synapse.sh` for encrypted messaging, reconnection, device verification and history recovery. Then run `bash scripts/test-federation.sh` for communication between two isolated homeservers. The second test reuses the Synapse image downloaded by the first.
+
+Run `bash scripts/test-matrixrtc.sh` to check transport discovery, group permissions, the widget bridge and hangup on an isolated Synapse. This test uses a placeholder media service and needs no camera or microphone.
 
 Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
 
