@@ -16,6 +16,7 @@ struct ForwardView: View {
     @State private var busy = false
     @State private var failure = false
     @State private var sent = false
+    @State private var keepCaption = true
 
     private var choices: [Chat] {
         rooms.filter {
@@ -38,6 +39,14 @@ struct ForwardView: View {
                     Section("От вашего имени, без ссылки на исходный чат") {
                         post.protectionNotice
                         Text(verbatim: post.filename ?? post.body)
+                        if let name = post.filename, post.body != name, !post.body.isEmpty {
+                            if keepCaption { Text(verbatim: post.body).foregroundStyle(.secondary) }
+                            if !sent {
+                                Button(keepCaption ? String(localized: "Убрать подпись") : String(localized: "Вернуть подпись")) {
+                                    keepCaption.toggle()
+                                }.disabled(busy)
+                            }
+                        }
                     }
                     if failure { Text("Проверьте исходное сообщение и чат назначения.").foregroundStyle(.red) }
                     if sent {
@@ -65,15 +74,17 @@ struct ForwardView: View {
     }
 
     private func send(to chat: Chat) {
+        guard !busy, !sent else { return }
         busy = true
         failure = false
         Task {
             defer { busy = false }
             do {
-                _ = try await Task.detached { [session, source, post] in
+                _ = try await Task.detached { [session, source, post, keepCaption] in
                     if let name = post.filename {
-                        return try session.forwardAttachment(source: source, eventId: post.id, expectedName: name,
-                                                             destination: chat.id, allowPlaintext: !chat.encrypted)
+                        let caption = keepCaption && post.body != name ? post.body : nil
+                        return try session.forwardWithCaption(source: source, eventId: post.id, expectedName: name,
+                                                              caption: caption, destination: chat.id, allowPlaintext: !chat.encrypted)
                     }
                     return try session.forwardText(source: source, eventId: post.id, expected: post.body,
                                             destination: chat.id, allowPlaintext: !chat.encrypted)
