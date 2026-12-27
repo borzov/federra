@@ -810,6 +810,22 @@ fn synapse_encrypted_round_trip() {
         assert_eq!(words.iter().any(|word| word == keyword), enabled);
         pairing::until(|| other.notification_keywords().unwrap() == words);
     }
+    let key_password = uuid::Uuid::new_v4().to_string();
+    assert!(alice.export_key_file(" ".into()).is_err());
+    let key_file = alice.export_key_file(key_password.clone()).unwrap();
+    assert!(key_file.starts_with(b"-----BEGIN MEGOLM SESSION DATA-----"));
+    assert!(matches!(
+        other.import_key_file(key_file.clone(), uuid::Uuid::new_v4().to_string()),
+        Err(ChatError::Recovery)
+    ));
+    assert!(other.import_key_file(vec![], key_password.clone()).is_err());
+    assert!(
+        other
+            .import_key_file(key_file.clone(), key_password.clone())
+            .unwrap()
+            > 0
+    );
+    assert_eq!(other.import_key_file(key_file, key_password).unwrap(), 0);
     verify_pair(&alice, &other);
     let devices = alice.devices().unwrap();
     assert!(devices[0].current);
