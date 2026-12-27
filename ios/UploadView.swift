@@ -70,7 +70,7 @@ struct UploadView: View {
                 Section {
                     Text(verbatim: room.title).font(.headline)
                     Text(verbatim: room.id).font(.caption).foregroundStyle(.secondary)
-                    if let limit, limit < 25 * 1024 * 1024 {
+                    if let limit {
                         Text(String(localized: "Сервер · ") + Int64(limit).formatted(.byteCount(style: .file)))
                             .foregroundStyle(batch.exceeds(limit: limit) ? Color.red : .secondary)
                     }

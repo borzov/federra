@@ -30,6 +30,7 @@
     "appearance": "Оформление",
     "archive_chat": "В архив",
     "attachment_cache_cleared": "Кэш вложений очищен",
+    "attachment_exceeds_100_mib": "Вложение превышает 100 МиБ.",
     "attachment_exceeds_25_mib": "Вложение превышает 25 МиБ.",
     "attachments_title": "Вложения",
     "authenticate_to_change_app_lock_settings": "Подтвердите изменение блокировки Federra.",

@@ -319,17 +319,35 @@ fn synapse_encrypted_round_trip() {
             .any(|p| p.id == msg.id && p.body == "Привет")
     );
     wait(&alice);
-    assert_eq!(alice.upload_limit(), Some(8 * 1024 * 1024));
+    let max_upload = 26 * 1024 * 1024;
+    assert_eq!(alice.upload_limit(), Some(max_upload));
+    let oversized = dir.path().join("oversized.bin");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(max_upload + 1)
+        .unwrap();
+    assert!(matches!(
+        alice.enqueue_file(id.clone(), oversized.to_str().unwrap().into()),
+        Err(ChatError::UploadSize { limit }) if limit == max_upload
+    ));
     connection.abort();
     assert!(relay.block_on(connection).unwrap_err().is_cancelled());
     wait_offline(&alice);
     let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
-    let batch = ["first.txt", "second.txt"];
+    let batch = ["first.bin", "second.txt"];
+    let large = vec![b'A'; max_upload as usize];
+    let content = |name| {
+        if name == batch[0] {
+            large.as_slice()
+        } else {
+            b"second.txt"
+        }
+    };
     for name in batch {
         let path = dir.path().join(name);
-        std::fs::write(&path, name).unwrap();
+        std::fs::write(&path, content(name)).unwrap();
         let file = Arc::new(crate::PreparedFile::new(path.to_str().unwrap().into()).unwrap());
         std::fs::remove_file(path).unwrap();
         alice
@@ -384,10 +402,7 @@ fn synapse_encrypted_round_trip() {
         let caption = format!("Batch {name}");
         let post = receive(&bob, &id, &caption);
         assert_eq!(post.filename.as_deref(), Some(name));
-        assert_eq!(
-            bob.download_file(id.clone(), post.id).unwrap(),
-            name.as_bytes()
-        );
+        assert!(bob.download_file(id.clone(), post.id).unwrap() == content(name));
         assert_eq!(
             bob.history(id.clone())
                 .unwrap()

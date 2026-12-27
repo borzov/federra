@@ -3,6 +3,8 @@ use super::*;
 use matrix_sdk::{attachment::AttachmentConfig, ruma::events::room::message::MessageType};
 use std::{io::Read, path::Path};
 
+// Manual transfers share the selection budget. Automatic previews and avatar inputs stay small.
+pub(super) const TRANSFER_LIMIT: usize = 100 * 1024 * 1024;
 pub(super) const LIMIT: usize = 25 * 1024 * 1024;
 
 pub(super) fn filename(message: &MessageType) -> Option<String> {
@@ -32,16 +34,29 @@ fn suggested_name(name: &str) -> String {
 }
 
 pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, ChatError> {
+    read_bounded(path, LIMIT, ChatError::AttachmentSize)
+}
+
+fn read_attachment(path: &Path) -> Result<Vec<u8>, ChatError> {
+    read_bounded(path, TRANSFER_LIMIT, ChatError::TransferSize)
+}
+
+fn read_bounded(path: &Path, limit: usize, too_large: ChatError) -> Result<Vec<u8>, ChatError> {
     if path.is_symlink() || !path.is_file() {
         return Err(ChatError::Attachment);
     }
     let file = std::fs::File::open(path).map_err(|_| ChatError::Attachment)?;
-    let mut data = Vec::new();
-    file.take(LIMIT as u64 + 1)
+    let size = file.metadata().map_err(|_| ChatError::Attachment)?.len();
+    if size > limit as u64 {
+        return Err(too_large);
+    }
+    let mut data = Vec::with_capacity(size as usize);
+    // The file can grow between the metadata check and the read.
+    file.take(limit as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| ChatError::Attachment)?;
-    if data.len() > LIMIT {
-        return Err(ChatError::AttachmentSize);
+    if data.len() > limit {
+        return Err(too_large);
     }
     Ok(data)
 }
@@ -55,7 +70,7 @@ impl Session {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or(ChatError::Attachment)?;
-        self.queue_file(&room, name, read_file(path)?, "", None)
+        self.queue_file(&room, name, read_attachment(path)?, "", None)
     }
 
     pub fn forward_attachment(
@@ -144,7 +159,7 @@ pub fn check_attachment_batch(count: u64, total: u64) -> Result<(), ChatError> {
     if count == 0 {
         return Err(ChatError::Attachment);
     }
-    if count > 10 || total > 100 * 1024 * 1024 {
+    if count > 10 || total > TRANSFER_LIMIT as u64 {
         return Err(ChatError::AttachmentBatch);
     }
     Ok(())
@@ -165,13 +180,13 @@ impl PreparedFile {
             .ok_or(ChatError::Attachment)?;
         Ok(Self {
             name: suggested_name(name),
-            data: read_file(path)?,
+            data: read_attachment(path)?,
         })
     }
 
     pub fn from_clipboard(data: Vec<u8>) -> Result<Self, ChatError> {
-        if data.len() > LIMIT {
-            return Err(ChatError::AttachmentSize);
+        if data.len() > TRANSFER_LIMIT {
+            return Err(ChatError::TransferSize);
         }
         #[cfg(feature = "desktop")]
         let data = if matches!(
@@ -191,8 +206,8 @@ impl PreparedFile {
             image
                 .write_to(&mut png, image::ImageFormat::Png)
                 .map_err(|_| ChatError::Attachment)?;
-            if png.get_ref().len() > LIMIT {
-                return Err(ChatError::AttachmentSize);
+            if png.get_ref().len() > TRANSFER_LIMIT {
+                return Err(ChatError::TransferSize);
             }
             png.into_inner()
         } else {
@@ -308,6 +323,11 @@ impl Session {
         caption: &str,
         html: Option<String>,
     ) -> Result<String, ChatError> {
+        if let Some(limit) = self.upload_limit()
+            && data.len() as u64 > limit
+        {
+            return Err(ChatError::UploadSize { limit });
+        }
         let mime = mime_guess::from_path(name).first_or_octet_stream();
         let mut config =
             attachment_config(caption, html)?.info(upload_info(mime.type_().as_str(), data.len()));
@@ -362,8 +382,8 @@ mod tests {
         assert_eq!(selection.name(), "file.txt");
         assert!(PreparedFile::from_clipboard(b"<svg>".to_vec()).is_err());
         assert!(matches!(
-            PreparedFile::from_clipboard(vec![0; LIMIT + 1]),
-            Err(ChatError::AttachmentSize)
+            PreparedFile::from_clipboard(vec![0; TRANSFER_LIMIT + 1]),
+            Err(ChatError::TransferSize)
         ));
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(500, 200)
@@ -387,6 +407,23 @@ mod tests {
                 .width(),
             320
         );
+    }
+
+    #[test]
+    fn a_single_attachment_can_use_the_batch_budget() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let size = 26 * 1024 * 1024;
+        file.as_file().set_len(size).unwrap();
+        assert_eq!(PreparedFile::from_path(file.path()).unwrap().size(), size);
+        assert!(matches!(
+            read_file(file.path()),
+            Err(ChatError::AttachmentSize)
+        ));
+        file.as_file().set_len(100 * 1024 * 1024 + 1).unwrap();
+        assert!(matches!(
+            PreparedFile::from_path(file.path()),
+            Err(ChatError::TransferSize)
+        ));
     }
 
     #[test]

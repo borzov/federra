@@ -1757,7 +1757,7 @@ struct Conversation: View {
                 filename = name
                 exporting = true
                 failure = nil
-            } catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
+            } catch ChatError.TransferSize { failure = String(localized: "Вложение превышает 100 МиБ.") }
             catch ChatError.Cancelled { failure = nil }
             catch { failure = String(localized: "Не удалось скачать файл.") }
         }

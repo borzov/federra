@@ -1,5 +1,5 @@
 use super::*;
-use files::LIMIT;
+use files::{LIMIT, TRANSFER_LIMIT};
 use matrix_sdk::{
     attachment::{AttachmentConfig, AttachmentInfo, BaseAudioInfo, Thumbnail},
     media::MediaRetentionPolicy,
@@ -254,14 +254,23 @@ const SMALL_LIMIT: usize = 512 * 1024;
 #[derive(Clone, Copy, PartialEq)]
 enum RequestKind {
     File,
+    Preview,
     Small,
     Avatar,
     Scaled,
 }
 
+fn size_error(limit: usize) -> ChatError {
+    if limit == TRANSFER_LIMIT {
+        ChatError::TransferSize
+    } else {
+        ChatError::AttachmentSize
+    }
+}
+
 fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), ChatError> {
     if chunk.len() > limit.saturating_sub(data.len()) {
-        return Err(ChatError::AttachmentSize);
+        return Err(size_error(limit));
     }
     data.extend_from_slice(chunk);
     Ok(())
@@ -273,10 +282,10 @@ async fn bounded(
     source: MediaSource,
     kind: RequestKind,
 ) -> Result<Vec<u8>, ChatError> {
-    let limit = if kind == RequestKind::File {
-        LIMIT
-    } else {
-        SMALL_LIMIT
+    let limit = match kind {
+        RequestKind::File => TRANSFER_LIMIT,
+        RequestKind::Preview => LIMIT,
+        _ => SMALL_LIMIT,
     };
     let query = match kind {
         RequestKind::Avatar => Some("method=crop&width=128&height=128&animated=false"),
@@ -316,11 +325,13 @@ async fn bounded(
         .http_client()
         .raw()
         .get(url)
-        .timeout(Duration::from_secs(if kind == RequestKind::File {
-            90
-        } else {
-            8
-        }));
+        .timeout(Duration::from_secs(
+            if matches!(kind, RequestKind::File | RequestKind::Preview) {
+                90
+            } else {
+                8
+            },
+        ));
     if auth {
         request = request.bearer_auth(client.access_token().ok_or(ChatError::Login)?);
     }
@@ -329,7 +340,7 @@ async fn bounded(
         return Err(ChatError::Attachment);
     }
     if response.content_length().is_some_and(|s| s > limit as u64) {
-        return Err(ChatError::AttachmentSize);
+        return Err(size_error(limit));
     }
     let mut data = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
     while let Some(chunk) = response.chunk().await.map_err(|_| ChatError::Network)? {
@@ -562,10 +573,16 @@ async fn fetch(
             }
             _ => return Err(ChatError::Attachment),
         },
-        (Download::Preview, Some(thumb)) => (thumb, RequestKind::File),
-        _ => {
+        (Download::Preview, Some(thumb)) => (thumb, RequestKind::Preview),
+        (Download::Preview, None) => {
             if size.is_some_and(|n| u64::from(n) > LIMIT as u64) {
                 return Err(ChatError::AttachmentSize);
+            }
+            (source, RequestKind::Preview)
+        }
+        (Download::Original, _) => {
+            if size.is_some_and(|n| u64::from(n) > TRANSFER_LIMIT as u64) {
+                return Err(ChatError::TransferSize);
             }
             (source, RequestKind::File)
         }
@@ -651,7 +668,7 @@ mod limits {
                 .unwrap();
             server
                 .mock_authed_media_download()
-                .ok_bytes(vec![0; LIMIT + 1])
+                .ok_bytes(vec![0; TRANSFER_LIMIT + 1])
                 .expect(1)
                 .mount()
                 .await;
@@ -662,7 +679,7 @@ mod limits {
             )
             .await;
             assert!(
-                matches!(result, Err(ChatError::AttachmentSize)),
+                matches!(result, Err(ChatError::TransferSize)),
                 "{:?}",
                 result.err()
             );

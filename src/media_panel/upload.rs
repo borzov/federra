@@ -8,13 +8,28 @@ pub(crate) struct Preview {
     image: Option<Arc<Image>>,
 }
 
-fn prepare_files(paths: &[std::path::PathBuf]) -> Result<Vec<Arc<PreparedFile>>, ChatError> {
+fn prepare_files(
+    paths: &[std::path::PathBuf],
+    limit: Option<u64>,
+) -> Result<Vec<Arc<PreparedFile>>, ChatError> {
     let count = paths.len() as u64;
     element_native::check_attachment_batch(count, 0)?;
-    let mut total = 0;
+    let mut total = 0u64;
     paths
         .iter()
         .map(|path| {
+            let size = path
+                .symlink_metadata()
+                .map_err(|_| ChatError::Attachment)?
+                .len();
+            if let Some(limit) = limit
+                && size > limit
+            {
+                return Err(ChatError::UploadSize { limit });
+            }
+            if count > 1 {
+                element_native::check_attachment_batch(count, total.saturating_add(size))?;
+            }
             let file = PreparedFile::from_path(path)?;
             total += file.size();
             element_native::check_attachment_batch(count, total)?;
@@ -58,13 +73,17 @@ impl Messenger {
         let Some(room) = self.current.as_ref().map(|r| r.id.clone()) else {
             return;
         };
+        let Some(session) = self.session.clone() else {
+            return;
+        };
         self.run(
             w,
             cx,
             move || {
+                let limit = session.upload_limit();
                 let (files, thumb) = match source {
                     UploadSource::Files(paths) => {
-                        let files = prepare_files(&paths)?;
+                        let files = prepare_files(&paths, limit)?;
                         let image = if files.len() == 1 {
                             files[0].preview().ok()
                         } else {
@@ -78,6 +97,11 @@ impl Messenger {
                         (vec![Arc::new(file)], Some(image))
                     }
                 };
+                if let Some(limit) = limit
+                    && files.iter().any(|file| file.size() > limit)
+                {
+                    return Err(ChatError::UploadSize { limit });
+                }
                 Ok((room, files, thumb))
             },
             |v, (room, files, thumb), w, cx| {
@@ -329,7 +353,11 @@ mod batch_tests {
         for path in &paths {
             std::fs::write(path, b"x").unwrap();
         }
-        let mut files = prepare_files(&paths).unwrap();
+        assert!(matches!(
+            prepare_files(&paths, Some(0)),
+            Err(ChatError::UploadSize { limit: 0 })
+        ));
+        let mut files = prepare_files(&paths, Some(1)).unwrap();
         assert_eq!(files[0].name(), "b.txt");
         assert!(
             enqueue_batch(&mut files, |file| if file.name() == "a.txt" {
@@ -343,7 +371,7 @@ mod batch_tests {
         assert_eq!(files[0].name(), "a.txt");
         enqueue_batch(&mut files, |_| Ok(())).unwrap();
         assert!(files.is_empty());
-        assert!(prepare_files(&[]).is_err());
-        assert!(prepare_files(&vec![paths[0].clone(); 11]).is_err());
+        assert!(prepare_files(&[], None).is_err());
+        assert!(prepare_files(&vec![paths[0].clone(); 11], None).is_err());
     }
 }
