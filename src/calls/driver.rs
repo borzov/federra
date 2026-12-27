@@ -5,6 +5,7 @@ use matrix_sdk::{
     Room, RoomState,
     widget::{ClientProperties, WidgetDriver, WidgetDriverHandle, WidgetSettings},
 };
+use matrix_sdk_crypto::{IdentityState, RoomIdentityProvider};
 use ruma::api::client::rtc::RtcTransport;
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +17,12 @@ use tokio::{
     time::{Instant, interval, timeout},
 };
 
+#[derive(uniffi::Record)]
+pub struct CallLaunch {
+    pub id: String,
+    pub url: String,
+}
+
 #[uniffi::export]
 impl Session {
     pub fn start_call(
@@ -23,7 +30,7 @@ impl Session {
         room_id: String,
         video: bool,
         answering: Option<String>,
-    ) -> Result<String, ChatError> {
+    ) -> Result<CallLaunch, ChatError> {
         let room = self.joined(&room_id)?;
         let feed = self.sync_feed();
         let (id, mut stop) = feed
@@ -33,16 +40,24 @@ impl Session {
         let prepared = self.runtime.block_on(async {
             tokio::select! {
                 _ = &mut stop => None,
-                result = timeout(Duration::from_secs(20), self.prepare_call(&room,video,answering.is_some())) => result.ok().flatten(),
+                result = timeout(Duration::from_secs(20), async {
+                    let guard=feed.call_guard.clone().lock_owned().await;
+                    let (bridge,call)=self.prepare_call(&room,video,answering.is_some()).await?;
+                    Some((bridge,call,guard))
+                }) => result.ok().flatten(),
             }
         });
-        let Some((bridge, call)) = prepared else {
+        let Some((bridge, call, guard)) = prepared else {
             feed.line().finish(&id, CallPhase::Failed, now());
             return Err(ChatError::Call);
         };
-        let url = bridge.url();
+        let launch = CallLaunch {
+            id: id.clone(),
+            url: bridge.url(),
+        };
         let calls = feed.calls.clone();
         self.runtime.spawn(async move {
+            let _guard=guard;
             let phase = tokio::select! {
                 _ = &mut stop => CallPhase::Ended,
                 result = timeout(Duration::from_secs(45),bridge.connect(ELEMENT.into())) => match result {
@@ -52,7 +67,7 @@ impl Session {
             };
             calls.lock().unwrap_or_else(|e|e.into_inner()).finish(&id,phase,now());
         });
-        Ok(url)
+        Ok(launch)
     }
 }
 
@@ -130,6 +145,18 @@ async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
         let Ok(user) = ruma::UserId::parse(user) else {
             return false;
         };
+        match room.user_identity(&user).await {
+            Some(identity)
+                if matches!(
+                    room.state_of(&identity),
+                    IdentityState::PinViolation | IdentityState::VerificationViolation
+                ) =>
+            {
+                return false;
+            }
+            None if strict => return false,
+            _ => {}
+        }
         let Some(devices) = devices.as_object() else {
             return false;
         };
@@ -137,9 +164,7 @@ async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
             let id: &ruma::DeviceId = device.as_str().into();
             if device == "*"
                 || !room.is_device_in_active_room_call(&user, id)
-                || content
-                    .get("room_id")
-                    .is_some_and(|r| r != room.room_id().as_str())
+                || content["room_id"] != room.room_id().as_str()
             {
                 return false;
             }
@@ -158,8 +183,24 @@ async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
     true
 }
 
-fn permitted(data: &Value, room: &Room, transports: &[RtcTransport]) -> bool {
+fn for_widget(data: &Value, room: &str) -> bool {
+    data["api"] != "toWidget"
+        || data["action"] != "send_to_device"
+        || (data["data"]["encrypted"] == true && data["data"]["content"]["room_id"] == room)
+}
+
+fn permitted(data: &Value, room: &Room, transports: &[RtcTransport], delay: Option<&str>) -> bool {
     let body = &data["data"];
+    if matches!(
+        data["action"].as_str(),
+        Some(
+            "org.matrix.msc4157.update_delayed_event"
+                | "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        )
+    ) && (delay.is_none() || body["delay_id"].as_str() != delay)
+    {
+        return false;
+    }
     match data["action"].as_str() {
         Some(
             "org.matrix.msc4533.rtc_livekit_get_token"
@@ -204,6 +245,8 @@ impl Call {
         let (driver, handle) = WidgetDriver::new(self.settings);
         let mut tick = interval(Duration::from_secs(1));
         let mut joined = false;
+        let mut lost = None;
+        let mut alone = None;
         let relay = relay(
             &self.room,
             &self.transports,
@@ -223,7 +266,19 @@ impl Call {
                     if self.room.state()!=RoomState::Joined || !self.room.encryption_state().is_encrypted() {return CallPhase::Failed;}
                     let present=self.room.is_device_in_active_room_call(self.room.own_user_id(),&self.device);
                     // Membership is observable here. Media connection and quality belong to Element Call.
-                    let phase=if present {joined=true;CallPhase::Active} else if joined {CallPhase::Reconnecting} else {CallPhase::Connecting};
+                    let peer=self.room.active_room_call_participants().iter().any(|m|m!=self.room.own_user_id());
+                    let phase = if present && peer {
+                        joined=true;
+                        lost=None;
+                        alone=None;
+                        CallPhase::Active
+                    } else if joined {
+                        if lost.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(45) {return CallPhase::Failed;}
+                        CallPhase::Reconnecting
+                    } else {
+                        if present && self.room.direct_targets_length()>0 && alone.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(65) {return CallPhase::Missed;}
+                        CallPhase::Connecting
+                    };
                     calls.lock().unwrap_or_else(|e|e.into_inner()).transition(id,phase,now());
                 }
             }
@@ -243,17 +298,24 @@ async fn relay(
     let mut ending = false;
     let grace = Duration::from_secs(3);
     let mut deadline = Instant::now() + Duration::from_secs(90);
-    let mut loaded = false;
+    let mut delay = None;
+    let mut joined = false;
     loop {
         tokio::select! {
-            _=tokio::time::sleep_until(deadline), if ending || !loaded =>return if ending {Ok(CallPhase::Ended)} else {Err(())},
+            _=tokio::time::sleep_until(deadline), if ending || !joined =>return if ending {Ok(CallPhase::Ended)} else {Err(())},
             _=&mut stop, if !ending=>{
                 ending=true;
                 deadline=Instant::now()+grace;
                 let hangup=json!({"api":"toWidget","widgetId":widget,"action":"im.vector.hangup","requestId":uuid::Uuid::new_v4().to_string(),"data":{}});
                 write(&mut socket,hangup.to_string()).await?;
             }
-            message=handle.recv()=>write(&mut socket,message.ok_or(())?).await?,
+            message=handle.recv()=> {
+                let raw=message.ok_or(())?;
+                let packet: Value=serde_json::from_str(&raw).map_err(|_|())?;
+                if !for_widget(&packet,room.room_id().as_str()) {continue;}
+                if packet["action"]=="send_event" && let Some(id)=packet["response"]["delay_id"].as_str() {delay=Some(id.to_owned());}
+                write(&mut socket,raw).await?;
+            }
             message=socket.recv()=>{
                 let Some(Ok(Message::Text(raw)))=message else {return Err(())};
                 let mut packet:Value=serde_json::from_str(raw.as_str()).map_err(|_|())?;
@@ -262,15 +324,18 @@ async fn relay(
                     if packet["action"]=="send_to_device" && !timeout(Duration::from_secs(3),trusted_recipients(&packet["data"],room,strict)).await.unwrap_or(false) {
                         return Ok(CallPhase::Untrusted);
                     }
-                    if !permitted(&packet,room,transports) {
+                    if !permitted(&packet,room,transports,delay.as_deref()) {
                         packet["response"]=json!({"error":{"message":"Forbidden"}});
                         write(&mut socket,packet.to_string()).await?;
                         continue;
                     }
                     let action=packet["action"].as_str().unwrap_or_default();
-                    if action=="content_loaded" {loaded=true;}
-                    if matches!(action,"im.vector.hangup"|"io.element.close"|"io.element.device_mute"){
-                        if action!="io.element.device_mute" && !ending {ending=true;deadline=Instant::now()+grace;}
+                    if action=="content_loaded" && !ending {
+                        deadline=Instant::now()+Duration::from_secs(180);
+                    }
+                    if action=="io.element.join" {joined=true;}
+                    if matches!(action,"im.vector.hangup"|"io.element.close"|"io.element.device_mute"|"io.element.join"){
+                        if matches!(action,"im.vector.hangup"|"io.element.close") && !ending {ending=true;deadline=Instant::now()+grace;}
                         packet["response"]=json!({});
                         write(&mut socket,packet.to_string()).await?;
                         continue;
@@ -280,4 +345,13 @@ async fn relay(
             }
         }
     }
+}
+
+#[test]
+fn only_forward_encrypted_keys_for_this_room() {
+    let mut packet = json!({"api":"toWidget","action":"send_to_device","data":{"encrypted":true,"content":{"room_id":"!r:a"}}});
+    assert!(for_widget(&packet, "!r:a"));
+    assert!(!for_widget(&packet, "!other:a"));
+    packet["data"]["encrypted"] = json!(false);
+    assert!(!for_widget(&packet, "!r:a"));
 }

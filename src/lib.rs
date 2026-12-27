@@ -68,7 +68,7 @@ pub use notifications::{
     matrix_to_url, notice_matches, protected_delivery,
 };
 mod calls;
-pub use calls::{CallInfo, CallPhase};
+pub use calls::{CallInfo, CallLaunch, CallPhase};
 mod sync;
 pub use sync::{Connection, SyncFeed};
 mod text;
@@ -766,6 +766,9 @@ impl Session {
 
     /// Invalidate this device on the server before discarding the session.
     pub fn logout(&self) -> Result<(), ChatError> {
+        if let Some(feed) = self.feed.get() {
+            self.runtime.block_on(feed.stop_call());
+        }
         self.runtime
             .block_on(notifications::unregister_on_logout(&self.records()))?;
         let result = self.runtime.block_on(self.client.logout());

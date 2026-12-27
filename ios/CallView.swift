@@ -59,14 +59,12 @@ final class Calls: ObservableObject {
                 try session.startCall(roomId: request.room, video: request.video, answering: request.answer)
             }.value
             guard generation == token else {
-                if let call = session.callInfo(), call.room == request.room, !call.phase.finished {
-                    session.endCall(id: call.id)
-                }
+                if let raw { session.endCall(id: raw.id) }
                 return
             }
             starting = false
             refresh(session)
-            guard let raw, let url = URL(string: raw), info?.phase.finished == false else { return }
+            guard let raw, raw.id == info?.id, let url = URL(string: raw.url), info?.phase.finished == false else { return }
             minimized = false
             launch = url
         }
@@ -123,7 +121,9 @@ struct CallOverlay: ViewModifier {
                     playback.stop()
                     calls.start(request, session: session)
                 }
-                Button("Отмена", role: .cancel) {}
+                Button("Отмена", role: .cancel) {
+                    if let event = request.answer { system?.cancelAnswer(event) }
+                }
             } message: { _ in
                 Text("Element Call (call.element.io) будет обрабатывать ваш Matrix ID, данные устройства, комнаты и участников, а также ключи шифрования звонка.")
             }
@@ -173,7 +173,7 @@ struct CallOverlay: ViewModifier {
                 }.accessibilityLabel("Принять").disabled(calls.recording || calls.starting)
             }
             if !call.phase.finished {
-                Button { calls.stop(session) } label: {
+                Button { session.endCall(id: call.id); calls.refresh(session) } label: {
                     Image(systemName: "phone.down.fill")
                         .foregroundStyle(.white).frame(width: 44, height: 44).background(.red, in: Circle())
                 }.accessibilityLabel(call.phase == .incoming ? Text("Отклонить") : Text("Завершить звонок"))

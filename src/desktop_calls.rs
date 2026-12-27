@@ -62,9 +62,11 @@ impl Messenger {
                     w,
                     cx,
                     move || session.start_call(room, video, incoming.map(|c| c.id)),
-                    |v, url, _, cx| {
-                        if v.privacy.locked || open::that_detached(&url).is_err() {
-                            v.stop_call();
+                    |v, launch, _, cx| {
+                        if v.privacy.locked || open::that_detached(&launch.url).is_err() {
+                            if let Some(session) = &v.session {
+                                session.end_call(launch.id);
+                            }
                             v.error = Some(ChatError::Call);
                         }
                         cx.notify();

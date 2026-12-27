@@ -21,6 +21,11 @@ final class CallTests: XCTestCase {
     func testPushCannotAnswerDifferentProfileOrLaterCall() {
         let call = CallInfo(id: "$a", room: "!room:example.org", phase: .incoming, video: false, seconds: 0)
         let push = PushCall(route: NoticeRoute(room: call.room, tag: "device", event: call.id))
+        var finished = FinishedCalls()
+        XCTAssertFalse(finished.contains(push.route))
+        finished.remember(push.route)
+        XCTAssertTrue(finished.contains(push.route))
+        XCTAssertFalse(finished.contains(NoticeRoute(room: call.room, tag: "device", event: "$b")))
         XCTAssertTrue(push.matches(call, tag: "device"))
         XCTAssertFalse(push.matches(call, tag: "other"))
         var next = call

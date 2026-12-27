@@ -4,11 +4,26 @@ import PushKit
 import UserNotifications
 import UIKit
 
+struct FinishedCalls {
+    private var recent = [NoticeRoute]()
+
+    mutating func remember(_ route: NoticeRoute?) {
+        guard let route, !recent.contains(route) else { return }
+        if recent.count == 64 { recent.removeFirst() }
+        recent.append(route)
+    }
+
+    func contains(_ route: NoticeRoute?) -> Bool {
+        guard let route else { return false }
+        return recent.contains(route)
+    }
+}
+
 // A VoIP push is a wake-up hint. Only the matching encrypted room's sync event can open media.
 struct PushCall {
     let id = UUID()
     let route: NoticeRoute?
-    var answered = false
+    var prompted = false
     var matched = false
 
     func matches(_ call: CallInfo, tag: String) -> Bool {
@@ -26,6 +41,8 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     private var tag = ""
     private var current: PushCall?
     private var declined: PushCall?
+    private var finished = FinishedCalls()
+    private var answer: CXAnswerCallAction?
     private var registration: Task<Void, Never>?
 
     init?(bundle: Bundle = .main) {
@@ -83,7 +100,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         let route = NoticeRoute.response(payload.dictionaryPayload, identifier: UNNotificationDefaultActionIdentifier)
         let duplicate = current != nil && current?.route == route
         let call = (duplicate ? current : nil) ?? PushCall(route: route)
-        let reject = route == nil || (current != nil && !duplicate) || (session != nil && route?.tag != tag)
+        let reject = route == nil || finished.contains(route) || (current != nil && !duplicate) || (session != nil && route?.tag != tag)
         if !reject { current = call }
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: "Federra")
@@ -110,14 +127,30 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
 
     private func finish(_ reason: CXCallEndedReason) {
         guard let call = current else { return }
-        current = nil
+        clear()
         provider.reportCall(with: call.id, endedAt: Date(), reason: reason)
+    }
+
+    private func clear() {
+        answer?.fail()
+        answer = nil
+        finished.remember(current?.route)
+        current = nil
+    }
+
+    func cancelAnswer(_ event: String) {
+        guard let call = current, call.route?.event == event else { return }
+        if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: event) }
+        finish(.unanswered)
     }
 
     func reconcile(_ info: CallInfo?, active: Bool, calls: Calls) {
         if let declined, let info, declined.matches(info, tag: tag) {
             self.declined = nil
             if info.phase == .incoming { session?.endCall(id: info.id) }
+        }
+        if let info, info.phase.finished && info.id.first == "$" {
+            finished.remember(NoticeRoute(room: info.room, tag: tag, event: info.id))
         }
         guard let call = current else { return }
         guard let info, call.matches(info, tag: tag) else {
@@ -126,34 +159,43 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         }
         if info.phase.finished { finish(.remoteEnded); return }
         current?.matched = true
-        if active && call.answered && info.phase == .incoming && !calls.recording && !calls.starting {
-            current?.answered = false
+        guard let answer else { return }
+        if info.phase == .active && calls.launch != nil {
+            answer.fulfill()
+            self.answer = nil
+        } else if active && !call.prompted && info.phase == .incoming && !calls.recording && !calls.starting {
+            current?.prompted = true
             calls.request = .init(room: info.room, video: info.video, answer: info.id)
         }
     }
 
     func providerDidReset(_ provider: CXProvider) {
-        if let event = current?.route?.event { session?.endCall(id: event) }
-        current = nil
+        if let info = session?.callInfo(), current?.matches(info, tag: tag) == true { session?.endCall(id: info.id) }
+        clear()
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         guard action.callUUID == current?.id else { action.fail(); return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-            current?.answered = true
-            action.fulfill()
+            answer = action
         } catch {
             action.fail()
             finish(.failed)
         }
     }
 
+    func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+        guard let pending = answer, pending.uuid == action.uuid else { return }
+        answer = nil
+        if let event = current?.route?.event { cancelAnswer(event) }
+    }
+
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard let call = current, call.id == action.callUUID else { action.fail(); return }
         if !call.matched { declined = call }
         if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: info.id) }
-        current = nil
+        clear()
         action.fulfill()
     }
 }

@@ -2621,6 +2621,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-tungstenite",
  "unicode-normalization",
  "uniffi",
  "url",

@@ -48,6 +48,7 @@ pub(crate) struct Line {
     current: Option<CallInfo>,
     caller: String,
     seen_caller: bool,
+    answering: bool,
     recent: VecDeque<String>,
     until: u64,
     started: Option<u64>,
@@ -80,6 +81,7 @@ impl Line {
         }
         self.caller = caller;
         self.seen_caller = false;
+        self.answering = false;
         self.current = Some(call);
         self.until = expires.min(at + 60000);
         self.started = None;
@@ -119,6 +121,7 @@ impl Line {
         let (tx, rx) = oneshot::channel();
         self.stop = Some(tx);
         self.started = None;
+        self.answering = answering.is_some();
         let phase = if answering.is_some() {
             CallPhase::Connecting
         } else {
@@ -223,16 +226,36 @@ impl Line {
 
     pub(crate) fn reconcile(&mut self, room: &Room) {
         let Some(call) = self.info(now()) else { return };
-        if call.room != room.room_id().as_str() || call.phase != CallPhase::Incoming {
+        if call.room != room.room_id().as_str()
+            || !(call.phase == CallPhase::Incoming
+                || (self.answering && call.phase == CallPhase::Connecting))
+        {
             return;
         }
         let members = room.active_room_call_participants();
-        if members.iter().any(|m| m == room.own_user_id()) {
-            self.finish(&call.id, CallPhase::Ended, now());
-        } else if members.iter().any(|m| m.as_str() == self.caller) {
+        let me = room.own_user_id();
+        let local = room
+            .client()
+            .device_id()
+            .is_some_and(|device| room.is_device_in_active_room_call(me, device));
+        self.check_caller(
+            &call,
+            local,
+            members.iter().any(|m| m == me),
+            members.iter().any(|m| m.as_str() == self.caller),
+            now(),
+        );
+    }
+
+    fn check_caller(&mut self, call: &CallInfo, local: bool, own: bool, caller: bool, at: u64) {
+        if self.answering && local {
+            self.answering = false;
+        } else if own {
+            self.finish(&call.id, CallPhase::Ended, at);
+        } else if caller {
             self.seen_caller = true;
         } else if self.seen_caller {
-            self.finish(&call.id, CallPhase::Missed, now());
+            self.finish(&call.id, CallPhase::Missed, at);
         }
     }
 }
@@ -290,6 +313,31 @@ mod tests {
             30000,
             now,
         )
+    }
+
+    #[test]
+    fn cancel_answer_if_caller_leaves_or_another_device_answers_before_join() {
+        for (local, own, caller, expected) in [
+            (false, false, false, CallPhase::Missed),
+            (false, true, true, CallPhase::Ended),
+            (true, true, true, CallPhase::Connecting),
+        ] {
+            let mut line = Line::default();
+            assert!(ring(&mut line, "one", 10));
+            let incoming = line.info(10).unwrap();
+            line.check_caller(&incoming, false, false, true, 11);
+            let (_, mut stop) = line.begin("!r:x", false, Some("one"), 12).unwrap();
+            line.check_caller(&incoming, local, own, caller, 13);
+            assert_eq!(line.info(13).unwrap().phase, expected);
+            assert_eq!(
+                stop.try_recv(),
+                Err(if local {
+                    oneshot::error::TryRecvError::Empty
+                } else {
+                    oneshot::error::TryRecvError::Closed
+                })
+            );
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 mod bridge;
 mod driver;
 mod line;
+pub use driver::CallLaunch;
 pub(super) use line::Line;
 pub use line::{CallInfo, CallPhase};
 use matrix_sdk::widget::{

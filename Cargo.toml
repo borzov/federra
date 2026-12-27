@@ -80,6 +80,7 @@ windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Secu
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["net", "io-util"] }
 matrix-sdk = { version = "0.21", default-features = false, features = ["testing"] }
 proptest = "1"

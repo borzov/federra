@@ -136,6 +136,7 @@ fn typing_is_room_scoped_and_expires_without_a_stop_event() {
 
 #[derive(uniffi::Object)]
 pub struct SyncFeed {
+    pub(crate) call_guard: Arc<Mutex<()>>,
     pub(crate) calls: Arc<std::sync::Mutex<calls::Line>>,
     pub(super) presence: Presence,
     pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
@@ -180,6 +181,7 @@ impl SyncFeed {
         ));
         Self {
             calls,
+            call_guard: Default::default(),
             presence,
             room_cache,
             notices,
@@ -222,8 +224,13 @@ impl SyncFeed {
         }
     }
 
-    pub(super) async fn stop(&self) {
+    pub(super) async fn stop_call(&self) {
         self.line().shutdown();
+        let _ = timeout(Duration::from_secs(5), self.call_guard.lock()).await;
+    }
+
+    pub(super) async fn stop(&self) {
+        self.stop_call().await;
         let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(worker) = worker {
             worker.abort();
@@ -464,6 +471,9 @@ async fn listen(
                                 event,
                                 AnySyncMessageLikeEvent::RtcNotification(_)
                                     | AnySyncMessageLikeEvent::RtcDecline(_)
+                            ) && matches!(
+                                MessageProtection::of(item, true),
+                                MessageProtection::Verified | MessageProtection::Signed
                             ) && let Some(joined) = &joined
                             {
                                 calls
