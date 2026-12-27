@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Format text and insert emoji in iOS chats and threads, swipe to reply, toggle individual reactions, and create polls from the attachment menu.
 - On iOS, browse messages grouped by author and day, jump to unread messages, see who shared a read receipt, and open older pins from the conversation header.
 - Switch between Chats and Settings on iOS, filter chats by folder, see room and contact photos, and swipe to mark a chat unread or read privately, change favourites, archive or mute.
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
