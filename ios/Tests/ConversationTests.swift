@@ -51,4 +51,25 @@ final class ConversationTests: XCTestCase {
         item.readerCount = 0
         XCTAssertTrue(item.readBy(readers).isEmpty)
     }
+
+    func testJumpUsesTheActualReceiptAndExcludesThreadReplies() {
+        var items = (0..<5).map { post(String($0), 1_000) }
+        items[2].mine = true
+        items[3].threadRoot = "0"
+        XCTAssertEqual(UnreadJump(posts: items, first: "1", badge: 9, hasOlder: true), .message("1", 2))
+        XCTAssertEqual(UnreadJump(posts: items, first: nil, badge: 9, hasOlder: true), .earlier(9))
+        XCTAssertNil(UnreadJump(posts: items, first: nil, badge: 9, hasOlder: false))
+        XCTAssertNil(UnreadJump(posts: items, first: nil, badge: 0, hasOlder: true))
+    }
+
+    func testScrollFollowsOnlyAtEndAndSurvivesPrependAndRemoval() {
+        let items = (0..<5).map { post(String($0), 1_000) }
+        let old = Array(items[1...3])
+        XCTAssertEqual(readingPosition("2", old: old, new: items, older: true), "2")
+        XCTAssertEqual(readingPosition("2", old: old, new: items, older: false), "2")
+        XCTAssertEqual(readingPosition("3", old: old, new: items, older: true), "3")
+        XCTAssertEqual(readingPosition("3", old: old, new: items, older: false), "4")
+        XCTAssertEqual(readingPosition("2", old: old, new: items.filter { $0.id != "2" }, older: false), "3")
+        XCTAssertEqual(readingPosition(nil, old: [], new: items, older: false), "4")
+    }
 }

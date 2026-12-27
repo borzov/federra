@@ -78,3 +78,32 @@ struct MessageStatus: View {
         .foregroundStyle(.secondary)
     }
 }
+
+enum UnreadJump: Equatable {
+    case message(String, Int)
+    case earlier(Int)
+
+    init?(posts: [Post], first: String?, badge: UInt64, hasOlder: Bool) {
+        if let first, let start = posts.firstIndex(where: { $0.id == first }) {
+            self = .message(first, posts[start...].filter { !$0.mine && $0.threadRoot == nil }.count)
+        } else if hasOlder && badge > 0 {
+            self = .earlier(Int(clamping: badge))
+        } else {
+            return nil
+        }
+    }
+
+    var count: Int {
+        switch self {
+        case .message(_, let count), .earlier(let count): return count
+        }
+    }
+}
+
+func readingPosition(_ visible: String?, old: [Post], new: [Post], older: Bool) -> String? {
+    guard let visible, older || visible != old.last?.id else { return new.last?.id }
+    if new.contains(where: { $0.id == visible }) { return visible }
+    guard let index = old.firstIndex(where: { $0.id == visible }) else { return new.last?.id }
+    let live = Set(new.map(\.id))
+    return old[index...].first(where: { live.contains($0.id) })?.id ?? new.last?.id
+}

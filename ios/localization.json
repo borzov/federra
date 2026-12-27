@@ -149,6 +149,7 @@
     "folders_archive_and_spaces": "Папки, архив и пространства",
     "forget_local_session": "Забыть локальную сессию…",
     "forget_on_this_device": "Забыть на этом устройстве",
+    "first_unread_message_unread_messages": "К первому непрочитанному. Непрочитанных сообщений: %lld",
     "forward": "Переслать…",
     "forward_action": "Переслать",
     "forward_file": "Переслать файл",

@@ -383,6 +383,7 @@ struct Inbox: View {
                             catch { failure = String(localized: "Не удалось сохранить черновик.") }
                         }
                     ))
+                    .id(room.id)
                     .toolbar(.hidden, for: .tabBar)
                 }
             }
@@ -774,6 +775,7 @@ struct Conversation: View {
     @State private var pinTarget: Post?
     @State private var confirmPin = false
     @State private var firstUnread: String?
+    @State private var seekingUnread = false
     @State private var readTarget: String?
     @State private var confirmRead = false
     @State private var reactionTarget: Post?
@@ -817,7 +819,28 @@ struct Conversation: View {
                 .scrollTargetLayout()
                 .padding()
             }
+            .scrollDismissesKeyboard(.immediately)
+            .defaultScrollAnchor(.bottom)
             .scrollPosition(id: $visibleBottom, anchor: .bottom)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                if let last = posts.last?.id, visibleBottom == last {
+                    reader.scrollTo(last, anchor: .bottom)
+                }
+            }
+            .onChange(of: visibleBottom) { _, id in
+                if let id, id == posts.last?.id { reader.scrollTo(id, anchor: .bottom) }
+            }
+            .onChange(of: posts.first?.id) { old, _ in
+                if old != nil, !seekingUnread, let visibleBottom {
+                    reader.scrollTo(visibleBottom, anchor: .bottom)
+                }
+            }
+            .task(id: firstUnread) {
+                if seekingUnread, let id = firstUnread {
+                    visibleBottom = id
+                    seekingUnread = false
+                }
+            }
             .task(id: NoticeLookup(target: notifications.target, revision: revision)) {
                 guard let target = notifications.target, target.room == room.id,
                       let event = target.event, let settings = notifications.settings,
@@ -841,7 +864,7 @@ struct Conversation: View {
                 }
                 notifications.target = nil
             }
-            .safeAreaInset(edge: .top) {
+            .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if let sendHelp = people?.sendHelp { SessionHelp(session: session, text: sendHelp) }
                     if let trust = people?.trust {
@@ -865,6 +888,8 @@ struct Conversation: View {
                     }
                     pinMenu(reader)
                 }
+                .frame(maxWidth: .infinity)
+                .background(Color(.secondarySystemBackground))
             }
             .toolbar {
                 Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
@@ -877,14 +902,7 @@ struct Conversation: View {
                 }
             }
             .background(Color.blue.opacity(0.08))
-            .overlay(alignment: .bottomTrailing) {
-                if let last = posts.last?.id, let visibleBottom, visibleBottom != last {
-                    Button("К последнему сообщению", systemImage: "arrow.down.circle.fill") {
-                        reader.scrollTo(last, anchor: .bottom)
-                    }
-                    .labelStyle(.iconOnly).font(.largeTitle).padding()
-                }
-            }
+            .overlay(alignment: .bottomTrailing) { jumpButtons() }
         }
         .navigationTitle(room.title).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $archive) { hit in
@@ -1153,6 +1171,54 @@ struct Conversation: View {
         }.disabled(sending)
     }
 
+    private func jumpButtons() -> some View {
+        let badge = rooms.first { $0.id == room.id }?.unread ?? 0
+        return VStack(spacing: 8) {
+            if let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder) {
+                Button {
+                    composing = false
+                    if failure == String(localized: "Не найдено") { failure = nil }
+                    switch jump {
+                    case .message(let id, _):
+                        visibleBottom = id
+                    case .earlier:
+                        seekingUnread = true
+                    }
+                } label: {
+                    VStack(spacing: 1) {
+                        Image(systemName: "envelope.badge")
+                        Text(String(jump.count)).font(.caption.bold())
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(.regularMaterial, in: Capsule())
+                }
+                .accessibilityLabel("К первому непрочитанному. Непрочитанных сообщений: \(jump.count)")
+                .disabled(loading || seekingUnread)
+            }
+            if let last = posts.last?.id, visibleBottom != nil, visibleBottom != last {
+                Button {
+                    visibleBottom = last
+                } label: {
+                    Image(systemName: "chevron.down").bold().frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                }.accessibilityLabel("К последнему сообщению")
+            }
+        }
+        .padding(10)
+        .task(id: seekingUnread) {
+            guard seekingUnread else { return }
+            // Bound each tap even if the server never supplies a read receipt.
+            for _ in 0..<3 {
+                let previous = posts.first?.id
+                await load(older: true)
+                if Task.isCancelled || firstUnread != nil { return }
+                if loadFailed || !hasOlder || posts.first?.id == previous { break }
+            }
+            seekingUnread = false
+            if !loadFailed { failure = String(localized: "Не найдено") }
+        }
+    }
+
     private func load(older: Bool) async {
         guard let timeline else { return }
         if loading {
@@ -1164,12 +1230,12 @@ struct Conversation: View {
         do {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
-            let followLatest = posts.isEmpty || (!older && visibleBottom == posts.last?.id)
+            let position = readingPosition(visibleBottom, old: posts, new: page.posts, older: older)
             people = page.people
             pending = page.pending
             firstUnread = page.firstUnread
             posts = page.posts
-            if followLatest { visibleBottom = posts.last?.id }
+            if position != visibleBottom { visibleBottom = position }
             hasOlder = page.hasOlder
             canPin = page.canPin
             pinCount = page.pinCount
