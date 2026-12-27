@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
@@ -63,5 +64,24 @@ final class AttachmentTests: XCTestCase {
         XCTAssertEqual(pasted.filename(), "Река.png")
         XCTAssertEqual(pasted.size(), UInt64(image.count))
         XCTAssertFalse(try pasted.preview().isEmpty)
+    }
+
+    @MainActor func testVoiceReviewReadsFinalizedAudioAndRemovesTemporaryFiles() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000))
+        buffer.frameLength = 24000
+        buffer.floatChannelData![0].initialize(repeating: 0, count: 24000)
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: VoiceRecording.settings)
+            try file.write(from: buffer)
+        }
+        let voice = try VoiceClip(taking: url)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(Double(voice.duration), 1000, accuracy: 100)
+        XCTAssertTrue(voice.data.count > 0)
+        try Data("unfinished".utf8).write(to: url)
+        XCTAssertThrowsError(try VoiceClip(taking: url))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 }

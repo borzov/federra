@@ -1038,10 +1038,15 @@ struct Conversation: View {
                     }
                     ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
                         .id(editing)
-                    Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),
-                           systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
-                        .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
-                        .disabled(!canSubmit(body: input.wrappedValue.text, busy: sending))
+                    if editing == nil && draft.text.isEmpty {
+                        VoiceButton(session: session, room: room) { await load(older: false) }
+                            .disabled(sending)
+                    } else {
+                        Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),
+                               systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
+                            .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+                            .disabled(!canSubmit(body: input.wrappedValue.text, busy: sending))
+                    }
                 }
             }.padding(.horizontal, 8).padding(.vertical, 6).background(.bar)
         }

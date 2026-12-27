@@ -33,7 +33,6 @@ private struct PickedSticker: Transferable {
 }
 
 struct MediaMenu: View {
-    @EnvironmentObject private var playback: VoicePlayback
     let session: Session
     let room: Chat
     let timeline: Timeline?
@@ -44,7 +43,6 @@ struct MediaMenu: View {
     let reload: () async -> Void
     @State private var showPoll = false
     @State private var showGallery = false
-    @State private var showVoice = false
     @State private var showLocation = false
     @State private var showPhotos = false
     @State private var sticker = false
@@ -59,7 +57,6 @@ struct MediaMenu: View {
                 prepare { try await UploadBatch.prepare(providers, load: Self.pastedFile) }
             }
             Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
-            Button("Голосовое сообщение", systemImage: "mic") { playback.stop(); showVoice = true }
             Button("Геопозиция", systemImage: "mappin") { showLocation = true }
             Button("Опрос", systemImage: "chart.bar") { showPoll = true }
             Divider()
@@ -104,13 +101,6 @@ struct MediaMenu: View {
         .sheet(isPresented: $showLocation) {
             LocationComposer(title: room.title) { point in
                 send { [session, room] in _ = try session.enqueueLocation(id: room.id, point: point) }
-            }.presentationDetents([.medium])
-        }
-        .sheet(isPresented: $showVoice) {
-            VoiceRecorder { data, ms, waveform in
-                send { [session, room] in
-                    _ = try session.enqueueVoice(id: room.id, data: data, durationMs: ms, waveform: waveform)
-                }
             }.presentationDetents([.medium])
         }
         .sheet(isPresented: $showGallery) {
@@ -231,68 +221,186 @@ private struct LocationComposer: View {
     }
 }
 
-private struct VoiceRecorder: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var phase
-    @State private var recorder: AVAudioRecorder?
-    @State private var peaks: [Float] = []
-    @State private var elapsed = 0.0
-    @State private var notice: String?
-    let send: (Data, UInt64, [Float]) -> Void
+struct VoiceButton: View {
+    @EnvironmentObject private var playback: VoicePlayback
+    let session: Session
+    let room: Chat
+    let reload: () async -> Void
+    @State private var showing = false
 
     var body: some View {
-        VStack(spacing: 20) {
-            Text("Голосовое сообщение").font(.headline)
-            if let notice { Text(notice) }
-            else {
-                Text(String(format: "%d:%02d / 5:00", Int(elapsed) / 60, Int(elapsed) % 60))
-                    .monospacedDigit().font(.title)
-                Button("Отправить", action: finish).buttonStyle(.borderedProminent).disabled(elapsed == 0)
-            }
-            Button("Отмена", role: .cancel) { dismiss() }
+        Button("Записать голосовое", systemImage: "mic.circle.fill") {
+            playback.stop()
+            showing = true
         }
-        .task {
-            guard await AVAudioApplication.requestRecordPermission() else {
-                notice = String(localized: "Разрешите доступ к микрофону в настройках.")
-                return
-            }
-            guard !Task.isCancelled else { return }
-            do {
-                let audio = AVAudioSession.sharedInstance()
-                try audio.setCategory(.playAndRecord, options: .defaultToSpeaker)
-                try audio.setActive(true)
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
-                let mic = try AVAudioRecorder(url: url, settings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
-                    AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000
-                ])
-                recorder = mic
-                mic.isMeteringEnabled = true
-                guard mic.record(forDuration: 300) else { throw ChatError.Microphone }
-                while mic.isRecording {
-                    try await Task.sleep(for: .milliseconds(300))
-                    mic.updateMeters()
-                    elapsed = max(elapsed, mic.currentTime)
-                    if peaks.count < 1024 { peaks.append(min(1, pow(10, mic.peakPower(forChannel: 0) / 20))) }
-                }
-            } catch is CancellationError {} catch { notice = String(localized: "Не удалось начать запись.") }
+        .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+        .sheet(isPresented: $showing) {
+            VoiceRecorder(session: session, room: room, reload: reload)
+                .presentationDetents([.medium, .large])
         }
-        .onChange(of: phase) { _, state in if state == .background { dismiss() } }
-        .onDisappear {
-            recorder?.stop()
-            recorder?.deleteRecording()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+struct VoiceClip {
+    let data: Data
+    let duration: UInt64
+
+    init(taking url: URL) throws {
+        defer { try? FileManager.default.removeItem(at: url) }
+        data = try Data(contentsOf: url)
+        let seconds = try AVAudioPlayer(data: data).duration
+        guard seconds.isFinite, seconds > 0, seconds <= 301 else { throw ChatError.Microphone }
+        duration = max(1, UInt64(seconds * 1000))
+    }
+}
+
+@MainActor
+final class VoiceRecording: NSObject, ObservableObject, AVAudioRecorderDelegate {
+    static let settings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
+        AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000
+    ]
+    @Published private(set) var elapsed = 0.0
+    @Published private(set) var clip: VoiceClip?
+    @Published private(set) var notice: String?
+    private(set) var peaks = [Float]()
+    private var recorder: AVAudioRecorder?
+    private var cancelled = false
+
+    func start() async {
+        guard await AVAudioApplication.requestRecordPermission() else {
+            notice = String(localized: "Разрешите доступ к микрофону в настройках.")
+            return
+        }
+        guard !Task.isCancelled, !cancelled else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        do {
+            let audio = AVAudioSession.sharedInstance()
+            try audio.setCategory(.playAndRecord, options: .defaultToSpeaker)
+            let mic = try AVAudioRecorder(url: url, settings: Self.settings)
+            recorder = mic
+            try audio.setActive(true)
+            mic.delegate = self
+            mic.isMeteringEnabled = true
+            guard mic.record(forDuration: 300) else { throw ChatError.Microphone }
+            while mic.isRecording {
+                try await Task.sleep(for: .milliseconds(250))
+                guard recorder === mic, mic.isRecording else { return }
+                mic.updateMeters()
+                elapsed = mic.currentTime
+                if peaks.count < 1024 { peaks.append(min(1, pow(10, mic.peakPower(forChannel: 0) / 20))) }
+            }
+        } catch is CancellationError { cancel() }
+        catch {
+            cancel()
+            try? FileManager.default.removeItem(at: url)
+            notice = String(localized: "Не удалось начать запись.")
         }
     }
 
-    private func finish() {
+    func stop() { recorder?.stop() }
+
+    func cancel() {
+        cancelled = true
         guard let recorder else { return }
-        elapsed = max(elapsed, recorder.currentTime)
+        recorder.delegate = nil
         recorder.stop()
-        do {
-            send(try Data(contentsOf: recorder.url), UInt64(elapsed * 1000), peaks)
-            dismiss()
-        } catch { notice = String(localized: "Не удалось прочитать запись.") }
+        recorder.deleteRecording()
+        self.recorder = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let url = recorder.url
+        Task { @MainActor in
+            guard self.recorder?.url == url else { return }
+            self.recorder = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if flag { clip = try? VoiceClip(taking: url) }
+            if clip == nil {
+                try? FileManager.default.removeItem(at: url)
+                notice = String(localized: "Не удалось прочитать запись.")
+            }
+        }
+    }
+}
+
+private struct VoiceRecorder: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var playback: VoicePlayback
+    @StateObject private var recording = VoiceRecording()
+    @State private var owner = UUID()
+    @State private var sending = false
+    @State private var failure: String?
+    let session: Session
+    let room: Chat
+    let reload: () async -> Void
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text(verbatim: room.title).font(.headline).lineLimit(1)
+            if let notice = recording.notice { Text(notice) }
+            else if let clip = recording.clip {
+                if playback.owner == owner, let player = playback.player {
+                    VoiceControls(player: player)
+                } else {
+                    Button("Прослушать", systemImage: "play.fill") { play(clip) }
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+                if sending { ProgressView() }
+                else {
+                    Button("Отправить голосовое", systemImage: "arrow.up", action: { send(clip) })
+                        .buttonStyle(.borderedProminent)
+                }
+            } else {
+                Text(String(format: "%d:%02d / 5:00", Int(recording.elapsed) / 60, Int(recording.elapsed) % 60))
+                    .monospacedDigit().font(.title)
+                Button("Остановить и прослушать", systemImage: "stop.circle.fill") { recording.stop() }
+                    .buttonStyle(.borderedProminent).disabled(recording.elapsed == 0)
+            }
+            Button("Отмена", role: .cancel) { dismiss() }
+        }
+        .padding()
+        .disabled(sending)
+        .interactiveDismissDisabled(sending)
+        .task { await recording.start() }
+        .onChange(of: recording.clip != nil) { if let clip = recording.clip { play(clip) } }
+        .onChange(of: phase) { if phase == .background { close() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in close() }
+        .onDisappear { cleanup() }
+    }
+
+    private func play(_ clip: VoiceClip) {
+        playback.reserve(owner)
+        do { try playback.play(clip.data, for: owner) }
+        catch { failure = String(localized: "Не удалось прочитать запись.") }
+    }
+
+    private func cleanup() {
+        if playback.owner == owner { playback.stop() }
+        recording.cancel()
+    }
+
+    private func close() {
+        cleanup()
+        dismiss()
+    }
+
+    private func send(_ clip: VoiceClip) {
+        guard !sending else { return }
+        sending = true
+        playback.stop()
+        Task {
+            defer { sending = false }
+            do {
+                _ = try await Task.detached { [session, room, peaks = recording.peaks] in
+                    try session.enqueueVoice(id: room.id, data: clip.data, durationMs: clip.duration, waveform: peaks)
+                }.value
+                dismiss()
+                await reload()
+            } catch { failure = String(localized: "Не удалось отправить вложение. Проверьте формат и подключение.") }
+        }
     }
 }
 
@@ -334,6 +442,7 @@ private struct VoiceControls: View {
     @EnvironmentObject private var playback: VoicePlayback
     @State private var playing = true
     @State private var position = 0.0
+    @State private var seeking = false
     @State private var rate: Float = 1
 
     var body: some View {
@@ -346,7 +455,7 @@ private struct VoiceControls: View {
                 Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 32, height: 44)
             }.accessibilityLabel(playing ? Text("Пауза") : Text("Продолжить"))
             Slider(value: Binding(get: { position }, set: { position = $0; player.currentTime = $0 }),
-                   in: 0...player.duration).accessibilityLabel("Перемотка")
+                   in: 0...player.duration, onEditingChanged: { seeking = $0 }).accessibilityLabel("Перемотка")
             Text(String(format: "%d:%02d", Int(position) / 60, Int(position) % 60))
                 .monospacedDigit().font(.caption)
             Button {
@@ -359,7 +468,7 @@ private struct VoiceControls: View {
             guard playing else { return }
             while !Task.isCancelled && playback.player === player {
                 if !player.isPlaying { playback.stop(); return }
-                position = player.currentTime
+                if !seeking { position = player.currentTime }
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
