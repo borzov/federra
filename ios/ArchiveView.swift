@@ -90,3 +90,58 @@ struct MessageSearch: View {
         }
     }
 }
+
+extension Post: Identifiable {}
+
+struct MessageDetails: View {
+    let session: Session
+    let room: String
+    let post: Post
+    let revision: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var event: EventInspection?
+    @State private var unavailable = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let event {
+                    post.protectionNotice
+                    if !event.versions.isEmpty {
+                        Section("История правок") {
+                            ForEach(event.versions, id: \.eventId) { version in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if version.eventId == event.eventId {
+                                        Text("Исходная").font(.caption.bold())
+                                    }
+                                    Text(verbatim: version.body).textSelection(.enabled)
+                                    Text(Date(timeIntervalSince1970: Double(version.timestamp) / 1000),
+                                         format: .dateTime.day().month().year().hour().minute().second())
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    DisclosureGroup("Исходный код события") {
+                        Text(verbatim: event.sourceJson).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    Text("Доступны только сообщения из кэша этого устройства. История может быть неполной.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if unavailable {
+                    Text("Исходное сообщение недоступно")
+                } else { ProgressView() }
+            }
+            .navigationTitle("Ещё о сообщении").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() } }
+            .task(id: revision) {
+                let result = try? await Task.detached { [session, room, post] in
+                    try session.inspectEvent(roomId: room, eventId: post.id)
+                }.value
+                guard !Task.isCancelled else { return }
+                event = result
+                unavailable = result == nil
+            }
+        }
+    }
+}

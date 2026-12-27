@@ -785,6 +785,8 @@ struct Conversation: View {
     @State private var searching = false
     @State private var found: String?
     @State private var transfer: Transfer?
+    @State private var inspecting: Post?
+    @State private var confirmExport = false
     @State private var exporting = false
     @State private var document: AttachmentDocument?
     @State private var filename = ""
@@ -953,6 +955,8 @@ struct Conversation: View {
                 .background(Color(.secondarySystemBackground))
             }
             .toolbar {
+                Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
+                    .disabled(sending || history == nil)
                 Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
                     readTarget = posts.last?.id
                     confirmRead = readTarget != nil
@@ -977,10 +981,23 @@ struct Conversation: View {
             ForwardView(session: session, source: room.id, batch: batch, queued: { selection.remove($0) }, rooms: rooms)
         }
         .onChange(of: posts.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        .sheet(item: $inspecting) { post in
+            MessageDetails(session: session, room: room.id, post: post, revision: revision)
+        }
+        .alert("Экспорт чата", isPresented: $confirmExport) {
+            Button("TXT") { exportChat(.txt) }
+            Button("HTML") { exportChat(.html) }
+            Button("JSON") { exportChat(.json) }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Доступны только сообщения из кэша этого устройства. История может быть неполной.") +
+            Text(verbatim: "\n\n") +
+            Text("Файл сохранится вне Federra без шифрования. Его смогут прочитать другие приложения.")
+        }
         .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) { result in
             if case .failure = result { failure = String(localized: "Не удалось сохранить файл.") }
-            document = nil
         }
+        .onChange(of: exporting) { if !exporting { document = nil } }
         .confirmationDialog("Изменить закреплённые сообщения для всех?", isPresented: $confirmPin,
                             titleVisibility: .visible, presenting: pinTarget) { post in
             Button(post.pinned ? String(localized: "Открепить") : String(localized: "Закрепить")) { changePin(post) }
@@ -1228,6 +1245,7 @@ struct Conversation: View {
                     forwarding = MessageBatch(posts: [post], selected: [post.id])
                 }.disabled(sending)
             }
+            Button("Ещё о сообщении", systemImage: "info.circle") { inspecting = post }
             if post.editable {
                 Button("Изменить", systemImage: "pencil") {
                     editing = post.id
@@ -1403,6 +1421,23 @@ struct Conversation: View {
                 }
                 failure = nil
             } catch { failure = String(localized: "Не удалось удалить сообщение") }
+        }
+    }
+
+    private func exportChat(_ format: ChatExportFormat) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                let file = try await Task.detached { [session, room] in
+                    try session.exportChat(roomId: room.id, title: room.title, format: format)
+                }.value
+                document = AttachmentDocument(file.data)
+                filename = file.filename
+                failure = nil
+                exporting = true
+            } catch { failure = String(localized: "Не удалось сохранить файл.") }
         }
     }
 
