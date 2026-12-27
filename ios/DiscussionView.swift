@@ -53,15 +53,12 @@ struct DiscussionView: View {
                                     composing = true
                                 }.font(.caption).disabled(sending)
                             }
-                            Button("Ответить") {
-                                draft.reply = post.id
-                                save()
-                                composing = true
-                            }.font(.caption).disabled(sending)
+                            Button("Ответить") { reply(to: post) }.font(.caption)
                         }
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(post.id == target.id ? Color.blue.opacity(0.13) : Color(.systemBackground),
                                     in: RoundedRectangle(cornerRadius: 14))
+                        .modifier(SwipeReply(enabled: loaded) { reply(to: post) })
                     }
                 }.scrollTargetLayout().padding()
             }
@@ -74,6 +71,12 @@ struct DiscussionView: View {
             .safeAreaInset(edge: .bottom) { composer }
             .task(id: [revision, refresh]) { await load() }
         }
+    }
+
+    private func reply(to post: Post) {
+        draft.reply = post.id
+        save()
+        composing = true
     }
 
     private func quote(_ id: String) -> some View {

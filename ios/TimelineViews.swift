@@ -204,3 +204,73 @@ struct PinnedBar: View {
         }
     }
 }
+
+struct SwipeReply: ViewModifier {
+    let enabled: Bool
+    let reply: () -> Void
+    @Environment(\.layoutDirection) private var direction
+    @GestureState private var distance: CGFloat = 0
+
+    static func progress(_ delta: CGSize, rtl: Bool) -> CGFloat {
+        let x = rtl ? delta.width : -delta.width
+        guard x > abs(delta.height) * 2 else { return 0 }
+        return min(x, 72)
+    }
+
+    func body(content: Content) -> some View {
+        let rtl = direction == .rightToLeft
+        content
+            .offset(x: rtl ? distance : -distance)
+            .background(alignment: .trailing) {
+                Image(systemName: "arrowshape.turn.up.left.fill")
+                    .foregroundStyle(.tint).padding(12).opacity(min(distance / 52, 1))
+                    .accessibilityHidden(true)
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                .updating($distance) { value, state, _ in
+                    if enabled { state = Self.progress(value.translation, rtl: rtl) }
+                }
+                .onEnded { value in
+                    if enabled && Self.progress(value.translation, rtl: rtl) >= 52 { reply() }
+                })
+    }
+}
+
+struct ReactionBar: View {
+    let reactions: [Reaction]
+    let informed: Bool
+    let toggle: (String) -> Void
+    let more: () -> Void
+    @State private var confirm: Reaction?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(reactions.prefix(4), id: \.key) { item in
+                Button {
+                    if informed { toggle(item.key) } else { confirm = item }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(verbatim: item.key).lineLimit(1)
+                        Text(String(item.count)).font(.caption.weight(.semibold))
+                        if item.mine { Image(systemName: "checkmark").font(.caption2.bold()) }
+                    }
+                    .padding(.horizontal, 8).frame(minHeight: 32)
+                    .background(Color.accentColor.opacity(item.mine ? 0.23 : 0.09), in: Capsule())
+                }
+                .accessibilityLabel(Text(verbatim: item.mine ? String(localized: "Убрать реакцию \(item.key)") : item.key))
+                .accessibilityValue(String(item.count))
+                .accessibilityAddTraits(item.mine ? .isSelected : [])
+            }
+            Button("Выбрать реакцию", systemImage: "plus.circle", action: more)
+                .labelStyle(.iconOnly).frame(minWidth: 32, minHeight: 32).foregroundStyle(.tint)
+        }
+        .buttonStyle(.plain)
+        .alert("Реакция", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+               presenting: confirm) { item in
+            Button { toggle(item.key) } label: {
+                Text(verbatim: item.mine ? String(localized: "Убрать реакцию \(item.key)") : item.key)
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in Text("Сервер видит реакцию и ID сообщения.") }
+    }
+}

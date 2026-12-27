@@ -804,8 +804,8 @@ struct Conversation: View {
     @State private var seekingUnread = false
     @State private var readTarget: String?
     @State private var confirmRead = false
-    @State private var reactionTarget: Post?
-    @State private var showReactions = false
+    @State private var reactionTarget: String?
+    @State private var reactionInformed = false
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var loadFailed = false
@@ -814,6 +814,9 @@ struct Conversation: View {
     @State private var pendingRefresh = false
 
     var body: some View {
+        let badge = rooms.first { $0.id == room.id }?.unread ?? 0
+        let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
+        let away = visibleBottom != nil && visibleBottom != posts.last?.id
         ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -838,6 +841,7 @@ struct Conversation: View {
                                     .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                             }
                             bubble(post, layout, reader)
+                                .padding(.trailing, jump != nil || away ? 42 : 0)
                         }
                         .padding(.top, layout.continued ? 2 : 9)
                     }
@@ -849,13 +853,13 @@ struct Conversation: View {
             .defaultScrollAnchor(.bottom)
             .scrollPosition(id: $visibleBottom, anchor: .bottom)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                if let last = posts.last?.id, visibleBottom == last {
-                    reader.scrollTo(last, anchor: .bottom)
-                }
+                followEnd(reader)
             }
-            .onChange(of: visibleBottom) { _, id in
-                if let id, id == posts.last?.id { reader.scrollTo(id, anchor: .bottom) }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if composing { followEnd(reader) }
             }
+            .onChange(of: posts.last?.reactions.isEmpty) { _, _ in followEnd(reader) }
+            .onChange(of: visibleBottom) { _, _ in followEnd(reader) }
             .onChange(of: posts.first?.id) { old, _ in
                 if old != nil, !seekingUnread, let visibleBottom {
                     reader.scrollTo(visibleBottom, anchor: .bottom)
@@ -935,7 +939,7 @@ struct Conversation: View {
                 }
             }
             .background(Color.blue.opacity(0.08))
-            .overlay(alignment: .bottomTrailing) { jumpButtons() }
+            .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
         .navigationTitle(room.title).navigationBarTitleDisplayMode(.inline)
         .sheet(item: $archive) { hit in
@@ -976,17 +980,22 @@ struct Conversation: View {
         } message: { _ in
             Text("Личная отметка видна вам и серверу.")
         }
-        .confirmationDialog("Реакция", isPresented: $showReactions, titleVisibility: .visible,
-                            presenting: reactionTarget) { post in
-            let quick = reactionChoices()
-            ForEach(quick + post.reactions.map(\.key).filter { !quick.contains($0) }, id: \.self) { key in
-                let mine = post.reactions.contains { $0.key == key && $0.mine }
-                Button { react(post.id, key: key, enabled: !mine) } label: {
-                    Text(verbatim: mine ? String(localized: "Убрать реакцию \(key)") : key)
+        .sheet(isPresented: Binding(get: { reactionTarget != nil }, set: { if !$0 { reactionTarget = nil } })) {
+            if let post = posts.first(where: { $0.id == reactionTarget }) {
+                NavigationStack {
+                    VStack {
+                        Text(verbatim: post.protectedPreview).lineLimit(1).font(.callout.weight(.medium))
+                        Text("Сервер видит реакцию и ID сообщения.").font(.caption).foregroundStyle(.secondary)
+                        EmojiGrid(reactions: post.reactions) { key in
+                            reactionTarget = nil
+                            react(post.id, key: key)
+                        }
+                    }
+                    .navigationTitle("Реакция").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Отмена") { reactionTarget = nil } }
                 }
+                .presentationDetents([.medium, .large])
             }
-        } message: { _ in
-            Text("Сервер видит реакцию и ID сообщения.")
         }
         .confirmationDialog("Удалить сообщение для всех?", isPresented: $confirmDelete,
                             titleVisibility: .visible, presenting: pendingDelete) { id in
@@ -1119,11 +1128,9 @@ struct Conversation: View {
                 PollCard(session: session, room: room.id, event: post.id, poll: poll, mine: post.mine)
             }
             if !post.reactions.isEmpty {
-                Button { chooseReaction(post) } label: {
-                    Text(verbatim: post.reactions.map {
-                        "\($0.key) \($0.count)" + ($0.mine ? "✓" : "")
-                    }.joined(separator: "  ")).font(.caption).lineLimit(2)
-                }.disabled(sending)
+                ReactionBar(reactions: post.reactions, informed: reactionInformed,
+                            toggle: { react(post.id, key: $0) }, more: { reactionTarget = post.id })
+                    .disabled(sending)
             }
             MessageStatus(post: post, date: layout.date, people: people)
         }
@@ -1133,11 +1140,11 @@ struct Conversation: View {
                     in: RoundedRectangle(cornerRadius: 16))
         .accessibilityActions {
             replyButton(post)
-            Button("Реакция") { chooseReaction(post) }.disabled(sending)
+            Button("Реакция") { reactionTarget = post.id }.disabled(sending)
         }
         .contextMenu {
             Button("Реакция", systemImage: "face.smiling") {
-                chooseReaction(post)
+                reactionTarget = post.id
             }.disabled(sending)
             if !post.mine {
                 Button("Автор и модерация", systemImage: "person.crop.circle") {
@@ -1182,25 +1189,34 @@ struct Conversation: View {
                 Button("Скопировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.body }
             }
         }
+        .modifier(SwipeReply(enabled: editing == nil) { reply(to: post) })
         .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 310, alignment: post.mine ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: post.mine ? .trailing : .leading)
     }
 
     private func replyButton(_ post: Post) -> some View {
-        Button("Ответить", systemImage: "arrowshape.turn.up.left") {
-            if let root = post.threadRoot {
-                discussion = DiscussionSelection(id: root, reply: post.id)
-            } else {
-                draft.reply = post.id
-                composing = true
-            }
-        }.disabled(sending)
+        Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }
+            .disabled(editing != nil)
     }
 
-    private func jumpButtons() -> some View {
-        let badge = rooms.first { $0.id == room.id }?.unread ?? 0
-        return VStack(spacing: 8) {
-            if let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder) {
+    private func reply(to post: Post) {
+        if let root = post.threadRoot {
+            discussion = DiscussionSelection(id: root, reply: post.id)
+        } else {
+            draft.reply = post.id
+            composing = true
+        }
+    }
+
+    private func followEnd(_ reader: ScrollViewProxy) {
+        if let last = posts.last?.id, visibleBottom == last {
+            reader.scrollTo(last, anchor: .bottom)
+        }
+    }
+
+    private func jumpButtons(_ jump: UnreadJump?) -> some View {
+        VStack(spacing: 8) {
+            if let jump {
                 Button {
                     composing = false
                     if failure == String(localized: "Не найдено") { failure = nil }
@@ -1257,6 +1273,9 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let position = readingPosition(visibleBottom, old: posts, new: page.posts, older: older)
+            if let reactionTarget, !page.posts.contains(where: { $0.id == reactionTarget }) {
+                self.reactionTarget = nil
+            }
             history = page
             if position != visibleBottom { visibleBottom = position }
             loadFailed = false
@@ -1297,12 +1316,10 @@ struct Conversation: View {
         }
     }
 
-    private func chooseReaction(_ post: Post) {
-        reactionTarget = post
-        showReactions = true
-    }
-
-    private func react(_ id: String, key: String, enabled: Bool) {
+    private func react(_ id: String, key: String) {
+        guard !sending, let post = posts.first(where: { $0.id == id }) else { return }
+        let enabled = !post.reactions.contains { $0.key == key && $0.mine }
+        reactionInformed = true
         sending = true
         Task {
             defer { sending = false }

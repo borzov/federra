@@ -137,4 +137,11 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(draft.text, "🦀 👩‍💻🔥 конца")
         XCTAssertEqual(Set(emojiChoices()).count, emojiChoices().count)
     }
+
+    func testSwipeReplyIgnoresVerticalAndReverseDrags() {
+        XCTAssertEqual(SwipeReply.progress(CGSize(width: -54, height: 8), rtl: false), 54)
+        XCTAssertEqual(SwipeReply.progress(CGSize(width: -90, height: 80), rtl: false), 0)
+        XCTAssertEqual(SwipeReply.progress(CGSize(width: 64, height: 0), rtl: false), 0)
+        XCTAssertEqual(SwipeReply.progress(CGSize(width: 64, height: 0), rtl: true), 64)
+    }
 }
