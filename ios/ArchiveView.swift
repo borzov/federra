@@ -8,6 +8,7 @@ struct ArchiveView: View {
     let hit: ArchiveHit
     let timeline: Timeline
     var pinned = false
+    var remote = false
     @Environment(\.dismiss) private var dismiss
     @State private var context: ArchiveHit?
     @State private var missing = false
@@ -39,7 +40,7 @@ struct ArchiveView: View {
                     .listRowBackground(post.id == current.target ? Color.yellow.opacity(0.25) : Color.clear)
                 }
             }.id(context?.target ?? hit.target)
-            .navigationTitle(pinned ? String(localized: "Закреплено") : String(localized: "Локальная история"))
+            .navigationTitle(pinned ? String(localized: "Закреплено") : remote ? String(localized: "Сервер") : String(localized: "Локальная история"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() } }
         }

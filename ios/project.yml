@@ -25,6 +25,7 @@ targets:
       - MentionPicker.swift
       - ComposerField.swift
       - ArchiveView.swift
+      - HistorySearchView.swift
       - RichText.swift
       - StartChat.swift
       - ForwardView.swift

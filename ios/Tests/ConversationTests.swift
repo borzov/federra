@@ -16,6 +16,30 @@ final class ConversationTests: XCTestCase {
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
     }
 
+    func testSearchUsesLocalDayAcrossDaylightSaving() throws {
+        var local = calendar
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let day = try XCTUnwrap(local.date(from: DateComponents(year: 2026, month: 3, day: 29)))
+        let query = SearchFilters(day: day).query(calendar: local)
+        XCTAssertEqual(query.since, UInt64(day.timeIntervalSince1970 * 1000))
+        XCTAssertEqual(try XCTUnwrap(query.until) - XCTUnwrap(query.since), 23 * 3600_000)
+    }
+
+    @MainActor
+    func testSwitchAccountWhileSearchPageArrives() async throws {
+        let account = ActiveAccount()
+        let original = Session(noHandle: .init())
+        account.client = original
+        let page = HistoryPage(hits: [], contexts: [:], more: false, next: nil)
+        let stale = try await account.searchPage(for: original) {
+            account.client = Session(noHandle: .init())
+            return page
+        }
+        XCTAssertNil(stale)
+        let current = try await account.searchPage(for: XCTUnwrap(account.client)) { page }
+        XCTAssertEqual(current, page)
+    }
+
     func testMessageGroupsUseLocalDaysAndStrictInterval() {
         let first = post("1", 1_000)
         let next = post("2", 300_999)

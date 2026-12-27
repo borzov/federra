@@ -76,7 +76,7 @@ struct Draft: Equatable {
 }
 
 // Navigation and keyboard snapshots can outlive a profile. Keep the store owner out of them.
-@Observable private final class ActiveAccount {
+@Observable final class ActiveAccount {
     var client: Session?
 }
 
@@ -100,6 +100,7 @@ struct Inbox: View {
     @State private var checked = false
     @State private var confirmForget = false
     @State private var showStart = false
+    @State private var showSearch = false
     @State private var invitation: Chat?
     @State private var selected: Chat?
     @State private var showAccount = false
@@ -184,6 +185,16 @@ struct Inbox: View {
                         }
                     }
                 }
+                .sheet(isPresented: $showSearch) {
+                    if let session {
+                        HistorySearchView(account: activeAccount, session: session,
+                                          rooms: rooms.filter { !$0.space && !$0.invited },
+                                          filters: SearchFilters(text: filter.search)) { chat in
+                            showSearch = false
+                            selected = chat
+                        }
+                    }
+                }
                 .sheet(isPresented: $showStart) {
                     if let session {
                         StartChat(session: session, invitation: invitation) { target, chats in
@@ -242,6 +253,7 @@ struct Inbox: View {
                     invitation = nil
                     showAccount = false
                     showStart = false
+                    showSearch = false
                     organization = nil
                     confirmLogout = false
                     failure = nil
@@ -419,6 +431,7 @@ struct Inbox: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button("Поиск везде", systemImage: "magnifyingglass") { showSearch = true }
                     Button("Новый чат", systemImage: "square.and.pencil") {
                         invitation = nil
                         showStart = true
@@ -665,6 +678,7 @@ struct Inbox: View {
         notifications.target = route.event == nil ? nil : target
         showAccount = false
         showStart = false
+        showSearch = false
         filter.reset()
         selected = room
     }
@@ -710,6 +724,7 @@ struct Inbox: View {
 
     private func clearAccount() {
         termsAccepted = false
+        showSearch = false
         showBlockedUsers = false
         organization = nil
         notifications.reset()
