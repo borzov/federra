@@ -903,11 +903,14 @@ Escape скрывает активный поиск, возвращает на �
 как `org.federra.matrix`. При первом запросе у старой записи ещё может
 отображаться имя `org.element-native.matrix`.
 
-- На macOS `scripts/package-macos.sh` собирает отладочный пакет в
-  `target/debug`. С флагом `--release` вы получите `target/release/Federra.app`
-  и DMG в `target/dist` для архитектуры текущего Mac с локальной подписью.
-  Для локальной сборки с подписью Developer ID задайте `MACOS_SIGN_IDENTITY`
-  и используйте `--signed-local`. Этот режим пропускает нотаризацию.
+- Для промежуточной сборки macOS задайте новый `BUILD_NUMBER`, укажите
+  прежний сертификат Developer ID Application в `MACOS_SIGN_IDENTITY`
+  и выполните `bash scripts/package-macos.sh --signed-local`. Вы получите
+  `target/release/Federra.app` и DMG в `target/dist` без нотаризации.
+  При обновлении сохраняйте команду подписи и идентификатор приложения.
+  Без флага скрипт создаёт отладочный пакет в `target/debug`. Режим
+  `--release` использует подпись ad hoc, а `--sandbox` создаёт отдельную
+  тестовую копию со своим профилем и записями в Связке ключей.
   Для публикации укажите `BUILD_NUMBER`, `MACOS_SIGN_IDENTITY` и
   `MACOS_NOTARY_PROFILE`. Режим `--distribution` подписывает приложение
   и образ и отправляет DMG на [проверку Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).

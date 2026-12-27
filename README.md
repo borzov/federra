@@ -72,7 +72,9 @@ cargo run --locked --features desktop --bin federra
 
 For desktop screen lock, use a packaged build. Both packaging scripts install the FederraAuth helper next to the executable. Running the main binary alone cannot unlock an already protected profile. See the [shared rules and storage notes](docs/shared-core.ru.md) in Russian.
 
-For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. To sign the app locally with Developer ID, set `MACOS_SIGN_IDENTITY` and run `bash scripts/package-macos.sh --signed-local`. This skips notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
+For an intermediate macOS build to install, set `MACOS_SIGN_IDENTITY` to the existing Developer ID Application identity, set a new `BUILD_NUMBER` and run `bash scripts/package-macos.sh --signed-local`. This creates `target/release/Federra.app` and a DMG in `target/dist` without Apple notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
+
+Reserve `--release` for ad hoc packaging tests and `--sandbox` for [isolated Sandbox tests](docs/app-sandbox.ru.md). The Sandbox build has its own profile and Keychain entries.
 
 For a public macOS image, set `BUILD_NUMBER`, `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`, then run `bash scripts/package-macos.sh --distribution`.
 
