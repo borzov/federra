@@ -411,6 +411,34 @@ impl Session {
             .block_on(register(&self.records(), gateway, app_id, token, &tag))
     }
 }
+
+#[uniffi::export]
+pub fn matrix_to_url(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
+        || !(trimmed.contains(':')
+            || trimmed.strip_prefix('!').is_some_and(|hash| {
+                hash.len() == 43
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 4);
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Some(format!("https://matrix.to/#/{encoded}"))
+}
+
 /// Only resolve immutable room IDs. The UI also requires current membership.
 #[uniffi::export]
 pub fn linked_room(link: String) -> Option<String> {
@@ -715,6 +743,16 @@ mod tests {
 
 #[test]
 fn room_links_never_turn_into_a_join_or_external_redirect() {
+    for room in [
+        "!room:example.org",
+        "!Fk_A8UUEIPZlnjZT-puCTmPMPukw-Y5emVrvx-jK7HU",
+    ] {
+        assert_eq!(
+            linked_room(matrix_to_url(room).unwrap()).as_deref(),
+            Some(room)
+        );
+    }
+    assert!(matrix_to_url("!bad id").is_none());
     for uri in [
         "matrix:roomid/abc:server/e/event",
         "https://matrix.to/#/!abc:server/$event",

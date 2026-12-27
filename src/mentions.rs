@@ -100,20 +100,33 @@ impl InviteContact {
 impl Session {
     /// Local membership cache only. Never send a search string to a directory.
     pub fn invite_contacts(&self, target: String) -> Result<Vec<InviteContact>, ChatError> {
-        let room = self.joined(&target)?;
+        self.local_contacts(Some(&target))
+    }
+
+    pub fn chat_contacts(&self) -> Result<Vec<InviteContact>, ChatError> {
+        self.local_contacts(None)
+    }
+}
+
+impl Session {
+    fn local_contacts(&self, target: Option<&str>) -> Result<Vec<InviteContact>, ChatError> {
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         let mut chats = self.cached_chats()?;
-        chats.retain(|c| !c.invited && !c.space && c.id != target);
+        chats.retain(|c| !c.invited && !c.space && Some(c.id.as_str()) != target);
         chats.sort_by_key(|c| (!c.direct, std::cmp::Reverse(c.latest)));
         self.runtime.block_on(async {
             use matrix_sdk::RoomMemberships as M;
             let mut seen = std::collections::HashSet::from([me.to_string()]);
-            for m in room
-                .members_no_sync(M::JOIN | M::INVITE | M::BAN)
-                .await
-                .map_err(|_| ChatError::Storage)?
-            {
-                seen.insert(m.user_id().to_string());
+            seen.extend(self.blocked_user_ids());
+            if let Some(target) = target {
+                let room = self.joined(target)?;
+                for m in room
+                    .members_no_sync(M::JOIN | M::INVITE | M::BAN)
+                    .await
+                    .map_err(|_| ChatError::Storage)?
+                {
+                    seen.insert(m.user_id().to_string());
+                }
             }
             let mut contacts = Vec::new();
             for chat in chats {

@@ -4,7 +4,7 @@ use component::{
     switch::Switch,
 };
 use drawer::{form_group, form_label, form_row, heading, separator};
-use element_native::{RoomChange, RoomOptions};
+use element_native::{RoomChange, RoomOptions, rule_label};
 use gpui_kit::base::Disableable;
 
 pub(super) struct RoomSettings {
@@ -919,79 +919,8 @@ impl Messenger {
     }
 }
 
-fn rule_label(rule: &str) -> &str {
-    match rule {
-        "invite" => tr::invite_only(),
-        "public" => tr::anyone(),
-        "knock" => tr::by_request(),
-        "restricted" => tr::space_members(),
-        "knock_restricted" => tr::by_request_or_via_spaces(),
-        "invited" => tr::from_invitation(),
-        "shared" => tr::members_full_history(),
-        "joined" => tr::from_joining(),
-        "world_readable" => tr::anyone_including_guests(),
-        other => other,
-    }
-}
-
 fn confirmation(o: &RoomOptions, change: &RoomChange, title: &str) -> (&'static str, String) {
-    use RoomChange::*;
-    let access = tr::change_access();
-    let describe = |rule: &str, spaces: &[String]| {
-        let label = rule_label(rule);
-        if spaces.is_empty() {
-            label.to_owned()
-        } else {
-            format!("{label} · {}", spaces.join(", "))
-        }
-    };
-    let before = describe(&o.access, &o.allowed_spaces);
-    match change {
-        RemoveLocal { address } => (
-            tr::delete_address(),
-            format!(
-                "{address}\n«{title}»\n{}",
-                tr::the_room_will_remain_but_the_link()
-            ),
-        ),
-        EnableEncryption => (
-            tr::enable_encryption(),
-            tr::encryption_cannot_be_turned_off_once_enabled().into(),
-        ),
-        History { visibility } => (
-            access,
-            format!(
-                "{}\n{} → {}\n{}",
-                tr::who_can_read_history(),
-                rule_label(&o.history),
-                rule_label(visibility),
-                tr::changes_apply_only_to_new_messages()
-            ),
-        ),
-        Access { rule } => {
-            let mut transition = format!("{before} → {}", rule_label(rule));
-            if !o.allowed_spaces.is_empty() {
-                transition.push_str(tr::space_list_removal_note());
-            }
-            (access, transition)
-        }
-        Space { id, allowed } => {
-            let mut spaces = o.allowed_spaces.clone();
-            if *allowed {
-                spaces.push(id.clone());
-            } else {
-                spaces.retain(|s| s != id);
-            }
-            let rule = match (spaces.is_empty(), o.access.as_str() == "knock_restricted") {
-                (true, true) => "knock",
-                (true, false) => "invite",
-                (false, true) => "knock_restricted",
-                (false, false) => "restricted",
-            };
-            (access, format!("{before} → {}", describe(rule, &spaces)))
-        }
-        _ => unreachable!(),
-    }
+    element_native::room_confirmation(o, change, title).expect("pending room change")
 }
 
 #[cfg(all(test, feature = "desktop-tests"))]

@@ -2,25 +2,7 @@ use super::*;
 
 pub(super) const WIDTH: f32 = 386.;
 
-pub(super) fn matrix_to_url(id: &str) -> Option<String> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
-        || !trimmed.contains(':')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let mut encoded = String::with_capacity(trimmed.len() + 4);
-    for b in trimmed.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
-            encoded.push(b as char);
-        } else {
-            encoded.push_str(&format!("%{:02X}", b));
-        }
-    }
-    Some(format!("https://matrix.to/#/{encoded}"))
-}
+pub(super) use element_native::matrix_to_url;
 
 pub(super) fn matrix_id(
     text: String,

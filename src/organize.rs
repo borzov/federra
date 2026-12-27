@@ -16,7 +16,7 @@ use ruma::{
 use std::collections::BTreeSet;
 mod members;
 mod options;
-pub use options::{RoomChange, RoomOptions};
+pub use options::{RoomChange, RoomOptions, room_confirmation, rule_label};
 mod spaces;
 #[cfg(test)]
 mod tests;
@@ -291,7 +291,7 @@ impl Session {
         result
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, uniffi::Record)]
 pub struct GroupPermissions {
     pub name: bool,
     pub avatar: bool,
@@ -308,6 +308,7 @@ impl GroupPermissions {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn group_permissions(&self, id: &str) -> Result<GroupPermissions, ChatError> {
         let room = self.joined(id)?;
@@ -342,7 +343,9 @@ impl Session {
             .map_err(denied)?;
         Ok(())
     }
+}
 
+impl Session {
     async fn profile_page(&self) -> Result<Management, ChatError> {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;

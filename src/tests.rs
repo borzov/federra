@@ -131,6 +131,11 @@ fn sync_read_and_send() {
     let timeline = Timeline::new(session.clone(), id.clone());
     let page = timeline.load(false).unwrap();
     assert_eq!(page.people.names["@bob:localhost"], "Борис");
+    let contacts = session.chat_contacts().unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].id, "@bob:localhost");
+    assert_eq!(contacts[0].name, "Борис");
+    assert!(session.invite_contacts(id.clone()).unwrap().is_empty());
     let senders = std::collections::HashMap::from([("@bob:localhost".into(), id.clone())]);
     assert_eq!(
         session.search_names(&senders, || false)["@bob:localhost"],
@@ -181,7 +186,10 @@ fn sync_read_and_send() {
             .is_err()
     );
     let created = session
-        .start_chat("@bob:localhost".into(), Some("Алтай".into()))
+        .start_chat(
+            "@bob:localhost, @bob:localhost".into(),
+            Some("Алтай".into()),
+        )
         .unwrap();
     assert_eq!(created, "!room:example.org");
     session.runtime.block_on(async {

@@ -46,6 +46,7 @@ mod outbox;
 mod rooms;
 pub use organize::{
     Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions,
+    room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
@@ -64,7 +65,7 @@ pub use store::{cleanup_pending, private_dir};
 mod private;
 pub use notifications::{
     Delivery, Notice, NoticeAction, NoticeSettings, linked_event, linked_room, linked_target,
-    notice_matches, protected_delivery,
+    matrix_to_url, notice_matches, protected_delivery,
 };
 mod sync;
 pub use sync::{Connection, SyncFeed};
