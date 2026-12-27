@@ -1,0 +1,157 @@
+//! Element Call controls media and MatrixRTC membership. The SDK owns the Matrix session.
+use matrix_sdk::widget::{
+    Capabilities, CapabilitiesProvider, EncryptionSystem, Filter, Intent, MessageLikeEventFilter,
+    StateEventFilter, VirtualElementCallWidgetConfig, VirtualElementCallWidgetProperties,
+    WidgetSettings,
+};
+
+const ELEMENT: &str = "https://call.element.io";
+const MEMBERS: &str = "org.matrix.msc3401.call.member";
+
+struct Permissions(String);
+
+impl Permissions {
+    fn allows(&self, filter: &Filter, send: bool) -> bool {
+        match filter {
+            Filter::State(StateEventFilter::WithTypeAndStateKey(kind, key)) if send => {
+                kind.to_string() == MEMBERS
+                    && [
+                        self.0.clone(),
+                        format!("_{}", self.0),
+                        format!("{}_m.call", self.0),
+                        format!("_{}_m.call", self.0),
+                    ]
+                    .contains(key)
+            }
+            Filter::State(
+                StateEventFilter::WithType(kind) | StateEventFilter::WithTypeAndStateKey(kind, _),
+            ) => {
+                !send
+                    && matches!(
+                        kind.to_string().as_str(),
+                        MEMBERS
+                            | "m.room.create"
+                            | "m.room.member"
+                            | "m.room.name"
+                            | "m.room.encryption"
+                            | "io.element.functional_members"
+                            | "m.rtc.slot"
+                    )
+            }
+            Filter::ToDevice(f) => matches!(
+                f.event_type.to_string().as_str(),
+                "io.element.call.encryption_keys" | "m.rtc.encryption_key"
+            ),
+            Filter::MessageLike(MessageLikeEventFilter::WithType(kind)) => {
+                match kind.to_string().as_str() {
+                    "m.rtc.notification"
+                    | "org.matrix.msc4075.rtc.notification"
+                    | "m.call.notify" => send,
+                    "m.rtc.decline" | "org.matrix.msc4310.rtc.decline" => !send,
+                    "io.element.call.encryption_keys" | "io.element.call.reaction" => true,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+impl CapabilitiesProvider for Permissions {
+    async fn acquire_capabilities(&self, mut requested: Capabilities) -> Capabilities {
+        requested.read.retain(|f| self.allows(f, false));
+        requested.send.retain(|f| self.allows(f, true));
+        requested.download_file = false;
+        requested
+    }
+}
+
+fn settings(
+    parent: &str,
+    direct: bool,
+    ongoing: bool,
+    video: bool,
+) -> Result<WidgetSettings, url::ParseError> {
+    let intent = match (direct, ongoing, video) {
+        (true, true, false) => Intent::JoinExistingDmVoice,
+        (true, false, false) => Intent::StartCallDmVoice,
+        (true, true, true) => Intent::JoinExistingDm,
+        (true, false, true) => Intent::StartCallDm,
+        (false, true, _) => Intent::JoinExisting,
+        (false, false, _) => Intent::StartCall,
+    };
+    let settings = WidgetSettings::new_virtual_element_call_widget(
+        VirtualElementCallWidgetProperties {
+            element_call_url: ELEMENT.into(),
+            widget_id: uuid::Uuid::new_v4().to_string(),
+            parent_url: Some(parent.into()),
+            encryption: EncryptionSystem::PerParticipantKeys,
+            ..Default::default()
+        },
+        VirtualElementCallWidgetConfig {
+            intent: Some(intent),
+            confine_to_room: Some(true),
+            skip_lobby: Some(false),
+            app_prompt: Some(false),
+            hide_screensharing: Some(cfg!(target_os = "ios")),
+            controlled_audio_devices: Some(false),
+            ..Default::default()
+        },
+    )?;
+    // SDK 0.21 has no group voice variants, but Element Call supports both intents.
+    if !video && !direct {
+        let raw = settings
+            .raw_url()
+            .as_str()
+            .replace("intent=start_call", "intent=start_call_voice")
+            .replace("intent=join_existing", "intent=join_existing_voice");
+        WidgetSettings::new(settings.widget_id().into(), true, &raw)
+    } else {
+        Ok(settings)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn restrict_widget_to_call_and_own_membership() {
+        let requested: Capabilities = serde_json::from_value(serde_json::json!([
+            "org.matrix.msc2762.receive.event:m.room.message",
+            "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+            "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@a:x_MINE_m.call",
+            "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@a:x_OTHER_m.call",
+            "org.matrix.msc2762.send.event:m.room.message",
+            "org.matrix.msc3819.send.to_device:m.rtc.encryption_key",
+            "org.matrix.msc3819.send.to_device:m.room_key"
+        ]))
+        .unwrap();
+        let grant = Permissions("@a:x_MINE".into())
+            .acquire_capabilities(requested)
+            .await;
+        assert_eq!(grant.read.len(), 1);
+        assert_eq!(grant.send.len(), 2);
+        let granted = serde_json::to_string(&grant).unwrap();
+        assert!(granted.contains("MINE_m.call") && granted.contains("m.rtc.encryption_key"));
+        assert!(!granted.contains("OTHER") && !granted.contains("m.room.message"));
+    }
+
+    #[test]
+    fn encrypted_voice_does_not_start_video_or_skip_preview() {
+        let settings = settings("http://127.0.0.1:9999", true, false, false).unwrap();
+        let url = settings.raw_url();
+        assert_eq!(
+            url.origin().ascii_serialization(),
+            "https://call.element.io"
+        );
+        assert!(url.query().is_none());
+        let hash = url.fragment().unwrap();
+        for expected in [
+            "perParticipantE2EE=true",
+            "intent=start_call_dm_voice",
+            "skipLobby=false",
+            "confineToRoom=true",
+        ] {
+            assert!(hash.contains(expected), "{expected}");
+        }
+    }
+}

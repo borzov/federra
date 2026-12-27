@@ -67,6 +67,7 @@ pub use notifications::{
     Delivery, Notice, NoticeAction, NoticeSettings, linked_event, linked_room, linked_target,
     matrix_to_url, notice_matches, protected_delivery,
 };
+mod calls;
 mod sync;
 pub use sync::{Connection, SyncFeed};
 mod text;

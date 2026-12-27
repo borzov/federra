@@ -33,6 +33,7 @@ desktop-tests = ["desktop", "gpui-kit/test-support", "objc2-app-kit?/NSWindow"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
 futures-util = "0.3"
 argon2 = "0.6"
 getrandom = "0.4"
@@ -51,7 +52,7 @@ hound = "3.5"
 tempfile = "3"
 ruma = { version = "0.18", features = ["markdown", "html-matrix", "unstable-msc3381", "compat-encrypted-stickers", "unstable-msc3245-v1-compat"] }
 gpui-kit = { version = "1.1", optional = true }
-matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "rustls-aws-lc-rs"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "rustls-aws-lc-rs", "experimental-widgets"] }
 matrix-sdk-crypto = { version = "0.21", default-features = false }
 dirs = "6"
 mime_guess = "2"
