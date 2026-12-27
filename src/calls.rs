@@ -1,4 +1,5 @@
 //! Element Call controls media and MatrixRTC membership. The SDK owns the Matrix session.
+mod bridge;
 use matrix_sdk::widget::{
     Capabilities, CapabilitiesProvider, EncryptionSystem, Filter, Intent, MessageLikeEventFilter,
     StateEventFilter, VirtualElementCallWidgetConfig, VirtualElementCallWidgetProperties,
