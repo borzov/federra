@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- On iOS, keep push notifications enabled for saved accounts and confirm before switching from a notification. Reply, mark a message read privately or mute a chat from a system banner. Message previews stay in the unlocked app.
 - Verify contacts on iOS by comparing seven emoji and transfer encrypted room keys with a passphrase through Files.
 - Customize the iOS theme, chat background, message size and read receipt display. Manage notification keywords and check the size of cached chat media before clearing it.
 - Mark visible chats read privately on iOS after half a second at the end of the conversation. Sharing typing status and public read receipts is opt-in for each account on the device.
