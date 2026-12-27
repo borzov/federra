@@ -321,7 +321,7 @@ fn synapse_encrypted_round_trip() {
             .any(|p| p.id == msg.id && p.body == "Привет")
     );
     wait(&alice);
-    assert!(alice.upload_limit().is_some_and(|limit| limit > 0));
+    assert_eq!(alice.upload_limit(), Some(8 * 1024 * 1024));
     connection.abort();
     assert!(relay.block_on(connection).unwrap_err().is_cancelled());
     wait_offline(&alice);

@@ -394,6 +394,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(read_file(dir.path()), Err(ChatError::Attachment)));
         let file = tempfile::NamedTempFile::new_in(&dir).unwrap();
+        file.as_file().set_len(LIMIT as u64).unwrap();
+        assert_eq!(read_file(file.path()).unwrap().len(), LIMIT);
         file.as_file().set_len(LIMIT as u64 + 1).unwrap();
         assert!(matches!(
             read_file(file.path()),
