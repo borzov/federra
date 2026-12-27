@@ -6,6 +6,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Find existing chats and contacts on iOS, select several people for a private encrypted group, and confirm before joining a room by address.
+- Tap an iOS chat title to browse shared media, copy Matrix links, manage members and notifications, and review room addresses, access, history visibility and encryption.
 - Search cached messages and files across iOS chats by text, sender and day. Server search is opt-in and limited to unencrypted rooms.
 - Select messages on iOS to forward them in conversation order or delete your own after confirmation. Inspect cached edits and event JSON, and export local chat history as TXT, HTML or JSON.
 - Review and reorder up to ten attachments on iOS, caption each file, paste images, and choose whether to forward a caption.
