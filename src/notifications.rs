@@ -70,7 +70,9 @@ impl Session {
                 self.client
                     .send(Request::new())
                     .with_request_config(
-                        matrix_sdk::config::RequestConfig::default().disable_retry(),
+                        matrix_sdk::config::RequestConfig::default()
+                            .timeout(std::time::Duration::from_secs(8))
+                            .disable_retry(),
                     )
                     .await
             })

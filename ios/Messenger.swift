@@ -109,6 +109,8 @@ struct Inbox: View {
     @State private var privacy = ChatPrivacy(tag: nil)
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
+    @State private var switchNotice: NoticeRoute?
+    @State private var retryNotice: NoticeRoute?
 
     @State private var pendingDevice: String?
     @State private var pendingContacts = [ContactRequest]()
@@ -256,8 +258,26 @@ struct Inbox: View {
         }
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, _ in followNotice() }
-        .onChange(of: phase) { _, _ in followNotice() }
+        .onChange(of: phase) { _, phase in
+            if phase != .active { notifications.preview = nil }
+            followNotice()
+        }
+        .onChange(of: busy) { _, _ in followNotice() }
         .onChange(of: notifications.route) { _, _ in followNotice() }
+        .alert("Переключить аккаунт для этого уведомления?", isPresented: Binding(
+            get: { switchNotice != nil }, set: { if !$0 { switchNotice = nil } }
+        ), presenting: switchNotice) { route in
+            Button("Продолжить") { switchProfile(route) }
+            Button("Отмена", role: .cancel) {
+                if notifications.route == route { notifications.route = nil }
+            }
+        } message: { route in Text(verbatim: notifications.profiles[route.tag ?? ""] ?? "") }
+        .alert("Не удалось открыть уведомление. Проверьте подключение и доступ к чату.", isPresented: Binding(
+            get: { retryNotice != nil }, set: { if !$0 { retryNotice = nil } }
+        ), presenting: retryNotice) { route in
+            Button("Повторить") { notifications.route = route }
+            Button("Отмена", role: .cancel) {}
+        }
         .sheet(isPresented: $showRecovery) {
             if let session {
                 NavigationStack {
@@ -271,7 +291,7 @@ struct Inbox: View {
             }
         }
         .task { if !checked { await restore() } }
-        .task(id: session != nil) {
+        .task(id: session.map(ObjectIdentifier.init)) {
             guard let session else { return }
             privacy = ChatPrivacy(tag: session.deviceLabel())
             await notifications.attach(session)
@@ -312,7 +332,26 @@ struct Inbox: View {
                 }
             }
         }
-        .overlay(alignment: .top) { if busy { ProgressView() } }
+        .overlay(alignment: .top) {
+            if busy { ProgressView() }
+            else if phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
+                Button {
+                    notifications.receive(NoticeRoute(room: notice.room, tag: tag, event: notice.event))
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: notice.title).font(.headline).lineLimit(1)
+                        Text(verbatim: notice.body).lineLimit(2)
+                    }
+                    .padding().frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain).padding(.horizontal)
+                .task(id: notice.event) {
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled { notifications.preview = nil }
+                }
+            }
+        }
     }
 
     private func contactButton(_ request: ContactRequest) -> some View {
@@ -529,6 +568,7 @@ struct Inbox: View {
             drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
             rooms = cached
             session = client
+            if client == nil { await notifications.attach(nil) }
             checked = true
         } catch let error as ChatError {
             failure = errorMessage(error: error)
@@ -723,14 +763,48 @@ struct Inbox: View {
     }
 
     private func followNotice(afterOnlineRefresh: Bool = false) {
-        guard phase == .active, !lock.locked, session != nil, connection != .expired, let route = notifications.route,
-              let settings = notifications.settings else { return }
-        if !route.matches(settings) {
+        guard let route = notifications.route, !busy, checked, connection != .expired,
+              notifications.attached(to: session) else { switchNotice = nil; return }
+        switch route.destination(notifications.settings, profiles: notifications.profiles,
+                                 unlocked: phase == .active && !lock.locked) {
+        case .wait: return
+        case .confirm:
+            switchNotice = route
+            return
+        case .reject:
             notifications.route = nil
+            return
+        case .current: switchNotice = nil
+        }
+        guard let session else { return }
+        if let action = route.action, let event = route.event, let tag = route.tag {
+            guard connection != nil else { return }
+            notifications.route = nil
+            guard connection == .online else { retryNotice = route; return }
+            busy = true
+            let before = Date()
+            Task {
+                defer { busy = false }
+                guard self.session === session, !lock.locked, phase == .active else {
+                    retryNotice = route
+                    return
+                }
+                do {
+                    try await Task.detached {
+                        try session.applyNotice(tag: tag, room: route.room, event: event, action: action)
+                    }.value
+                    if action == .read { await notifications.clearRead(room: route.room, before: before, for: session) }
+                } catch {
+                    if self.session === session { retryNotice = route }
+                }
+            }
             return
         }
         guard let room = rooms.first(where: { $0.id == route.room && !$0.invited }) else {
-            if afterOnlineRefresh { notifications.route = nil }
+            if afterOnlineRefresh {
+                notifications.route = nil
+                retryNotice = route
+            }
             return
         }
         notifications.route = nil
@@ -745,6 +819,37 @@ struct Inbox: View {
             notifications.target = nil
             organization = OrganizationSelection(action: .room(id: room.id))
         } else { selected = room }
+    }
+
+    private func switchProfile(_ route: NoticeRoute) {
+        guard !busy, let tag = route.tag, notifications.route == route,
+              phase == .active, !lock.locked else { return }
+        let previous = session
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let (next, cached, saved) = try await Task.detached {
+                    guard let profile = try savedNoticeProfiles(active: previous).first(where: { $0.settings.tag == tag })
+                    else { throw ChatError.Notifications }
+                    let next = profile.session
+                    try next.checkNoticeTarget(tag: tag, room: route.room)
+                    return (next, try next.cachedChats(), try next.savedDrafts())
+                }.value
+                guard session === previous, notifications.route == route, connection != .expired,
+                      phase == .active, !lock.locked else { return }
+                try next.activateNotice(active: previous, tag: tag)
+                clearAccount(keepRegistration: true)
+                drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
+                rooms = cached
+                session = next
+                notifications.route = route
+            } catch {
+                guard session === previous, notifications.route == route else { return }
+                notifications.route = nil
+                retryNotice = route
+            }
+        }
     }
 
     private func refresh(_ client: Session) async {
@@ -781,17 +886,26 @@ struct Inbox: View {
                 try await Task.detached {
                     if pause { try client.pauseAccount() } else { try client.logout() }
                 }.value
-                clearAccount()
+                clearAccount(keepRegistration: pause)
             } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
         }
     }
 
-    private func clearAccount() {
+    private func clearAccount(keepRegistration: Bool = false) {
+        retryNotice = nil
+        switchNotice = nil
+        password = ""
+        registrationToken = ""
+        target = nil
+        server = ""
+        registering = false
+        showStart = false
+        confirmLogout = false
         termsAccepted = false
         showSearch = false
         privacy = ChatPrivacy(tag: nil)
         organization = nil
-        notifications.reset()
+        notifications.reset(keepRegistration: keepRegistration)
         showAccount = false
         selected = nil
         invitation = nil
