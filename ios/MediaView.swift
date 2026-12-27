@@ -221,6 +221,7 @@ private struct LocationComposer: View {
 }
 
 struct VoiceButton: View {
+    @EnvironmentObject private var calls: Calls
     @EnvironmentObject private var playback: VoicePlayback
     let session: Session
     let room: Chat
@@ -233,8 +234,11 @@ struct VoiceButton: View {
             showing = true
         }
         .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+        .disabled(calls.info != nil || calls.starting)
         .sheet(isPresented: $showing) {
             VoiceRecorder(session: session, room: room, reload: reload)
+                .onAppear { calls.recording = true }
+                .onDisappear { calls.recording = false }
                 .presentationDetents([.medium, .large])
         }
     }

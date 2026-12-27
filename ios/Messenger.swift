@@ -256,6 +256,7 @@ struct Inbox: View {
                 login.safeAreaInset(edge: .bottom) { statusMessages }
             }
         }
+        .modifier(CallOverlay(session: session, rooms: rooms))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, _ in followNotice() }
         .onChange(of: phase) { _, phase in
@@ -962,6 +963,7 @@ struct SessionHelp: View {
 }
 
 struct Conversation: View {
+    @EnvironmentObject private var calls: Calls
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
     let privacy: ChatPrivacy
@@ -1226,6 +1228,19 @@ struct Conversation: View {
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if room.encrypted && !room.space && !room.invited {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Аудиозвонок", systemImage: "phone") {
+                            calls.request = .init(room: room.id, video: false, answer: nil)
+                        }
+                        Button("Видеозвонок", systemImage: "video") {
+                            calls.request = .init(room: room.id, video: true, answer: nil)
+                        }
+                    } label: { Label("Аудиозвонок", systemImage: "phone") }
+                    .disabled(!online || calls.recording || calls.starting || calls.info != nil)
+                }
+            }
             ToolbarItem(placement: .principal) {
                 Button {
                     organization = OrganizationSelection(action: .room(id: room.id))

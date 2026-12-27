@@ -497,6 +497,8 @@
     "end_call": "Завершить звонок",
     "incoming_call": "Входящий звонок",
     "video_call": "Видеозвонок",
-    "voice_call": "Аудиозвонок"
+    "voice_call": "Аудиозвонок",
+    "unsigned_devices_detected_keys_are_withheld_in": "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
+    "minimize": "Свернуть"
   }
 }
