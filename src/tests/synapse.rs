@@ -1083,37 +1083,62 @@ fn check_call_bridge(session: &Session, launch: &CallLaunch) {
     };
 
     session.runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10),async {
-            let url=url::Url::parse(&launch.url).unwrap();
-            let host=format!("127.0.0.1:{}",url.port().unwrap());
-            let mut request=format!("ws://{host}/call").into_client_request().unwrap();
-            request.headers_mut().insert("Origin",url.origin().ascii_serialization().parse().unwrap());
-            request.headers_mut().insert("Sec-WebSocket-Protocol",url.fragment().unwrap().parse().unwrap());
-            let stream=tokio::net::TcpStream::connect(host).await.unwrap();
-            let (mut socket,_)=client_async(request,stream).await.unwrap();
-            let raw=socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let hello:Value=serde_json::from_str(&raw).unwrap();
-            let widget=hello["id"].as_str().unwrap();
-            assert!(hello["url"].as_str().unwrap().contains("perParticipantE2EE=true"));
-            for (action,data) in [("content_loaded",json!({})),("org.matrix.msc4157.update_delayed_event",json!({"delay_id":"other","action":"cancel"}))] {
-                let packet=json!({"api":"fromWidget","action":action,"widgetId":widget,"data":data,"requestId":action});
-                socket.send(Message::Text(packet.to_string().into())).await.unwrap();
+        let exchange = async {
+            let url = url::Url::parse(&launch.url).unwrap();
+            let host = format!("127.0.0.1:{}", url.port().unwrap());
+            let mut request = format!("ws://{host}/call").into_client_request().unwrap();
+            request.headers_mut().insert(
+                "Origin",
+                url.origin().ascii_serialization().parse().unwrap(),
+            );
+            request.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                url.fragment().unwrap().parse().unwrap(),
+            );
+            let stream = tokio::net::TcpStream::connect(host).await.unwrap();
+            let (mut socket, _) = client_async(request, stream).await.unwrap();
+            let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let hello: Value = serde_json::from_str(&raw).unwrap();
+            let widget = hello["id"].as_str().unwrap();
+            assert!(
+                hello["url"]
+                    .as_str()
+                    .unwrap()
+                    .contains("perParticipantE2EE=true")
+            );
+            for (action, data) in [
+                ("content_loaded", json!({})),
+                (
+                    "org.matrix.msc4157.update_delayed_event",
+                    json!({"delay_id":"other","action":"cancel"}),
+                ),
+            ] {
+                let packet = json!({"api":"fromWidget","action":action,"widgetId":widget,"data":data,"requestId":action});
+                socket
+                    .send(Message::Text(packet.to_string().into()))
+                    .await
+                    .unwrap();
             }
-            let mut denied=false;
-            let mut requested=false;
+            let mut denied = false;
+            let mut requested = false;
             while !(denied && requested) {
-                let raw=socket.next().await.unwrap().unwrap().into_text().unwrap();
-                let reply:Value=serde_json::from_str(&raw).unwrap();
-                assert!(reply["widgetId"]==widget);
-                denied |= reply["response"]["error"]["message"]=="Forbidden";
-                requested |= reply["action"]=="capabilities";
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(reply["widgetId"], widget);
+                denied |= reply["response"]["error"]["message"] == "Forbidden";
+                requested |= reply["action"] == "capabilities";
             }
             session.end_call(launch.id.clone());
             loop {
-                let raw=socket.next().await.unwrap().unwrap().into_text().unwrap();
-                let reply:Value=serde_json::from_str(&raw).unwrap();
-                if reply["action"]=="im.vector.hangup"{break;}
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                if reply["action"] == "im.vector.hangup" {
+                    break;
+                }
             }
-        }).await.expect("call bridge stalled");
+        };
+        tokio::time::timeout(Duration::from_secs(10), exchange)
+            .await
+            .expect("call bridge stalled");
     });
 }

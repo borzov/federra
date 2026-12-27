@@ -14,6 +14,13 @@ use matrix_sdk::widget::{
 const ELEMENT: &str = "https://call.element.io";
 const MEMBERS: &str = "org.matrix.msc3401.call.member";
 
+pub(crate) fn trusted_invite(protection: crate::MessageProtection) -> bool {
+    matches!(
+        protection,
+        crate::MessageProtection::Verified | crate::MessageProtection::Signed
+    )
+}
+
 // An events override on /createRoom replaces the entire server policy on Synapse.
 // Extend the generated policy only on creation. A denied change must not duplicate the room.
 pub(crate) async fn enable_group_calls(room: &matrix_sdk::Room) {
@@ -146,6 +153,22 @@ fn settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_plaintext_and_changed_sender_invitations() {
+        use crate::MessageProtection::*;
+        for kind in [
+            Plain,
+            PlainInEncryptedRoom,
+            Undecrypted,
+            IdentityChanged,
+            Unsigned,
+            MismatchedSender,
+        ] {
+            assert!(!trusted_invite(kind));
+        }
+        assert!(trusted_invite(Signed) && trusted_invite(Verified));
+    }
+
     #[tokio::test]
     async fn restrict_widget_to_call_and_own_membership() {
         let requested: Capabilities = serde_json::from_value(serde_json::json!([

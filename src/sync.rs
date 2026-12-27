@@ -471,10 +471,8 @@ async fn listen(
                                 event,
                                 AnySyncMessageLikeEvent::RtcNotification(_)
                                     | AnySyncMessageLikeEvent::RtcDecline(_)
-                            ) && matches!(
-                                MessageProtection::of(item, true),
-                                MessageProtection::Verified | MessageProtection::Signed
-                            ) && let Some(joined) = &joined
+                            ) && calls::trusted_invite(MessageProtection::of(item, true))
+                                && let Some(joined) = &joined
                             {
                                 calls
                                     .lock()

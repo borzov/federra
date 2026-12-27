@@ -248,14 +248,14 @@ impl Line {
     }
 
     fn check_caller(&mut self, call: &CallInfo, local: bool, own: bool, caller: bool, at: u64) {
-        if self.answering && local {
+        if self.seen_caller && !caller {
+            self.finish(&call.id, CallPhase::Missed, at);
+        } else if self.answering && local {
             self.answering = false;
         } else if own {
             self.finish(&call.id, CallPhase::Ended, at);
         } else if caller {
             self.seen_caller = true;
-        } else if self.seen_caller {
-            self.finish(&call.id, CallPhase::Missed, at);
         }
     }
 }
@@ -320,6 +320,7 @@ mod tests {
         for (local, own, caller, expected) in [
             (false, false, false, CallPhase::Missed),
             (false, true, true, CallPhase::Ended),
+            (true, true, false, CallPhase::Missed),
             (true, true, true, CallPhase::Connecting),
         ] {
             let mut line = Line::default();
@@ -331,7 +332,7 @@ mod tests {
             assert_eq!(line.info(13).unwrap().phase, expected);
             assert_eq!(
                 stop.try_recv(),
-                Err(if local {
+                Err(if !expected.terminal() {
                     oneshot::error::TryRecvError::Empty
                 } else {
                     oneshot::error::TryRecvError::Closed

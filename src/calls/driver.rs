@@ -9,7 +9,7 @@ use matrix_sdk_crypto::{IdentityState, RoomIdentityProvider};
 use ruma::api::client::rtc::RtcTransport;
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -41,9 +41,9 @@ impl Session {
             tokio::select! {
                 _ = &mut stop => None,
                 result = timeout(Duration::from_secs(20), async {
-                    let guard=feed.call_guard.clone().lock_owned().await;
-                    let (bridge,call)=self.prepare_call(&room,video,answering.is_some()).await?;
-                    Some((bridge,call,guard))
+                    let guard = feed.call_guard.clone().lock_owned().await;
+                    let (bridge, call) = self.prepare_call(&room, video, answering.is_some()).await?;
+                    Some((bridge, call, guard))
                 }) => result.ok().flatten(),
             }
         });
@@ -57,15 +57,15 @@ impl Session {
         };
         let calls = feed.calls.clone();
         self.runtime.spawn(async move {
-            let _guard=guard;
+            let _guard = guard;
             let phase = tokio::select! {
                 _ = &mut stop => CallPhase::Ended,
-                result = timeout(Duration::from_secs(45),bridge.connect(ELEMENT.into())) => match result {
-                    Ok(Some(socket)) => call.run(socket,&calls,&id,stop).await,
+                result = timeout(Duration::from_secs(45), bridge.connect(ELEMENT.into())) => match result {
+                    Ok(Some(socket)) => call.run(socket, &calls, &id, stop).await,
                     _ => CallPhase::Failed,
                 }
             };
-            calls.lock().unwrap_or_else(|e|e.into_inner()).finish(&id,phase,now());
+            calls.lock().unwrap_or_else(|e| e.into_inner()).finish(&id, phase, now());
         });
         Ok(launch)
     }
@@ -139,6 +139,14 @@ struct Call {
     strict: bool,
 }
 
+fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
+    match identity {
+        Some(IdentityState::PinViolation | IdentityState::VerificationViolation) => false,
+        None => !strict,
+        _ => true,
+    }
+}
+
 async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
     let Some(users) = body["messages"].as_object() else {
         return false;
@@ -149,17 +157,12 @@ async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
         let Ok(user) = ruma::UserId::parse(user) else {
             return false;
         };
-        match room.user_identity(&user).await {
-            Some(identity)
-                if matches!(
-                    room.state_of(&identity),
-                    IdentityState::PinViolation | IdentityState::VerificationViolation
-                ) =>
-            {
-                return false;
-            }
-            None if strict => return false,
-            _ => {}
+        let identity = room
+            .user_identity(&user)
+            .await
+            .map(|identity| room.state_of(&identity));
+        if !trusted_identity(identity, strict) {
+            return false;
         }
         let Some(devices) = devices.as_object() else {
             return false;
@@ -232,6 +235,45 @@ async fn write(socket: &mut WebSocket, message: String) -> Result<(), ()> {
     .map_err(|_| ())
 }
 
+#[derive(Default)]
+struct Progress {
+    joined: bool,
+    lost: Option<Instant>,
+}
+
+// Element Call owns the media connection. We observe its join signal and both memberships.
+impl Progress {
+    fn phase(
+        &mut self,
+        request: Option<Instant>,
+        local: bool,
+        peer: bool,
+        direct: bool,
+        at: Instant,
+    ) -> CallPhase {
+        let Some(start) = request else {
+            return CallPhase::Connecting;
+        };
+        if local && peer {
+            self.joined = true;
+            self.lost = None;
+            CallPhase::Active
+        } else if self.joined {
+            if at.duration_since(*self.lost.get_or_insert(at)) >= Duration::from_secs(45) {
+                CallPhase::Failed
+            } else {
+                CallPhase::Reconnecting
+            }
+        } else if !local && at.duration_since(start) >= Duration::from_secs(45) {
+            CallPhase::Failed
+        } else if direct && at.duration_since(start) >= Duration::from_secs(65) {
+            CallPhase::Missed
+        } else {
+            CallPhase::Connecting
+        }
+    }
+}
+
 impl Call {
     async fn run(
         self,
@@ -248,107 +290,163 @@ impl Call {
         let permissions = Permissions(format!("{}_{}", self.room.own_user_id(), self.device));
         let (driver, handle) = WidgetDriver::new(self.settings);
         let mut tick = interval(Duration::from_secs(1));
-        let mut joined = false;
-        let mut lost = None;
-        let mut alone = None;
-        let relay = relay(
-            &self.room,
-            &self.transports,
-            self.strict,
-            &widget,
-            &handle,
-            socket,
-            stop,
-        );
+        let mut progress = Progress::default();
+        let channel = Channel {
+            room: &self.room,
+            transports: &self.transports,
+            strict: self.strict,
+            widget: &widget,
+            handle: &handle,
+            request: OnceLock::new(),
+        };
+        let relay = channel.relay(socket, stop);
         let driver = driver.run(self.room.clone(), permissions);
         tokio::pin!(relay, driver);
         loop {
             tokio::select! {
                 _ = &mut driver => return CallPhase::Failed,
-                result = &mut relay =>return match result {Ok(phase)=>phase, Err(())=>CallPhase::Failed},
+                result = &mut relay => return result.unwrap_or(CallPhase::Failed),
                 _ = tick.tick() => {
-                    if self.room.state()!=RoomState::Joined || !self.room.encryption_state().is_encrypted() {return CallPhase::Failed;}
-                    let present=self.room.is_device_in_active_room_call(self.room.own_user_id(),&self.device);
-                    // Membership is observable here. Media connection and quality belong to Element Call.
-                    let peer=self.room.active_room_call_participants().iter().any(|m|m!=self.room.own_user_id());
-                    let phase = if present && peer {
-                        joined=true;
-                        lost=None;
-                        alone=None;
-                        CallPhase::Active
-                    } else if joined {
-                        if lost.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(45) {return CallPhase::Failed;}
-                        CallPhase::Reconnecting
-                    } else {
-                        if present && self.room.direct_targets_length()>0 && alone.get_or_insert_with(Instant::now).elapsed()>Duration::from_secs(65) {return CallPhase::Missed;}
-                        CallPhase::Connecting
-                    };
-                    calls.lock().unwrap_or_else(|e|e.into_inner()).transition(id,phase,now());
+                    if self.room.state() != RoomState::Joined || !self.room.encryption_state().is_encrypted() {
+                        return CallPhase::Failed;
+                    }
+                    let present = self.room.is_device_in_active_room_call(self.room.own_user_id(), &self.device);
+                    let peer = self.room.active_room_call_participants().iter().any(|m| m != self.room.own_user_id());
+                    let phase = progress.phase(
+                        channel.request.get().copied(), present, peer,
+                        self.room.direct_targets_length() > 0, Instant::now(),
+                    );
+                    if matches!(phase, CallPhase::Failed | CallPhase::Missed) { return phase; }
+                    calls.lock().unwrap_or_else(|e| e.into_inner()).transition(id, phase, now());
                 }
             }
         }
     }
 }
 
-async fn relay(
-    room: &Room,
-    transports: &[RtcTransport],
+struct Channel<'a> {
+    room: &'a Room,
+    transports: &'a [RtcTransport],
     strict: bool,
-    widget: &str,
-    handle: &WidgetDriverHandle,
-    mut socket: WebSocket,
-    mut stop: oneshot::Receiver<()>,
-) -> Result<CallPhase, ()> {
-    let mut ending = false;
-    let grace = Duration::from_secs(3);
-    let mut deadline = Instant::now() + Duration::from_secs(90);
-    let mut delay = None;
-    let mut joined = false;
-    loop {
-        tokio::select! {
-            _=tokio::time::sleep_until(deadline), if ending || !joined =>return if ending {Ok(CallPhase::Ended)} else {Err(())},
-            _=&mut stop, if !ending=>{
-                ending=true;
-                deadline=Instant::now()+grace;
-                let hangup=json!({"api":"toWidget","widgetId":widget,"action":"im.vector.hangup","requestId":uuid::Uuid::new_v4().to_string(),"data":{}});
-                write(&mut socket,hangup.to_string()).await?;
-            }
-            message=handle.recv()=> {
-                let raw=message.ok_or(())?;
-                let packet: Value=serde_json::from_str(&raw).map_err(|_|())?;
-                if !for_widget(&packet,room.room_id().as_str()) {continue;}
-                if packet["action"]=="send_event" && let Some(id)=packet["response"]["delay_id"].as_str() {delay=Some(id.to_owned());}
-                write(&mut socket,raw).await?;
-            }
-            message=socket.recv()=>{
-                let Some(Ok(Message::Text(raw)))=message else {return Err(())};
-                let mut packet:Value=serde_json::from_str(raw.as_str()).map_err(|_|())?;
-                if packet["widgetId"]!=widget {return Err(())}
-                if packet["api"]=="fromWidget" {
-                    if packet["action"]=="send_to_device" && !timeout(Duration::from_secs(3),trusted_recipients(&packet["data"],room,strict)).await.unwrap_or(false) {
-                        return Ok(CallPhase::Untrusted);
-                    }
-                    if !permitted(&packet,room,transports,delay.as_deref()) {
-                        packet["response"]=json!({"error":{"message":"Forbidden"}});
-                        write(&mut socket,packet.to_string()).await?;
-                        continue;
-                    }
-                    let action=packet["action"].as_str().unwrap_or_default();
-                    if action=="content_loaded" && !ending {
-                        deadline=Instant::now()+Duration::from_secs(180);
-                    }
-                    if action=="io.element.join" {joined=true;}
-                    if matches!(action,"im.vector.hangup"|"io.element.close"|"io.element.device_mute"|"io.element.join"){
-                        if matches!(action,"im.vector.hangup"|"io.element.close") && !ending {ending=true;deadline=Instant::now()+grace;}
-                        packet["response"]=json!({});
-                        write(&mut socket,packet.to_string()).await?;
-                        continue;
-                    }
+    widget: &'a str,
+    handle: &'a WidgetDriverHandle,
+    request: OnceLock<Instant>,
+}
+
+impl Channel<'_> {
+    async fn relay(
+        &self,
+        mut socket: WebSocket,
+        mut stop: oneshot::Receiver<()>,
+    ) -> Result<CallPhase, ()> {
+        let Self {
+            room,
+            transports,
+            strict,
+            widget,
+            handle,
+            request,
+        } = self;
+        let mut ending = false;
+        let grace = Duration::from_secs(3);
+        let mut deadline = Instant::now() + Duration::from_secs(90);
+        let mut delay = None;
+
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline), if ending || request.get().is_none() => {
+                    return if ending { Ok(CallPhase::Ended) } else { Err(()) };
                 }
-                if !handle.send(raw.to_string()){return Err(())}
+                _ = &mut stop, if !ending => {
+                    ending = true;
+                    deadline = Instant::now() + grace;
+                    let hangup = json!({"api":"toWidget","widgetId":widget,"action":"im.vector.hangup","requestId":uuid::Uuid::new_v4().to_string(),"data":{}});
+                    write(&mut socket, hangup.to_string()).await?;
+                }
+                message = handle.recv() => {
+                    let raw = message.ok_or(())?;
+                    let packet: Value = serde_json::from_str(&raw).map_err(|_|())?;
+                    if !for_widget(&packet, room.room_id().as_str()) {continue;}
+                    if packet["action"] == "send_event" && let Some(id) = packet["response"]["delay_id"].as_str() {
+                        delay = Some(id.to_owned());
+                    }
+                    write(&mut socket, raw).await?;
+                }
+                message = socket.recv() => {
+                    let Some(Ok(Message::Text(raw))) = message else {return Err(())};
+                    let mut packet: Value = serde_json::from_str(raw.as_str()).map_err(|_|())?;
+                    if packet["widgetId"] != *widget {return Err(())}
+                    if packet["api"] == "fromWidget" {
+                        if packet["action"] == "send_to_device" && !timeout(
+                            Duration::from_secs(3), trusted_recipients(&packet["data"], room, *strict)
+                        ).await.unwrap_or(false) {
+                            return Ok(CallPhase::Untrusted);
+                        }
+                        if !permitted(&packet, room, transports, delay.as_deref()) {
+                            packet["response"] = json!({"error":{"message":"Forbidden"}});
+                            write(&mut socket, packet.to_string()).await?;
+                            continue;
+                        }
+                        let action = packet["action"].as_str().unwrap_or_default();
+                        if action == "content_loaded" && !ending {
+                            deadline = Instant::now() + Duration::from_secs(180);
+                        }
+                        if action == "io.element.join" {request.get_or_init(Instant::now);}
+                        if matches!(action, "im.vector.hangup" | "io.element.close" | "io.element.device_mute" | "io.element.join") {
+                            if matches!(action, "im.vector.hangup" | "io.element.close") && !ending {
+                                ending = true;
+                                deadline = Instant::now() + grace;
+                            }
+                            packet["response"] = json!({});
+                            write(&mut socket, packet.to_string()).await?;
+                            continue;
+                        }
+                    }
+                    if !handle.send(raw.to_string()){return Err(())}
+                }
             }
         }
     }
+}
+
+#[test]
+fn joining_needs_widget_and_memberships_and_expires_on_disconnect() {
+    let start = Instant::now();
+    let later = start + Duration::from_secs(46);
+    let mut progress = Progress::default();
+    assert_eq!(
+        progress.phase(None, true, true, true, start),
+        CallPhase::Connecting
+    );
+    assert_eq!(
+        progress.phase(Some(start), false, true, true, later),
+        CallPhase::Failed
+    );
+    assert_eq!(
+        progress.phase(Some(start), true, true, true, start),
+        CallPhase::Active
+    );
+    assert_eq!(
+        progress.phase(Some(start), true, false, true, start),
+        CallPhase::Reconnecting
+    );
+    assert_eq!(
+        progress.phase(Some(start), true, false, true, later),
+        CallPhase::Failed
+    );
+}
+
+#[test]
+fn changed_identity_never_receives_new_call_keys() {
+    for strict in [true, false] {
+        assert!(!trusted_identity(Some(IdentityState::PinViolation), strict));
+        assert!(!trusted_identity(
+            Some(IdentityState::VerificationViolation),
+            strict
+        ));
+        assert!(trusted_identity(Some(IdentityState::Verified), strict));
+    }
+    assert!(!trusted_identity(None, true));
 }
 
 #[test]
