@@ -6,6 +6,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Customize the iOS theme, chat background, message size and read receipt display. Manage notification keywords and check the size of cached chat media before clearing it.
+- Mark visible chats read privately on iOS after half a second at the end of the conversation. Sharing typing status and public read receipts is opt-in for each account on the device.
 - Find existing chats and contacts on iOS, select several people for a private encrypted group, and confirm before joining a room by address.
 - Tap an iOS chat title to browse shared media, copy Matrix links, manage members and notifications, and review room addresses, access, history visibility and encryption.
 - Search cached messages and files across iOS chats by text, sender and day. Server search is opt-in and limited to unencrypted rooms.
