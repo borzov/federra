@@ -1,5 +1,6 @@
 //! Element Call controls media and MatrixRTC membership. The SDK owns the Matrix session.
 mod bridge;
+mod driver;
 mod line;
 pub(super) use line::Line;
 pub use line::{CallInfo, CallPhase};
@@ -52,7 +53,7 @@ impl Permissions {
                     | "org.matrix.msc4075.rtc.notification"
                     | "m.call.notify" => send,
                     "m.rtc.decline" | "org.matrix.msc4310.rtc.decline" => !send,
-                    "io.element.call.encryption_keys" | "io.element.call.reaction" => true,
+                    "io.element.call.reaction" => true,
                     _ => false,
                 }
             }
@@ -86,7 +87,7 @@ fn settings(
     };
     let settings = WidgetSettings::new_virtual_element_call_widget(
         VirtualElementCallWidgetProperties {
-            element_call_url: ELEMENT.into(),
+            element_call_url: format!("{ELEMENT}/room"),
             widget_id: uuid::Uuid::new_v4().to_string(),
             parent_url: Some(parent.into()),
             encryption: EncryptionSystem::PerParticipantKeys,
@@ -147,6 +148,7 @@ mod tests {
             url.origin().ascii_serialization(),
             "https://call.element.io"
         );
+        assert_eq!(url.path(), "/room");
         assert!(url.query().is_none());
         let hash = url.fragment().unwrap();
         for expected in [

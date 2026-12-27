@@ -22,13 +22,14 @@ pub enum CallPhase {
     Missed,
     Declined,
     Failed,
+    Untrusted,
 }
 
 impl CallPhase {
     fn terminal(self) -> bool {
         matches!(
             self,
-            Self::Ended | Self::Missed | Self::Declined | Self::Failed
+            Self::Ended | Self::Missed | Self::Declined | Self::Failed | Self::Untrusted
         )
     }
 }

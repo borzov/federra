@@ -336,6 +336,8 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
+    #[error("{}", crate::tr::call_unavailable())]
+    Call,
     #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,
     #[error("{}", crate::tr::could_not_update_the_poll_check_the())]

@@ -1042,4 +1042,20 @@ fn matrix_rtc() {
         transports[0].data()["livekit_service_url"],
         "https://rtc.invalid"
     );
+
+    wait(&session);
+    let id = session
+        .start_chat(String::new(), Some("Call".into()))
+        .unwrap();
+    let url = session.start_call(id.clone(), false, None).unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    assert!(session.start_call(id.clone(), true, None).is_err());
+    let first = session.call_info().unwrap();
+    session.end_call(first.id.clone());
+    session.start_call(id, true, None).unwrap();
+    session.end_call(first.id);
+    let second = session.call_info().unwrap();
+    assert_eq!(second.phase, CallPhase::Outgoing);
+    assert!(second.video);
+    session.end_call(second.id);
 }
