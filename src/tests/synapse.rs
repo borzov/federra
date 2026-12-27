@@ -1024,3 +1024,22 @@ fn backup_version(session: &Session) -> String {
 
 mod pairing;
 use pairing::{verify_pair, verify_qr};
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc.sh"]
+fn matrix_rtc() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::env::var("ELEMENT_TEST_PORT").unwrap().parse().unwrap();
+    let session = device(port, "caller", dir.path(), "fixture", None);
+    let transports = session
+        .runtime
+        .block_on(session.client.discover_rtc_transports())
+        .unwrap()
+        .unwrap();
+    assert_eq!(transports.len(), 1);
+    assert_eq!(transports[0].transport_type(), "livekit");
+    assert_eq!(
+        transports[0].data()["livekit_service_url"],
+        "https://rtc.invalid"
+    );
+}
