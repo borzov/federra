@@ -52,9 +52,9 @@ targets:
         APNS_ENVIRONMENT: development
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Share your location in a chat when you choose to.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record voice messages to send in chats.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record voice messages and use the microphone in calls.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Use Face ID to unlock Federra on this device.
-        INFOPLIST_KEY_NSCameraUsageDescription: Scan the verification QR code on your other Matrix device.
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan verification codes and use the camera in video calls.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         SWIFT_VERSION: "5.0"
