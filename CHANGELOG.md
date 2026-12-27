@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- On iOS, browse messages grouped by author and day, jump to unread messages, see who shared a read receipt, and open older pins from the conversation header.
 - Switch between Chats and Settings on iOS, filter chats by folder, see room and contact photos, and swipe to mark a chat unread or read privately, change favourites, archive or mute.
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
 - Configure privacy-by-default toggles in General settings for sending typing indicators and publishing public read receipts on auto-read, and mark chats as unread (`m.marked_unread`) from the sidebar right-click or chat header menus.
