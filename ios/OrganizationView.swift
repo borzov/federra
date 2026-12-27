@@ -124,8 +124,11 @@ struct SavedAccounts: View {
                 ForEach(accounts, id: \.slot) { account in
                     Button { select(account.slot) } label: { Text(verbatim: account.label) }
                 }
+            } else if failed {
+                Text("Не удалось прочитать связку ключей.").foregroundStyle(.red)
+            } else {
+                ProgressView()
             }
-            if failed { Text("Не удалось прочитать связку ключей.").foregroundStyle(.red) }
         } header: {
             if accounts?.isEmpty == false { Text("Сохранённые аккаунты") }
         }

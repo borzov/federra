@@ -175,10 +175,7 @@ fn synapse_encrypted_round_trip() {
         }
         wait(&bob);
     }
-    assert!(matches!(
-        bob.avatar_thumbnail(Some(&id)),
-        Err(ChatError::MissingRoom)
-    ));
+    assert!(matches!(bob.room_avatar(&id), Err(ChatError::MissingRoom)));
     assert!(matches!(
         bob.member_thumbnail(&id, "@alice:localhost"),
         Err(ChatError::MissingRoom)
@@ -206,6 +203,13 @@ fn synapse_encrypted_round_trip() {
         msg.protection,
         MessageProtection::Signed | MessageProtection::Verified
     ));
+    let preview = alice
+        .cached_chats()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id)
+        .unwrap();
+    assert_eq!(preview.latest_event.as_deref(), Some(msg.id.as_str()));
     let bob_room = bob.room(&id).unwrap();
     for typing in [true, false] {
         bob.runtime
@@ -556,6 +560,7 @@ fn synapse_encrypted_round_trip() {
     alice
         .manage(Manage::Rename { id: id.clone() }, "Updated group".into())
         .unwrap();
+    let previous_avatar = bob.avatar_revision(&id);
     alice
         .set_group_photo(&id, &std::fs::read(&avatar).unwrap())
         .unwrap();
@@ -578,7 +583,8 @@ fn synapse_encrypted_round_trip() {
         bob.joined(&id).unwrap().topic().as_deref(),
         Some("Group topic")
     );
-    let avatar = image::load_from_memory(&bob.avatar_thumbnail(Some(&id)).unwrap()).unwrap();
+    assert!(bob.avatar_revision(&id) > previous_avatar);
+    let avatar = image::load_from_memory(&bob.room_avatar(&id).unwrap()).unwrap();
     assert!(avatar.width() <= 128 && avatar.height() <= 128);
     assert!(bob.member_thumbnail(&id, "@alice:localhost").is_err());
     let profile = dir.path().join("profile.png");

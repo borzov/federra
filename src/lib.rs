@@ -120,7 +120,6 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
-    #[cfg(feature = "desktop")]
     pub marked_unread: bool,
     pub mentioned: bool,
     pub invited: bool,
@@ -133,6 +132,7 @@ pub struct Chat {
     pub alerts: Alerts,
     pub topic: Option<String>,
     pub preview: Option<String>,
+    pub latest_event: Option<String>,
     pub latest: u64,
 }
 
@@ -533,7 +533,6 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
-                        #[cfg(feature = "desktop")]
                         marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
@@ -543,6 +542,7 @@ impl Session {
                         favourite: room.is_favourite(),
                         alerts: meta.alerts,
                         topic: room.topic(),
+                        latest_event: meta.latest_event,
                         latest: meta.latest,
                         preview: meta.preview,
                     });
@@ -600,6 +600,7 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
+                    let latest_event = preview.as_ref().map(|p| p.id.clone());
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
                             .preview(preview_body(&p.body, p.reply_to.is_some()))
@@ -614,6 +615,7 @@ impl Session {
                         folders: folders.clone(),
                         alerts,
                         preview: preview_text.clone(),
+                        latest_event: latest_event.clone(),
                         latest,
                     };
                     let chat = Chat {
@@ -623,7 +625,6 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
-                        #[cfg(feature = "desktop")]
                         marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
@@ -635,6 +636,7 @@ impl Session {
                         topic: room.topic(),
                         latest,
                         preview: preview_text,
+                        latest_event,
                     };
                     Ok::<_, ChatError>((chat, meta))
                 };

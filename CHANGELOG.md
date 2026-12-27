@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Switch between Chats and Settings on iOS, filter chats by folder, see room and contact photos, and swipe to mark a chat unread or read privately, change favourites, archive or mute.
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
 - Configure privacy-by-default toggles in General settings for sending typing indicators and publishing public read receipts on auto-read, and mark chats as unread (`m.marked_unread`) from the sidebar right-click or chat header menus.
 - Copy canonical `matrix.to` share links for rooms, member profiles, and your own account, with instant visual confirmation feedback across Matrix IDs, recovery keys, messages, and room IDs.
@@ -26,6 +27,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Show saved accounts on the iOS sign-in screen and release the previous session when switching accounts after opening a chat.
 - Pressing `Enter` in the `@mention` autocomplete inserts the selected mention without sending the message.
 - Multiline pinned messages stay compact on a single line in the pinned bar without overlapping the timeline or getting stuck expanded.
 - Cancelling account deletion on desktop returns to the Account section of the Settings window.

@@ -3525,6 +3525,7 @@ pub(crate) mod tests {
             alerts: element_native::Alerts::Default,
             topic: None,
             preview: None,
+            latest_event: None,
             latest: 0,
         }
     }
@@ -3856,6 +3857,24 @@ pub(crate) mod tests {
                         *expected
                     );
                 }
+                v.rooms[0].marked_unread = true;
+                v.filter = 3;
+                assert_eq!(
+                    v.filtered_chats(cx)
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["A", "B"]
+                );
+                for chat in &mut v.rooms {
+                    chat.folders = vec!["Работа".into()];
+                }
+                v.filter = 5;
+                assert_eq!(
+                    v.filtered_chats(cx)
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["A", "B"]
+                );
                 v.clear_account(w, cx);
                 assert_eq!(v.filter, 0);
             })

@@ -27,6 +27,7 @@ pub(crate) struct CachedRoomMeta {
     pub(crate) folders: Vec<String>,
     pub(crate) alerts: Alerts,
     pub(crate) preview: Option<String>,
+    pub(crate) latest_event: Option<String>,
     pub(crate) latest: u64,
 }
 
@@ -36,6 +37,7 @@ type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::Identi
 pub(crate) struct RoomMetaCache {
     identities: Option<std::collections::HashMap<String, IdentityLookup>>,
     entries: std::collections::HashMap<String, CachedRoomMeta>,
+    avatar_revisions: std::collections::HashMap<String, u64>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
@@ -77,6 +79,7 @@ impl RoomMetaCache {
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
         self.typing.retain(|id, _| live.contains(id));
+        self.avatar_revisions.retain(|id, _| live.contains(id));
         self.entries.retain(|id, _| live.contains(id));
     }
 
@@ -91,6 +94,18 @@ impl RoomMetaCache {
 
 #[uniffi::export]
 impl Session {
+    pub fn avatar_revision(&self, room_id: &str) -> u64 {
+        let Some(feed) = self.feed.get() else {
+            return 0;
+        };
+        let cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .avatar_revisions
+            .get(room_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn typing_users(&self, room_id: &str) -> Vec<String> {
         let Some(feed) = self.feed.get() else {
             return Vec::new();
@@ -472,6 +487,21 @@ async fn listen(
                     {
                         let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, room) in &response.rooms.joined {
+                            // Direct chats can use the other member's photo.
+                            use matrix_sdk::sync::State;
+                            let (State::Before(state) | State::After(state)) = &room.state;
+                            if !state.is_empty()
+                                || room.timeline.events.iter().any(|item| {
+                                    matches!(
+                                        item.raw().get_field::<&str>("type"),
+                                        Ok(Some(
+                                            "m.room.avatar" | "m.room.member" | "m.room.redaction"
+                                        ))
+                                    )
+                                })
+                            {
+                                *cache.avatar_revisions.entry(id.to_string()).or_default() += 1;
+                            }
                             for raw in &room.ephemeral {
                                 if let Ok(ruma::events::AnySyncEphemeralRoomEvent::Typing(event)) =
                                     raw.deserialize()
@@ -655,6 +685,7 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
         folders: vec![],
         alerts: Alerts::Default,
         preview: Some("hi".into()),
+        latest_event: None,
         latest: 10,
     };
     cache.insert("!a:ex".into(), sample("A", false));

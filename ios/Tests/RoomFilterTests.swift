@@ -2,25 +2,66 @@ import XCTest
 @testable import Federra
 
 final class RoomFilterTests: XCTestCase {
-    @MainActor
-    func testOrderedRoomIDs() {
-        let rooms = ["A","B","C","D","E"].map { id in
-            Chat(id: id, title: "Чат", unread: id == "B" ? 1 : 0, mentioned: false, invited: id == "E",
+    private var sampleRooms: [Chat] {
+        ["A","B","C","D","E"].map { id in
+            Chat(id: id, title: "Чат", unread: id == "B" ? 1 : 0, markedUnread: false, mentioned: false, invited: id == "E",
                  encrypted: true, direct: id == "A", favourite: ["B","C"].contains(id),
                  archived: id == "C", folders: [], space: ["D","E"].contains(id),
-                 alerts: .default, topic: nil, preview: nil, latest: 0)
+                 alerts: .default, topic: nil, preview: nil, latestEvent: nil, latest: 0)
         }
+    }
+
+    func testOrderedRoomIDs() {
+        let rooms = sampleRooms
         for (index, expected) in ["ABE","A","BE","B","B","ABE"].enumerated() {
-            XCTAssertEqual(Inbox.visibleRooms(rooms, filter: index, search: "").map(\.id).joined(), expected)
+            XCTAssertEqual(ChatListFilter(tab: .standard(index)).visibleRooms(rooms).map(\.id).joined(), expected)
         }
-        XCTAssertEqual(Inbox.visibleRooms(rooms, filter: 0, search: " ЧАТ ").map(\.id).joined(), "ABE")
+        XCTAssertEqual(ChatListFilter(search: " ЧАТ ").visibleRooms(rooms).map(\.id).joined(), "ABE")
+    }
+
+    func testManualMarkDoesNotReplaceUnreadCount() {
+        var rooms = sampleRooms
+        rooms[0].markedUnread = true
+        let unread = ChatListFilter(tab: .standard(3))
+        XCTAssertEqual(unread.visibleRooms(rooms).map(\.id), ["A", "B"])
+        rooms[0].markedUnread = false
+        XCTAssertEqual(unread.visibleRooms(rooms).map(\.id), ["B"])
+        rooms[1].markedUnread = true
+        XCTAssertEqual(unread.visibleRooms(rooms).map(\.id), ["B"])
+        rooms[1].markedUnread = false
+        XCTAssertEqual(unread.visibleRooms(rooms).map(\.id), ["B"])
+    }
+
+    func testFoldersAndAccountReset() {
+        var rooms = sampleRooms
+        rooms[0].folders = ["Работа", "Дом"]
+        rooms[1].folders = ["Работа"]
+        rooms[2].folders = ["Архив", "Работа"]
+        rooms[3].folders = ["Клуб", "Работа"]
+        rooms[4].folders = ["Спорт", "Работа"]
+        XCTAssertEqual(ChatListFilter.folders(in: rooms), ["Дом", "Работа"])
+        var selected = ChatListFilter(tab: .folder("Работа"), search: " ЧАТ ")
+        XCTAssertEqual(selected.visibleRooms(rooms).map(\.id), ["A", "B"])
+        selected.tab.validate(folders: ["Работа"])
+        XCTAssertEqual(selected.tab, .folder("Работа"))
+        selected.tab.validate(folders: ["Дом"])
+        XCTAssertEqual(selected.tab, .standard(0))
+        selected.tab = .folder("Дом")
+        selected.search = "нет"
+        XCTAssertTrue(selected.visibleRooms(rooms).isEmpty)
+        selected.reset()
+        XCTAssertEqual(selected.visibleRooms(rooms).map(\.id), ["A", "B", "E"])
+    }
+
+    func testMatchingAndFilterCost() {
+        let rooms = sampleRooms
         XCTAssertFalse(roomTitleMatches(title: "ёж", query: "еж"))
         XCTAssertTrue(roomTitleMatches(title: "Café", query: "Cafe\u{301}"))
         XCTAssertFalse(submissionMatches(sent: "text", target: "old", current: "text", selected: "new"))
         let sample = Array(repeating: rooms, count: 200).flatMap { $0 }
         let start = Date()
         for _ in 0..<100 {
-            XCTAssertEqual(Inbox.visibleRooms(sample, filter: 0, search: "").count, 600)
+            XCTAssertEqual(ChatListFilter().visibleRooms(sample).count, 600)
         }
         print("filter-1000-ms", Date().timeIntervalSince(start) * 10)
     }

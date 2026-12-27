@@ -40,7 +40,7 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn set_unread(&self, id: String, unread: bool) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
@@ -53,10 +53,7 @@ impl Session {
         }
         result
     }
-}
 
-#[uniffi::export]
-impl Session {
     pub fn set_favourite(&self, id: String, enabled: bool) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
         self.runtime

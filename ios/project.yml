@@ -13,6 +13,7 @@ targets:
       - Resources
       - ../target/ios/Localized
       - Messenger.swift
+      - ChatList.swift
       - AppLock.swift
       - AccountDeletion.swift
       - OrganizationView.swift

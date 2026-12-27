@@ -110,6 +110,10 @@ fn resized_image(data: &[u8], edge: u32) -> Result<Thumbnail, ChatError> {
 
 #[uniffi::export]
 impl Session {
+    pub fn room_avatar(&self, id: &str) -> Result<Vec<u8>, ChatError> {
+        self.avatar_thumbnail(Some(id))
+    }
+
     pub fn enqueue_location(&self, id: String, point: String) -> Result<String, ChatError> {
         let point = coordinates(&point)?;
         let message =
@@ -409,6 +413,8 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
     {
         return Ok(image.data);
     }
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let _slot = SLOTS.acquire().await.map_err(|_| ChatError::Attachment)?;
     let data = bounded(client, request.source.clone(), RequestKind::Avatar).await?;
     let image = resized_image(&data, 128)?.data;
     if let Ok(store) = client.media_store().lock().await {

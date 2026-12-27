@@ -52,6 +52,7 @@ fn populate(view: &mut Messenger, cx: &mut App) {
             },
             topic: None,
             preview: Some(last.into()),
+            latest_event: None,
             latest: now - n as u64 * 380000,
         });
     }

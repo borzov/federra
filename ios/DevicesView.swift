@@ -169,7 +169,7 @@ private struct VerificationScreen: View {
             Section {
                 switch state {
                 case .waiting:
-                    Text("На втором устройстве откройте «Аккаунт → Устройства» и примите запрос проверки.")
+                    Text("На втором устройстве откройте «Настройки → Устройства» и примите запрос проверки.")
                     ProgressView()
                 case .qr(let width, let modules):
                     Text("Отсканируйте код со своего второго устройства. Не пересылайте его.")

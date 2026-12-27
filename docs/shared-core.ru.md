@@ -7,9 +7,9 @@ SwiftUI получает тот же контракт через UniFFI. При 
 
 | Правило | Rust | Десктоп | iOS | Проверка |
 | --- | --- | --- | --- | --- |
-| Отбор чатов | `rooms::room_matches_filter` | `view.rs` | `Inbox.visibleRooms` | `room_filter_visibility`, `ordered_room_ids`, `testOrderedRoomIDs` |
-| Поиск названия | `rooms::room_title_matches` | `filtered_chats` | `Inbox.visibleRooms` | `room_search_examples`, `testOrderedRoomIDs` |
-| Допуск отправки и очистка черновика | `drafts::can_submit`, `submission_matches` | `actions.rs` | `Messenger.swift` | `submission_snapshot`, `offline_reply_survives_restart_and_cancel_removes_only_its_target`, `testOrderedRoomIDs` |
+| Отбор чатов | `rooms::room_matches_filter` | `view.rs` | `ChatListFilter.visibleRooms` | `room_filter_visibility`, `ordered_room_ids`, `testOrderedRoomIDs` |
+| Поиск названия | `rooms::room_title_matches` | `filtered_chats` | `ChatListFilter.visibleRooms` | `room_search_examples`, `testOrderedRoomIDs` |
+| Допуск отправки и очистка черновика | `drafts::can_submit`, `submission_matches` | `actions.rs` | `Messenger.swift` | `submission_snapshot`, `offline_reply_survives_restart_and_cancel_removes_only_its_target`, `testMatchingAndFilterCost` |
 | Привязка уведомления к сессии | `notifications::notice_matches` | `follow_notice` | `NoticeRoute.matches` | `route_is_account_scoped`, `testNotificationMustBelongToActiveAccount` |
 
 Оба клиента передают признаки комнаты без копирования истории. Порядок задаёт
@@ -17,7 +17,11 @@ SwiftUI получает тот же контракт через UniFFI. При 
 и избранным. Неизвестная вкладка ведёт себя как первая. Приглашения видны даже
 в архиве и пространствах. Смена аккаунта сбрасывает вкладку. Поиск обрезает
 пробелы по краям запроса, использует NFC и нижний регистр, различает е и ё.
-Индекс сообщений, серверный поиск, папки десктопа и жесты iOS остаются прежними.
+В обоих клиентах ручная отметка `Chat.marked_unread` включает чат в «Новые»
+даже при нулевом счётчике. Папки исключают приглашения, архив и пространства.
+Сверка порядка по ID есть в `ordered_room_ids`, `testManualMarkDoesNotReplaceUnreadCount`
+и `testFoldersAndAccountReset`. Для прочтения свайпом iOS передаёт `latest_event`
+из показанной строки. При смене последнего события ядро отклоняет устаревшую отметку.
 
 Очередь SDK хранит идентификатор транзакции для повтора. Клиенты владеют
 состоянием ввода, проверяют текущий контекст и передают в ядро отправленный

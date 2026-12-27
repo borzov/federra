@@ -50,6 +50,20 @@ struct Draft {
     var reply: String?
 }
 
+// Navigation and keyboard snapshots can outlive a profile. Keep the store owner out of them.
+@Observable private final class ActiveAccount {
+    var client: Session?
+}
+
+private struct AccountContent<Content: View>: View {
+    let account: ActiveAccount
+    @ViewBuilder let content: (Session) -> Content
+
+    var body: some View {
+        if let client = account.client { content(client) }
+    }
+}
+
 struct Inbox: View {
     @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var phase
@@ -57,7 +71,7 @@ struct Inbox: View {
     @Environment(\.webAuthenticationSession) private var browser
     @State private var drafts: [String: Draft] = [:]
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var filter = 0
+    @State private var filter = ChatListFilter()
     @State private var checked = false
     @State private var confirmForget = false
     @State private var showStart = false
@@ -68,22 +82,14 @@ struct Inbox: View {
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
 
-    private var filtered: [Chat] {
-        Self.visibleRooms(rooms, filter: filter, search: search)
-    }
-
-    static func visibleRooms(_ rooms: [Chat], filter: Int, search: String) -> [Chat] {
-        rooms.filter { room in
-            roomMatchesFilter(filter: UInt32(clamping: filter), invited: room.invited, space: room.space,
-                              archived: room.archived, direct: room.direct, unread: room.unread, favourite: room.favourite)
-                && (search.isEmpty || roomTitleMatches(title: room.title, query: search))
-        }
-    }
-
     @State private var pendingDevice: String?
     @State private var connection: Connection?
     @State private var revision = 0
-    @State private var session: Session?
+    @State private var activeAccount = ActiveAccount()
+    private var session: Session? {
+        get { activeAccount.client }
+        nonmutating set { activeAccount.client = newValue }
+    }
     @State private var account = ""
     @State private var showRecovery = false
     @State private var server = ""
@@ -92,138 +98,157 @@ struct Inbox: View {
     @State private var registering = false
     @State private var termsAccepted = false
     @State private var registrationToken = ""
-    @State private var search = ""
     @State private var rooms: [Chat] = []
     @State private var busy = false
     @State private var failure: String?
 
     var body: some View {
+        Group {
+            if session != nil, connection != .expired {
+                TabView(selection: $showAccount) {
+                    NavigationStack { AccountContent(account: activeAccount, content: chats) }
+                        .safeAreaInset(edge: .bottom) { statusMessages }
+                        .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }.tag(false)
+                    NavigationStack {
+                        AccountContent(account: activeAccount) { session in
+                            Form {
+                                LockControls()
+                                NoticeControls(notifications: notifications)
+                                Section {
+                                    LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
+                                    Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
+                                    Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
+                                    Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
+                                }
+                                Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
+                                NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
+                                Button("Заблокированные пользователи") { showBlockedUsers = true }
+                                    .disabled(busy)
+                                    .sheet(isPresented: $showBlockedUsers) {
+                                        OrganizationView(session: session, start: .blockedUsers) { _ in }
+                                    }
+                                NavigationLink("Резервная копия ключей") {
+                                    BackupView(session: session)
+                                }.disabled(busy)
+                                Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
+                                logoutButton(session)
+                                NavigationLink("Удалить аккаунт") {
+                                    AccountDeletion(session: session, busy: $busy) { error in
+                                        guard self.session === session else { return }
+                                        clearAccount()
+                                        if let error {
+                                            checked = false
+                                            failure = errorMessage(error: error)
+                                        }
+                                    }
+                                }.disabled(busy)
+                            }
+                        }
+                        .navigationTitle("Настройки")
+                    }
+                    .safeAreaInset(edge: .bottom) { statusMessages }
+                    .tabItem { Label("Настройки", systemImage: "gearshape") }.tag(true)
+                }
+                .sheet(item: $organization) { item in
+                    if let session {
+                        OrganizationView(session: session, start: item.action) { id in
+                            organization = nil
+                            if let chat = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
+                                selected = chat
+                            } else { failure = String(localized: "Дождитесь синхронизации чата.") }
+                        }
+                    }
+                }
+                .sheet(isPresented: $showStart) {
+                    if let session {
+                        StartChat(session: session, invitation: invitation) { target, chats in
+                            showStart = false
+                            rooms = chats
+                            filter.reset()
+                            selected = chats.first { $0.id == target && !$0.invited && !$0.space }
+                        }
+                    }
+                }
+            } else {
+                login.safeAreaInset(edge: .bottom) { statusMessages }
+            }
+        }
+        .id(session.map(ObjectIdentifier.init))
+        .onChange(of: lock.locked) { _, _ in followNotice() }
+        .onChange(of: phase) { _, _ in followNotice() }
+        .onChange(of: notifications.route) { _, _ in followNotice() }
+        .sheet(isPresented: $showRecovery) {
+            if let session {
+                NavigationStack {
+                    BackupView(session: session, restoring: true)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Позже") { showRecovery = false }
+                            }
+                        }
+                }
+            }
+        }
+        .task { if !checked { await restore() } }
+        .task(id: session != nil) {
+            guard let session else { return }
+            await notifications.attach(session)
+            guard !Task.isCancelled, self.session === session else { return }
+            followNotice()
+            let feed = session.syncFeed()
+            var checkedRecovery = false
+            while let state = await feed.next() {
+                guard !Task.isCancelled, self.session === session else { break }
+                if state == .online && !checkedRecovery {
+                    checkedRecovery = true
+                    Task {
+                        let needed = try? await Task.detached { try session.needsRecovery() }.value
+                        if self.session === session && connection != .expired && needed == true {
+                            showRecovery = true
+                        }
+                    }
+                }
+                connection = state
+                pendingDevice = state == .online ? feed.pendingDevice() : nil
+                if state == .expired {
+                    showRecovery = false
+                    notifications.reset()
+                    selected = nil
+                    invitation = nil
+                    showAccount = false
+                    showStart = false
+                    organization = nil
+                    confirmLogout = false
+                    failure = nil
+                }
+                if state != .expired {
+                    notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
+                    await refresh(session)
+                }
+            }
+        }
+        .overlay(alignment: .top) { if busy { ProgressView() } }
+    }
+
+    private var statusMessages: some View {
+        VStack {
+            if let pendingDevice, session?.syncFeed().pendingDevice() == pendingDevice {
+                Text("Запрос проверки от устройства \(pendingDevice). Откройте «Настройки → Устройства».")
+            }
+            if connection == .offline {
+                Text("Нет связи. Показываем сохранённые сообщения. Повторяем подключение…")
+            }
+            if let failure { Text(failure).foregroundStyle(.red).padding() }
+        }.font(.callout).padding(.horizontal)
+    }
+
+    private var login: some View {
         NavigationStack {
             if let session, connection == .expired {
                 VStack(spacing: 16) {
                     Text("Сессия завершена. Для повторного входа выйдите из аккаунта.")
                     logoutButton(session)
                 }.padding()
-            } else if let session {
-                if typeSize.isAccessibilitySize {
-                    chatFilter.pickerStyle(.menu)
-                } else {
-                    chatFilter.pickerStyle(.segmented).padding(.horizontal)
-                }
-                List(filtered, id: \.id) { room in
-                    Button {
-                        if room.invited {
-                            invitation = room
-                            showStart = true
-                        } else {
-                            selected = room
-                        }
-                    } label: {
-                        chatRow(room)
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        if !room.invited {
-                            favouriteButton(room, session).tint(.orange)
-                        }
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        if !room.invited {
-                            archiveButton(room, session).tint(.indigo)
-                        }
-                    }
-                    .contextMenu {
-                        if !room.invited {
-                            roomSettings(room, session)
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .searchable(text: $search, prompt: String(localized: "Поиск чатов"))
-                .navigationTitle("Чаты")
-                .navigationDestination(item: $selected) { room in
-                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, revision: revision, organization: $organization, draft: Binding(
-                        get: { drafts[room.id] ?? Draft() },
-                        set: { value in
-                            guard self.session === session else { return }
-                            drafts[room.id] = value
-                            do { try session.saveDraft(id: room.id, text: value.text, reply: value.reply) }
-                            catch { failure = String(localized: "Не удалось сохранить черновик.") }
-                        }
-                    ))
-                }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Аккаунт") { showAccount = true }
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Папки, архив и пространства", systemImage: "folder") {
-                            organization = OrganizationSelection(action: .home)
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Новый чат", systemImage: "square.and.pencil") {
-                            invitation = nil
-                            showStart = true
-                        }
-                    }
-                }
-                .sheet(item: $organization) { item in
-                    OrganizationView(session: session, start: item.action) { id in
-                        organization = nil
-                        if let chat = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
-                            selected = chat
-                        } else { failure = String(localized: "Дождитесь синхронизации чата.") }
-                    }
-                }
-                .sheet(isPresented: $showStart) {
-                    StartChat(session: session, invitation: invitation) { target, chats in
-                        showStart = false
-                        rooms = chats
-                        search = ""
-                        filter = 0
-                        selected = chats.first { $0.id == target && !$0.invited && !$0.space }
-                    }
-                }
-                .sheet(isPresented: $showAccount) {
-                    NavigationStack {
-                        Form {
-                            LockControls()
-                            NoticeControls(notifications: notifications)
-                            Section {
-                                LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
-                                Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
-                                Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
-                                Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
-                            }
-                            Section("Текущее устройство") { Text(verbatim: session.deviceLabel()) }
-                            NavigationLink("Устройства") { DevicesView(session: session) }.disabled(busy)
-                            Button("Заблокированные пользователи") { showBlockedUsers = true }
-                                .disabled(busy)
-                                .sheet(isPresented: $showBlockedUsers) {
-                                    OrganizationView(session: session, start: .blockedUsers) { _ in }
-                                }
-                            NavigationLink("Резервная копия ключей") {
-                                BackupView(session: session)
-                            }.disabled(busy)
-                            Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
-                            logoutButton(session)
-                            NavigationLink("Удалить аккаунт") {
-                                AccountDeletion(session: session, busy: $busy) { error in
-                                    guard self.session === session else { return }
-                                    clearAccount()
-                                    if let error {
-                                        checked = false
-                                        failure = errorMessage(error: error)
-                                    }
-                                }
-                            }.disabled(busy)
-                        }
-                        .navigationTitle("Аккаунт")
-                        .toolbar { Button("Готово") { showAccount = false }.disabled(busy) }
-                    }
-                }
-                .refreshable { session.syncFeed().retry(); await refresh(session) }
             } else if !checked {
                 if !busy {
                     Button("Повторить восстановление") { Task { await restore() } }
@@ -292,7 +317,7 @@ struct Inbox: View {
                             TextField("Сервер Matrix (необязательно)", text: $server)
                                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         } footer: {
-                            Text("Оставьте сервер пустым для поиска по Matrix ID. Сессия сохранится на этом устройстве. Используйте тестовый аккаунт.")
+                            Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
                         }
                         Button("Продолжить", action: checkServer).disabled(account.isEmpty)
                     }
@@ -301,70 +326,84 @@ struct Inbox: View {
                 .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
             }
         }
-        .onChange(of: lock.locked) { _, _ in followNotice() }
-        .onChange(of: phase) { _, _ in followNotice() }
-        .onChange(of: notifications.route) { _, _ in followNotice() }
-        .sheet(isPresented: $showRecovery) {
-            if let session {
-                NavigationStack {
-                    BackupView(session: session, restoring: true)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Позже") { showRecovery = false }
-                            }
-                        }
+    }
+
+    private func chats(_ session: Session) -> some View {
+        let visible = filter.visibleRooms(rooms)
+        return VStack(spacing: 0) {
+            ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
+            Divider()
+            List(visible, id: \.id) { room in
+                Button {
+                    if room.invited {
+                        invitation = room
+                        showStart = true
+                    } else {
+                        selected = room
+                    }
+                } label: {
+                    chatRow(room, session)
                 }
-            }
-        }
-        .task { if !checked { await restore() } }
-        .task(id: session != nil) {
-            guard let session else { return }
-            await notifications.attach(session)
-            guard !Task.isCancelled, self.session === session else { return }
-            followNotice()
-            let feed = session.syncFeed()
-            var checkedRecovery = false
-            while let state = await feed.next() {
-                guard !Task.isCancelled, self.session === session else { break }
-                if state == .online && !checkedRecovery {
-                    checkedRecovery = true
-                    Task {
-                        let needed = try? await Task.detached { try session.needsRecovery() }.value
-                        if self.session === session && connection != .expired && needed == true {
-                            showRecovery = true
-                        }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    if !room.invited {
+                        readButton(room, session)
+                        favouriteButton(room, session).tint(.orange)
                     }
                 }
-                connection = state
-                pendingDevice = state == .online ? feed.pendingDevice() : nil
-                if state == .expired {
-                    showRecovery = false
-                    notifications.reset()
-                    selected = nil
-                    invitation = nil
-                    showAccount = false
-                    showStart = false
-                    organization = nil
-                    confirmLogout = false
-                    failure = nil
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if !room.invited {
+                        archiveButton(room, session).tint(.indigo)
+                        muteButton(room, session).tint(.gray)
+                    }
                 }
-                if state != .expired {
-                    notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
-                    await refresh(session)
+                .contextMenu {
+                    if !room.invited {
+                        roomSettings(room, session)
+                    }
                 }
             }
-        }
-        .overlay(alignment: .top) { if busy { ProgressView() } }
-        .safeAreaInset(edge: .bottom) {
-            VStack {
-                if let pendingDevice, session?.syncFeed().pendingDevice() == pendingDevice {
-                    Text("Запрос проверки от устройства \(pendingDevice). Откройте «Аккаунт → Устройства».")
+            .listStyle(.plain)
+            .overlay {
+                if visible.isEmpty && (!filter.search.isEmpty || filter.tab != .standard(0)) {
+                    ContentUnavailableView("Чаты не найдены", systemImage: "bubble.left.and.bubble.right")
                 }
-                if connection == .offline {
-                    Text("Нет связи. Показываем сохранённые сообщения. Повторяем подключение…")
+            }
+            .searchable(text: $filter.search, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Поиск чатов"))
+            .navigationTitle("Чаты")
+            // SwiftUI can keep the destination closure after a pop and hold the device lock.
+            .navigationDestination(item: $selected) { [weak session] room in
+                if let session {
+                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, revision: revision, organization: $organization, draft: Binding(
+                        get: { drafts[room.id] ?? Draft() },
+                        set: { value in
+                            guard self.session === session else { return }
+                            drafts[room.id] = value
+                            do { try session.saveDraft(id: room.id, text: value.text, reply: value.reply) }
+                            catch { failure = String(localized: "Не удалось сохранить черновик.") }
+                        }
+                    ))
+                    .toolbar(.hidden, for: .tabBar)
                 }
-                if let failure { Text(failure).foregroundStyle(.red).padding() }
-            }.font(.callout)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Папки, архив и пространства", systemImage: "folder") {
+                        organization = OrganizationSelection(action: .home)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Новый чат", systemImage: "square.and.pencil") {
+                        invitation = nil
+                        showStart = true
+                    }
+                }
+            }
+            .refreshable { [weak session] in
+                guard let session else { return }
+                session.syncFeed().retry()
+                await refresh(session)
+            }
         }
     }
 
@@ -445,27 +484,15 @@ struct Inbox: View {
         }
     }
 
-    private var chatFilter: some View {
-        Picker("Показать", selection: $filter) {
-            Text("Все").tag(0)
-            Text("Личные").tag(1)
-            Text("Группы").tag(2)
-            Text("Новые").tag(3)
-            Image(systemName: "star.fill").accessibilityLabel("Избранное").tag(4)
-        }
-    }
-
-    private func chatRow(_ room: Chat) -> some View {
+    private func chatRow(_ room: Chat, _ session: Session) -> some View {
         let large = typeSize.isAccessibilitySize
         let layout = large
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             if !large {
-                Text(room.title.prefix(1))
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(width: 48, height: 48).background(.blue.gradient, in: Circle())
-                    .accessibilityHidden(true)
+                ChatAvatar(room: room, session: session, online: connection == .online,
+                           revision: room.invited ? nil : session.avatarRevision(roomId: room.id))
             }
             VStack(alignment: .leading) {
                 HStack {
@@ -489,24 +516,55 @@ struct Inbox: View {
                     }
                 }.lineLimit(large ? 3 : 1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if room.latest > 0 || room.unread > 0 || room.mentioned {
-                HStack {
+            if room.latest > 0 || room.unread > 0 || room.mentioned || room.markedUnread {
+                VStack(alignment: .trailing, spacing: 5) {
                     if room.latest > 0 {
                         Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
                             .font(.caption2).foregroundStyle(.secondary)
                     }
-                    if room.mentioned && !room.invited {
-                        Image(systemName: "at.circle.fill").foregroundStyle(.blue)
-                            .accessibilityLabel("Вас упомянули")
-                    }
-                    if room.unread > 0 {
-                        Text(String(room.unread)).font(.caption.bold())
-                            .padding(6).foregroundStyle(.white).background(.blue, in: Capsule())
-                            .accessibilityLabel("Непрочитанных сообщений: \(room.unread)")
+                    HStack(spacing: 4) {
+                        if room.mentioned && !room.invited {
+                            Image(systemName: "at.circle.fill").foregroundStyle(.blue)
+                                .accessibilityLabel("Вас упомянули")
+                        }
+                        if room.unread > 0 {
+                            Text(String(room.unread)).font(.caption.bold()).foregroundStyle(.white)
+                                .padding(.horizontal, 6).frame(minWidth: 22, minHeight: 22)
+                                .background(room.alerts == .silent ? Color.gray : .accentColor, in: Capsule())
+                                .accessibilityLabel("Непрочитанных сообщений: \(room.unread)")
+                        } else if room.markedUnread {
+                            Circle().fill(Color.accentColor).frame(width: 12, height: 12)
+                                .accessibilityLabel("Непрочитанные сообщения")
+                        }
                     }
                 }.layoutPriority(1)
             }
-        }.contentShape(Rectangle())
+        }.padding(.vertical, 3).contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func readButton(_ room: Chat, _ client: Session) -> some View {
+        if room.unread > 0 {
+            Button("Отметить прочитанным", systemImage: "envelope.open") {
+                updateRoom(client, reading: room.id) {
+                    guard let event = room.latestEvent else { throw ChatError.Receipt }
+                    try client.markRead(id: room.id, eventId: event, visibility: .private)
+                }
+            }.disabled(busy)
+        } else {
+            Button(room.markedUnread ? String(localized: "Отметить прочитанным") : String(localized: "Пометить непрочитанным"),
+                   systemImage: room.markedUnread ? "envelope.open" : "envelope.badge") {
+                updateRoom(client) { try client.setUnread(id: room.id, unread: !room.markedUnread) }
+            }.disabled(busy)
+        }
+    }
+
+    private func muteButton(_ room: Chat, _ client: Session) -> some View {
+        let muted = room.alerts == .silent
+        return Button(muted ? String(localized: "Включить уведомления") : String(localized: "Отключить уведомления"),
+                      systemImage: muted ? "bell" : "bell.slash") {
+            updateRoom(client) { try client.setAlerts(id: room.id, alerts: muted ? .default : .silent) }
+        }.disabled(busy)
     }
 
     private func archiveButton(_ room: Chat, _ client: Session) -> some View {
@@ -527,6 +585,7 @@ struct Inbox: View {
         Button("Настройки комнаты", systemImage: "gearshape") {
             organization = OrganizationSelection(action: .room(id: room.id))
         }
+        readButton(room, client)
         archiveButton(room, client)
         favouriteButton(room, client)
         Menu("Уведомления", systemImage: "bell") {
@@ -541,15 +600,25 @@ struct Inbox: View {
         }
     }
 
-    private func updateRoom(_ client: Session, _ change: @escaping @Sendable () throws -> Void) {
+    private func updateRoom(_ client: Session, reading room: String? = nil,
+                            _ change: @escaping @Sendable () throws -> Void) {
         guard session === client, !busy else { return }
         busy = true
+        let before = Date()
         Task {
             defer { busy = false }
             do {
                 try await Task.detached(operation: change).value
+                guard session === client else { return }
+                failure = nil
+                if let room { await notifications.clearRead(room: room, before: before, for: client) }
                 await refresh(client)
-            } catch { failure = String(localized: "Не удалось изменить настройки чата.") }
+            } catch {
+                guard session === client else { return }
+                failure = room == nil
+                    ? String(localized: "Не удалось изменить настройки чата.")
+                    : String(localized: "Не удалось отметить чат прочитанным. Проверьте соединение и последнее сообщение.")
+            }
         }
     }
 
@@ -570,8 +639,7 @@ struct Inbox: View {
         notifications.target = route.event == nil ? nil : target
         showAccount = false
         showStart = false
-        search = ""
-        filter = 0
+        filter.reset()
         selected = room
     }
 
@@ -624,14 +692,13 @@ struct Inbox: View {
         invitation = nil
         drafts.removeAll()
         account = ""
-        filter = 0
+        filter.reset()
         pendingDevice = nil
         connection = nil
         showRecovery = false
         session = nil
         revision += 1
         rooms = []
-        search = ""
         failure = nil
     }
 }
