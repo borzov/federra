@@ -321,6 +321,7 @@ fn synapse_encrypted_round_trip() {
             .any(|p| p.id == msg.id && p.body == "Привет")
     );
     wait(&alice);
+    assert!(alice.upload_limit().is_some_and(|limit| limit > 0));
     connection.abort();
     assert!(relay.block_on(connection).unwrap_err().is_cancelled());
     wait_offline(&alice);
@@ -331,9 +332,10 @@ fn synapse_encrypted_round_trip() {
     for name in batch {
         let path = dir.path().join(name);
         std::fs::write(&path, name).unwrap();
-        crate::PreparedFile::from_path(&path)
-            .unwrap()
-            .enqueue(&alice, &id, &format!("Batch {name}"))
+        let file = Arc::new(crate::PreparedFile::new(path.to_str().unwrap().into()).unwrap());
+        std::fs::remove_file(path).unwrap();
+        alice
+            .enqueue_prepared(id.clone(), file, format!("Batch {name}"), None)
             .unwrap();
     }
     let cancelled = dir.path().join("cancel.txt");
@@ -397,6 +399,13 @@ fn synapse_encrypted_round_trip() {
             1
         );
     }
+    let history = bob.history(id.clone()).unwrap();
+    let names: Vec<_> = history
+        .iter()
+        .filter_map(|p| p.filename.as_deref())
+        .filter(|n| batch.contains(n))
+        .collect();
+    assert_eq!(names, batch);
     let source = alice.joined(&id).unwrap();
     alice.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -497,10 +506,14 @@ fn synapse_encrypted_round_trip() {
     assert!(forwarded.reply_to.is_none() && forwarded.thread_root.is_none());
     assert_eq!(
         alice
-            .download_file(destination.clone(), forwarded.id)
+            .download_file(destination.clone(), forwarded.id.clone())
             .unwrap(),
         b"private attachment"
     );
+    forward("notes.txt", &destination).unwrap();
+    let bare = receive(&alice, &destination, "notes.txt");
+    assert_eq!(bare.filename.as_deref(), Some("notes.txt"));
+    assert_ne!(bare.id, forwarded.id);
     assert!(bob.download_file(id.clone(), file.id).unwrap() == b"private attachment");
     assert!(bob.download_file(id.clone(), msg.id.clone()).is_err());
     assert_eq!(
@@ -639,17 +652,13 @@ fn synapse_encrypted_round_trip() {
         receive(&bob, &id, "📍 55.75,37.61").coordinates.as_deref(),
         Some("55.75,37.61")
     );
+    alice
+        .runtime
+        .block_on(alice.client.send_queue().set_enabled(false));
     let wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
     alice
         .enqueue_voice(id.clone(), wav.to_vec(), 1, vec![0.0])
         .unwrap();
-    let voice = receive(&bob, &id, "voice.wav");
-    assert_eq!(voice.media, Some(MediaKind::Voice));
-    assert_eq!(voice.duration_ms, Some(1));
-    assert_eq!(bob.download_file(id.clone(), voice.id).unwrap(), wav);
-    alice
-        .runtime
-        .block_on(alice.client.send_queue().set_enabled(false));
     let video = dir.path().join("movie.mp4");
     let bytes = b"\0\0\0\x18ftypisom";
     std::fs::write(&video, bytes).unwrap();
@@ -662,6 +671,10 @@ fn synapse_encrypted_round_trip() {
     drop(alice);
     let alice = device(alice_port, "alice", &alice_dir, &passphrase, Some(saved));
     wait(&alice);
+    let voice = receive(&bob, &id, "voice.wav");
+    assert_eq!(voice.media, Some(MediaKind::Voice));
+    assert_eq!(voice.duration_ms, Some(1));
+    assert_eq!(bob.download_file(id.clone(), voice.id).unwrap(), wav);
     let movie = receive(&bob, &id, "movie.mp4");
     assert_eq!(movie.media, Some(MediaKind::Video));
     assert!(matches!(
@@ -672,6 +685,14 @@ fn synapse_encrypted_round_trip() {
         bob.download_file(id.clone(), movie.id.clone()).unwrap(),
         bytes
     );
+    let recorded: Vec<_> = bob
+        .history(id.clone())
+        .unwrap()
+        .into_iter()
+        .filter_map(|post| post.filename)
+        .filter(|name| matches!(name.as_str(), "movie.mp4" | "voice.wav"))
+        .collect();
+    assert_eq!(recorded, ["voice.wav", "movie.mp4"]);
     let reopened = alice.history(id.clone()).unwrap();
     assert!(!reopened.iter().any(|p| p.id == msg.id));
     assert!(reopened.iter().any(|p| p.id == later.id));
@@ -688,14 +709,23 @@ fn synapse_encrypted_round_trip() {
             || false,
         )
         .unwrap();
-    assert_eq!(matches.len(), 2);
-    assert_ne!(matches[0].room, matches[1].room);
+    assert_eq!(matches.len(), 3);
+    assert_eq!(matches.iter().filter(|hit| hit.room == id).count(), 1);
+    assert_eq!(
+        matches.iter().filter(|hit| hit.room == destination).count(),
+        2
+    );
     for hit in matches {
         let context = Timeline::new(alice.clone(), hit.room)
             .archive_event(hit.event.clone())
             .unwrap();
         assert_eq!(context.posts[0].id, hit.event);
-        assert_eq!(context.posts[0].body, caption);
+        let expected = if hit.event == bare.id {
+            "notes.txt"
+        } else {
+            caption
+        };
+        assert_eq!(context.posts[0].body, expected);
     }
     assert!(
         index
