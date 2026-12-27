@@ -68,6 +68,7 @@ pub use notifications::{
     matrix_to_url, notice_matches, protected_delivery,
 };
 mod calls;
+pub use calls::{CallInfo, CallPhase};
 mod sync;
 pub use sync::{Connection, SyncFeed};
 mod text;

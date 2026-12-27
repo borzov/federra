@@ -136,6 +136,7 @@ fn typing_is_room_scoped_and_expires_without_a_stop_event() {
 
 #[derive(uniffi::Object)]
 pub struct SyncFeed {
+    pub(crate) calls: Arc<std::sync::Mutex<calls::Line>>,
     pub(super) presence: Presence,
     pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
@@ -164,7 +165,9 @@ impl SyncFeed {
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
         let room_cache = Arc::new(std::sync::Mutex::new(RoomMetaCache::default()));
+        let calls = Arc::new(std::sync::Mutex::new(calls::Line::default()));
         let worker = tokio::spawn(listen(
+            calls.clone(),
             presence.clone(),
             room_cache.clone(),
             client,
@@ -176,6 +179,7 @@ impl SyncFeed {
             notices.clone(),
         ));
         Self {
+            calls,
             presence,
             room_cache,
             notices,
@@ -212,12 +216,14 @@ impl SyncFeed {
     }
 
     pub(super) fn abort(&self) {
+        self.line().shutdown();
         if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             worker.abort();
         }
     }
 
     pub(super) async fn stop(&self) {
+        self.line().shutdown();
         let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(worker) = worker {
             worker.abort();
@@ -295,6 +301,7 @@ pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 async fn listen(
+    calls: Arc<std::sync::Mutex<calls::Line>>,
     presence: Presence,
     room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     client: Client,
@@ -445,13 +452,28 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
-                    for room in response.rooms.joined.values() {
+                    for (room_id, room) in &response.rooms.joined {
+                        let joined = client.get_room(room_id);
                         for item in &room.timeline.events {
-                            if let Ok(AnySyncTimelineEvent::MessageLike(
-                                AnySyncMessageLikeEvent::RoomMessage(
-                                    SyncRoomMessageEvent::Original(ev),
-                                ),
-                            )) = item.raw().deserialize()
+                            let Ok(AnySyncTimelineEvent::MessageLike(event)) =
+                                item.raw().deserialize()
+                            else {
+                                continue;
+                            };
+                            if matches!(
+                                event,
+                                AnySyncMessageLikeEvent::RtcNotification(_)
+                                    | AnySyncMessageLikeEvent::RtcDecline(_)
+                            ) && let Some(joined) = &joined
+                            {
+                                calls
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .observe(joined, &event);
+                            }
+                            if let AnySyncMessageLikeEvent::RoomMessage(
+                                SyncRoomMessageEvent::Original(ev),
+                            ) = event
                                 && ev.sender != me
                                 && matches!(
                                     ev.content.msgtype,
@@ -472,6 +494,12 @@ async fn listen(
                                     .unwrap_or_else(|e| e.into_inner())
                                     .insert(ev.sender.clone(), req);
                             }
+                        }
+                        if let Some(joined) = joined {
+                            calls
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .reconcile(&joined);
                         }
                     }
                     {
@@ -579,6 +607,7 @@ async fn listen(
             let _ = timeout(pause, wake.notified()).await;
         }
     }
+    calls.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
     let saved_revoked = if let Some(records) = &records {

@@ -1,0 +1,320 @@
+use crate::{Session, SyncFeed};
+use matrix_sdk::Room;
+use ruma::events::{
+    AnySyncMessageLikeEvent,
+    rtc::notification::{CallIntent, NotificationType},
+};
+use std::collections::VecDeque;
+use tokio::sync::oneshot;
+
+pub(super) fn now() -> u64 {
+    ruma::MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum CallPhase {
+    Incoming,
+    Outgoing,
+    Connecting,
+    Active,
+    Reconnecting,
+    Ended,
+    Missed,
+    Declined,
+    Failed,
+}
+
+impl CallPhase {
+    fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Ended | Self::Missed | Self::Declined | Self::Failed
+        )
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CallInfo {
+    pub id: String,
+    pub room: String,
+    pub phase: CallPhase,
+    pub video: bool,
+    pub seconds: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Line {
+    current: Option<CallInfo>,
+    caller: String,
+    seen_caller: bool,
+    recent: VecDeque<String>,
+    until: u64,
+    started: Option<u64>,
+    stop: Option<oneshot::Sender<()>>,
+}
+
+impl Line {
+    pub(super) fn info(&mut self, at: u64) -> Option<CallInfo> {
+        let current = self.current.as_mut()?;
+        if current.phase.terminal() && at >= self.until {
+            return None;
+        }
+        if current.phase == CallPhase::Incoming && at >= self.until {
+            current.phase = CallPhase::Missed;
+            self.until = at + 5000;
+        }
+        if let Some(start) = self.started {
+            current.seconds = at.saturating_sub(start) / 1000;
+        }
+        Some(current.clone())
+    }
+
+    fn ring(&mut self, call: CallInfo, caller: String, expires: u64, at: u64) -> bool {
+        if expires <= at || self.recent.contains(&call.id) {
+            return false;
+        }
+        self.remember(call.id.clone());
+        if self.info(at).is_some_and(|c| !c.phase.terminal()) {
+            return false;
+        }
+        self.caller = caller;
+        self.seen_caller = false;
+        self.current = Some(call);
+        self.until = expires.min(at + 60000);
+        self.started = None;
+        true
+    }
+
+    fn remember(&mut self, id: String) {
+        if self.recent.len() == 64 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(id);
+    }
+
+    pub(super) fn begin(
+        &mut self,
+        room: &str,
+        video: bool,
+        answering: Option<&str>,
+        at: u64,
+    ) -> Option<(String, oneshot::Receiver<()>)> {
+        let current = self.info(at);
+        let id = if let Some(event) = answering {
+            let incoming = current?;
+            if incoming.phase != CallPhase::Incoming
+                || incoming.room != room
+                || incoming.id != event
+            {
+                return None;
+            }
+            incoming.id
+        } else {
+            if current.is_some_and(|c| !c.phase.terminal()) {
+                return None;
+            }
+            uuid::Uuid::new_v4().to_string()
+        };
+        let (tx, rx) = oneshot::channel();
+        self.stop = Some(tx);
+        self.started = None;
+        let phase = if answering.is_some() {
+            CallPhase::Connecting
+        } else {
+            CallPhase::Outgoing
+        };
+        self.current = Some(CallInfo {
+            id: id.clone(),
+            room: room.into(),
+            video,
+            phase,
+            seconds: 0,
+        });
+        Some((id, rx))
+    }
+
+    pub(super) fn transition(&mut self, id: &str, phase: CallPhase, at: u64) {
+        if let Some(call) = &mut self.current
+            && call.id == id
+            && !call.phase.terminal()
+        {
+            if phase == CallPhase::Active {
+                self.started.get_or_insert(at);
+            }
+            call.phase = phase;
+        }
+    }
+
+    pub(super) fn finish(&mut self, id: &str, phase: CallPhase, at: u64) -> bool {
+        if !self
+            .current
+            .as_ref()
+            .is_some_and(|c| c.id == id && !c.phase.terminal())
+        {
+            return false;
+        }
+        self.transition(id, phase, at);
+        self.info(at);
+        self.started = None;
+        self.until = at + 5000;
+        self.stop.take();
+        true
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.stop.take();
+        self.current = None;
+    }
+
+    pub(crate) fn observe(&mut self, room: &Room, event: &AnySyncMessageLikeEvent) {
+        let me = room.own_user_id();
+        let at = now();
+        match event {
+            AnySyncMessageLikeEvent::RtcNotification(event)
+                if let Some(ev) = event.as_original() =>
+            {
+                if ev.sender == me
+                    || ev.content.notification_type != NotificationType::Ring
+                    || !room.encryption_state().is_encrypted()
+                    || crate::organize::blocked_users(&room.client()).contains(&ev.sender)
+                {
+                    return;
+                }
+                if let Some(mentions) = &ev.content.mentions
+                    && !mentions.room
+                    && !mentions.user_ids.is_empty()
+                    && !mentions.user_ids.contains(me)
+                {
+                    return;
+                }
+                let expires = ev
+                    .content
+                    .expiration_ts(ev.origin_server_ts, None)
+                    .get()
+                    .into();
+                self.ring(
+                    CallInfo {
+                        id: ev.event_id.to_string(),
+                        room: room.room_id().to_string(),
+                        phase: CallPhase::Incoming,
+                        video: ev.content.call_intent == Some(CallIntent::Video),
+                        seconds: 0,
+                    },
+                    ev.sender.to_string(),
+                    expires,
+                    at,
+                );
+            }
+            AnySyncMessageLikeEvent::RtcDecline(event)
+                if let Some(ev) = event.as_original()
+                    && ev.sender == me =>
+            {
+                self.remember(ev.content.relates_to.event_id.to_string());
+                self.finish(
+                    ev.content.relates_to.event_id.as_str(),
+                    CallPhase::Declined,
+                    at,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn reconcile(&mut self, room: &Room) {
+        let Some(call) = self.info(now()) else { return };
+        if call.room != room.room_id().as_str() || call.phase != CallPhase::Incoming {
+            return;
+        }
+        let members = room.active_room_call_participants();
+        if members.iter().any(|m| m == room.own_user_id()) {
+            self.finish(&call.id, CallPhase::Ended, now());
+        } else if members.iter().any(|m| m.as_str() == self.caller) {
+            self.seen_caller = true;
+        } else if self.seen_caller {
+            self.finish(&call.id, CallPhase::Missed, now());
+        }
+    }
+}
+
+impl SyncFeed {
+    pub(crate) fn line(&self) -> std::sync::MutexGuard<'_, Line> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn call_info(&self) -> Option<CallInfo> {
+        self.feed.get()?.line().info(now())
+    }
+
+    pub fn end_call(&self, id: String) {
+        let Some(feed) = self.feed.get() else { return };
+        let Some(call) = self.call_info().filter(|c| c.id == id) else {
+            return;
+        };
+        let reject = call.phase == CallPhase::Incoming;
+        let phase = if reject {
+            CallPhase::Declined
+        } else {
+            CallPhase::Ended
+        };
+        if feed.line().finish(&id, phase, now())
+            && reject
+            && let Ok(room) = self.joined(&call.room)
+            && let Ok(event) = ruma::EventId::parse(id)
+        {
+            self.runtime.spawn(async move {
+                if let Ok(decline) = room.make_decline_call_event(&event).await {
+                    let _ = room.send(decline).await;
+                }
+            });
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(line: &mut Line, id: &str, now: u64) -> bool {
+        line.ring(
+            CallInfo {
+                id: id.into(),
+                room: "!r:x".into(),
+                phase: CallPhase::Incoming,
+                video: false,
+                seconds: 0,
+            },
+            "@b:x".into(),
+            30000,
+            now,
+        )
+    }
+
+    #[test]
+    fn stale_duplicate_busy_and_late_answer() {
+        let mut line = Line::default();
+        assert!(!ring(&mut line, "expired", 30001));
+        assert!(ring(&mut line, "one", 10));
+        assert!(!ring(&mut line, "two", 15));
+        assert!(line.finish("one", CallPhase::Ended, 20));
+        assert!(!ring(&mut line, "one", 21));
+        assert!(line.begin("!r:x", false, Some("one"), 22).is_none());
+        assert!(ring(&mut line, "three", 24));
+        assert!(!line.finish("one", CallPhase::Ended, 25));
+        assert!(line.begin("!other:x", false, Some("three"), 26).is_none());
+        assert!(line.begin("!r:x", false, Some("three"), 27).is_some());
+        assert!(line.begin("!r:x", false, None, 28).is_none());
+    }
+
+    #[test]
+    fn unanswered_expires_and_late_connect_cannot_revive_call() {
+        let mut line = Line::default();
+        assert!(ring(&mut line, "one", 10));
+        assert_eq!(line.info(30001).unwrap().phase, CallPhase::Missed);
+        let (id, _rx) = line.begin("!r:x", true, None, 31000).unwrap();
+        assert!(line.finish(&id, CallPhase::Ended, 32000));
+        line.transition(&id, CallPhase::Active, 35000);
+        assert_eq!(line.info(35000).unwrap().phase, CallPhase::Ended);
+    }
+}
