@@ -10,14 +10,15 @@ mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
-#[cfg(feature = "desktop")]
+pub mod export;
 pub use edits::{EditVersion, EventInspection};
 pub use edits::{MessageProtection, message_warning};
+pub use export::ChatExportFormat;
 mod mentions;
 pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
-pub use search_index::{SearchHit, SearchIndex, ServerPage};
+pub use search_index::{HistoryQuery, HistorySearch, SearchHit, SearchIndex, ServerPage};
 pub mod compose;
 pub mod formatting;
 mod polls;
@@ -76,7 +77,6 @@ pub use store::{
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
-#[cfg(feature = "desktop")]
 pub use timeline::ExportedRoom;
 pub use timeline::{History, RoomPeople, Timeline};
 

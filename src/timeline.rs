@@ -324,14 +324,12 @@ impl Timeline {
     }
 }
 
-#[cfg(feature = "desktop")]
 pub struct ExportedRoom {
     pub posts: Vec<Post>,
     pub names: std::collections::HashMap<String, String>,
     pub has_older: bool,
 }
 
-#[cfg(feature = "desktop")]
 impl Session {
     /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
     pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {

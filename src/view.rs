@@ -145,11 +145,7 @@ fn grouped(a: &Post, b: &Post) -> bool {
         && b.poll.is_none()
 }
 
-pub(super) fn local_time(ms: u64) -> Option<jiff::ZonedDateTime> {
-    jiff::Timestamp::from_millisecond(ms.try_into().ok()?)
-        .ok()
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
-}
+pub(super) use element_native::export::local_time;
 
 pub(super) fn time(ms: u64, sidebar: bool) -> String {
     if ms == 0 {

@@ -1,13 +1,7 @@
 use super::*;
 use element_native::formatting;
 
-pub(super) fn displayed(post: &Post) -> String {
-    if post.spans.is_empty() {
-        post.body.clone()
-    } else {
-        formatting::masked(&post.spans)
-    }
-}
+pub(super) use element_native::export::displayed;
 
 #[derive(Debug, PartialEq)]
 enum Link {

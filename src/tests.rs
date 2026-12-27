@@ -380,6 +380,55 @@ fn cached_history_window() {
     });
     let timeline = Timeline::new(session.clone(), id.clone());
     crate::archive::check_search(&timeline);
+    let search = HistorySearch::new(session.clone());
+    let mut query = HistoryQuery {
+        text: "сООбщение".into(),
+        author: "BOB".into(),
+        since: Some(3),
+        until: Some(5),
+        files_only: false,
+    };
+    let rooms = vec![id.clone()];
+    let hits = search
+        .local(rooms.clone(), query.clone(), None)
+        .unwrap()
+        .hits;
+    assert_eq!(
+        hits.iter().map(|h| h.event.as_str()).collect::<Vec<_>>(),
+        ["$post3", "$post2"]
+    );
+    query.files_only = true;
+    assert!(
+        search
+            .local(rooms.clone(), query.clone(), None)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    query.files_only = false;
+    query.author = "alice".into();
+    assert!(
+        search
+            .local(rooms.clone(), query.clone(), None)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    search.cancel();
+    assert!(matches!(
+        search.local(rooms, query, None),
+        Err(ChatError::Cancelled)
+    ));
+    let inspection = session.inspect_event(id.clone(), "$post3".into()).unwrap();
+    assert_eq!(inspection.versions[0].body, "Сообщение 3");
+    assert!(inspection.source_json.contains("$post3"));
+    let file = session
+        .export_chat(id.clone(), "Team / 1".into(), ChatExportFormat::Json)
+        .unwrap();
+    assert_eq!(file.filename, "Team _ 1.json");
+    let json: serde_json::Value = serde_json::from_slice(&file.data).unwrap();
+    assert_eq!(json["messages"][3]["event_id"], "$post3");
+
     let mut index = crate::SearchIndex::new(&session);
     let rooms = [id.clone()];
     let page = index
@@ -841,13 +890,21 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
             .hits
             .is_empty()
     );
+    let query = HistoryQuery {
+        text: "meeting".into(),
+        author: "anna".into(),
+        since: None,
+        until: Some(124),
+        files_only: false,
+    };
     let page = session
-        .search_server("meeting".into(), &[id, "!unknown:test".into()], None)
+        .server_history(vec![id, "!unknown:test".into()], query, None)
         .unwrap();
     assert_eq!(page.next.as_deref(), Some("next"));
     assert_eq!(page.hits.len(), 1);
-    let (hit, context) = &page.hits[0];
-    assert_eq!(hit.event, "$ok");
+    assert!(page.more);
+    assert_eq!(page.hits[0].event, "$ok");
+    let context = &page.contexts["$ok"];
     assert_eq!(context.posts.len(), 2);
     assert_eq!(context.posts[1].id, "$neighbor");
     session.runtime.block_on(server.verify_and_reset());

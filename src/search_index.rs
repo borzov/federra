@@ -3,11 +3,14 @@ use super::*;
 use matrix_sdk::event_cache::RoomEventCacheGenericUpdate;
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Weak,
+    sync::{
+        Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
-#[derive(Clone)]
+#[derive(Clone, uniffi::Record)]
 pub struct SearchHit {
     pub room: String,
     pub event: String,
@@ -300,6 +303,109 @@ impl Session {
         Ok(ServerPage {
             hits,
             next: results.next_batch,
+        })
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct HistoryQuery {
+    pub text: String,
+    pub author: String,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    pub files_only: bool,
+}
+
+impl HistoryQuery {
+    fn filter(&self) -> impl Fn(&SearchHit) -> bool {
+        let author = self.author.trim().to_lowercase();
+        move |hit| {
+            (!self.files_only || hit.media.is_some())
+                && self.since.is_none_or(|start| hit.timestamp >= start)
+                && self.until.is_none_or(|end| hit.timestamp < end)
+                && (author.is_empty() || hit.sender.to_lowercase().contains(&author))
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct HistoryPage {
+    pub hits: Vec<SearchHit>,
+    pub contexts: HashMap<String, ArchiveHit>,
+    pub more: bool,
+    pub next: Option<String>,
+}
+
+#[derive(uniffi::Object)]
+pub struct HistorySearch {
+    index: Mutex<SearchIndex>,
+    cancelled: AtomicBool,
+}
+
+#[uniffi::export]
+impl HistorySearch {
+    #[uniffi::constructor]
+    pub fn new(session: Arc<Session>) -> Arc<Self> {
+        Arc::new(Self {
+            index: Mutex::new(SearchIndex::new(&session)),
+            cancelled: AtomicBool::new(false),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn local(
+        &self,
+        rooms: Vec<String>,
+        query: HistoryQuery,
+        before: Option<SearchHit>,
+    ) -> Result<HistoryPage, ChatError> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let session = index.owner.upgrade().ok_or(ChatError::Login)?;
+        let mut hits = index.search(
+            &session,
+            &rooms,
+            &query.text,
+            before.as_ref(),
+            query.filter(),
+            || self.cancelled.load(Ordering::Relaxed),
+        )?;
+        let more = hits.len() > timeline::PAGE;
+        hits.truncate(timeline::PAGE);
+        Ok(HistoryPage {
+            hits,
+            contexts: HashMap::new(),
+            more,
+            next: None,
+        })
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn server_history(
+        &self,
+        rooms: Vec<String>,
+        query: HistoryQuery,
+        next: Option<String>,
+    ) -> Result<HistoryPage, ChatError> {
+        let page = self.search_server(query.text.clone(), &rooms, next)?;
+        let include = query.filter();
+        let mut hits = Vec::new();
+        let mut contexts = HashMap::new();
+        for (hit, context) in page.hits {
+            if include(&hit) {
+                contexts.insert(hit.event.clone(), context);
+                hits.push(hit);
+            }
+        }
+        Ok(HistoryPage {
+            hits,
+            contexts,
+            more: page.next.is_some(),
+            next: page.next,
         })
     }
 }
