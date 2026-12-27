@@ -115,7 +115,7 @@ private struct DeviceDetails: View {
         .overlay { if busy { ProgressView() } }
         .navigationTitle("Сведения об устройстве")
         .navigationDestination(item: $checking) { mode in
-            VerificationScreen(session: session, device: device, mode: mode)
+            VerificationScreen(session: session, target: .device(device, mode))
         }
         .navigationBarBackButtonHidden(busy)
         .interactiveDismissDisabled(busy)
@@ -151,10 +151,31 @@ private struct DeviceDetails: View {
     }
 }
 
-private struct VerificationScreen: View {
+struct VerificationScreen: View {
+    enum Target: Sendable {
+        case device(DeviceInfo, CheckMode)
+        case contact(String)
+        case incoming(ContactRequest)
+
+        var contactID: String? {
+            switch self {
+            case .device: nil
+            case .contact(let id): id
+            case .incoming(let request): request.userId
+            }
+        }
+
+        func start(_ session: Session) throws -> DeviceCheck {
+            switch self {
+            case .device(let device, let mode): try session.verifyDevice(id: device.id, mode: mode)
+            case .contact(let user): try session.verifyUser(userId: user)
+            case .incoming(let request): try session.acceptContact(request: request)
+            }
+        }
+    }
+
     let session: Session
-    let device: DeviceInfo
-    let mode: CheckMode
+    let target: Target
     @Environment(\.scenePhase) private var phase
     @State private var check: DeviceCheck?
     @State private var state: CheckState = .waiting
@@ -162,14 +183,22 @@ private struct VerificationScreen: View {
 
     var body: some View {
         Form {
-            Section("Устройство") {
-                Text(verbatim: device.name)
-                Text(verbatim: device.id).font(.body.monospaced())
+            if case .device(let device, _) = target {
+                Section("Устройство") {
+                    Text(verbatim: device.name)
+                    Text(verbatim: device.id).font(.body.monospaced())
+                }
+            } else if let id = target.contactID {
+                Text(verbatim: id).font(.body.monospaced())
             }
             Section {
                 switch state {
                 case .waiting:
-                    Text("На втором устройстве откройте «Настройки → Устройства» и примите запрос проверки.")
+                    if target.contactID != nil {
+                        Text("Ждём ответа собеседника…")
+                    } else {
+                        Text("На втором устройстве откройте «Настройки → Устройства» и примите запрос проверки.")
+                    }
                     ProgressView()
                 case .qr(let width, let modules):
                     Text("Отсканируйте код со своего второго устройства. Не пересылайте его.")
@@ -183,18 +212,26 @@ private struct VerificationScreen: View {
                     Button("Да, это я") { respond(.match) }
                     Button("Нет, отменить", role: .destructive) { respond(.cancel) }
                 case .compare(let symbols):
-                    Text("Сравните все семь эмодзи на обоих устройствах в том же порядке.")
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
-                        ForEach(symbols.indices, id: \.self) { i in
-                            Text(verbatim: symbols[i]).font(.largeTitle)
-                        }
-                    }.environment(\.layoutDirection, .leftToRight)
-                    Button("Все совпадают") { respond(.match) }
-                    Button("Не совпадают", role: .destructive) { respond(.mismatch) }
+                    if target.contactID != nil {
+                        Text("Сверьте с собеседником все семь эмодзи по порядку лично или по знакомому каналу связи.")
+                    } else {
+                        Text("Сравните все семь эмодзи на обоих устройствах в том же порядке.")
+                    }
+                    if phase == .active {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                            ForEach(symbols.indices, id: \.self) { i in
+                                Text(verbatim: symbols[i]).font(.largeTitle)
+                            }
+                        }.environment(\.layoutDirection, .leftToRight)
+                        Button("Все совпадают") { respond(.match) }
+                        Button("Не совпадают", role: .destructive) { respond(.mismatch) }
+                    }
                 case .confirmed:
-                    Text("Ждём подтверждения второго устройства…")
+                    if target.contactID != nil { Text("Ждём ответа собеседника…") }
+                    else { Text("Ждём подтверждения второго устройства…") }
                 case .done:
-                    Label("Устройство проверено", systemImage: "checkmark.circle")
+                    if target.contactID != nil { Label("Контакт проверен", systemImage: "checkmark.circle") }
+                    else { Label("Устройство проверено", systemImage: "checkmark.circle") }
                 case .cancelled:
                     Text("Проверка отменена")
                 case .failed:
@@ -205,12 +242,10 @@ private struct VerificationScreen: View {
                 dismiss()
             }
         }
-        .navigationTitle(mode == .emoji ? String(localized: "Проверка по эмодзи") : String(localized: "Проверка по QR-коду"))
+        .navigationTitle(isQR ? String(localized: "Проверка по QR-коду") : String(localized: "Проверка по эмодзи"))
         .task {
             do {
-                let flow = try await Task.detached { [session, device, mode] in
-                    try session.verifyDevice(id: device.id, mode: mode)
-                }.value
+                let flow = try await Task.detached { [session, target] in try target.start(session) }.value
                 guard !Task.isCancelled else { _ = flow.answer(choice: .cancel); return }
                 check = flow
                 while let update = await flow.next() {
@@ -220,6 +255,11 @@ private struct VerificationScreen: View {
             } catch { state = .failed }
         }
         .onDisappear { _ = check?.answer(choice: .cancel) }
+    }
+
+    private var isQR: Bool {
+        if case .device(_, let mode) = target { return mode != .emoji }
+        return false
     }
 
     private func respond(_ choice: CheckAnswer) {

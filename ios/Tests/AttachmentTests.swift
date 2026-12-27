@@ -5,6 +5,20 @@ import XCTest
 @testable import Federra
 
 final class AttachmentTests: XCTestCase {
+    @MainActor
+    func testKeyPickerCleanupPreservesSavedCopy() throws {
+        let file = KeyFilePicker.file
+        let saved = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        let data = Data("fixture".utf8)
+        try data.write(to: file, options: .withoutOverwriting)
+        try FileManager.default.copyItem(at: file, to: saved)
+        KeyFilePicker.cleanUp()
+        KeyFilePicker.cleanUp()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(try Data(contentsOf: saved), data)
+    }
+
     func testPartialFailureLeavesOnlyUnqueuedFilesWithTheirCaptions() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

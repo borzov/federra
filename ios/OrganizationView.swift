@@ -34,6 +34,9 @@ struct OrganizationView: View {
                     } header: { Text(verbatim: choice.label) }
                 } else if let page = pages.last {
                     ForEach(Array(page.rows.enumerated()), id: \.offset) { _, choice in
+                        if case .block(let user, true) = choice.action {
+                            ContactVerificationLink(session: session, user: user)
+                        }
                         if choice.action == .info {
                             Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
                             if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") {
@@ -145,6 +148,30 @@ struct SavedAccounts: View {
         .task {
             do { accounts = try await Task.detached { try savedAccounts() }.value }
             catch { failed = true }
+        }
+    }
+}
+
+private struct ContactVerificationLink: View {
+    let session: Session
+    let user: String
+    @State private var verified: Bool?
+
+    var body: some View {
+        NavigationLink {
+            VerificationScreen(session: session, target: .contact(user))
+        } label: {
+            VStack(alignment: .leading) {
+                Label("Проверить контакт", systemImage: "checkmark.shield")
+                if let verified {
+                    Text(verified ? String(localized: "Контакт проверен") : String(localized: "Контакт не проверен"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: user) {
+            let status = await Task.detached { [session, user] in session.userVerified(userId: user) }.value
+            if !Task.isCancelled { verified = status }
         }
     }
 }

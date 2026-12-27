@@ -36,6 +36,7 @@ func protectSessionItems(service: String = "org.element-native.matrix") throws {
 @main
 struct Messenger: App {
     init() {
+        KeyFilePicker.cleanUp()
         initializeLanguage(language: Bundle.main.preferredLocalizations.first ?? "en")
     }
     @AppStorage("chat.theme") private var theme = ChatTheme.system
@@ -110,6 +111,8 @@ struct Inbox: View {
     @State private var confirmLogout = false
 
     @State private var pendingDevice: String?
+    @State private var pendingContacts = [ContactRequest]()
+    @State private var incoming: ContactRequest?
     @State private var connection: Connection?
     @State private var revision = 0
     @State private var activeAccount = ActiveAccount()
@@ -130,8 +133,17 @@ struct Inbox: View {
     @State private var failure: String?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if session != nil, connection != .expired {
+                if let first = pendingContacts.first {
+                    if pendingContacts.count == 1 {
+                        contactButton(first)
+                    } else {
+                        Menu("Проверить контакт", systemImage: "checkmark.shield") {
+                            ForEach(pendingContacts) { contactButton($0) }
+                        }.frame(minHeight: 44)
+                    }
+                }
                 TabView(selection: $showAccount) {
                     NavigationStack { AccountContent(account: activeAccount, content: chats) }
                         .safeAreaInset(edge: .bottom) { statusMessages }
@@ -190,6 +202,11 @@ struct Inbox: View {
                     }
                     .safeAreaInset(edge: .bottom) { statusMessages }
                     .tabItem { Label("Настройки", systemImage: "gearshape") }.tag(true)
+                }
+                .sheet(item: $incoming) { request in
+                    if let session {
+                        NavigationStack { VerificationScreen(session: session, target: .incoming(request)) }
+                    }
                 }
                 .sheet(item: $organization) { item in
                     if let session {
@@ -275,7 +292,9 @@ struct Inbox: View {
                 }
                 connection = state
                 pendingDevice = state == .online ? feed.pendingDevice() : nil
+                pendingContacts = state == .online ? session.pendingContacts() : []
                 if state == .expired {
+                    incoming = nil
                     showRecovery = false
                     notifications.reset()
                     selected = nil
@@ -294,6 +313,15 @@ struct Inbox: View {
             }
         }
         .overlay(alignment: .top) { if busy { ProgressView() } }
+    }
+
+    private func contactButton(_ request: ContactRequest) -> some View {
+        Button {
+            incoming = request
+        } label: {
+            Label("Запрос проверки от \(request.userId)", systemImage: "checkmark.shield")
+                .font(.callout).padding(.horizontal).frame(minHeight: 44)
+        }
     }
 
     private var statusMessages: some View {
@@ -448,7 +476,7 @@ struct Inbox: View {
             .navigationDestination(item: $selected) { [weak session] room in
                 if let session {
                     Conversation(notifications: notifications, privacy: privacy,
-                                 foreground: !showAccount && !showRecovery && !showStart && !showSearch, activeRoom: $selected,
+                                 foreground: !showAccount && !showRecovery && !showStart && !showSearch && incoming == nil, activeRoom: $selected,
                                  session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
                         get: { drafts[room.id] ?? Draft() },
                         set: { value in
@@ -771,6 +799,8 @@ struct Inbox: View {
         account = ""
         filter.reset()
         pendingDevice = nil
+        pendingContacts = []
+        incoming = nil
         connection = nil
         showRecovery = false
         session = nil
@@ -778,6 +808,10 @@ struct Inbox: View {
         rooms = []
         failure = nil
     }
+}
+
+extension ContactRequest: Identifiable {
+    public var id: String { flowId }
 }
 
 private struct AttachmentDocument: FileDocument {
