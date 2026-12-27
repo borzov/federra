@@ -762,6 +762,8 @@ impl Session {
 
     /// Invalidate this device on the server before discarding the session.
     pub fn logout(&self) -> Result<(), ChatError> {
+        self.runtime
+            .block_on(notifications::unregister_on_logout(&self.records()))?;
         let result = self.runtime.block_on(self.client.logout());
         if let Err(e) = result
             && !matches!(e, matrix_sdk::Error::Http(ref error) if sync::rejected(error))

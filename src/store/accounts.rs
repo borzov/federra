@@ -322,8 +322,6 @@ impl Session {
         {
             return Err(ChatError::Existing);
         }
-        self.runtime
-            .block_on(notifications::suspend(&self.records()))?;
         slots.park(&index)?;
         self.stop_sending();
         Ok(())

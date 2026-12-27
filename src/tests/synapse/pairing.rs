@@ -130,6 +130,41 @@ fn contact_verification() {
         }
         until(|| trusted(answer == CheckAnswer::Match));
     }
+
+    // The same physical phone receives pushes for two accounts on this server.
+    let pushers = |s: &Session| {
+        s.runtime
+            .block_on(async {
+                s.client
+                    .send(ruma::api::client::push::get_pushers::v3::Request::new())
+                    .await
+            })
+            .unwrap()
+            .pushers
+            .len()
+    };
+    for s in [&a, &b] {
+        let settings = s.set_delivery(Delivery::Hidden).unwrap();
+        s.register_apns(
+            "https://127.0.0.1:1/_matrix/push/v1/notify".into(),
+            "org.example.test".into(),
+            "dGVzdA==".into(),
+            settings.tag,
+        )
+        .unwrap();
+    }
+    assert_eq!((pushers(&a), pushers(&b)), (1, 1));
+    a.logout().unwrap();
+    let other = device(
+        port,
+        "dana",
+        &dir.path().join("other"),
+        &uuid::Uuid::new_v4().to_string(),
+        None,
+    );
+    assert_eq!((pushers(&other), pushers(&b)), (0, 1));
+    b.set_delivery(Delivery::Off).unwrap();
+    assert_eq!(pushers(&b), 0);
 }
 
 fn compare(a: &Session, b: &Session, left: &DeviceCheck, right: &DeviceCheck, answer: CheckAnswer) {

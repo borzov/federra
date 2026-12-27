@@ -230,12 +230,11 @@ async fn unregister(
     if keep.is_some_and(|ids| ids.app_id == old.app_id && ids.pushkey == old.pushkey) {
         return Ok(());
     }
-    client
-        .client
-        .pusher()
-        .delete(old)
-        .await
-        .map_err(|_| ChatError::Network)?;
+    if let Err(error) = client.client.pusher().delete(old).await
+        && !matches!(error, matrix_sdk::Error::Http(ref cause) if sync::rejected(cause))
+    {
+        return Err(ChatError::Network);
+    }
     client
         .client
         .state_store()
@@ -261,15 +260,9 @@ async fn configure(
     write_settings(client, prefs).await
 }
 
-pub(super) async fn suspend(client: &private::Records<'_>) -> Result<(), ChatError> {
+pub(super) async fn unregister_on_logout(client: &private::Records<'_>) -> Result<(), ChatError> {
     let _guard = WRITE.lock().await;
-    unregister(client, None).await?;
-    let mut prefs = settings(client).await?;
-    if prefs.delivery != Delivery::Off {
-        prefs.tag = uuid::Uuid::new_v4().to_string();
-        write_settings(client, prefs).await?;
-    }
-    Ok(())
+    unregister(client, None).await
 }
 
 async fn write_settings(
@@ -323,6 +316,7 @@ async fn register(
             "element_device": tag,
             "aps": {
                 "alert": {"title": "Federra", "body": crate::tr::new_message()},
+                "category": "FEDERRA_MESSAGE",
                 "sound": "default"
             }
         }),
@@ -341,7 +335,8 @@ async fn register(
     client
         .client
         .pusher()
-        .set(pusher.into(), false)
+        // All saved users on this phone share the APNs token.
+        .set(pusher.into(), true)
         .await
         .map_err(|_| ChatError::Network)
 }
@@ -654,13 +649,13 @@ mod tests {
                 server
                     .mock_set_pusher()
                     .body_matches_partial_json(json!({
-                        "kind": "http", "app_id": app, "pushkey": token,
+                        "kind": "http", "app_id": app, "pushkey": token, "append":true,
                         "lang": crate::desktop_language(),
                         "data": {
                             "url": gateway, "format": "event_id_only",
                             "default_payload": {
                                 "element_device": config.tag,
-                                "aps": {"alert":{"body":crate::tr::new_message()}}
+                                "aps": {"alert":{"body":crate::tr::new_message()}, "category":"FEDERRA_MESSAGE"}
                             }
                         }
                     }))
@@ -729,9 +724,9 @@ mod tests {
                 .expect(1)
                 .mount()
                 .await;
-            suspend(&client).await.unwrap();
+            unregister_on_logout(&client).await.unwrap();
             let resumed = settings(&client).await.unwrap();
-            assert_ne!(resumed.tag, config.tag);
+            assert_eq!(resumed.tag, config.tag);
             assert_eq!(resumed.delivery, Delivery::Hidden);
             server.verify_and_reset().await;
         });
