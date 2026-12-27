@@ -227,7 +227,10 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                     .strip_prefix("geo:")
                     .and_then(|s| media::coordinates(s.split(';').next()?).ok());
             }
-            original.content.body()
+            match original.content.msgtype {
+                MessageType::VerificationRequest(_) => tr::emoji_verification(),
+                _ => original.content.body(),
+            }
         }
         AnySyncMessageLikeEvent::Sticker(ruma::events::sticker::SyncStickerEvent::Original(
             sticker,

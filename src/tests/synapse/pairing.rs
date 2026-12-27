@@ -109,6 +109,12 @@ fn contact_verification() {
         until(|| !b.pending_contacts().is_empty());
         let request = b.pending_contacts().pop().unwrap();
         assert_eq!(request.user_id, from);
+        until(|| {
+            b.history(room.clone())
+                .unwrap()
+                .iter()
+                .any(|p| p.id == request.flow_id && p.body == tr::emoji_verification())
+        });
         let mut stale = request.clone();
         stale.flow_id.push('!');
         assert!(b.accept_contact(stale).is_err());
