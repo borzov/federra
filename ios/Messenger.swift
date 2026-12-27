@@ -1180,11 +1180,13 @@ struct Conversation: View {
                         let plain = trust.shield == .unencrypted
                         let warning = plain || trust.shield == .identityChanged || trust.shield == .pinChanged || trust.shield == .unverifiedDevices
                         let detail = plain ? String(localized: "Чат без сквозного шифрования") : trust.detail
+                        let compact = typeSize.isAccessibilitySize && !warning
                         Button { showTrust = true } label: {
-                            Label(detail, systemImage: warning ? "exclamationmark.triangle" : "lock")
-                                .font(.caption).lineLimit(2).padding(5)
+                            Label(compact ? String(localized: "Безопасность чата") : detail, systemImage: warning ? "exclamationmark.triangle" : "lock")
+                                .font(.caption).lineLimit(typeSize.isAccessibilitySize ? nil : 2).padding(5)
                                 .foregroundStyle(warning ? Color.red : Color.secondary)
                         }
+                        .accessibilityLabel(Text(verbatim: detail))
                         .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }
                     }
                     if searching, let timeline {

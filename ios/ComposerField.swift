@@ -62,7 +62,7 @@ struct ComposerField: View {
                 .overlay(alignment: .leading) {
                     if draft.text.isEmpty {
                         Text(placeholder).foregroundStyle(.secondary).padding(.leading, 10)
-                            .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                            .lineLimit(1).minimumScaleFactor(0.55).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
             Menu {
@@ -82,7 +82,7 @@ struct ComposerField: View {
                 Divider()
                 format("Очистить форматирование", "eraser", .clear)
             } label: {
-                Image(systemName: "textformat").frame(width: 40, height: 44)
+                Image(systemName: "textformat").frame(width: 44, height: 44)
             }.accessibilityLabel("Форматирование")
             Button { emoji = true } label: {
                 Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
