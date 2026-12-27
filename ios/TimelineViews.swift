@@ -107,3 +107,100 @@ func readingPosition(_ visible: String?, old: [Post], new: [Post], older: Bool) 
     let live = Set(new.map(\.id))
     return old[index...].first(where: { live.contains($0.id) })?.id ?? new.last?.id
 }
+
+struct PinRequest: Equatable {
+    var room: String
+    var ids: [String]
+    var missing: [String]
+    var blocked: [String]
+
+    func visible(_ local: [Post], response: (PinRequest, PinnedPosts)?) -> [Post] {
+        var items = [String: Post]()
+        if let (request, result) = response, request == self {
+            for post in result.posts where missing.contains(post.id) { items[post.id] = post }
+        }
+        for post in local { items[post.id] = post }
+        return ids.reversed().compactMap { items.removeValue(forKey: $0) }.filter { !blocked.contains($0.sender) }
+    }
+}
+
+struct PinnedBar: View {
+    let session: Session
+    let timeline: Timeline
+    let page: History
+    let request: PinRequest
+    let online: Bool
+    let jump: (String) -> Void
+    @State private var response: (PinRequest, PinnedPosts)?
+    @State private var selection: ArchiveHit?
+
+    var body: some View {
+        let local = page.posts.filter(\.pinned) + page.pinnedPosts
+        let items = request.visible(local, response: response)
+        let result = response?.0 == request ? response?.1 : nil
+        let unavailable = !request.missing.isEmpty && (result?.incomplete ?? !online)
+        HStack {
+            if let first = items.first {
+                Button { open(first) } label: {
+                    HStack {
+                        Image(systemName: "pin.fill").accessibilityLabel("Закреплено")
+                        Text(verbatim: preview(first)).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                if items.count > 1 || unavailable {
+                    Menu {
+                        ForEach(items, id: \.id) { post in
+                            Button { open(post) } label: { Text(verbatim: preview(post)) }
+                        }
+                        if unavailable { notice }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Закреплено")
+                }
+            } else if unavailable {
+                notice
+            } else if !request.missing.isEmpty && result == nil {
+                ProgressView().controlSize(.small).accessibilityLabel("Закреплено")
+            }
+        }
+        .font(.subheadline).lineLimit(1).padding(.horizontal)
+        .task(id: online && !request.missing.isEmpty && result == nil ? request : nil) {
+            guard online, !request.missing.isEmpty, result == nil else { return }
+            let data = try? await Task.detached(priority: .utility) { [session, request] in
+                try session.fetchPinnedPosts(id: request.room)
+            }.value
+            guard !Task.isCancelled else { return }
+            response = (request, data ?? PinnedPosts(posts: [], incomplete: true))
+        }
+        .onChange(of: online) { _, connected in
+            if connected && result?.incomplete == true { response = nil }
+        }
+        .onChange(of: items) { _, current in
+            if let selection, !current.contains(where: { $0.id == selection.target }) { self.selection = nil }
+        }
+        .sheet(item: $selection) { hit in
+            if let post = items.first(where: { $0.id == hit.target }) {
+                ArchiveView(hit: ArchiveHit(posts: [post], target: post.id), timeline: timeline, pinned: true)
+            }
+        }
+    }
+
+    @ViewBuilder private var notice: some View {
+        Text("Часть закреплённых сообщений недоступна").foregroundStyle(.secondary)
+        if online { Button("Повторить") { response = nil }.frame(minHeight: 44) }
+    }
+
+    private func preview(_ post: Post) -> String {
+        post.protectedPreview.prefix(100).split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
+    private func open(_ post: Post) {
+        if page.posts.contains(where: { $0.id == post.id }) {
+            jump(post.id)
+        } else {
+            selection = ArchiveHit(posts: [post], target: post.id)
+        }
+    }
+}

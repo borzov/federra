@@ -374,7 +374,7 @@ struct Inbox: View {
             // SwiftUI can keep the destination closure after a pop and hold the device lock.
             .navigationDestination(item: $selected) { [weak session] room in
                 if let session {
-                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, revision: revision, organization: $organization, draft: Binding(
+                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
                         get: { drafts[room.id] ?? Draft() },
                         set: { value in
                             guard self.session === session else { return }
@@ -754,15 +754,17 @@ struct Conversation: View {
     let session: Session
     let room: Chat
     let rooms: [Chat]
+    let online: Bool
     @State private var forwarding: ForwardSelection?
     @State private var discussion: DiscussionSelection?
     let revision: Int
-    @State private var posts: [Post] = []
-    @State private var pending: [PendingMessage] = []
+    @State private var history: History?
+    private var posts: [Post] { history?.posts ?? [] }
+    private var pending: [PendingMessage] { history?.pending ?? [] }
     @Binding var organization: OrganizationSelection?
     @Binding var draft: Draft
     @State private var timeline: Timeline?
-    @State private var hasOlder = false
+    private var hasOlder: Bool { history?.hasOlder ?? false }
     @State private var visibleBottom: String?
     @State private var loading = false
     @FocusState private var composing: Bool
@@ -770,11 +772,10 @@ struct Conversation: View {
     @State private var editing: String?
     @State private var editText = ""
     @State private var pendingDelete: String?
-    @State private var canPin = false
-    @State private var pinCount: UInt64 = 0
+    private var canPin: Bool { history?.canPin ?? false }
     @State private var pinTarget: Post?
     @State private var confirmPin = false
-    @State private var firstUnread: String?
+    private var firstUnread: String? { history?.firstUnread }
     @State private var seekingUnread = false
     @State private var readTarget: String?
     @State private var confirmRead = false
@@ -783,7 +784,7 @@ struct Conversation: View {
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var loadFailed = false
-    @State private var people: RoomPeople?
+    private var people: RoomPeople? { history?.people }
     @State private var showTrust = false
     @State private var pendingRefresh = false
 
@@ -886,7 +887,14 @@ struct Conversation: View {
                             } else { archive = hit }
                         }, found: $found)
                     }
-                    pinMenu(reader)
+                    if let history, let timeline, !history.pinnedIds.isEmpty {
+                        let request = PinRequest(room: room.id, ids: history.pinnedIds,
+                                                 missing: history.pinnedRemote, blocked: blockedUsers)
+                        PinnedBar(session: session, timeline: timeline, page: history, request: request, online: online) { id in
+                            found = id
+                            reader.scrollTo(id, anchor: .center)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .background(Color(.secondarySystemBackground))
@@ -1231,42 +1239,14 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let position = readingPosition(visibleBottom, old: posts, new: page.posts, older: older)
-            people = page.people
-            pending = page.pending
-            firstUnread = page.firstUnread
-            posts = page.posts
+            history = page
             if position != visibleBottom { visibleBottom = position }
-            hasOlder = page.hasOlder
-            canPin = page.canPin
-            pinCount = page.pinCount
             loadFailed = false
         } catch { loadFailed = true }
         loading = false
         if pendingRefresh {
             pendingRefresh = false
             await load(older: false)
-        }
-    }
-
-    @ViewBuilder
-    private func pinMenu(_ reader: ScrollViewProxy) -> some View {
-        let pins = posts.reversed().filter(\.pinned)
-        if pinCount > 0 {
-            Menu {
-                if UInt64(pins.count) < pinCount {
-                    if hasOlder {
-                        Button("Загрузить ещё страницу истории") { Task { await load(older: true) } }.disabled(loading)
-                    } else { Text("Часть закреплённых сообщений недоступна") }
-                }
-                ForEach(pins, id: \.id) { post in
-                    Button { reader.scrollTo(post.id, anchor: .center) } label: {
-                        Text(verbatim: String(post.protectedPreview.prefix(60)))
-                    }
-                }
-            } label: {
-                Label("Закреплённые · \(pins.count) из \(pinCount)", systemImage: "pin.fill")
-                    .font(.subheadline).padding(8).frame(maxWidth: .infinity).background(.bar)
-            }
         }
     }
 

@@ -72,4 +72,20 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(readingPosition("2", old: old, new: items.filter { $0.id != "2" }, older: false), "3")
         XCTAssertEqual(readingPosition(nil, old: [], new: items, older: false), "4")
     }
+
+    func testPinsRejectResponsesForDifferentRoomsAndHiddenMessages() {
+        let request = PinRequest(room: "a", ids: ["blocked", "deleted", "old", "new"], missing: ["old"], blocked: ["x"])
+        let result = PinnedPosts(posts: [post("old", 1), post("deleted", 2), post("new", 3), post("removed", 4)], incomplete: false)
+        let local = [post("new", 5), post("blocked", 6, "x")]
+        let visible = request.visible(local, response: (request, result))
+        XCTAssertEqual(visible.map(\.id), ["new", "old"])
+        XCTAssertEqual(visible.first?.timestamp, 5)
+        var other = request
+        other.room = "b"
+        XCTAssertEqual(other.visible(local, response: (request, result)).map(\.id), ["new"])
+        other = request
+        other.missing = []
+        XCTAssertEqual(other.visible(local, response: (request, result)).map(\.id), ["new"])
+        XCTAssertEqual(request.visible(local, response: nil).map(\.id), ["new"])
+    }
 }

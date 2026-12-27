@@ -462,10 +462,15 @@ fn cached_history_window() {
     };
     assert!(!at_start().has_older);
     session.runtime.block_on(async {
-        let arriving: Vec<_> = (0..60).map(|i|json!({
+        let mut arriving: Vec<_> = (0..60).map(|i|json!({
             "event_id":format!("$live{i}"),"sender":"@bob:localhost","origin_server_ts":count+i+1,
             "type":"m.room.message","content":{"body":"Новое","msgtype":"m.text"}
         })).collect();
+        // Redacting an old pin does not remove its ID from the room state.
+        arriving.push(json!({
+            "event_id":"$delete","sender":"@bob:localhost","origin_server_ts":count+61,
+            "type":"m.room.redaction","redacts":old_pin,"content":{"redacts":old_pin}
+        }));
         server
             .mock_sync()
             .ok_json(json!({"next_batch":"live","rooms":{"join":{
@@ -496,7 +501,11 @@ fn cached_history_window() {
     assert_eq!(expanded.posts.len(), 160);
     assert_eq!(expanded.posts[50].id, pinned);
     assert_eq!(reading.posts.len(), 110);
-    assert_eq!(refreshed.load(false).unwrap().posts.len(), 50);
+    let redacted = refreshed.load(false).unwrap();
+    assert_eq!(redacted.posts.len(), 50);
+    assert!(redacted.pinned_ids.contains(&old_pin));
+    assert!(redacted.pinned_posts.iter().all(|p| p.id != old_pin));
+    assert!(!redacted.pinned_remote.contains(&old_pin));
     assert_eq!(
         refreshed
             .load_anchored(false, Some("$missing".into()))
