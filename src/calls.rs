@@ -98,7 +98,7 @@ fn settings(
             confine_to_room: Some(true),
             skip_lobby: Some(false),
             app_prompt: Some(false),
-            hide_screensharing: Some(cfg!(target_os = "ios")),
+            hide_screensharing: Some(false),
             controlled_audio_devices: Some(false),
             ..Default::default()
         },

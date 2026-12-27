@@ -499,6 +499,8 @@
     "video_call": "Видеозвонок",
     "voice_call": "Аудиозвонок",
     "unsigned_devices_detected_keys_are_withheld_in": "В чате есть неподписанные устройства — ключи им не отправляются в строгом режиме",
-    "minimize": "Свернуть"
+    "minimize": "Свернуть",
+    "share_call_window": "Показать окно Federra участникам звонка? Будут видны и открытые чаты.",
+    "stop_screen_share": "Остановить показ"
   }
 }

@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import Federra
 
 final class CallTests: XCTestCase {
@@ -28,6 +29,32 @@ final class CallTests: XCTestCase {
         next = call
         next.room = "!other:example.org"
         XCTAssertFalse(push.matches(next, tag: "device"))
+    }
+
+    @MainActor
+    func testShareCreatesOnlyVideoAndEndsTrack() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: config)
+        // Exercise the actual track adapter with a synthetic grant, without starting the recorder.
+        let adapter = CallShare.script
+            .replacingOccurrences(of: "window === top", with: "false")
+            .replacingOccurrences(of: "location.origin", with: "'https://call.element.io'")
+            .replacingOccurrences(of: "navigator.userActivation?.isActive", with: "true")
+            .replacingOccurrences(of: "window.webkit.messageHandlers.callShare", with: "{postMessage: async () => true}")
+        let result = try await web.callAsyncJavaScript("""
+            Object.defineProperty(navigator, 'mediaDevices', {value: {}});
+            \(adapter)
+            const stream = await navigator.mediaDevices.getDisplayMedia();
+            const track = stream.getVideoTracks()[0];
+            let ended = false;
+            track.onended = () => ended = true;
+            const canvas = document.createElement('canvas');
+            await window.federraDisplay(canvas.toDataURL('image/jpeg').split(',')[1]);
+            await window.federraDisplay(null);
+            return stream.getAudioTracks().length === 0 && ended && track.readyState === 'ended';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(result as? Bool, true)
     }
 
     func testCallStateAndTimer() {

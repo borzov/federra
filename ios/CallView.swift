@@ -89,6 +89,7 @@ struct CallOverlay: ViewModifier {
     let rooms: [Chat]
     let system: SystemCalls?
     @StateObject private var calls = Calls()
+    @StateObject private var share = CallShare()
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var playback: VoicePlayback
     @Environment(\.scenePhase) private var phase
@@ -102,7 +103,7 @@ struct CallOverlay: ViewModifier {
             }
             .overlay {
                 if let session, let url = calls.launch {
-                    CallWindow(url: url, muteCamera: phase == .background || calls.minimized) {
+                    CallWindow(url: url, share: share, muteCamera: phase == .background || calls.minimized) {
                         calls.stop(session)
                     }
                     .id(calls.info?.id)
@@ -126,6 +127,11 @@ struct CallOverlay: ViewModifier {
             } message: { _ in
                 Text("Element Call (call.element.io) будет обрабатывать ваш Matrix ID, данные устройства, комнаты и участников, а также ключи шифрования звонка.")
             }
+            .alert("Показать окно Federra участникам звонка? Будут видны и открытые чаты.", isPresented: $share.requested) {
+                Button("Отмена", role: .cancel) { share.stop() }
+                Button("Продолжить") { share.start() }
+            }
+            .onChange(of: phase) { if phase == .background { share.stop() } }
             .task(id: phase) {
                 guard let session else { return }
                 while !Task.isCancelled {
@@ -154,6 +160,10 @@ struct CallOverlay: ViewModifier {
                 Text(verbatim: call.status).font(.subheadline).monospacedDigit()
             }.accessibilityElement(children: .combine)
             Spacer()
+            if share.active {
+                Button("Остановить показ", systemImage: "stop.circle.fill") { share.stop() }
+                    .foregroundStyle(.red).frame(minHeight: 44)
+            }
             if call.phase == .incoming {
                 Button {
                     calls.request = .init(room: call.room, video: call.video, answer: call.id)
@@ -174,6 +184,7 @@ struct CallOverlay: ViewModifier {
 
 struct CallWindow: UIViewRepresentable {
     let url: URL
+    let share: CallShare
     let muteCamera: Bool
     let failed: () -> Void
 
@@ -191,6 +202,7 @@ struct CallWindow: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        share.install(config.userContentController)
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -207,6 +219,8 @@ struct CallWindow: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        coordinator.owner.share.stop()
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "callShare", contentWorld: .page)
         web.uiDelegate = nil
         web.navigationDelegate = nil
         web.setCameraCaptureState(.none)
