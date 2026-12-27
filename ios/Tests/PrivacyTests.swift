@@ -214,9 +214,13 @@ extension PrivacyTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let route = NoticeRoute(room: "!room:example.org", tag: "a", event: "$1", action: .reply("private"))
         var first = NoticeHistory(defaults: defaults)
+        XCTAssertTrue(first.present(route))
+        XCTAssertFalse(first.present(route))
         XCTAssertTrue(first.insert(route))
         var restarted = NoticeHistory(defaults: defaults)
         XCTAssertFalse(restarted.insert(route))
+        XCTAssertFalse(restarted.present(route))
+        XCTAssertTrue(restarted.present(NoticeRoute(room: route.room, tag: "b", event: route.event)))
         let stored = defaults.persistentDomain(forName: suite)
         XCTAssertEqual(stored?.count, 1)
         XCTAssertEqual((stored?.values.first as? [Data])?.map(\.count), [32])

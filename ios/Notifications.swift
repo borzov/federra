@@ -73,19 +73,33 @@ struct NoticeHistory {
     private static let storageKey = "federra.notificationResponses"
     private let defaults: UserDefaults?
     private var seen: [Data]
+    private var presented = [Data]()
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
         seen = defaults?.array(forKey: Self.storageKey) as? [Data] ?? []
     }
 
-    mutating func insert(_ route: NoticeRoute) -> Bool {
-        guard let tag = route.tag, let event = route.event else { return false }
+    private func digest(_ route: NoticeRoute) -> Data? {
+        guard let tag = route.tag, let event = route.event else { return nil }
         let bytes = [tag, route.room, event].joined(separator: "\0").utf8
-        let key = Data(SHA256.hash(data: Data(bytes)))
-        guard !seen.contains(key) else { return false }
-        seen.append(key)
-        if seen.count > 512 { seen.removeFirst(seen.count - 512) }
+        return Data(SHA256.hash(data: Data(bytes)))
+    }
+
+    private static func remember(_ key: Data, in keys: inout [Data]) -> Bool {
+        guard !keys.contains(key) else { return false }
+        keys.append(key)
+        if keys.count > 512 { keys.removeFirst(keys.count - 512) }
+        return true
+    }
+
+    mutating func present(_ route: NoticeRoute) -> Bool {
+        guard let key = digest(route), !seen.contains(key) else { return false }
+        return Self.remember(key, in: &presented)
+    }
+
+    mutating func insert(_ route: NoticeRoute) -> Bool {
+        guard let key = digest(route), Self.remember(key, in: &seen) else { return false }
         defaults?.set(seen, forKey: Self.storageKey)
         return true
     }
@@ -102,8 +116,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     @Published var preview: Notice?
     private(set) var profiles = [String: String]()
     private var ready = false
-    private var responses = NoticeHistory(defaults: .standard)
-    private var banners = NoticeHistory()
+    private var history = NoticeHistory(defaults: .standard)
     private var registration: Task<Void, Never>?
     weak var lock: AppLock?
     private weak var client: Session?
@@ -285,13 +298,13 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         for item in feed.takeNotices(delivery: settings.delivery, active: activeRoom) {
             let route = NoticeRoute(room: item.room, tag: settings.tag, event: item.event)
             if settings.delivery == .preview {
-                if banners.insert(route) { preview = item }
+                if history.present(route) { preview = item }
             } else { banner(route) }
         }
     }
 
     private func banner(_ route: NoticeRoute) {
-        guard banners.insert(route) else { return }
+        guard history.present(route) else { return }
         center.add(UNNotificationRequest(identifier: UUID().uuidString, content: route.content(), trigger: nil)) { _ in }
     }
 
@@ -313,8 +326,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
 
     func receive(_ notice: NoticeRoute) {
         preview = nil
-        guard responses.insert(notice) else { return }
-        _ = banners.insert(notice)
+        guard history.insert(notice) else { return }
         route = notice
     }
 
