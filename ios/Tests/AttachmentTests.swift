@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import Federra
 
@@ -43,5 +44,24 @@ final class AttachmentTests: XCTestCase {
             }
             XCTFail("Expected a selection limit")
         } catch ChatError.AttachmentBatch {}
+    }
+
+    func testPastedImageUsesFileRepresentationAndPreservesItsBytes() async throws {
+        let image = await MainActor.run {
+            UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { context in
+                UIColor.systemBlue.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+            }
+        }
+        let provider = NSItemProvider()
+        provider.suggestedName = "Река.png"
+        provider.registerDataRepresentation(for: .png, visibility: .all) { completion in
+            completion(image, nil)
+            return nil
+        }
+        let pasted = try await MediaMenu.pastedFile(provider)
+        XCTAssertEqual(pasted.filename(), "Река.png")
+        XCTAssertEqual(pasted.size(), UInt64(image.count))
+        XCTAssertFalse(try pasted.preview().isEmpty)
     }
 }

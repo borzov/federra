@@ -3,8 +3,18 @@ import CoreLocation
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
-private struct PickedMedia: Transferable {
+private struct PickedAttachment: Transferable {
+    let file: PreparedFile
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try Self(file: PreparedFile(path: $0.file.path)) }
+        FileRepresentation(importedContentType: .movie) { try Self(file: PreparedFile(path: $0.file.path)) }
+    }
+}
+
+private struct PickedSticker: Transferable {
     let url: URL
 
     static var transferRepresentation: some TransferRepresentation {
@@ -27,7 +37,8 @@ struct MediaMenu: View {
     let session: Session
     let room: Chat
     let timeline: Timeline?
-    @Binding var importing: Bool
+    @State private var importing = false
+    @State private var batch: UploadBatch?
     @Binding var sending: Bool
     @Binding var failure: String?
     let reload: () async -> Void
@@ -37,12 +48,16 @@ struct MediaMenu: View {
     @State private var showLocation = false
     @State private var showPhotos = false
     @State private var sticker = false
-    @State private var selection: PhotosPickerItem?
+    @State private var selection = [PhotosPickerItem]()
 
     var body: some View {
         Menu {
             Button("Фото или видео", systemImage: "photo") { sticker = false; showPhotos = true }
             Button("Файл", systemImage: "doc") { importing = true }
+            Button("Вставить", systemImage: "doc.on.clipboard") {
+                let providers = UIPasteboard.general.itemProviders
+                prepare { try await UploadBatch.prepare(providers, load: Self.pastedFile) }
+            }
             Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
             Button("Голосовое сообщение", systemImage: "mic") { playback.stop(); showVoice = true }
             Button("Геопозиция", systemImage: "mappin") { showLocation = true }
@@ -50,20 +65,41 @@ struct MediaMenu: View {
             Divider()
             Button("Медиа и файлы", systemImage: "photo.stack") { showGallery = true }
         } label: { Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44) }
-        .photosPicker(isPresented: $showPhotos, selection: $selection,
-                      matching: sticker ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
-        .onChange(of: selection) { _, item in
-            guard let item else { return }
-            selection = nil
-            send { [session, room, sticker] in
-                guard let picked = try await item.loadTransferable(type: PickedMedia.self) else {
-                    throw ChatError.Attachment
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            prepare {
+                try await UploadBatch.prepare(result.get()) { url in
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    return try PreparedFile(path: url.path)
                 }
-                defer { try? FileManager.default.removeItem(at: picked.url) }
-                if sticker { _ = try session.enqueueSticker(id: room.id, path: picked.url.path) }
-                else { _ = try session.enqueueFile(id: room.id, path: picked.url.path) }
             }
         }
+        .photosPicker(isPresented: $showPhotos, selection: $selection, maxSelectionCount: sticker ? 1 : 10,
+                      selectionBehavior: .ordered, matching: sticker ? .images : .any(of: [.images, .videos]),
+                      preferredItemEncoding: .compatible)
+        .onChange(of: selection) { _, items in
+            guard let first = items.first else { return }
+            selection = []
+            if sticker {
+                send { [session, room] in
+                    guard let picked = try await first.loadTransferable(type: PickedSticker.self) else {
+                        throw ChatError.Attachment
+                    }
+                    defer { try? FileManager.default.removeItem(at: picked.url) }
+                    _ = try session.enqueueSticker(id: room.id, path: picked.url.path)
+                }
+            } else {
+                prepare {
+                    try await UploadBatch.prepare(items) { item in
+                        guard let picked = try await item.loadTransferable(type: PickedAttachment.self) else {
+                            throw ChatError.Attachment
+                        }
+                        return picked.file
+                    }
+                }
+            }
+        }
+        .sheet(item: $batch) { UploadView(batch: $0, session: session, room: room, reload: reload) }
         .sheet(isPresented: $showPoll) { PollForm(session: session, room: room.id) }
         .sheet(isPresented: $showLocation) {
             LocationComposer(title: room.title) { point in
@@ -79,6 +115,34 @@ struct MediaMenu: View {
         }
         .sheet(isPresented: $showGallery) {
             if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
+        }
+    }
+
+    static func pastedFile(_ provider: NSItemProvider) async throws -> PreparedFile {
+        let types = provider.registeredContentTypes
+        guard let type = types.first(where: { $0.conforms(to: .image) || $0.conforms(to: .movie) })
+                ?? types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .url) }) else {
+            throw ChatError.Attachment
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                guard let url else { continuation.resume(throwing: ChatError.Attachment); return }
+                continuation.resume(with: Result { try PreparedFile(path: url.path) })
+            }
+        }
+    }
+
+    private func prepare(_ load: @escaping () async throws -> UploadBatch) {
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                batch = try await load()
+                failure = nil
+            } catch ChatError.AttachmentBatch { failure = String(localized: "Выберите до 10 файлов общим размером до 100 МиБ.") }
+            catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
+            catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
         }
     }
 

@@ -770,12 +770,9 @@ struct Conversation: View {
     @State private var searching = false
     @State private var found: String?
     @State private var transfer: Transfer?
-    @State private var importing = false
     @State private var exporting = false
     @State private var document: AttachmentDocument?
     @State private var filename = ""
-    @State private var selection: URL?
-    @State private var confirmUpload = false
     let session: Session
     let room: Chat
     let rooms: [Chat]
@@ -952,17 +949,6 @@ struct Conversation: View {
         .sheet(item: $forwarding) { selection in
             ForwardView(session: session, source: room.id, post: selection.post, rooms: rooms)
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-            do {
-                selection = try result.get()
-                confirmUpload = true
-            } catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
-        }
-        .confirmationDialog(String(localized: "Отправить файл в «\(room.title)»?"), isPresented: $confirmUpload,
-                            titleVisibility: .visible, presenting: selection) { url in
-            Button("Отправить") { upload(url) }
-            Button("Отмена", role: .cancel) { selection = nil }
-        } message: { url in Text(verbatim: url.lastPathComponent) }
         .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) { result in
             if case .failure = result { failure = String(localized: "Не удалось сохранить файл.") }
             document = nil
@@ -1046,7 +1032,7 @@ struct Conversation: View {
                 HStack(alignment: .bottom, spacing: 2) {
                     if editing == nil {
                         MediaMenu(session: session, room: room, timeline: timeline,
-                                  importing: $importing, sending: $sending, failure: $failure) {
+                                  sending: $sending, failure: $failure) {
                             await load(older: false)
                         }.disabled(sending)
                     }
@@ -1344,24 +1330,6 @@ struct Conversation: View {
                 if draft.reply == id { draft.reply = nil }
                 failure = nil
             } catch { failure = String(localized: "Не удалось удалить сообщение") }
-        }
-    }
-
-    private func upload(_ url: URL) {
-        selection = nil
-        sending = true
-        Task {
-            defer { sending = false }
-            do {
-                try await Task.detached { [session, room] in
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    _ = try session.enqueueFile(id: room.id, path: url.path)
-                }.value
-                failure = nil
-                await load(older: false)
-            } catch ChatError.AttachmentSize { failure = String(localized: "Вложение превышает 25 МиБ.") }
-            catch { failure = String(localized: "Не удалось прикрепить файл.") }
         }
     }
 
