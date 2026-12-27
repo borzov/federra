@@ -460,6 +460,7 @@ impl Messenger {
         cx.subscribe_in(field, w, |v, source, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change)
                 && (*source == v.address
+                    || (*source == v.password && v.session.is_none())
                     || *source == v.group_name
                     || v.group_members.contains(source))
             {
@@ -1341,7 +1342,7 @@ fn main() {
     {
         return;
     }
-    let application = gpui_kit::application();
+    let application = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     let reopen = tx.clone();
     application.on_reopen(move |_| {
         let _ = reopen.try_send(desktop_notifications::Request::Activate);

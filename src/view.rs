@@ -3367,7 +3367,15 @@ impl Render for Messenger {
                             .child(drawer::title_row(px(54.))),
                     )
                 })
-                .child(self.account_panel(cx));
+                .map(|d| {
+                    let panel = self.account_panel(cx);
+                    if signed_out && self.restored && self.panel == Panel::Chats {
+                        d.bg(tone(0xf5f5f7))
+                            .child(account::login::layout(panel, width))
+                    } else {
+                        d.child(panel)
+                    }
+                });
         }
         root.when(self.recovery_pending, |d| {
             d.child(
