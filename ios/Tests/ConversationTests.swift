@@ -190,3 +190,35 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(SwipeReply.progress(CGSize(width: 64, height: 0), rtl: true), 64)
     }
 }
+
+extension ConversationTests {
+    func testAutomaticReadNeedsVisibleCurrentDecryptedTail() {
+        var hidden = post("locked", 10)
+        hidden.undecrypted = true
+        let posts = [hidden, post("last", 20)]
+        var activity = ChatActivity(active: true, locked: false, online: true, searching: false, covered: false)
+        func target(_ first: String? = "last", unread: UInt64 = 1, marked: Bool = false,
+                    latest: String = "last", visible: String? = "last") -> String? {
+            activity.readTarget(posts: posts, firstUnread: first, unread: unread,
+                                marked: marked, latest: latest, visible: visible)
+        }
+        XCTAssertEqual(target(), "last")
+        XCTAssertNil(target("locked"))
+        XCTAssertNil(target("outside"))
+        XCTAssertNil(target(nil))
+        XCTAssertNil(target(nil, unread: 0))
+        XCTAssertNil(target(marked: true))
+        XCTAssertNil(target(latest: "new"))
+        XCTAssertNil(target(visible: nil))
+        XCTAssertNil(target(visible: "locked"))
+        XCTAssertEqual(activity.readTarget(posts: [posts[1]], firstUnread: nil, unread: 1,
+                                           marked: false, latest: "last", visible: "last"), "last")
+        for flag in [\ChatActivity.locked, \.searching, \.covered, \.online, \.active] {
+            activity[keyPath: flag].toggle()
+            XCTAssertNil(target())
+            XCTAssertFalse(activity.canPublish)
+            activity[keyPath: flag].toggle()
+        }
+        XCTAssertTrue(activity.canPublish)
+    }
+}

@@ -447,7 +447,9 @@ struct Inbox: View {
             // SwiftUI can keep the destination closure after a pop and hold the device lock.
             .navigationDestination(item: $selected) { [weak session] room in
                 if let session {
-                    Conversation(notifications: notifications, session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
+                    Conversation(notifications: notifications, privacy: privacy,
+                                 foreground: !showAccount && !showRecovery && !showStart && !showSearch, activeRoom: $selected,
+                                 session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
                         get: { drafts[room.id] ?? Draft() },
                         set: { value in
                             guard self.session === session else { return }
@@ -814,6 +816,17 @@ struct SessionHelp: View {
 struct Conversation: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
+    let privacy: ChatPrivacy
+    let foreground: Bool
+    // The navigation destination can be built before the selection has changed.
+    @Binding var activeRoom: Chat?
+    @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("chat.showTyping") private var showTyping = true
+    @State private var typingPublisher = TypingPublisher()
+    @State private var typingTask: Task<Void, Never>?
+    @State private var visibleTail: String?
+    @State private var lastRead: String?
     @State private var archive: ArchiveHit?
     @State private var blockedUsers = [String]()
     @State private var searching = false
@@ -863,6 +876,48 @@ struct Conversation: View {
     @State private var showTrust = false
     @State private var pendingRefresh = false
 
+    private var activity: ChatActivity {
+        let covered = organization != nil || archive != nil || discussion != nil || forwarding != nil
+            || inspecting != nil || reactionTarget != nil || !selection.isEmpty || showTrust
+            || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed
+        return ChatActivity(active: foreground && activeRoom?.id == room.id && phase == .active, locked: lock.locked, online: online,
+                            searching: searching, covered: covered)
+    }
+
+    private var readTargetID: String? {
+        guard privacy.available, let chat = rooms.first(where: { $0.id == room.id }),
+              visibleBottom == visibleTail, visibleTail != lastRead else { return nil }
+        return activity.readTarget(posts: posts, firstUnread: firstUnread, unread: chat.unread,
+                                   marked: chat.markedUnread, latest: chat.latestEvent, visible: visibleTail)
+    }
+
+    private var canType: Bool {
+        privacy.available && privacy.sendTyping && activity.canPublish && composing && editing == nil
+    }
+
+    private func typing(_ started: Bool) {
+        guard started || typingTask != nil else { return }
+        typingTask?.cancel()
+        let task = Task { [typingPublisher, session, room] in
+            await typingPublisher.send(started, session: session, room: room.id)
+            guard started else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            await typingPublisher.send(false, session: session, room: room.id)
+        }
+        typingTask = started ? task : nil
+    }
+
+    @ViewBuilder private var typingLabel: some View {
+        if online && showTyping {
+            let ids = session.typingUsers(roomId: room.id).filter { !blockedUsers.contains($0) }
+            if let first = ids.first {
+                let name = people?.names[first] ?? first
+                Text(ids.count == 1 ? String(localized: "\(name) печатает…") : String(localized: "Несколько участников печатают…"))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
     var body: some View {
         let current = rooms.first { $0.id == room.id }
         let title = current?.title ?? room.title
@@ -905,6 +960,19 @@ struct Conversation: View {
                                 if !selection.isEmpty { selectionButton(post) }
                             }
                             .padding(.trailing, jump != nil || away ? 42 : 0)
+                            .overlay {
+                                if post.id == snapshot.last?.id {
+                                    Color.clear.allowsHitTesting(false)
+                                        .onGeometryChange(for: Bool.self) { proxy in
+                                            guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                                            return viewport.height > 0 && proxy.size.height > viewport.minY
+                                                && proxy.size.height <= viewport.maxY + 1
+                                        } action: { visible in
+                                            visibleTail = visible ? post.id : nil
+                                        }
+                                        .onDisappear { if visibleTail == post.id { visibleTail = nil } }
+                                }
+                            }
                         }
                         .padding(.top, layout.continued ? 2 : 9)
                     }
@@ -1109,8 +1177,26 @@ struct Conversation: View {
                     .frame(height: min(CGFloat(pending.count) * 34 + (pending.contains { $0.reason != nil } ? 62 : 0), 136))
                     .disabled(sending)
                 }
+                typingLabel
                 if selection.isEmpty { composer } else { batchBar }
             }.padding(.horizontal, 8).padding(.vertical, 6).background(.bar)
+        }
+        .onChange(of: draft.text) { _, text in typing(canType && !text.isEmpty) }
+        .onChange(of: canType) { _, enabled in if !enabled { typing(false) } }
+        .onDisappear { typing(false) }
+        .task(id: readTargetID) {
+            guard let target = readTargetID else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !Task.isCancelled, readTargetID == target else { return }
+            let visibility: ReadVisibility = privacy.publicReceipts ? .public : .private
+            let before = Date()
+            do {
+                try await Task.detached { [session, room] in
+                    try session.markRead(id: room.id, eventId: target, visibility: visibility)
+                }.value
+                lastRead = target
+                await notifications.clearRead(room: room.id, before: before, for: session)
+            } catch { return }
         }
         .task(id: revision) {
             let blocked = session.blockedUserIds()
@@ -1426,6 +1512,7 @@ struct Conversation: View {
     }
 
     private func markRead(_ id: String, _ visibility: ReadVisibility) {
+        lastRead = id
         sending = true
         Task {
             defer { sending = false }

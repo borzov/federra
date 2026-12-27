@@ -275,3 +275,35 @@ struct ReactionBar: View {
         } message: { _ in Text("Сервер видит реакцию и ID сообщения.") }
     }
 }
+
+struct ChatActivity {
+    var active: Bool
+    var locked: Bool
+    var online: Bool
+    var searching: Bool
+    var covered: Bool
+
+    var canPublish: Bool { active && online && !locked && !searching && !covered }
+
+    func readTarget(posts: [Post], firstUnread: String?, unread: UInt64, marked: Bool,
+                    latest: String?, visible: String?) -> String? {
+        guard canPublish, !marked, let last = posts.last?.id, last == latest, last == visible else { return nil }
+        let start: Int
+        if let firstUnread {
+            guard let index = posts.firstIndex(where: { $0.id == firstUnread }) else { return nil }
+            start = index
+        } else {
+            guard unread > 0 else { return nil }
+            start = 0
+        }
+        return posts[start...].contains(where: \.undecrypted) ? nil : last
+    }
+}
+
+// Serialize start/stop requests even if the previous request is still on the wire.
+actor TypingPublisher {
+    func send(_ typing: Bool, session: Session, room: String) {
+        guard !Task.isCancelled else { return }
+        try? session.sendTyping(id: room, typing: typing)
+    }
+}
