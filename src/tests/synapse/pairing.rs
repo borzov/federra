@@ -1,7 +1,7 @@
 use super::*;
 
 #[track_caller]
-fn until(mut condition: impl FnMut() -> bool) {
+pub(super) fn until(mut condition: impl FnMut() -> bool) {
     for _ in 0..150 {
         if condition() {
             return;

@@ -211,6 +211,14 @@ impl Session {
         })
     }
 
+    /// Cached representations of media events in local history, including thumbnails.
+    pub fn media_cache_size(&self) -> Result<u64, ChatError> {
+        self.runtime
+            .block_on(self.client.media_metrics())
+            .map(|metrics| metrics.total.size)
+            .map_err(|_| ChatError::Storage)
+    }
+
     pub fn clear_media_cache(&self) -> Result<(), ChatError> {
         self.runtime.block_on(clear(&self.client))
     }

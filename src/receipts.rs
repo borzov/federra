@@ -11,7 +11,7 @@ pub enum ReadVisibility {
     Public,
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn send_typing(&self, id: String, typing: bool) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
@@ -19,10 +19,7 @@ impl Session {
             .block_on(room.typing_notice(typing))
             .map_err(|_| ChatError::Network)
     }
-}
 
-#[uniffi::export]
-impl Session {
     /// Only publish to the account owner. Never fall back to a room-wide receipt.
     pub fn mark_thread_read(
         &self,

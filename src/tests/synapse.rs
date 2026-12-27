@@ -210,11 +210,8 @@ fn synapse_encrypted_round_trip() {
         .find(|c| c.id == id)
         .unwrap();
     assert_eq!(preview.latest_event.as_deref(), Some(msg.id.as_str()));
-    let bob_room = bob.room(&id).unwrap();
     for typing in [true, false] {
-        bob.runtime
-            .block_on(bob_room.typing_notice(typing))
-            .unwrap();
+        bob.send_typing(id.clone(), typing).unwrap();
         alice.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(8), async {
                 while alice.typing_users(&id).is_empty() == typing {
@@ -229,7 +226,6 @@ fn synapse_encrypted_round_trip() {
         }
         assert!(bob.typing_users(&id).is_empty());
     }
-    drop(bob_room);
     let room_link = format!("https://matrix.to/#/{id}");
     assert_eq!(alice.start_chat(room_link, None).unwrap(), id);
     assert!(matches!(
@@ -666,6 +662,10 @@ fn synapse_encrypted_round_trip() {
         .enqueue_file(id.clone(), video.to_str().unwrap().into())
         .unwrap();
     std::fs::remove_file(video).unwrap();
+    let cached = bob.media_cache_size().unwrap();
+    assert!(cached > 0);
+    bob.clear_media_cache().unwrap();
+    assert!(bob.media_cache_size().unwrap() < cached);
     alice.clear_media_cache().unwrap();
     let saved = alice.client.matrix_auth().session().unwrap();
     drop(alice);
@@ -797,6 +797,19 @@ fn synapse_encrypted_round_trip() {
     let other_id = other.client.device_id().unwrap().to_string();
     wait(&alice);
     wait(&other);
+    let keyword = "Мастерская";
+    assert!(alice.add_notification_keyword("  ".into()).is_err());
+    assert!(alice.add_notification_keyword("x".repeat(121)).is_err());
+    for enabled in [true, false] {
+        let words = if enabled {
+            alice.add_notification_keyword(format!(" {keyword} "))
+        } else {
+            alice.remove_notification_keyword(keyword.into())
+        }
+        .unwrap();
+        assert_eq!(words.iter().any(|word| word == keyword), enabled);
+        pairing::until(|| other.notification_keywords().unwrap() == words);
+    }
     verify_pair(&alice, &other);
     let devices = alice.devices().unwrap();
     assert!(devices[0].current);

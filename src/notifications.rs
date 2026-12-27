@@ -346,7 +346,7 @@ async fn register(
         .map_err(|_| ChatError::Network)
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn notification_keywords(&self) -> Result<Vec<String>, ChatError> {
         self.runtime.block_on(async {
@@ -390,10 +390,7 @@ impl Session {
             Ok(words)
         })
     }
-}
 
-#[uniffi::export]
-impl Session {
     pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {
         self.runtime.block_on(settings(&self.records()))
     }
