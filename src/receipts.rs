@@ -254,7 +254,6 @@ mod tests {
     use matrix_sdk::{ruma::event_id, test_utils::mocks::MatrixMockServer};
     use serde_json::json;
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn public_readers_share_page_prefixes_and_exclude_private_and_own_receipts() {
         Runtime::new().unwrap().block_on(async {
@@ -309,6 +308,7 @@ mod tests {
                     .all(|id| id.starts_with("@reader"))
             );
             assert_eq!(page.posts[0].reader_count, 20);
+            assert_eq!(page.posts[0].readers.len(), 16);
             assert_eq!(page.posts[1].reader_count, 1);
             assert_eq!(page.posts[2].reader_count, 0);
         });

@@ -41,11 +41,16 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[derive(uniffi::Record)]
+pub struct PinnedPosts {
+    pub posts: Vec<Post>,
+    pub incomplete: bool,
+}
+
+#[uniffi::export]
 impl Session {
     /// Load pinned event previews from local cache or the homeserver so older pins remain readable.
-    /// Returns `(posts, incomplete)` where `incomplete` is true when at least one remote lookup failed.
-    pub fn fetch_pinned_posts(&self, id: String) -> Result<(Vec<Post>, bool), ChatError> {
+    pub fn fetch_pinned_posts(&self, id: String) -> Result<PinnedPosts, ChatError> {
         let room = self.joined(&id)?;
         let me = self.client.user_id().ok_or(ChatError::Login)?;
         self.runtime.block_on(async {
@@ -57,7 +62,10 @@ impl Session {
                 .or_else(|| room.pinned_event_ids())
                 .unwrap_or_default();
             if pins.is_empty() {
-                return Ok((Vec::new(), false));
+                return Ok(PinnedPosts {
+                    posts: Vec::new(),
+                    incomplete: false,
+                });
             }
             let encrypted = room.encryption_state().is_encrypted();
             let blocked = organize::blocked_users(&self.client);
@@ -92,7 +100,13 @@ impl Session {
                     }
                 }
             }
-            Ok((result, incomplete))
+            if blocked != organize::blocked_users(&self.client) {
+                return Err(ChatError::Cancelled);
+            }
+            Ok(PinnedPosts {
+                posts: result,
+                incomplete,
+            })
         })
     }
 }

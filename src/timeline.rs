@@ -11,7 +11,6 @@ pub(super) const PAGE: usize = 50;
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
-    #[cfg(feature = "desktop")]
     pub readers: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
@@ -29,11 +28,8 @@ pub struct History {
     pub has_older: bool,
     pub can_pin: bool,
     pub pin_count: u64,
-    #[cfg(feature = "desktop")]
     pub pinned_ids: Vec<String>,
-    #[cfg(feature = "desktop")]
     pub pinned_posts: Vec<Post>,
-    #[cfg(feature = "desktop")]
     pub pinned_remote: Vec<String>,
 }
 
@@ -208,7 +204,7 @@ async fn snapshot(
         })
         .await
         .map_err(|_| ChatError::Storage)?;
-    let _readers = receipts.apply(room, me, &mut posts).await;
+    let readers = receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
             .iter()
@@ -218,11 +214,8 @@ async fn snapshot(
     });
     posts.reverse();
     receipts::thread_counts(room, me, &mut posts).await;
-    #[cfg(feature = "desktop")]
     let mut pinned_posts = Vec::new();
-    #[cfg(feature = "desktop")]
     let mut pinned_remote = Vec::new();
-    #[cfg(feature = "desktop")]
     if !pinned_ids.is_empty() {
         let encrypted = room.encryption_state().is_encrypted();
         for pin_id in pinned_ids.iter().rev().take(25) {
@@ -263,8 +256,7 @@ async fn snapshot(
     Ok((
         History {
             people: RoomPeople {
-                #[cfg(feature = "desktop")]
-                readers: _readers,
+                readers,
                 ..Default::default()
             },
             first_unread,
@@ -272,11 +264,8 @@ async fn snapshot(
             has_older,
             can_pin: pins::allowed(room, me).await,
             pin_count: pinned.len() as u64,
-            #[cfg(feature = "desktop")]
             pinned_ids: pinned_ids.iter().map(ToString::to_string).collect(),
-            #[cfg(feature = "desktop")]
             pinned_posts,
-            #[cfg(feature = "desktop")]
             pinned_remote,
             pending: Vec::new(),
         },
@@ -292,10 +281,7 @@ impl Timeline {
             outbox::readiness(&self.session, room)
         );
         let senders = posts.iter().map(|post| &post.sender);
-        #[cfg(feature = "desktop")]
         let readers = people.readers.iter();
-        #[cfg(not(feature = "desktop"))]
-        let readers = posts.iter().flat_map(|post| &post.readers);
         for id in senders.chain(readers) {
             if people.names.contains_key(id) {
                 continue;

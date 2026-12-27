@@ -1184,7 +1184,10 @@ impl Messenger {
                     .spawn(async move { session.fetch_pinned_posts(room_id) })
                     .await;
                 match fetched {
-                    Ok((mut posts, incomplete)) => {
+                    Ok(element_native::PinnedPosts {
+                        mut posts,
+                        incomplete,
+                    }) => {
                         let _ = this.update(cx, |v, cx| {
                             if v.session
                                 .as_ref()

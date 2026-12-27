@@ -25,6 +25,7 @@ pub use archive::ArchiveHit;
 pub use formatting::TextSpan;
 pub use polls::{Poll, PollChoice};
 mod pins;
+pub use pins::PinnedPosts;
 mod reactions;
 mod receipts;
 pub use reactions::{Reaction, reaction_choices};
