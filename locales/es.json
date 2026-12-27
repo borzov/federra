@@ -285,6 +285,7 @@
   "delete_for_everyone": "Eliminar para todos",
   "delete_message_confirmation": "¿Eliminar el mensaje {event} para todos?",
   "delete_message_for_everyone": "¿Eliminar el mensaje para todos?",
+  "delete_my_messages": "¿Eliminar para todos solo tus mensajes?",
   "delete_permanently": "Eliminar para siempre",
   "deletion_cleanup_failed": "Cuenta eliminada. Elimina el perfil local que queda en este dispositivo.",
   "deletion_unconfirmed": "Eliminación sin confirmar. Comprueba tu cuenta en el servidor.",

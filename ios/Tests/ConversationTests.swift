@@ -40,6 +40,27 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(current, page)
     }
 
+    func testBatchKeepsTimelineOrderAndOnlyDeletesOwnMessages() {
+        var first = post("first", 12)
+        first.mine = true
+        first.forwardable = true
+        var second = post("second", 12)
+        second.filename = "notes.txt"
+        let third = post("third", 13)
+        let timeline = [first, second, third]
+        var ids: Set<String> = [second.id, first.id, "gone"]
+        let batch = MessageBatch(posts: timeline, selected: ids)
+        XCTAssertEqual(batch.posts.map(\.id), ["first", "second"])
+        XCTAssertEqual(batch.own, ["first"])
+        XCTAssertTrue(batch.canForward)
+        ids.remove(first.id)
+        let retry = MessageBatch(posts: timeline, selected: ids)
+        XCTAssertEqual(retry.posts.map(\.id), ["second"])
+        XCTAssertTrue(retry.own.isEmpty)
+        ids.insert(third.id)
+        XCTAssertFalse(MessageBatch(posts: timeline, selected: ids).canForward)
+    }
+
     func testMessageGroupsUseLocalDaysAndStrictInterval() {
         let first = post("1", 1_000)
         let next = post("2", 300_999)

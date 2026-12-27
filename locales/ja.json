@@ -285,6 +285,7 @@
   "delete_for_everyone": "全員の画面から削除",
   "delete_message_confirmation": "全員の画面からメッセージ{event}を削除しますか？",
   "delete_message_for_everyone": "全員の画面からメッセージを削除しますか？",
+  "delete_my_messages": "自分のメッセージだけを全員の履歴から削除しますか？",
   "delete_permanently": "完全に削除",
   "deletion_cleanup_failed": "アカウントを削除しました。この端末に残ったローカルプロファイルを削除してください。",
   "deletion_unconfirmed": "削除を確認できませんでした。サーバーでアカウントの状態を確認してください。",

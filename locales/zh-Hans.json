@@ -285,6 +285,7 @@
   "delete_for_everyone": "为所有人删除",
   "delete_message_confirmation": "为所有人删除消息 {event}？",
   "delete_message_for_everyone": "为所有人删除消息？",
+  "delete_my_messages": "仅为所有人删除你自己发送的消息？",
   "delete_permanently": "永久删除",
   "deletion_cleanup_failed": "账号已删除。请移除此设备上残留的本地个人资料。",
   "deletion_unconfirmed": "无法确认是否已删除。请在服务器上检查账号状态。",

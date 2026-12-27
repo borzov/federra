@@ -792,7 +792,8 @@ struct Conversation: View {
     let room: Chat
     let rooms: [Chat]
     let online: Bool
-    @State private var forwarding: ForwardSelection?
+    @State private var selection = Set<String>()
+    @State private var forwarding: MessageBatch?
     @State private var discussion: DiscussionSelection?
     let revision: Int
     @State private var history: History?
@@ -808,7 +809,7 @@ struct Conversation: View {
     @State private var sending = false
     @State private var editing: String?
     @State private var editDraft = Draft()
-    @State private var pendingDelete: String?
+    @State private var pendingDelete: [String]?
     private var canPin: Bool { history?.canPin ?? false }
     @State private var pinTarget: Post?
     @State private var confirmPin = false
@@ -852,8 +853,19 @@ struct Conversation: View {
                                 Text("Непрочитанные сообщения").font(.caption.bold()).foregroundStyle(.blue)
                                     .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                             }
-                            bubble(post, layout, reader)
-                                .padding(.trailing, jump != nil || away ? 42 : 0)
+                            HStack(spacing: 6) {
+                                if !selection.isEmpty {
+                                    Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title2).foregroundStyle(.blue)
+                                }
+                                bubble(post, layout, reader)
+                            }
+                            .allowsHitTesting(selection.isEmpty)
+                            .accessibilityHidden(!selection.isEmpty)
+                            .overlay {
+                                if !selection.isEmpty { selectionButton(post) }
+                            }
+                            .padding(.trailing, jump != nil || away ? 42 : 0)
                         }
                         .padding(.top, layout.continued ? 2 : 9)
                     }
@@ -961,9 +973,10 @@ struct Conversation: View {
             DiscussionView(session: session, room: room.id, target: target, revision: revision,
                            sendHelp: people?.sendHelp, pending: pending.filter { $0.threadRoot == target.id })
         }
-        .sheet(item: $forwarding) { selection in
-            ForwardView(session: session, source: room.id, post: selection.post, rooms: rooms)
+        .sheet(item: $forwarding) { batch in
+            ForwardView(session: session, source: room.id, batch: batch, queued: { selection.remove($0) }, rooms: rooms)
         }
+        .onChange(of: posts.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) { result in
             if case .failure = result { failure = String(localized: "Не удалось сохранить файл.") }
             document = nil
@@ -998,9 +1011,9 @@ struct Conversation: View {
                 .presentationDetents([.medium, .large])
             }
         }
-        .confirmationDialog("Удалить сообщение для всех?", isPresented: $confirmDelete,
-                            titleVisibility: .visible, presenting: pendingDelete) { id in
-            Button("Удалить для всех", role: .destructive) { deleteMessage(id) }
+        .confirmationDialog(selection.isEmpty ? String(localized: "Удалить сообщение для всех?") : String(localized: "Удалить для всех только свои сообщения?"),
+                            isPresented: $confirmDelete, titleVisibility: .visible, presenting: pendingDelete) { ids in
+            Button("Удалить для всех", role: .destructive) { deleteMessages(ids) }
             Button("Отмена", role: .cancel) {}
         }
         .safeAreaInset(edge: .bottom) {
@@ -1029,40 +1042,7 @@ struct Conversation: View {
                     .frame(height: min(CGFloat(pending.count) * 34 + (pending.contains { $0.reason != nil } ? 62 : 0), 136))
                     .disabled(sending)
                 }
-                if editing != nil {
-                    HStack {
-                        Text("Редактирование").font(.callout)
-                        Spacer()
-                        Button("Отмена") { editing = nil; editDraft = Draft() }.disabled(sending)
-                    }
-                } else if let reply = draft.reply {
-                    HStack {
-                        Text("↪ " + (posts.first { $0.id == reply }?.protectedPreview ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
-                        Spacer()
-                        Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
-                    }
-                }
-                let input = editing == nil ? $draft : $editDraft
-                MentionPicker(session: session, room: room.id, text: input.text)
-                HStack(alignment: .bottom, spacing: 2) {
-                    if editing == nil {
-                        MediaMenu(session: session, room: room, timeline: timeline,
-                                  sending: $sending, failure: $failure) {
-                            await load(older: false)
-                        }.disabled(sending)
-                    }
-                    ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
-                        .id(editing)
-                    if editing == nil && draft.text.isEmpty {
-                        VoiceButton(session: session, room: room) { await load(older: false) }
-                            .disabled(sending)
-                    } else {
-                        Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),
-                               systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
-                            .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
-                            .disabled(!canSubmit(body: input.wrappedValue.text, busy: sending))
-                    }
-                }
+                if selection.isEmpty { composer } else { batchBar }
             }.padding(.horizontal, 8).padding(.vertical, 6).background(.bar)
         }
         .task(id: revision) {
@@ -1076,6 +1056,72 @@ struct Conversation: View {
             if timeline == nil { timeline = Timeline(session: session, room: room.id) }
             await load(older: false)
         }
+    }
+
+    @ViewBuilder private var composer: some View {
+        if editing != nil {
+            HStack {
+                Text("Редактирование").font(.callout)
+                Spacer()
+                Button("Отмена") { editing = nil; editDraft = Draft() }.disabled(sending)
+            }
+        } else if let reply = draft.reply {
+            HStack {
+                Text("↪ " + (posts.first { $0.id == reply }?.protectedPreview ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
+                Spacer()
+                Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
+            }
+        }
+        let input = editing == nil ? $draft : $editDraft
+        MentionPicker(session: session, room: room.id, text: input.text)
+        HStack(alignment: .bottom, spacing: 2) {
+            if editing == nil {
+                MediaMenu(session: session, room: room, timeline: timeline,
+                          sending: $sending, failure: $failure) {
+                    await load(older: false)
+                }.disabled(sending)
+            }
+            ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
+                .id(editing)
+            if editing == nil && draft.text.isEmpty {
+                VoiceButton(session: session, room: room) { await load(older: false) }
+                    .disabled(sending)
+            } else {
+                Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),
+                       systemImage: editing == nil ? "arrow.up.circle.fill" : "checkmark.circle.fill", action: send)
+                    .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+                    .disabled(!canSubmit(body: input.wrappedValue.text, busy: sending))
+            }
+        }
+    }
+
+    private func selectionButton(_ post: Post) -> some View {
+        let checked = selection.contains(post.id)
+        return Button {
+            if checked { selection.remove(post.id) } else { selection.insert(post.id) }
+        } label: {
+            Color.clear.contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(verbatim: post.protectedPreview))
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .disabled(sending)
+    }
+
+    private var batchBar: some View {
+        let batch = MessageBatch(posts: posts, selected: selection)
+        return HStack {
+            Button("Снять выделение", systemImage: "xmark") { selection.removeAll() }
+            Spacer()
+            Text("Выбрано") + Text(verbatim: " · \(batch.posts.count)")
+            Spacer()
+            Button("Переслать", systemImage: "arrowshape.turn.up.right") { forwarding = batch }
+                .disabled(!batch.canForward)
+            Button("Удалить…", systemImage: "trash", role: .destructive) {
+                pendingDelete = batch.own
+                confirmDelete = true
+            }.disabled(batch.own.isEmpty)
+        }
+        .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.large).disabled(sending)
     }
 
     private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy) -> some View {
@@ -1149,6 +1195,10 @@ struct Conversation: View {
             Button("Реакция") { reactionTarget = post.id }.disabled(sending)
         }
         .contextMenu {
+            Button("Выбрать", systemImage: "checkmark.circle") {
+                composing = false
+                selection = [post.id]
+            }.disabled(sending || editing != nil)
             Button("Реакция", systemImage: "face.smiling") {
                 reactionTarget = post.id
             }.disabled(sending)
@@ -1175,7 +1225,7 @@ struct Conversation: View {
             }
             if post.forwardable || post.filename != nil {
                 Button("Переслать…", systemImage: "arrowshape.turn.up.right") {
-                    forwarding = ForwardSelection(post: post)
+                    forwarding = MessageBatch(posts: [post], selected: [post.id])
                 }.disabled(sending)
             }
             if post.editable {
@@ -1187,7 +1237,7 @@ struct Conversation: View {
             }
             if post.mine {
                 Button("Удалить…", systemImage: "trash", role: .destructive) {
-                    pendingDelete = post.id
+                    pendingDelete = [post.id]
                     confirmDelete = true
                 }.disabled(sending)
             }
@@ -1339,15 +1389,18 @@ struct Conversation: View {
         }
     }
 
-    private func deleteMessage(_ id: String) {
+    private func deleteMessages(_ ids: [String]) {
         sending = true
         Task {
             defer { sending = false }
             do {
-                try await Task.detached { [session, room] in
-                    try session.deleteMessage(id: room.id, eventId: id)
-                }.value
-                if draft.reply == id { draft.reply = nil }
+                for id in ids {
+                    try await Task.detached { [session, room] in
+                        try session.deleteMessage(id: room.id, eventId: id)
+                    }.value
+                    selection.remove(id)
+                    if draft.reply == id { draft.reply = nil }
+                }
                 failure = nil
             } catch { failure = String(localized: "Не удалось удалить сообщение") }
         }

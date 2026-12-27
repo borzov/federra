@@ -285,6 +285,7 @@
   "delete_for_everyone": "Voor iedereen verwijderen",
   "delete_message_confirmation": "Bericht {event} voor iedereen verwijderen?",
   "delete_message_for_everyone": "Bericht voor iedereen verwijderen?",
+  "delete_my_messages": "Alleen je eigen berichten voor iedereen verwijderen?",
   "delete_permanently": "Definitief verwijderen",
   "deletion_cleanup_failed": "Account verwijderd. Verwijder het resterende lokale profiel op dit apparaat.",
   "deletion_unconfirmed": "Verwijdering niet bevestigd. Controleer je account op de server.",
