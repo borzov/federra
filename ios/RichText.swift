@@ -21,7 +21,9 @@ func canOpenMessageLink(_ url: URL) -> Bool {
 struct RichText: View {
     let post: Post
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
     @State private var destination: URL?
+    @State private var revealed = false
 
     var body: some View {
         Text(content).textSelection(.enabled)
@@ -45,13 +47,21 @@ struct RichText: View {
                     Text(verbatim: url.absoluteString)
                 }
             }
+        if post.spans.contains(where: \.spoiler) {
+            Button("Спойлер", systemImage: revealed ? "eye.slash" : "eye") { revealed.toggle() }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityAddTraits(revealed ? .isSelected : [])
+                .onChange(of: post.spans) { revealed = false }
+                .onChange(of: phase) { if phase != .active { revealed = false } }
+                .onDisappear { revealed = false }
+        }
     }
 
     private var content: AttributedString {
         guard !post.spans.isEmpty else { return AttributedString(post.body) }
         var result = AttributedString()
         for span in post.spans {
-            let text = span.spoiler ? String(span.text.map { $0 == "\n" ? $0 : "░" }) : span.text
+            let text = span.spoiler && !revealed ? String(span.text.map { $0 == "\n" ? $0 : "░" }) : span.text
             var part = AttributedString(text)
             if span.quote { part.foregroundColor = Color.secondary }
             if !span.spoiler, !span.code, let url = span.link {

@@ -73,6 +73,7 @@ struct ComposerField: View {
                 format("Моноширинный", "chevron.left.forwardslash.chevron.right", .code)
                 format("Спойлер", "eye.slash", .spoiler)
                 Button("Ссылка…", systemImage: "link") { url = ""; link = true }
+                    .disabled((selection?.range(in: draft.document)?.length ?? 0) == 0)
                 Divider()
                 format("Цитата", "text.quote", .quote)
                 format("Блок кода", "curlybraces", .pre)
