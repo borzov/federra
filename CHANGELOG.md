@@ -6,6 +6,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Search cached messages and files across iOS chats by text, sender and day. Server search is opt-in and limited to unencrypted rooms.
+- Select messages on iOS to forward them in conversation order or delete your own after confirmation. Inspect cached edits and event JSON, and export local chat history as TXT, HTML or JSON.
 - Review and reorder up to ten attachments on iOS, caption each file, paste images, and choose whether to forward a caption.
 - Record voice messages beside the iOS composer and listen or seek before sending.
 - Format text and insert emoji in iOS chats and threads, swipe to reply, toggle individual reactions, and create polls from the attachment menu.
