@@ -620,6 +620,13 @@ fn synapse_encrypted_round_trip() {
     alice
         .manage(Manage::Avatar, profile.to_str().unwrap().into())
         .unwrap();
+    alice
+        .manage(Manage::RenameProfile, "Alice Smith".into())
+        .unwrap();
+    let (name, thumbnail) = alice.profile_thumbnail().unwrap();
+    assert_eq!(name.as_deref(), Some("Alice Smith"));
+    let thumbnail = image::load_from_memory(&thumbnail.unwrap()).unwrap();
+    assert!(thumbnail.width() <= 128 && thumbnail.height() <= 128);
     for _ in 0..10 {
         wait(&bob);
         if bob.member_thumbnail(&id, "@alice:localhost").is_ok() {
