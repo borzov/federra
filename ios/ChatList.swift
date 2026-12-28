@@ -1,5 +1,14 @@
 import SwiftUI
 
+struct AccountLocation {
+    let tab: ChatListFilter.Tab
+    let room: String?
+
+    func chat(in rooms: [Chat]) -> Chat? {
+        rooms.first { $0.id == room && !$0.invited && !$0.space }
+    }
+}
+
 struct ChatListFilter {
     enum Tab: Hashable {
         case standard(Int)

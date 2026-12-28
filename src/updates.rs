@@ -242,6 +242,7 @@ impl Messenger {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let epoch = self.account_epoch;
         let client = session.clone();
         let task = cx.background_spawn(async move {
             let needed = client.needs_recovery();
@@ -254,7 +255,8 @@ impl Messenger {
         cx.spawn_in(window, async move |this, cx| {
             let (needed, trusted) = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                if epoch != v.account_epoch
+                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
                     || v.connection == Some(Connection::Expired)
                 {
                     return;
@@ -557,6 +559,20 @@ mod tests {
             assert!(!v.busy);
             assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
         });
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run(
+                    w,
+                    cx,
+                    || Ok(()),
+                    |_, _, _, _| panic!("old generation applied"),
+                );
+                v.account_epoch += 2;
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).busy));
     }
 
     #[test]

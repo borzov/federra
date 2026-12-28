@@ -99,6 +99,7 @@ struct Inbox: View {
     @State private var drafts: [String: Draft] = [:]
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ChatListFilter()
+    @State private var locations: [String: AccountLocation] = [:]
     @State private var checked = false
     @State private var confirmForget = false
     @State private var showStart = false
@@ -595,7 +596,8 @@ struct Inbox: View {
             drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
             rooms = cached
             session = client
-            if client != nil {
+            if let client {
+                restoreLocation(client)
                 returnSlot = nil
                 target = nil
                 password = ""
@@ -900,6 +902,7 @@ struct Inbox: View {
                 drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
                 rooms = cached
                 session = next
+                restoreLocation(next, openRoom: route == nil)
                 notifications.route = route
             } catch {
                 guard session === previous, notifications.route == route else { return }
@@ -925,7 +928,10 @@ struct Inbox: View {
         } catch ChatError.Cancelled {
             // A newer sync invalidated these previews.
             return
-        } catch { failure = String(localized: "Не удалось прочитать список чатов") }
+        } catch {
+            guard session === client, revision == requested else { return }
+            failure = String(localized: "Не удалось прочитать список чатов")
+        }
     }
 
     private func logoutButton(_ session: Session) -> some View {
@@ -950,7 +956,18 @@ struct Inbox: View {
         }
     }
 
+    private func restoreLocation(_ client: Session, openRoom: Bool = true) {
+        guard let location = locations.removeValue(forKey: client.accountSlot()) else { return }
+        filter.tab = location.tab
+        filter.tab.validate(folders: ChatListFilter.folders(in: rooms))
+        if openRoom { selected = location.chat(in: rooms) }
+    }
+
     private func clearAccount(keepRegistration: Bool = false) {
+        if let session {
+            locations[session.accountSlot()] = keepRegistration
+                ? AccountLocation(tab: filter.tab, room: selected?.id) : nil
+        }
         showProfiles = false
         returnSlot = nil
         retryNotice = nil
@@ -1305,10 +1322,13 @@ struct Conversation: View {
                 Button {
                     organization = OrganizationSelection(action: .room(id: room.id))
                 } label: {
-                    HStack(spacing: 3) {
-                        Text(verbatim: title)
-                            .font(.headline).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.caption2)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 3) {
+                            Text(verbatim: title).font(.headline).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }
+                        Text(verbatim: String(session.deviceLabel().prefix { $0 != " " }))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.accessibilityHint("Информация о чате")
             }

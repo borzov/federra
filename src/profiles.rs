@@ -7,7 +7,55 @@ pub(super) struct Picker {
     selected: usize,
 }
 
+pub(super) struct Location {
+    room: Option<String>,
+    filter: usize,
+    folder: Option<String>,
+    positions: HashMap<String, (String, Pixels)>,
+}
+
 impl Messenger {
+    pub(super) fn remember_location(&mut self) {
+        let Some(session) = &self.session else { return };
+        if let Some(chat) = &self.current {
+            if let Some(chat_header::ReadingPosition::Event(event, offset)) =
+                self.return_to.take().or_else(|| self.reading_position())
+            {
+                self.positions.insert(chat.id.clone(), (event, offset));
+            } else {
+                self.positions.remove(&chat.id);
+            }
+        }
+        self.locations.insert(
+            session.account_slot(),
+            Location {
+                room: self.current.as_ref().map(|r| r.id.clone()),
+                filter: self.filter,
+                folder: self.selected_folder.take(),
+                positions: std::mem::take(&mut self.positions),
+            },
+        );
+    }
+
+    pub(super) fn restore_location(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else { return };
+        let Some(location) = self.locations.remove(&session.account_slot()) else {
+            return;
+        };
+        self.filter = location.filter;
+        self.selected_folder = location.folder;
+        self.positions = location.positions;
+        if open
+            && let Some(chat) = self
+                .rooms
+                .iter()
+                .find(|r| Some(&r.id) == location.room.as_ref() && !r.invited && !r.space)
+                .cloned()
+        {
+            self.open(chat, w, cx);
+        }
+    }
+
     pub(super) fn show_profiles(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.session.clone() else {
             return;

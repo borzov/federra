@@ -69,6 +69,8 @@ struct Messenger {
     in_settings: bool,
     images: images::Images,
     profiles: profiles::Picker,
+    account_epoch: u64,
+    locations: HashMap<String, profiles::Location>,
     desktop: desktop_notifications::Desktop,
     account: Entity<InputState>,
     server: Entity<InputState>,
@@ -331,6 +333,8 @@ impl Messenger {
             manager: Default::default(),
             accounts: None,
             profiles: Default::default(),
+            account_epoch: 0,
+            locations: Default::default(),
             desktop: Default::default(),
             address: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(crate::tr::user_server_or_room_server())
@@ -546,6 +550,7 @@ impl Messenger {
                     v.login_ready(w, cx);
                 } else {
                     v.listen(w, cx);
+                    v.restore_location(true, w, cx);
                 }
             },
         );
@@ -622,6 +627,11 @@ impl Messenger {
                 None => forget_local_device(),
             },
             move |v, _, w, cx| {
+                if pause {
+                    v.remember_location();
+                } else {
+                    v.locations.clear();
+                }
                 v.desktop.reset();
                 v.clear_account(w, cx);
                 v.parked_slot = slot;
@@ -733,6 +743,9 @@ impl Messenger {
 
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_transient_state(w, cx);
+        self.account_epoch += 1;
+        self.busy = false;
+        self.transfer = None;
         self.profiles = Default::default();
         self.settings_name = None;
         for handle in [
@@ -834,6 +847,7 @@ impl Messenger {
         self.busy = true;
         self.error = None;
         let session = self.session.as_ref().map(Arc::downgrade);
+        let epoch = self.account_epoch;
         let had_session = session.is_some();
         let was_expired = self.connection == Some(Connection::Expired);
         cx.notify();
@@ -841,8 +855,6 @@ impl Messenger {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |view, window, cx| {
-                view.busy = false;
-                view.transfer = None;
                 let session_changed = if had_session {
                     !view
                         .session
@@ -852,9 +864,14 @@ impl Messenger {
                 } else {
                     view.session.is_some()
                 };
+                if session_changed || epoch != view.account_epoch {
+                    return;
+                }
+                view.busy = false;
+                view.transfer = None;
                 let expired_mid_flight =
                     !allow_expired && !was_expired && view.connection == Some(Connection::Expired);
-                if !session_changed && !expired_mid_flight {
+                if !expired_mid_flight {
                     match result {
                         Ok(value) => done(view, value, window, cx),
                         Err(err) => view.error = Some(err),

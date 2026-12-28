@@ -11,6 +11,15 @@ final class RoomFilterTests: XCTestCase {
         }
     }
 
+    func testSwitchRestoresOnlyJoinedChatsInTheSelectedProfile() {
+        let saved = AccountLocation(tab: .standard(0), room: "A")
+        XCTAssertEqual(saved.chat(in: sampleRooms)?.id, "A")
+        XCTAssertNil(saved.chat(in: Array(sampleRooms.dropFirst())))
+        for id in ["D", "E"] {
+            XCTAssertNil(AccountLocation(tab: .standard(0), room: id).chat(in: sampleRooms))
+        }
+    }
+
     func testNewChatMatchesRoomIDAndTitleWithoutJoiningOrOpeningSpaces() {
         XCTAssertEqual(ChatPicker.rooms(sampleRooms, matching: "чат").map(\.id), ["A", "B", "C"])
         XCTAssertEqual(ChatPicker.rooms(sampleRooms, matching: " b ").map(\.id), ["B"])

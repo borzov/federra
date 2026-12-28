@@ -556,6 +556,7 @@ impl Messenger {
                         state: v.connection.unwrap_or(Connection::Offline),
                     });
                 }
+                v.remember_location();
                 v.clear_account(w, cx);
                 v.session = Some(next.clone());
                 v.desktop.apply_delivery(settings.delivery, settings.tag);
@@ -567,6 +568,7 @@ impl Messenger {
                 if v.desktop.pending.is_none() {
                     v.desktop.pending = target;
                 }
+                v.restore_location(v.desktop.pending.is_none(), w, cx);
                 v.check_recovery(next, w, cx);
                 v.refresh(w, cx);
             },
