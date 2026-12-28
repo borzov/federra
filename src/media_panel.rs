@@ -259,27 +259,19 @@ impl Messenger {
         }
     }
 
-    pub(super) fn preview_button(
+    pub(super) fn preview_label(
         &self,
         post: &Post,
         kind: MediaKind,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let event = post.id.clone();
+    ) -> (&'static [u8], &'static str) {
         let image = matches!(kind, MediaKind::Photo | MediaKind::Sticker);
-        let (icon, label) = if kind == MediaKind::Voice {
-            self.voice_action(&event)
+        if kind == MediaKind::Voice {
+            self.voice_action(&post.id)
         } else if image {
-            (include_bytes!("icons/eye.svg").as_slice(), tr::open())
+            (include_bytes!("icons/eye.svg"), tr::open())
         } else {
-            (
-                include_bytes!("icons/play.svg").as_slice(),
-                tr::open_in_player(),
-            )
-        };
-        actions::menu_item(("preview", index), icon, label)
-            .on_click(cx.listener(move |v, _, w, cx| v.open_media(event.clone(), kind, w, cx)))
+            (include_bytes!("icons/play.svg"), tr::open_in_player())
+        }
     }
 
     pub(super) fn open_media(

@@ -883,8 +883,6 @@ impl Messenger {
 
     pub(super) fn message_actions(&self, post: &Post, index: usize, cx: &Context<Self>) -> Div {
         let id = post.id.clone();
-        let reply = id.clone();
-        let root = post.thread_root.clone().unwrap_or_else(|| id.clone());
         let row = div().flex().flex_col().gap(px(2.));
         if self.editing.is_some() {
             return row;
@@ -952,228 +950,345 @@ impl Messenger {
                         ),
                 );
         }
-        let show_quick = !post.undecrypted && self.selected_posts.is_empty();
-        let direct = self.current.as_ref().is_some_and(|c| c.direct);
-        let row = row.when(show_quick, |d| {
+        let mut row = row.when(self.quick_allowed(post), |d| {
             d.child(self.quick_reactions(post, cx))
                 .child(drawer::separator().my(px(2.)))
         });
-        // Group 1: Primary conversation actions (Reply, Thread, Edit, Pin)
-        let has_group1 =
-            self.can_reply() || (post.mine && post.editable) || self.pins.allowed || true;
-        let row = row
-            .when(self.can_reply(), |d| {
-                d.child(
-                    menu_item(
-                        ("reply", index),
-                        include_bytes!("icons/reply.svg"),
-                        tr::reply(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
-                )
-            })
-            .child(
-                actions::menu_item(
-                    ("thread", index),
-                    include_bytes!("icons/messages-square.svg"),
-                    if post.thread_root.is_some() {
-                        crate::tr::go_to_thread().to_owned()
-                    } else if post.thread_unread > 0 {
-                        crate::tr::thread_new(post.thread_unread)
-                    } else if post.thread_replies > 0 {
-                        crate::tr::thread_reply_count(post.thread_replies)
-                    } else {
-                        crate::tr::thread_title().to_owned()
-                    },
-                )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    v.action_menu = None;
-                    v.open_discussion(root.clone(), None, w, cx)
-                })),
-            )
-            .when(post.mine && post.editable, |d| {
-                let edit = id.clone();
-                let text = post.body.clone();
-                d.child(
-                    actions::menu_item(
-                        ("edit", index),
-                        include_bytes!("icons/pencil.svg"),
-                        crate::tr::edit(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.begin_edit(edit.clone(), text.clone(), w, cx);
-                    })),
-                )
-            })
-            .when(self.pins.allowed, |d| {
-                d.child(self.pin_action(post, index, cx))
-            });
-        // Group 2: Share, copy, select & media
-        let has_group2 = !post.undecrypted
-            || post.forwardable
-            || post.filename.is_some()
-            || post.coordinates.is_some();
-        let row = row
-            .when(has_group1 && has_group2, |d| {
-                d.child(drawer::separator().my(px(2.)))
-            })
-            .when(!post.undecrypted, |d| {
-                let text = crate::rich_text::displayed(post);
-                let selected_id = post.id.clone();
-                d.child(
-                    menu_item(
-                        ("copy", index),
-                        include_bytes!("icons/copy.svg"),
-                        crate::tr::copy(),
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        v.action_menu = None;
-                        v.mark_copied("toast-copy", cx);
-                    })),
-                )
-                .when(post.forwardable || post.filename.is_some(), |d| {
-                    let target = post.id.clone();
-                    d.child(
-                        actions::menu_item(
-                            ("forward", index),
-                            include_bytes!("icons/forward.svg"),
-                            crate::tr::forward(),
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
-                    )
+        let mut group = 0;
+        for entry in self.message_items(post) {
+            if group != 0 && group != entry.group {
+                row = row.child(drawer::separator().my(px(2.)));
+            }
+            group = entry.group;
+            let command = self.message_command(
+                post,
+                entry.key,
+                self.action_menu.as_ref().map(|m| m.1).unwrap_or_default(),
+            );
+            row = row.child(
+                menu_item((entry.key, index), entry.icon, entry.label)
+                    .on_click(cx.listener(move |v, _, w, cx| v.message_action(&command, w, cx))),
+            );
+        }
+        row
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = messenger, no_json)]
+pub(super) struct MessageCommand {
+    account: u64,
+    room: Option<String>,
+    event: String,
+    key: &'static str,
+    position: Point<Pixels>,
+    reaction: Option<String>,
+}
+
+struct MessageItem {
+    group: u8,
+    key: &'static str,
+    icon: &'static [u8],
+    label: String,
+    run: fn(&mut Messenger, Post, &mut Window, &mut Context<Messenger>),
+}
+
+impl Messenger {
+    fn quick_allowed(&self, post: &Post) -> bool {
+        !post.undecrypted && self.selected_posts.is_empty()
+    }
+
+    fn message_command(
+        &self,
+        post: &Post,
+        key: &'static str,
+        position: Point<Pixels>,
+    ) -> MessageCommand {
+        MessageCommand {
+            account: self.account_epoch,
+            room: self.current.as_ref().map(|r| r.id.clone()),
+            event: post.id.clone(),
+            key,
+            position,
+            reaction: None,
+        }
+    }
+
+    pub(super) fn open_message_menu(
+        &mut self,
+        id: &str,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use component::native_menu::NativeMenu;
+        if !cfg!(all(target_os = "macos", not(test))) {
+            return self.show_actions(id, position, cx);
+        }
+        if self.editing.is_some() || self.privacy.locked {
+            return;
+        }
+        self.clear_popups();
+        let Some(post) = self.posts.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let mut menu = NativeMenu::new();
+        if self.quick_allowed(post) {
+            let mut reactions = NativeMenu::new();
+            for key in element_native::reaction_choices().into_iter().take(6) {
+                let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
+                let mut cmd = self.message_command(post, "react", position);
+                cmd.reaction = Some(key.clone());
+                reactions = reactions.menu_with_check(key, mine, Box::new(cmd));
+            }
+            reactions = reactions.separator().menu(
+                tr::choose_reaction(),
+                Box::new(self.message_command(post, "picker", position)),
+            );
+            menu = menu.submenu(tr::choose_reaction(), reactions);
+        }
+        let mut group = 0;
+        for entry in self.message_items(post) {
+            if group != entry.group && !menu.is_empty() {
+                menu = menu.separator();
+            }
+            group = entry.group;
+            menu = menu.menu_with_icon(
+                entry.label,
+                component::Icon::default().data(entry.icon),
+                Box::new(self.message_command(post, entry.key, position)),
+            );
+        }
+        menu.show(position, w, cx);
+    }
+
+    pub(super) fn message_action(
+        &mut self,
+        cmd: &MessageCommand,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_epoch != cmd.account
+            || self.current.as_ref().map(|r| &r.id) != cmd.room.as_ref()
+            || self.privacy.locked
+            || self.editing.is_some()
+            || self.panel != Panel::Chats
+            || self.has_modal_overlay()
+        {
+            return;
+        }
+        let Some(post) = self.posts.iter().find(|p| p.id == cmd.event) else {
+            return;
+        };
+        if self.quick_allowed(post) && matches!(cmd.key, "react" | "picker") {
+            if let Some(key) = &cmd.reaction {
+                let mine = post.reactions.iter().any(|r| r.key == *key && r.mine);
+                self.toggle_reaction(cmd.event.clone(), key.clone(), mine, w, cx);
+            } else {
+                self.reaction_target = Some(cmd.event.clone());
+                cx.notify();
+            }
+            return;
+        }
+        // Re-evaluate the available actions after sync, redaction or a permissions change.
+        let Some(entry) = self
+            .message_items(post)
+            .into_iter()
+            .find(|e| e.key == cmd.key)
+        else {
+            return;
+        };
+        let post = post.clone();
+        self.action_menu = None;
+        (entry.run)(self, post, w, cx);
+        if self.pending_delete.as_ref() == Some(&cmd.event) {
+            self.action_menu = Some((cmd.event.clone(), cmd.position));
+        }
+        cx.notify();
+    }
+
+    fn message_items(&self, post: &Post) -> Vec<MessageItem> {
+        let mut items = Vec::new();
+        macro_rules! item {
+            ($group:literal,$key:literal,$icon:literal,$label:expr,$run:expr) => {
+                items.push(MessageItem {
+                    group: $group,
+                    key: $key,
+                    icon: include_bytes!(concat!("icons/", $icon, ".svg")),
+                    label: $label.into(),
+                    run: $run,
                 })
-                .child(
-                    menu_item(
-                        ("select", index),
-                        include_bytes!("icons/circle-check.svg"),
-                        crate::tr::select(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| v.toggle_post(&selected_id, w, cx))),
-                )
-            })
-            .when(
-                post.undecrypted && (post.forwardable || post.filename.is_some()),
-                |d| {
-                    let target = post.id.clone();
-                    d.child(
-                        actions::menu_item(
-                            ("forward", index),
-                            include_bytes!("icons/forward.svg"),
-                            crate::tr::forward(),
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| v.start_forward(&target, w, cx))),
-                    )
-                },
-            )
-            .when_some(post.coordinates.clone(), |d, point| {
-                d.child(
-                    actions::menu_item(
-                        ("map", index),
-                        include_bytes!("icons/map-pin.svg"),
-                        crate::tr::map_point(&point),
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.action_menu = None;
-                        cx.notify();
-                        cx.open_url(&format!(
-                            "https://www.google.com/maps/search/?api=1&query={point}"
-                        ));
-                    })),
-                )
-            })
-            .when_some(post.filename.clone(), |d, name| {
-                let file = id.clone();
-                let d = d.when_some(
-                    post.media
-                        .filter(|k| *k != element_native::MediaKind::Document),
-                    |d, kind| d.child(self.preview_button(post, kind, index, cx)),
-                );
-                d.child(
-                    actions::menu_item(
-                        ("export", index),
-                        include_bytes!("icons/download.svg"),
-                        crate::tr::save_as(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.action_menu = None;
-                        cx.notify();
-                        v.export_file(file.clone(), &name, w, cx)
-                    })),
-                )
+            };
+        }
+        if self.can_reply() {
+            item!(1, "reply", "reply", tr::reply(), |v, p, w, cx| v
+                .reply_to(&p.id, w, cx));
+        }
+        let thread = if post.thread_root.is_some() {
+            tr::go_to_thread().to_owned()
+        } else if post.thread_unread > 0 {
+            tr::thread_new(post.thread_unread)
+        } else if post.thread_replies > 0 {
+            tr::thread_reply_count(post.thread_replies)
+        } else {
+            tr::thread_title().to_owned()
+        };
+        item!(1, "thread", "messages-square", thread, |v, p, w, cx| v
+            .open_discussion(p.thread_root.unwrap_or(p.id), None, w, cx));
+        if post.mine && post.editable {
+            item!(1, "edit", "pencil", tr::edit(), |v, p, w, cx| v
+                .begin_edit(p.id, p.body, w, cx));
+        }
+        if self.pins.allowed {
+            item!(
+                1,
+                "pin",
+                "pin",
+                if post.pinned { tr::unpin() } else { tr::pin() },
+                |v, p, _, _| v.pins.confirm = Some((p.id, !p.pinned))
+            );
+        }
+        if !post.undecrypted {
+            item!(2, "copy", "copy", tr::copy(), |v, p, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(crate::rich_text::displayed(&p)));
+                v.mark_copied("toast-copy", cx);
             });
-        // Group 3: Mention, Message details, Edit history & Event source
-        let show_mention = !post.mine && !direct;
-        let show_details = !post.mine;
-        let show_history = post.edited && !post.undecrypted;
-        let inspect_id = post.id.clone();
-        let history_id = post.id.clone();
-        let event = post.id.clone();
-        let user = post.sender.clone();
-        row.child(drawer::separator().my(px(2.)))
-            .when(show_mention, |d| {
-                d.child(self.mention_button(post, index, cx))
-            })
-            .when(show_details, |d| {
-                d.child(
-                    menu_item(
-                        ("message-info", index),
-                        include_bytes!("icons/message-circle.svg"),
-                        tr::message_details(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if let Some(chat) = &v.current {
-                            v.action_menu = None;
-                            v.manage(
-                                element_native::Manage::Message {
-                                    id: chat.id.clone(),
-                                    event: event.clone(),
-                                    user: user.clone(),
-                                },
-                                String::new(),
-                                w,
-                                cx,
-                            );
+        }
+        if post.forwardable || post.filename.is_some() {
+            item!(2, "forward", "forward", tr::forward(), |v, p, w, cx| v
+                .start_forward(&p.id, w, cx));
+        }
+        if !post.undecrypted {
+            item!(2, "select", "circle-check", tr::select(), |v, p, w, cx| v
+                .toggle_post(&p.id, w, cx));
+        }
+        if let Some(point) = &post.coordinates {
+            item!(2, "map", "map-pin", tr::map_point(point), |_, p, _, cx| {
+                if let Some(point) = p.coordinates {
+                    cx.open_url(&format!(
+                        "https://www.google.com/maps/search/?api=1&query={point}"
+                    ));
+                }
+            });
+        }
+        if post.filename.is_some() {
+            if let Some(kind) = post
+                .media
+                .filter(|k| *k != element_native::MediaKind::Document)
+            {
+                let (icon, label) = self.preview_label(post, kind);
+                items.push(MessageItem {
+                    group: 2,
+                    key: "preview",
+                    icon,
+                    label: label.into(),
+                    run: |v, p, w, cx| {
+                        if let Some(kind) = p.media {
+                            v.open_media(p.id, kind, w, cx)
                         }
-                    })),
-                )
+                    },
+                });
+            }
+            item!(
+                2,
+                "export",
+                "download",
+                tr::save_as(),
+                |v, p, w, cx| if let Some(name) = p.filename {
+                    v.export_file(p.id, &name, w, cx)
+                }
+            );
+        }
+        if !post.mine {
+            if !self.current.as_ref().is_some_and(|c| c.direct) {
+                item!(3, "mention", "at-sign", tr::mention(), |v, p, w, cx| {
+                    if !v.busy {
+                        let text = element_native::append_mention(
+                            v.composer().read(cx).value().to_string(),
+                            p.sender,
+                        );
+                        v.apply_mention(text, w, cx);
+                    }
+                });
+            }
+            item!(
+                3,
+                "message-info",
+                "message-circle",
+                tr::message_details(),
+                |v, p, w, cx| {
+                    if let Some(chat) = &v.current {
+                        v.manage(
+                            element_native::Manage::Message {
+                                id: chat.id.clone(),
+                                event: p.id,
+                                user: p.sender,
+                            },
+                            String::new(),
+                            w,
+                            cx,
+                        );
+                    }
+                }
+            );
+        }
+        if post.edited && !post.undecrypted {
+            item!(
+                3,
+                "edit-history",
+                "clock",
+                tr::edit_history(),
+                |v, p, w, cx| v.open_event_inspector(p.id, false, w, cx)
+            );
+        }
+        item!(
+            3,
+            "view-source",
+            "file-text",
+            tr::view_source(),
+            |v, p, w, cx| v.open_event_inspector(p.id, true, w, cx)
+        );
+        if post.mine {
+            item!(
+                4,
+                "delete",
+                "trash-2",
+                tr::delete(),
+                |v, p, _, _| if !v.busy {
+                    v.pending_delete = Some(p.id)
+                }
+            );
+        }
+        items
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::Messenger;
+    use gpui_kit::Point;
+    #[test]
+    fn message_command_rechecks_the_active_account_and_target() {
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.current = Some(crate::view::tests::room());
+                v.show(crate::scroll::page(0..2, false));
+                let cmd = v.message_command(&v.posts[1], "picker", Point::default());
+                v.account_epoch += 1;
+                v.message_action(&cmd, w, cx);
+                assert!(v.reaction_target.is_none());
+                let cmd = v.message_command(&v.posts[1], "picker", Point::default());
+                v.posts[1].undecrypted = true;
+                v.message_action(&cmd, w, cx);
+                assert!(v.reaction_target.is_none());
+                v.posts[1].undecrypted = false;
+                v.message_action(&cmd, w, cx);
+                assert_eq!(v.reaction_target.as_deref(), Some("$1"));
             })
-            .when(show_history, |d| {
-                d.child(
-                    menu_item(
-                        ("edit-history", index),
-                        include_bytes!("icons/clock.svg"),
-                        tr::edit_history(),
-                    )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        v.open_event_inspector(history_id.clone(), false, w, cx);
-                    })),
-                )
-            })
-            .child(
-                menu_item(
-                    ("view-source", index),
-                    include_bytes!("icons/file-text.svg"),
-                    tr::view_source(),
-                )
-                .on_click(cx.listener(move |v, _, w, cx| {
-                    v.open_event_inspector(inspect_id.clone(), true, w, cx);
-                })),
-            )
-            .when(post.mine, |d| {
-                d.child(drawer::separator().my(px(2.))).child(
-                    actions::menu_item(
-                        ("delete", index),
-                        include_bytes!("icons/trash-2.svg"),
-                        crate::tr::delete(),
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if !v.busy {
-                            v.pending_delete = Some(id.clone());
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
+        });
     }
 }

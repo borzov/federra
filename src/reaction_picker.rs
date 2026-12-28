@@ -303,19 +303,33 @@ impl Messenger {
                 if v.busy || active != Some(&target) || v.pending_delete.is_some() {
                     return;
                 }
-                let (Some(s), Some(c)) = (v.session.clone(), &v.current) else {
-                    return;
-                };
-                let (room, event, emoji) = (c.id.clone(), target.clone(), key.clone());
-                v.action_menu = None;
-                v.reaction_target = None;
-                v.run(
-                    w,
-                    cx,
-                    move || s.set_reaction(room, event, emoji, !mine),
-                    |v, _, w, cx| v.refresh(w, cx),
-                );
+                v.toggle_reaction(target.clone(), key.clone(), mine, w, cx);
             }))
+    }
+
+    pub(super) fn toggle_reaction(
+        &mut self,
+        event: String,
+        emoji: String,
+        mine: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(s), Some(c)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let room = c.id.clone();
+        self.action_menu = None;
+        self.reaction_target = None;
+        self.run(
+            w,
+            cx,
+            move || s.set_reaction(room, event, emoji, !mine),
+            |v, _, w, cx| v.refresh(w, cx),
+        );
     }
 
     pub(super) fn reaction_picker(&self, post: &Post, cx: &Context<Self>) -> impl IntoElement {

@@ -27,30 +27,6 @@ pub(super) struct Pins {
 }
 
 impl Messenger {
-    pub(super) fn pin_action(
-        &self,
-        post: &Post,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let target = post.id.clone();
-        let enable = !post.pinned;
-        actions::menu_item(
-            ("pin", index),
-            include_bytes!("icons/pin.svg"),
-            if enable {
-                crate::tr::pin()
-            } else {
-                crate::tr::unpin()
-            },
-        )
-        .on_click(cx.listener(move |v, _, _, cx| {
-            v.action_menu = None;
-            v.pins.confirm = Some((target.clone(), enable));
-            cx.notify();
-        }))
-    }
-
     pub(super) fn pin_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let pane = div().bg(tone(0xffffff));
         if let Some((id, enable)) = self.pins.confirm.clone()

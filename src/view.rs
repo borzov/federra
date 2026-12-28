@@ -2217,8 +2217,9 @@ impl Messenger {
                     })
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                            v.show_actions(&menu_id, e.position, cx);
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.open_message_menu(&menu_id, e.position, w, cx);
+                            cx.stop_propagation();
                         }),
                     )
                     .when(continued && post.mine, |d| d.rounded_tr(px(5.)))
@@ -2657,7 +2658,7 @@ impl Messenger {
                             if toggle {
                                 v.toggle_post_with_range(&id, e.modifiers().shift, w, cx)
                             } else {
-                                v.show_actions(&id, e.position(), cx)
+                                v.open_message_menu(&id, e.position(), w, cx)
                             }
                         },
                     )))
@@ -3192,6 +3193,7 @@ impl Render for Messenger {
             .on_action(cx.listener(Self::toolbar_action))
             .on_action(cx.listener(Self::pick_preference))
             .on_action(cx.listener(Self::room_menu_action))
+            .on_action(cx.listener(Self::message_action))
             .on_action(cx.listener(Self::search_scope_action))
             .on_action(cx.listener(Self::privacy_menu_action))
             .on_action(cx.listener(Self::room_settings_menu_action))
