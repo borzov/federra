@@ -799,11 +799,10 @@ impl Messenger {
         } else {
             String::new()
         };
-        let mut sections = if self.in_settings {
-            div().flex().flex_col().gap(px(2.))
-        } else {
-            div().flex().flex_col()
-        };
+        let mut sections = div()
+            .flex()
+            .flex_col()
+            .when(self.in_settings, |d| d.gap(px(2.)));
         let mut found = false;
         for (panel, id, icon, label, keywords) in [
             (
@@ -1012,10 +1011,18 @@ impl Messenger {
                 v.change_appearance(value, w, cx)
             }));
         let app = form_group()
-            .child(form_row().child(tr::language()).child(language))
-            .child(separator());
+            .child(
+                form_row()
+                    .child(img(account::app_icon()).size(px(34.)).rounded(px(8.)))
+                    .child(form_label(
+                        "Federra",
+                        format!("{} {}", tr::version(), env!("CARGO_PKG_VERSION")),
+                    )),
+            )
+            .child(separator())
+            .child(form_row().child(tr::language()).child(language));
         #[cfg(target_os = "macos")]
-        let app = app.child(
+        let app = app.child(separator()).child(
             form_row().child(tr::open_at_login()).child(
                 Button::new("login-items")
                     .compact()
@@ -1031,12 +1038,6 @@ impl Messenger {
                         }
                     })),
             ),
-        );
-        #[cfg(not(target_os = "macos"))]
-        let app = app.child(
-            form_row()
-                .child(tr::version())
-                .child(env!("CARGO_PKG_VERSION")),
         );
         div()
             .flex()
@@ -1274,14 +1275,16 @@ impl Messenger {
                     )
                 }),
         )
-        .child(
-            div()
-                .text_center()
-                .pt_3()
-                .text_xs()
-                .text_color(tone(0x718196))
-                .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
-        )
+        .when(!self.in_settings, |d| {
+            d.child(
+                div()
+                    .text_center()
+                    .pt_3()
+                    .text_xs()
+                    .text_color(tone(0x718196))
+                    .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
+            )
+        })
     }
 }
 

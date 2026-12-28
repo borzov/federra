@@ -578,7 +578,11 @@ impl Messenger {
         if self.appearance == value {
             return;
         }
-        if let Err(e) = value.save() {
+        #[cfg(feature = "desktop-tests")]
+        let persist = !self.preview;
+        #[cfg(not(feature = "desktop-tests"))]
+        let persist = true;
+        if persist && let Err(e) = value.save() {
             self.error = Some(e);
             cx.notify();
             return;
@@ -909,6 +913,116 @@ impl Messenger {
         group
     }
 
+    fn theme_picker(&self, cx: &Context<Self>) -> Div {
+        let themes = [
+            (Mode::System, tr::system_mode()),
+            (Mode::Light, tr::light()),
+            (Mode::Dark, tr::dark()),
+        ];
+        drawer::form_group().child(
+            div()
+                .id("theme-choice")
+                .test_support()
+                .flex()
+                .gap_3()
+                .py_2()
+                .children(themes.into_iter().enumerate().map(|(i, (mode, name))| {
+                    let selected = mode == self.appearance.mode;
+                    let dark = mode == Mode::Dark;
+                    let pane = if dark { 0x292a30 } else { 0xffffff };
+                    let sidebar = if mode == Mode::Light {
+                        0xe8ecf3
+                    } else {
+                        0x1e222b
+                    };
+                    let sample = div()
+                        .w(px(60.))
+                        .h(px(37.))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .flex()
+                        .shadow_sm()
+                        .bg(rgb(pane))
+                        .child(div().w(px(20.)).bg(rgb(sidebar)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_1()
+                                .p_1()
+                                .child(div().w(px(24.)).h(px(8.)).rounded_full().bg(rgb(if dark {
+                                    0x54565e
+                                } else {
+                                    0xdde1e7
+                                })))
+                                .child(
+                                    div()
+                                        .self_end()
+                                        .w(px(19.))
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(rgb(0x2989ee)),
+                                ),
+                        );
+                    div()
+                        .id(("theme-option", i))
+                        .test_support()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(name)
+                        .aria_selected(selected)
+                        .cursor_pointer()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(116.))
+                        .rounded(px(12.))
+                        .focus_visible(|d| d.bg(appearance::media_outline()))
+                        .child(
+                            div()
+                                .p(px(2.))
+                                .rounded(px(14.))
+                                .border_2()
+                                .border_color(if selected { tone(0x2484e8) } else { rgba(0) })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_center()
+                                        .items_center()
+                                        .h(px(55.))
+                                        .rounded(px(10.))
+                                        .bg(linear_gradient(
+                                            135.,
+                                            linear_color_stop(rgb(0x21c1fc), 0.),
+                                            linear_color_stop(rgb(0x0449b5), 1.),
+                                        ))
+                                        .hover(|d| d.opacity(0.85))
+                                        .child(sample),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_center()
+                                .text_sm()
+                                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(name),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.change_appearance(
+                                Appearance {
+                                    mode,
+                                    ..v.appearance.clone()
+                                },
+                                w,
+                                cx,
+                            )
+                        }))
+                })),
+        )
+    }
+
     pub(super) fn appearance_panel(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let current = &self.appearance;
         let contrast = tr::increase_contrast();
@@ -943,6 +1057,8 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
+            .child(drawer::heading(tr::theme()).pt_0())
+            .child(self.theme_picker(cx))
             .child(
                 div()
                     .flex()
@@ -991,25 +1107,6 @@ impl Messenger {
                                 self.appearance.readers as usize,
                             )),
                     )
-                    .child(drawer::separator())
-                    .child(group(
-                        "theme-choice",
-                        tr::theme(),
-                        [
-                            (tr::light(), Mode::Light),
-                            (tr::dark(), Mode::Dark),
-                            (tr::system_mode(), Mode::System),
-                        ]
-                        .map(|(label, mode)| {
-                            (
-                                label,
-                                Appearance {
-                                    mode,
-                                    ..current.clone()
-                                },
-                            )
-                        }),
-                    ))
                     .child(drawer::separator())
                     .child(group(
                         "width-choice",
@@ -1103,6 +1200,59 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     use super::{Appearance, Mode, Typeface, dark_color};
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn color_picker_updates_only_its_bubble_and_survives_theme_changes() {
+        use super::component::color_picker::{ColorPickerEvent, ColorPickerState};
+        use super::{Messenger, Panel};
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let pickers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let states = pickers.clone();
+        let _watch = app.update(|cx| {
+            cx.observe_new::<ColorPickerState>(move |_, _, cx| {
+                states.borrow_mut().push(cx.entity());
+            })
+        });
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.in_settings = true;
+            v.preview = true;
+            v.panel = Panel::Appearance;
+            v.appearance = Appearance::default();
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(952.), gpui_kit::px(676.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("color-control", 2usize), cx);
+            w.render_frame(cx);
+        });
+        cx.update(|_, cx| {
+            let states = pickers.borrow();
+            assert_eq!(states.len(), 4);
+            assert!(states[2].read(cx).is_open());
+            states[2].update(cx, |v, cx| {
+                v.set_open(false, cx);
+                cx.emit(ColorPickerEvent::Change(Some(
+                    gpui_kit::rgb(0xedffd9).into(),
+                )));
+            });
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("theme-option", 2usize), cx);
+            w.render_frame(cx);
+        });
+        cx.update(|_, cx| {
+            let prefs = &view.read(cx).appearance;
+            assert!(prefs.mode == Mode::Dark);
+            assert_eq!(prefs.bubbles, [None, None, Some(0xedffd9), None]);
+        });
+    }
 
     #[cfg(feature = "desktop-tests")]
     #[test]
