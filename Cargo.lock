@@ -2594,6 +2594,7 @@ dependencies = [
  "axum",
  "cpal",
  "dirs 6.0.0",
+ "federra-macos-menu",
  "futures-util",
  "getrandom 0.4.4",
  "gpui-kit",
@@ -2632,6 +2633,17 @@ dependencies = [
  "windows-future 0.3.2",
  "winreg",
  "zeroize",
+]
+
+[[package]]
+name = "federra-macos-menu"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
 ]
 
 [[package]]

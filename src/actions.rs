@@ -1021,45 +1021,81 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use component::native_menu::NativeMenu;
-        if !cfg!(all(target_os = "macos", not(test))) {
-            return self.show_actions(id, position, cx);
-        }
-        if self.editing.is_some() || self.privacy.locked {
+        #[cfg(not(target_os = "macos"))]
+        let _ = w;
+        #[cfg(target_os = "macos")]
+        if !cfg!(test)
+            && let Some(popup) = federra_macos_menu::Popup::for_window(w)
+        {
+            if self.editing.is_some() || self.privacy.locked {
+                return;
+            }
+            self.clear_popups();
+            let Some(post) = self.posts.iter().find(|p| p.id == id) else {
+                return;
+            };
+            let items = self.native_commands(post, position);
+            cx.spawn_in(w, async move |this, cx| {
+                let cmd = popup.show(
+                    items,
+                    tr::choose_reaction(),
+                    f32::from(position.x).into(),
+                    f32::from(position.y).into(),
+                );
+                let _ = this.update_in(cx, |v, w, cx| {
+                    w.refresh();
+                    if let Some(cmd) = cmd {
+                        v.message_action(&cmd, w, cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
-        self.clear_popups();
-        let Some(post) = self.posts.iter().find(|p| p.id == id) else {
-            return;
-        };
-        let mut menu = NativeMenu::new();
+        self.show_actions(id, position, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn native_commands(
+        &self,
+        post: &Post,
+        position: Point<Pixels>,
+    ) -> Vec<federra_macos_menu::Item<MessageCommand>> {
+        use federra_macos_menu::{Icon, Item};
+        let mut items = Vec::new();
         if self.quick_allowed(post) {
-            let mut reactions = NativeMenu::new();
-            for key in element_native::reaction_choices().into_iter().take(6) {
+            for key in element_native::reaction_choices() {
                 let mine = post.reactions.iter().any(|r| r.key == key && r.mine);
-                let mut cmd = self.message_command(post, "react", position);
-                cmd.reaction = Some(key.clone());
-                reactions = reactions.menu_with_check(key, mine, Box::new(cmd));
+                let mut action = self.message_command(post, "react", position);
+                action.reaction = Some(key.clone());
+                items.push(Item {
+                    title: if mine {
+                        tr::remove_reaction_key(&key)
+                    } else {
+                        tr::react_with_key(&key)
+                    },
+                    icon: Icon::Emoji(key),
+                    checked: mine,
+                    group: 0,
+                    action,
+                });
             }
-            reactions = reactions.separator().menu(
-                tr::choose_reaction(),
-                Box::new(self.message_command(post, "picker", position)),
-            );
-            menu = menu.submenu(tr::choose_reaction(), reactions);
+            items.push(Item {
+                title: tr::more_reactions().into(),
+                icon: Icon::More,
+                checked: false,
+                group: 0,
+                action: self.message_command(post, "picker", position),
+            });
         }
-        let mut group = 0;
-        for entry in self.message_items(post) {
-            if group != entry.group && !menu.is_empty() {
-                menu = menu.separator();
-            }
-            group = entry.group;
-            menu = menu.menu_with_icon(
-                entry.label,
-                component::Icon::default().data(entry.icon),
-                Box::new(self.message_command(post, entry.key, position)),
-            );
-        }
-        menu.show(position, w, cx);
+        items.extend(self.message_items(post).into_iter().map(|entry| Item {
+            title: entry.label,
+            icon: Icon::Svg(entry.icon),
+            checked: false,
+            group: entry.group,
+            action: self.message_command(post, entry.key, position),
+        }));
+        items
     }
 
     pub(super) fn message_action(
@@ -1277,6 +1313,33 @@ mod tests {
             view.update(cx, |v, cx| {
                 v.current = Some(crate::view::tests::room());
                 v.show(crate::scroll::page(0..2, false));
+                #[cfg(target_os = "macos")]
+                {
+                    v.posts[1].reactions.push(element_native::Reaction {
+                        key: "👍".into(),
+                        count: 1,
+                        mine: true,
+                    });
+                    let items = v.native_commands(&v.posts[1], Point::default());
+                    assert_eq!(
+                        items
+                            .iter()
+                            .filter(|item| item.action.key == "react")
+                            .count(),
+                        6
+                    );
+                    assert_eq!(items[0].action.reaction.as_deref(), Some("👍"));
+                    assert!(items[0].checked);
+                    assert_eq!(items[6].action.key, "picker");
+                    assert_eq!(items[6].title, crate::tr::more_reactions());
+                    v.posts[1].undecrypted = true;
+                    assert!(
+                        v.native_commands(&v.posts[1], Point::default())
+                            .iter()
+                            .all(|i| !matches!(i.action.key, "react" | "picker"))
+                    );
+                    v.posts[1].undecrypted = false;
+                }
                 let cmd = v.message_command(&v.posts[1], "picker", Point::default());
                 v.account_epoch += 1;
                 v.message_action(&cmd, w, cx);
