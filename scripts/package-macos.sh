@@ -72,15 +72,17 @@ if [[ $profile = release ]]; then
     cp -n "$binary" "$archive" || cmp "$binary" "$archive"
     xcrun strip -x "$binary"
 fi
+minimum=13.0
+swift_target="$(uname -m)-apple-macosx$minimum"
 auth="$app/Contents/MacOS/FederraAuth"
-xcrun swiftc -O packaging/Auth.swift -o "$auth"
+xcrun swiftc -O -target "$swift_target" packaging/Auth.swift -o "$auth"
 if [[ $identity = - ]]; then
     codesign --force --sign - "$auth"
 else
     codesign --force --timestamp --options runtime --sign "$identity" "$auth"
 fi
 video="$app/Contents/MacOS/FederraVideo"
-xcrun swiftc -O packaging/Video.swift -o "$video"
+xcrun swiftc -O -target "$swift_target" packaging/Video.swift -o "$video"
 if [[ $identity = - ]]; then
     codesign --force --sign - "$video"
 else
@@ -109,7 +111,7 @@ plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$number" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert LSApplicationCategoryType -string public.app-category.social-networking "$plist"
-plutil -insert LSMinimumSystemVersion -string 13.0 "$plist"
+plutil -insert LSMinimumSystemVersion -string "$minimum" "$plist"
 plutil -insert NSHumanReadableCopyright -string "Copyright © 2026 Federra" "$plist"
 plutil -insert NSMicrophoneUsageDescription -string "Record voice messages to send in chats." "$plist"
 if [[ ${1:-} == --sandbox ]]; then
@@ -126,6 +128,13 @@ else
     plutil -insert CFBundleURLTypes -json '[{"CFBundleURLName":"Matrix","CFBundleURLSchemes":["matrix"]}]' "$plist"
 fi
 plutil -lint "$plist"
+# The plist alone cannot lower the deployment target of nested executables.
+for executable in "$app"/Contents/MacOS/*; do
+    xcrun vtool -show-build "$executable" | awk -v max="$minimum" '
+        $1 == "minos" { found = 1; if ($2 + 0 > max + 0) exit 1 }
+        END { if (!found) exit 1 }
+    ' || { echo "Check macOS deployment target: $executable" >&2; exit 1; }
+done
 if [[ ${1:-} == --sandbox ]]; then
     scripts/check-appkit.sh "$binary" "$auth" "$video"
     scripts/sign-sandbox-macos.sh "$app"
