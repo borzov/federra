@@ -21,8 +21,11 @@ pub struct RoomOptions {
     pub listed: Option<bool>,
     pub encrypted: bool,
     pub access: String,
+    pub access_rules: Vec<String>,
+    pub can_choose_spaces: bool,
     pub allowed_spaces: Vec<String>,
     pub history: String,
+    pub history_rules: Vec<String>,
     pub can_address: bool,
     pub can_encrypt: bool,
     pub can_access: bool,
@@ -88,6 +91,9 @@ fn update_space(
     let target = AllowRule::room_membership(space);
     let list = match &mut rule {
         JoinRule::Restricted(r) | JoinRule::KnockRestricted(r) => &mut r.allow,
+        JoinRule::Knock if allowed => {
+            return Ok(JoinRule::KnockRestricted(Restricted::new(vec![target])));
+        }
         _ if allowed => return Ok(JoinRule::Restricted(Restricted::new(vec![target]))),
         _ => return Err(ChatError::Address),
     };
@@ -106,6 +112,50 @@ fn update_space(
         }
     }
     Ok(rule)
+}
+
+fn join_choices(version: Option<ruma::RoomVersionId>, rule: &JoinRule) -> (Vec<String>, bool) {
+    let rules = version.and_then(|v| v.rules()).map(|r| r.authorization);
+    let supported = rules.as_ref();
+    let mut choices = vec!["invite".into()];
+    let combined = supported.is_some_and(|r| r.knock_restricted_join_rule);
+    let spaces = supported.is_some_and(|r| r.restricted_join_rule);
+    if matches!(rule, JoinRule::Restricted(_) | JoinRule::KnockRestricted(_)) {
+        if spaces {
+            choices.push("restricted".into());
+        }
+        if combined {
+            choices.push("knock_restricted".into());
+        }
+    }
+    if supported.is_some_and(|r| r.knocking) {
+        choices.push("knock".into());
+    }
+    choices.push("public".into());
+    let can_choose = if matches!(rule, JoinRule::Knock | JoinRule::KnockRestricted(_)) {
+        combined
+    } else {
+        spaces
+    };
+    (choices, can_choose)
+}
+
+fn history_choices(rule: &JoinRule, encrypted: bool, current: &HistoryVisibility) -> Vec<String> {
+    let public = *rule == JoinRule::Public && !encrypted;
+    let mut choices = vec![];
+    if !public
+        || matches!(
+            current,
+            HistoryVisibility::Invited | HistoryVisibility::Joined
+        )
+    {
+        choices.push("invited".into());
+    }
+    choices.push("shared".into());
+    if public {
+        choices.push("world_readable".into());
+    }
+    choices
 }
 
 #[uniffi::export]
@@ -178,6 +228,15 @@ impl Session {
         let mut listed = listed.ok().map(|v| v == Visibility::Public);
         let mut encrypted = encryption.map_err(denied)?.is_encrypted();
         let parse = |value: &str| parse_address(value, server);
+        // Narrow public history first. A failed second write must not leave a private room readable.
+        if visibility == HistoryVisibility::WorldReadable
+            && matches!(
+                change,
+                Some(Access { .. } | Space { .. } | EnableEncryption)
+            )
+        {
+            return Err(ChatError::Membership);
+        }
         match change {
             None => (),
             Some(AddLocal { .. } | RemoveLocal { .. }) if !can(RoomCanonicalAlias) => {
@@ -274,11 +333,30 @@ impl Session {
                 encrypted = true;
             }
             Some(change @ (Access { .. } | Space { .. })) if can(RoomJoinRules) => {
+                let (choices, spaces) = join_choices(room.version(), &rule);
+                if let Access { rule } = &change
+                    && !choices.contains(rule)
+                {
+                    return Err(ChatError::Address);
+                }
                 rule = match change {
                     Access { rule } if rule == "public" => JoinRule::Public,
                     Access { rule } if rule == "invite" => JoinRule::Invite,
+                    Access { rule } if rule == "knock" => JoinRule::Knock,
+                    Access { rule: selected } => {
+                        let (JoinRule::Restricted(r) | JoinRule::KnockRestricted(r)) = rule else {
+                            return Err(ChatError::Address);
+                        };
+                        if selected == "restricted" {
+                            JoinRule::Restricted(r)
+                        } else {
+                            JoinRule::KnockRestricted(r)
+                        }
+                    }
                     Space { id: space, allowed }
-                        if space != id && (!allowed || self.joined(&space)?.is_space()) =>
+                        if spaces
+                            && space != id
+                            && (!allowed || self.joined(&space)?.is_space()) =>
                     {
                         update_space(rule, RoomId::parse(space).map_err(denied)?, allowed)?
                     }
@@ -294,7 +372,9 @@ impl Session {
                     "shared" => HistoryVisibility::Shared,
                     "joined" => HistoryVisibility::Joined,
                     "invited" => HistoryVisibility::Invited,
-                    "world_readable" => HistoryVisibility::WorldReadable,
+                    "world_readable" if rule == JoinRule::Public && !encrypted => {
+                        HistoryVisibility::WorldReadable
+                    }
                     _ => return Err(ChatError::Address),
                 };
                 privacy
@@ -315,7 +395,21 @@ impl Session {
                 .collect(),
             _ => vec![],
         };
+        let (mut access_rules, can_choose_spaces) = join_choices(room.version(), &rule);
+        let mut history_rules = history_choices(&rule, encrypted, &visibility);
+        // Keep legacy or custom state visible without allowing it on other rooms.
+        for (choices, current) in [
+            (&mut access_rules, rule.as_str()),
+            (&mut history_rules, visibility.as_str()),
+        ] {
+            if !choices.iter().any(|choice| choice == current) {
+                choices.push(current.into());
+            }
+        }
         Ok(RoomOptions {
+            access_rules,
+            can_choose_spaces,
+            history_rules,
             server: server.into(),
             local: local.map(|v| v.iter().map(ToString::to_string).collect()),
             main: addresses.alias.map(|a| a.to_string()),
@@ -391,8 +485,12 @@ pub fn room_confirmation(
             ),
         ),
         Access { rule } => {
-            let mut transition = format!("{before} → {}", rule_label(rule));
-            if !o.allowed_spaces.is_empty() {
+            let keep = matches!(rule.as_str(), "restricted" | "knock_restricted");
+            let mut transition = format!(
+                "{before} → {}",
+                describe(rule, if keep { &o.allowed_spaces } else { &[] })
+            );
+            if !keep && !o.allowed_spaces.is_empty() {
                 transition.push_str(tr::space_list_removal_note());
             }
             (access, transition)
@@ -404,7 +502,10 @@ pub fn room_confirmation(
             } else {
                 spaces.retain(|s| s != id);
             }
-            let rule = match (spaces.is_empty(), o.access.as_str() == "knock_restricted") {
+            let rule = match (
+                spaces.is_empty(),
+                matches!(o.access.as_str(), "knock" | "knock_restricted"),
+            ) {
                 (true, true) => "knock",
                 (true, false) => "invite",
                 (false, true) => "knock_restricted",
@@ -437,11 +538,38 @@ mod tests {
     fn adding_and_removing_a_space_preserves_existing_rules() {
         let one = RoomId::parse("!a:test").unwrap();
         let two = RoomId::parse("!b:test").unwrap();
+        let with_knock = update_space(JoinRule::Knock, one.clone(), true).unwrap();
+        assert!(matches!(with_knock, JoinRule::KnockRestricted(_)));
+        assert_eq!(
+            update_space(with_knock, one.clone(), false).unwrap(),
+            JoinRule::Knock
+        );
         let initial = update_space(JoinRule::Invite, one.clone(), true).unwrap();
         let both = update_space(initial.clone(), two.clone(), true).unwrap();
         assert_ne!(both, initial);
         assert_eq!(update_space(both, two, false).unwrap(), initial);
         assert_eq!(update_space(initial, one, false).unwrap(), JoinRule::Invite);
+    }
+
+    #[test]
+    fn choices_follow_room_version_and_privacy() {
+        use ruma::RoomVersionId::*;
+        assert_eq!(
+            join_choices(Some(V6), &JoinRule::Invite).0,
+            ["invite", "public"]
+        );
+        assert!(!join_choices(Some(V7), &JoinRule::Invite).1);
+        assert!(join_choices(Some(V8), &JoinRule::Invite).1);
+        assert!(!join_choices(Some(V9), &JoinRule::Knock).1);
+        assert!(join_choices(Some(V10), &JoinRule::Knock).1);
+        let history =
+            |rule, encrypted| history_choices(&rule, encrypted, &HistoryVisibility::Shared);
+        assert_eq!(history(JoinRule::Invite, false), ["invited", "shared"]);
+        assert_eq!(history(JoinRule::Public, true), ["invited", "shared"]);
+        assert_eq!(
+            history(JoinRule::Public, false),
+            ["shared", "world_readable"]
+        );
     }
 
     #[test]

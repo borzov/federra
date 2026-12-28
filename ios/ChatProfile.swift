@@ -145,8 +145,9 @@ private struct RoomSettingsView: View {
                 Section("Сквозное шифрование") {
                     if options.encrypted {
                         Label("Зашифрованный чат", systemImage: "lock")
+                        Text("Правило передачи ключей на этом устройстве действует для всех комнат.").font(.caption).foregroundStyle(.secondary)
                     } else if options.canEncrypt {
-                        Button("Включить шифрование") { request(.enableEncryption, options) }
+                        Button("Включить шифрование") { request(.enableEncryption, options) }.disabled(options.history == "world_readable")
                     } else { Text("Чат без сквозного шифрования") }
                 }
                 access(options)
@@ -166,14 +167,15 @@ private struct RoomSettingsView: View {
     @ViewBuilder private func access(_ o: RoomOptions) -> some View {
         Section("Доступ") {
             Picker("Кто может вступить", selection: Binding(get: { o.access }, set: { request(.access(rule: $0), o) })) {
-                Text(verbatim: roomRuleLabel(rule: "invite")).tag("invite")
-                Text(verbatim: roomRuleLabel(rule: "public")).tag("public")
-                if o.access != "invite" && o.access != "public" {
-                    Text(verbatim: roomRuleLabel(rule: o.access)).tag(o.access)
+                ForEach(o.accessRules, id: \.self) {
+                    Text(verbatim: roomRuleLabel(rule: $0)).tag($0)
                 }
-            }.disabled(!o.canAccess)
+            }.disabled(!o.canAccess || o.history == "world_readable")
+            if o.history == "world_readable" {
+                Text("Чтобы изменить доступ или включить шифрование, сначала ограничьте историю участниками.").font(.caption)
+            }
             Picker("Кто может читать историю?", selection: Binding(get: { o.history }, set: { request(.history(visibility: $0), o) })) {
-                ForEach(["joined", "invited", "shared", "world_readable"], id: \.self) {
+                ForEach(o.historyRules, id: \.self) {
                     Text(verbatim: roomRuleLabel(rule: $0)).tag($0)
                 }
             }.disabled(!o.canHistory)
@@ -183,15 +185,16 @@ private struct RoomSettingsView: View {
                 if !listed && o.access != "public" { Text("Для публикации откройте доступ всем.").font(.caption) }
             } else { Text("Каталог недоступен").foregroundStyle(.secondary) }
         }
-        let spaces = o.spaceIDs(in: rooms)
-        if !spaces.isEmpty {
+        let spaces = o.spaceIDs(in: rooms).filter { $0 != room.id }
+        if !spaces.isEmpty && (o.canChooseSpaces || !o.allowedSpaces.isEmpty) {
             Section("Участники пространств") {
+                Text("Участники выбранных пространств могут вступить без приглашения.").font(.caption).foregroundStyle(.secondary)
                 ForEach(spaces, id: \.self) { id in
                     Toggle(isOn: Binding(get: { o.allowedSpaces.contains(id) },
                                          set: { request(.space(id: id, allowed: $0), o) })) {
                         if let space = rooms.first(where: { $0.id == id }) { Text(verbatim: space.title) }
                         Text(verbatim: id).font(.caption)
-                    }.disabled(!o.canAccess)
+                    }.disabled(!o.canAccess || !o.canChooseSpaces || o.history == "world_readable")
                 }
             }
         }

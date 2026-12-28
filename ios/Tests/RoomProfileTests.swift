@@ -4,8 +4,10 @@ import XCTest
 final class RoomProfileTests: XCTestCase {
     private let options = RoomOptions(server: "example.org", local: ["#main:example.org", "#new:example.org"],
                                       main: "#main:example.org", public: ["#alt:other.org"], listed: false,
-                                      encrypted: false, access: "invite", allowedSpaces: ["!old:other.org"],
-                                      history: "joined", canAddress: true, canEncrypt: true, canAccess: true, canHistory: true)
+                                      encrypted: false, access: "restricted", accessRules: ["invite", "restricted", "public"],
+                                      canChooseSpaces: true, allowedSpaces: ["!old:other.org"],
+                                      history: "joined", historyRules: ["joined", "shared"],
+                                      canAddress: true, canEncrypt: true, canAccess: true, canHistory: true)
 
     func testProtectedChangesAndSpaceRemoval() {
         for change in [RoomChange.enableEncryption, .history(visibility: "world_readable"),

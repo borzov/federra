@@ -1,6 +1,7 @@
 use super::*;
 use component::{
     menu::{DropdownMenu, PopupMenuItem},
+    radio::Radio,
     switch::Switch,
 };
 use drawer::{form_group, form_label, form_row, heading, separator};
@@ -201,7 +202,7 @@ impl Messenger {
         let Some(chat) = self.rooms.iter().find(|r| r.id == settings.id) else {
             return div();
         };
-        let sections: [(&str, &[u8], u32, &str); 4] = [
+        let sections: [(&str, &[u8], u32, &str); 5] = [
             (
                 tr::overview(),
                 include_bytes!("icons/users.svg"),
@@ -215,10 +216,16 @@ impl Messenger {
                 "ссылка каталог публикация alias link directory publish",
             ),
             (
-                tr::access(),
+                tr::security(),
                 include_bytes!("icons/lock-keyhole.svg"),
                 0xff5148,
-                "безопасность шифрование история вступление пространства security encryption history join spaces",
+                "доступ шифрование история вступление пространства запрос access encryption history join spaces knock",
+            ),
+            (
+                tr::permissions(),
+                include_bytes!("icons/key-round.svg"),
+                0xd78b28,
+                "роли редактирование права roles edit permissions",
             ),
             (
                 tr::notifications_title(),
@@ -370,17 +377,17 @@ impl Messenger {
                         )
                         .child(separator())
                         .child(
-                            form_row().child(sections[3].0).child(
+                            form_row().child(sections[4].0).child(
                                 Button::new("overview-alerts")
                                     .compact()
                                     .label(tr::configure())
                                     .on_click(
-                                        cx.listener(|v, _, _, cx| v.select_room_section(3, cx)),
+                                        cx.listener(|v, _, _, cx| v.select_room_section(4, cx)),
                                     ),
                             ),
                         ),
                 );
-        } else if settings.section == 3 {
+        } else if settings.section == 4 {
             body = body.child(self.room_notification_controls(&settings.id, cx));
         } else if let Some(options) = &settings.options {
             body = body.child(self.room_controls(settings, options, chat, cx));
@@ -419,7 +426,8 @@ impl Messenger {
                         div()
                             .id((
                                 "room-scroll",
-                                settings.section + 4 * usize::from(settings.pending.is_some()),
+                                settings.section
+                                    + sections.len() * usize::from(settings.pending.is_some()),
                             ))
                             .flex_1()
                             .min_h_0()
@@ -510,11 +518,7 @@ impl Messenger {
                                 native = native.separator();
                             }
                             let action = Box::new(RoomSettingsMenuAction(change.clone()));
-                            native = if matches!(change, Access { .. } | History { .. }) {
-                                native.menu_with_check(title.clone(), *current, action)
-                            } else {
-                                native.menu_with_disabled(title.clone(), *current, action)
-                            };
+                            native = native.menu_with_disabled(title.clone(), *current, action);
                         }
                         native.show(event.position(), w, cx);
                     })
@@ -533,9 +537,6 @@ impl Messenger {
                         } else {
                             appearance::menu_choice(title)
                         }
-                        .when(matches!(change, Access { .. } | History { .. }), |item| {
-                            item.checked(current)
-                        })
                         .disabled(current)
                         .on_click(move |_, w, cx| {
                             let _ = owner.update(cx, |v, cx| {
@@ -762,6 +763,45 @@ impl Messenger {
             );
             return form.child(heading(tr::publication())).child(publication);
         }
+        if settings.section == 3 {
+            let rights = self.manager.rights;
+            let editable = self.can_edit_group(chat);
+            let mut allowed = vec![];
+            if editable && rights.name {
+                allowed.push(tr::name());
+            }
+            if editable && rights.topic {
+                allowed.push(tr::description());
+            }
+            if editable && rights.avatar {
+                allowed.push(tr::photo());
+            }
+            let mut rows = form_group().child(form_row().child(tr::edit_room()).child(
+                if allowed.is_empty() {
+                    tr::view_only().into()
+                } else {
+                    allowed.join(", ")
+                },
+            ));
+            for (name, can) in [
+                (tr::addresses(), o.can_address),
+                (tr::who_can_join(), o.can_access),
+                (tr::who_can_read_history(), o.can_history),
+            ] {
+                rows = rows
+                    .child(separator())
+                    .child(form_row().child(name).child(if can {
+                        tr::editing()
+                    } else {
+                        tr::view_only()
+                    }));
+            }
+            return form
+                .child(heading(tr::permissions()))
+                .child(rows.id("room-rights").test_support());
+        }
+
+        let public_history = o.history == "world_readable";
         let encryption = tr::end_to_end_encryption();
         let mut encrypted = form_row();
         if o.encrypted {
@@ -776,7 +816,7 @@ impl Messenger {
                 Button::new("enable-encryption")
                     .compact()
                     .label(tr::enable())
-                    .disabled(self.busy)
+                    .disabled(self.busy || public_history)
                     .on_click(cx.listener(|v, _, w, cx| v.request_change(EnableEncryption, w, cx))),
             );
         } else {
@@ -784,121 +824,134 @@ impl Messenger {
                 .child(form_label(encryption, denied))
                 .child(tr::off_status());
         }
-        let join = tr::who_can_join();
-        let mut summary = rule_label(&o.access).to_owned();
-        if !o.allowed_spaces.is_empty() {
-            let names: Vec<String> = o
-                .allowed_spaces
-                .iter()
-                .map(|id| {
-                    self.rooms
-                        .iter()
-                        .find(|r| &r.id == id)
-                        .map_or_else(|| id.clone(), |r| r.title.clone())
-                })
-                .collect();
-            summary.push_str(" · ");
-            summary.push_str(&names.join(", "));
-        }
-        let mut access = form_row();
-        if o.can_access {
-            let mut choices = vec![];
-            for rule in ["invite", "public"] {
-                choices.push((
-                    rule_label(rule).into(),
-                    Access { rule: rule.into() },
-                    o.access == rule,
-                ));
-            }
-            for space in self
-                .rooms
-                .iter()
-                .filter(|r| r.space && !r.invited && r.id != settings.id)
-            {
-                let allowed = !o.allowed_spaces.contains(&space.id);
-                let action = if allowed {
-                    tr::allow()
-                } else {
-                    tr::remove_access()
-                };
-                choices.push((
-                    format!("{action} · {}", space.title),
-                    Space {
-                        id: space.id.clone(),
-                        allowed,
-                    },
-                    false,
-                ));
-            }
-            access = access.child(form_label(join, summary)).child(menu(
-                "room-access".into(),
-                tr::change().into(),
-                choices,
-            ));
-        } else {
-            access = access.child(form_label(join, format!("{summary} · {denied}")));
-        }
-        let history = tr::history_for_new_members();
-        let mut history_row = form_row().child(form_label(
-            history,
-            if o.can_history {
-                tr::changes_apply_only_to_new_messages()
-            } else {
-                denied
-            },
-        ));
-        let current = rule_label(&o.history).to_owned();
-        if o.can_history {
-            history_row = history_row.child(menu(
-                "room-history".into(),
-                current,
-                ["invited", "shared", "joined", "world_readable"]
-                    .into_iter()
-                    .map(|value| {
-                        (
-                            rule_label(value).to_owned(),
-                            History {
-                                visibility: value.into(),
-                            },
-                            o.history == value,
-                        )
-                    })
-                    .collect(),
-            ));
-        } else {
-            history_row = history_row.child(current);
-        }
-        let rights = self.manager.rights;
-        let editable = self.can_edit_group(chat);
-        let mut allowed = vec![];
-        if editable && rights.name {
-            allowed.push(tr::name());
-        }
-        if editable && rights.topic {
-            allowed.push(tr::description());
-        }
-        if editable && rights.avatar {
-            allowed.push(tr::photo());
-        }
-        form.child(heading(tr::privacy()))
-            .child(
-                form_group()
-                    .child(encrypted)
-                    .child(separator())
-                    .child(access)
-                    .child(separator())
-                    .child(history_row),
-            )
-            .child(heading(tr::permissions()))
-            .child(
-                form_group().child(form_row().child(tr::edit_room()).child(
-                    if allowed.is_empty() {
-                        tr::view_only().into()
+
+        let note = |text: &'static str| {
+            div()
+                .px(px(3.))
+                .pt(px(5.))
+                .text_size(rems(12. / 13.))
+                .text_color(tone(0x536980))
+                .child(text)
+        };
+        form = form
+            .child(form_group().child(encrypted))
+            .when(o.encrypted, |d| d.child(note(tr::room_key_policy())))
+            .when(public_history, |d| {
+                d.child(note(tr::room_limit_history_first()))
+            });
+
+        let choices =
+            |id: &'static str, current: &str, values: &[String], editable: bool, history: bool| {
+                let mut group = form_group();
+                if !editable {
+                    return group
+                        .child(form_row().child(form_label(rule_label(current).to_owned(), denied)))
+                        .into_any_element();
+                }
+                for (i, value) in values.iter().enumerate() {
+                    let change = if history {
+                        History {
+                            visibility: value.clone(),
+                        }
                     } else {
-                        allowed.join(", ")
-                    },
-                )),
-            )
+                        Access {
+                            rule: value.clone(),
+                        }
+                    };
+                    let selected = current == value;
+                    let radio = Radio::new((id, i))
+                        .w_full()
+                        .py(px(11.))
+                        .text_size(rems(1.))
+                        .label(rule_label(value).to_owned())
+                        .checked(selected)
+                        .disabled(self.busy || (!history && public_history))
+                        .on_change(cx.listener(move |v, _, w, cx| {
+                            if !selected {
+                                v.request_change(change.clone(), w, cx);
+                            }
+                        }));
+                    if i > 0 {
+                        group = group.child(separator());
+                    }
+                    group = group.child(radio);
+                }
+                group.id(id).test_support().into_any_element()
+            };
+        form = form.child(heading(tr::who_can_join())).child(choices(
+            "room-access",
+            &o.access,
+            &o.access_rules,
+            o.can_access,
+            false,
+        ));
+
+        let mut spaces = o.allowed_spaces.clone();
+        if o.can_access && o.can_choose_spaces {
+            spaces.extend(
+                self.rooms
+                    .iter()
+                    .filter(|r| {
+                        r.space
+                            && !r.invited
+                            && r.id != settings.id
+                            && !o.allowed_spaces.contains(&r.id)
+                    })
+                    .map(|r| r.id.clone()),
+            );
+        }
+        if !spaces.is_empty() {
+            let mut group = form_group()
+                .child(form_row().child(form_label(tr::space_members(), tr::room_space_hint())));
+            for (i, id) in spaces.into_iter().enumerate() {
+                let title = self
+                    .rooms
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map_or_else(|| id.clone(), |r| r.title.clone());
+                let allowed = o.allowed_spaces.contains(&id);
+                group = group.child(separator()).child(
+                    form_row()
+                        .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                        .child(
+                            Switch::new(("room-space", i))
+                                .accessibility_label(title)
+                                .checked(allowed)
+                                .disabled(
+                                    self.busy
+                                        || public_history
+                                        || !o.can_access
+                                        || !o.can_choose_spaces,
+                                )
+                                .on_change(cx.listener(move |v, on: &bool, w, cx| {
+                                    v.request_change(
+                                        Space {
+                                            id: id.clone(),
+                                            allowed: *on,
+                                        },
+                                        w,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                );
+            }
+            form = form.child(div().pt_2().child(group));
+        }
+        form.child(heading(tr::who_can_read_history()))
+            .child(choices(
+                "room-history",
+                &o.history,
+                &o.history_rules,
+                o.can_history,
+                true,
+            ))
+            .child(note(tr::changes_apply_only_to_new_messages()))
+            .when(o.encrypted, |d| {
+                d.child(note(
+                    tr::device_verification_alone_does_not_guarantee_access(),
+                ))
+            })
     }
 
     fn request_change(&mut self, change: RoomChange, w: &mut Window, cx: &mut Context<Self>) {
@@ -946,6 +999,9 @@ mod tests {
                     listed: Some(false),
                     encrypted: false,
                     access: "restricted".into(),
+                    access_rules: vec!["invite".into(), "restricted".into(), "public".into()],
+                    can_choose_spaces: true,
+                    history_rules: vec!["invited".into(), "shared".into(), "joined".into()],
                     allowed_spaces: vec!["!space:example.org".into()],
                     history: "joined".into(),
                     can_address: true,
@@ -968,6 +1024,9 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find(("submit-alias", 0usize)).is_some());
             w.click(("room-tab", 3usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("room-rights").is_some());
+            w.click(("room-tab", 4usize), cx);
             w.render_frame(cx);
             assert!(w.try_find("room-alert-mode").is_some());
             assert!(w.try_find("general-notifications").is_some());
@@ -1004,6 +1063,26 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find("room-access").is_some());
             assert!(w.try_find("room-history").is_some());
+            w.click(("room-access", 0usize), cx);
+            w.render_frame(cx);
+            let settings = view.read(cx).room_settings.as_ref().unwrap();
+            assert_eq!(
+                settings.pending,
+                Some(Access {
+                    rule: "invite".into()
+                })
+            );
+            assert_eq!(settings.options.as_ref().unwrap().access, "restricted");
+            w.click("cancel-change", cx);
+            w.render_frame(cx);
+            assert!(
+                view.read(cx)
+                    .room_settings
+                    .as_ref()
+                    .unwrap()
+                    .pending
+                    .is_none()
+            );
             view.update(cx, |v, cx| {
                 let options = v.room_settings.as_mut().unwrap().options.as_mut().unwrap();
                 options.can_access = false;

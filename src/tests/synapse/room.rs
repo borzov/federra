@@ -11,6 +11,26 @@ pub(super) fn check_preferences(
     let change = |action| alice.room_options(id.into(), Some(action)).unwrap();
     let before = alice.room_options(id.into(), None).unwrap();
     assert!(before.can_address && before.can_history);
+    assert!(before.encrypted);
+    assert!(!before.history_rules.iter().any(|r| r == "world_readable"));
+    assert!(
+        alice
+            .room_options(
+                id.into(),
+                Some(RoomChange::History {
+                    visibility: "world_readable".into()
+                })
+            )
+            .is_err()
+    );
+    assert!(before.access_rules.iter().any(|r| r == "knock"));
+    change(RoomChange::Access {
+        rule: "knock".into(),
+    });
+    assert_eq!(bob.room_options(id.into(), None).unwrap().access, "knock");
+    change(RoomChange::Access {
+        rule: before.access.clone(),
+    });
     let address = format!("#room-{}:{}", uuid::Uuid::new_v4(), before.server);
     assert!(matches!(
         bob.room_options(
