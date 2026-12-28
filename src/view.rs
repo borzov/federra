@@ -2199,13 +2199,6 @@ impl Messenger {
                     .when(continues_next && post.mine, |d| d.rounded_br(px(6.)))
                     .when(continues_next && !post.mine, |d| d.rounded_bl(px(6.)))
                     .id(("bubble", i))
-                    .when_some(
-                        self.motion
-                            .outgoing
-                            .as_ref()
-                            .filter(|(id, _)| id == &post.id),
-                        |d, (_, t)| d.relative().top(px(4. * (1. - *t))).opacity(*t),
-                    )
                     .test_support()
                     .when(selecting && !post.undecrypted, |d| {
                         let pick_id = post.id.clone();
@@ -2662,7 +2655,7 @@ impl Messenger {
                     )))
                     .when(!quick_reply, |d| d.child(div().size(px(30.))))
             });
-        div()
+        let row = div()
             .w_full()
             .when_some(date, |d, date| {
                 d.child(
@@ -2705,8 +2698,12 @@ impl Messenger {
                             .map(|badge| Self::below_readers().child(badge)),
                     )
                 },
-            )
-            .into_any_element()
+            );
+        if i + 1 == self.posts.len() && self.motion.tail.progress < 1. {
+            self.motion.tail.wrap(row).into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
     fn conversation(
@@ -2756,7 +2753,7 @@ impl Messenger {
                 d.child(self.composer_emoji_picker(cx))
             })
             .when(!self.pending.is_empty(), |d| {
-                d.child(self.pending_messages(cx))
+                d.child(self.motion.outbox.wrap(self.pending_messages(cx)))
             })
             .when_some(
                 self.reply.as_ref().filter(|_| self.editing.is_none()),
