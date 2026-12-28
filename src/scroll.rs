@@ -439,6 +439,7 @@ pub(crate) mod tests {
         cx.update(|w, cx| {
             w.render_frame(cx);
             let draft = view.read(cx).draft.clone();
+            let original = w.find("record").bounds();
             let mut height = |text: &str| {
                 draft.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
                 w.render_frame(cx);
@@ -447,6 +448,8 @@ pub(crate) mod tests {
                 let action = w
                     .find(if text.is_empty() { "record" } else { "send" })
                     .bounds();
+                assert_eq!(action.size, original.size);
+                assert_eq!(action.center().x, original.center().x);
                 assert_eq!(clip.center().y, action.center().y, "{clip:?} {action:?}");
                 assert_eq!(clip.size, gpui_kit::size(px(32.), px(32.)));
                 w.find("composer-row").bounds().size.height

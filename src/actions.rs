@@ -489,18 +489,23 @@ impl Messenger {
                 .child(
                     {
                         let mic = self.draft.read(cx).value().trim().is_empty();
-                        let (id, icon, label): (_, &[u8], _) = if mic {
-                            (
-                                "record",
-                                include_bytes!("icons/mic.svg"),
-                                tr::record_voice_message(),
-                            )
+                        let (id, label) = if mic {
+                            ("record", tr::record_voice_message())
                         } else {
-                            (
-                                "send",
-                                include_bytes!("icons/send-horizontal.svg"),
-                                tr::send(),
-                            )
+                            ("send", tr::send())
+                        };
+                        let send = self.motion.send;
+                        let icon = |data: &'static [u8], opacity: f32, offset: f32| {
+                            let size = 17.25 * (0.75 + 0.25 * opacity);
+                            let inset = (17.25 - size) / 2.;
+                            svg()
+                                .data(data)
+                                .absolute()
+                                .top(px(inset))
+                                .left(px(inset + offset))
+                                .size(px(size))
+                                .opacity(opacity)
+                                .text_color(rgb(0xffffff))
                         };
                         Button::new(id)
                             .compact()
@@ -512,12 +517,23 @@ impl Messenger {
                             .accessibility_label(label)
                             .tooltip(label)
                             .child(
-                                svg()
-                                    .data(icon)
-                                    .size(px(17.25 * (0.9 + 0.1 * self.motion.send)))
-                                    .opacity(self.motion.send)
-                                    .when(!mic, |s| s.relative().left(px(1.)))
-                                    .text_color(rgb(0xffffff)),
+                                div()
+                                    .relative()
+                                    .size(px(17.25))
+                                    .when(send < 1., |d| {
+                                        d.child(icon(
+                                            include_bytes!("icons/mic.svg"),
+                                            1. - send,
+                                            0.,
+                                        ))
+                                    })
+                                    .when(send > 0., |d| {
+                                        d.child(icon(
+                                            include_bytes!("icons/send-horizontal.svg"),
+                                            send,
+                                            1.,
+                                        ))
+                                    }),
                             )
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 if mic { v.record(w, cx) } else { v.send(w, cx) }

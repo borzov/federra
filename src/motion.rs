@@ -218,15 +218,8 @@ impl Messenger {
         m.outgoing = None;
         if let Some(room) = &self.current {
             w.with_id(SharedString::from(room.id.clone()), |w| {
-                m.send = mode
-                    .sample(
-                        w,
-                        "send-motion",
-                        self.draft.read(cx).value().trim().is_empty(),
-                        110,
-                        cx,
-                    )
-                    .1;
+                let empty = self.draft.read(cx).value().trim().is_empty();
+                m.send = mode.scalar(w, "send-motion", if empty { 0. } else { 1. }, 160, cx);
                 m.reply = mode
                     .sample(w, "reply-motion", self.reply.is_some(), 140, cx)
                     .1;
