@@ -260,14 +260,22 @@ enum RequestKind {
     Scaled,
 }
 
+fn size_error(kind: RequestKind) -> ChatError {
+    match kind {
+        RequestKind::File(_) => ChatError::Attachment,
+        _ => ChatError::AttachmentSize,
+    }
+}
+
 fn append(
+    kind: RequestKind,
     data: &mut tempfile::SpooledTempFile,
     chunk: &[u8],
     remaining: &mut u64,
 ) -> Result<(), ChatError> {
     *remaining = remaining
         .checked_sub(chunk.len() as u64)
-        .ok_or(ChatError::AttachmentSize)?;
+        .ok_or_else(|| size_error(kind))?;
     data.write_all(chunk).map_err(|_| ChatError::Storage)
 }
 
@@ -337,7 +345,7 @@ async fn bounded(
         return Err(ChatError::Attachment);
     }
     if response.content_length().is_some_and(|s| s > limit) {
-        return Err(ChatError::AttachmentSize);
+        return Err(size_error(kind));
     }
     let mut data = tempfile::spooled_tempfile(SPOOL_THRESHOLD);
     let mut remaining = limit;
@@ -346,7 +354,7 @@ async fn bounded(
         .map_err(|_| ChatError::Network)?
         .map_err(|_| ChatError::Network)?
     {
-        append(&mut data, &chunk, &mut remaining)?;
+        append(kind, &mut data, &chunk, &mut remaining)?;
     }
     data.rewind().map_err(|_| ChatError::Storage)?;
     let mut bytes = Vec::new();
@@ -681,7 +689,7 @@ mod limits {
             )
             .await;
             assert!(
-                matches!(result, Err(ChatError::AttachmentSize)),
+                matches!(result, Err(ChatError::Attachment)),
                 "{:?}",
                 result.err()
             );
@@ -786,9 +794,9 @@ mod limits {
     fn untrusted_transfer_cannot_cross_limit() {
         let mut data = tempfile::spooled_tempfile(10);
         let mut remaining = 1;
-        append(&mut data, &[1], &mut remaining).unwrap();
+        append(RequestKind::Preview, &mut data, &[1], &mut remaining).unwrap();
         assert!(matches!(
-            append(&mut data, &[2], &mut remaining),
+            append(RequestKind::Preview, &mut data, &[2], &mut remaining),
             Err(ChatError::AttachmentSize)
         ));
         assert_eq!(data.stream_position().unwrap(), 1);
