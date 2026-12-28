@@ -1079,6 +1079,13 @@ impl Messenger {
             .flex()
             .flex_col()
             .w(width)
+            .when(self.can_leave_room_info(), |d| {
+                d.capture_any_mouse_down(cx.listener(|v, _, w, cx| {
+                    if v.can_leave_room_info() {
+                        v.close_drawer(w, cx);
+                    }
+                }))
+            })
             .flex_none()
             .bg(tone(0xffffff))
             .border_r_1()

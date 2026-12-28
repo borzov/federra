@@ -683,6 +683,16 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn can_leave_room_info(&self) -> bool {
+        self.panel == Panel::Manage
+            && matches!(self.manager.pages.last(), Some((Manage::Room { .. }, _)))
+            && self.manager.pending.is_none()
+            && !self.group_editing()
+            && !self.has_modal_overlay()
+            && !self.privacy.locked
+            && !self.busy
+    }
+
     pub(super) fn chat_info_open(&self) -> bool {
         let root_is_room = matches!(
             self.manager.pages.first(),
@@ -1666,6 +1676,58 @@ impl Messenger {
 #[cfg(all(test, feature = "desktop-tests"))]
 mod tests {
     use super::{Choice, Draft, Manage, Management, Messenger, Panel};
+    #[test]
+    fn search_menu_can_target_another_chat_while_room_info_is_open() {
+        use gpui_kit::{TestAppContext, px, size, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.restored = true;
+            v.preview = true;
+            let mut a = crate::view::tests::room();
+            a.encrypted = false;
+            let mut b = a.clone();
+            b.id = "!two:example.org".into();
+            b.title = "Room Two".into();
+            v.replace_rooms(vec![a, b]);
+            v.focus_search(w, cx);
+            v
+        });
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("room", cx);
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.right_click(("search-row", 0usize), cx);
+            let first = view.update(cx, |v, cx| {
+                let (id, _) = v.room_menu.take().unwrap();
+                v.panel = Panel::Manage;
+                v.manager.pages.push((
+                    Manage::Room { id: id.clone() },
+                    Management {
+                        title: "Room".into(),
+                        rows: vec![],
+                    },
+                ));
+                v.drawer_focus.focus(w, cx);
+                cx.notify();
+                id
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("info-panel").is_some());
+            w.right_click(("search-row", 1usize), cx);
+            w.render_frame(cx);
+            let v = view.read(cx);
+            assert!(v.room_menu.as_ref().is_some_and(|(id, _)| id != &first));
+            assert!(v.panel == Panel::Chats && v.manager.pages.is_empty());
+            assert_eq!(v.search.read(cx).value().as_ref(), "room");
+            assert!(w.try_find("room-actions").is_some());
+        });
+    }
+
     #[test]
     fn unsigned_members_restore_the_selected_row_after_back() {
         use gpui_kit::{TestAppContext, point, px, test::TestWindowExt};

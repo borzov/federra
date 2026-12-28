@@ -561,6 +561,15 @@ impl Messenger {
             .absolute()
             .inset_0()
             .flex()
+            // Leave the room list interactive beside a read-only inspector.
+            .when(
+                docked && !self.in_settings && self.can_leave_room_info(),
+                |d| {
+                    d.left(px(self
+                        .appearance
+                        .sidebar_width(w.viewport_size().width.into())))
+                },
+            )
             .when(!docked, |d| d.flex_row_reverse())
             .when(self.in_settings, |d| d.child(self.settings_sections(cx)))
             .occlude()
