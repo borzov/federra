@@ -308,6 +308,9 @@ impl Messenger {
         );
         let (old, t) = mode.sample(w, format!("badge-{}", chat.id), chat.unread, 110, cx);
         let count = if chat.unread == 0 { old } else { chat.unread };
+        let row = row.when(!chat.invited && !chat.space, |d| {
+            Self::room_context(d, target, cx)
+        });
         row.test_support()
             .tab_index(0)
             .role(Role::Button)
@@ -527,24 +530,6 @@ impl Messenger {
                             }),
                     ),
             )
-            .when(!chat.invited && !chat.space, |d| {
-                let key_target = target.clone();
-                d.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
-                        v.open_room_menu(key_target.clone(), w.viewport_size().center(), w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                        if v.panel == Panel::Chats && !v.busy {
-                            v.open_room_menu(target.clone(), e.position, w, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
-            })
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
     }
 }
@@ -652,6 +637,29 @@ impl Messenger {
                 Box::new(RoomMenuAction(id, RoomMenuCmd::Leave)),
             );
         menu.show(position, w, cx);
+    }
+
+    pub(super) fn room_context(
+        row: Stateful<Div>,
+        target: String,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let key_target = target.clone();
+        row.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+            if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
+                v.open_room_menu(key_target.clone(), w.viewport_size().center(), w, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                if v.panel == Panel::Chats && !v.busy {
+                    v.open_room_menu(target.clone(), e.position, w, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
     }
 
     fn open_room_menu(

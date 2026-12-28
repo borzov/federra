@@ -863,6 +863,9 @@ impl Messenger {
             list = list.child(
                 div()
                     .id(("search-row", i))
+                    .when(tab == Tab::Rooms, |d| {
+                        Self::room_context(d, key.clone(), cx)
+                    })
                     .test_support()
                     .role(Role::Button)
                     .aria_label(format!("{} · {}", row.title, row.detail))
@@ -1299,6 +1302,12 @@ mod tests {
             let search = w.find(("search-tab", 0usize)).bounds();
             assert_eq!(tab.top(), search.top());
             assert_eq!(tab.size.height, search.size.height);
+            w.right_click(("search-row", 0usize), cx);
+            let v = view.read(cx);
+            assert_eq!(v.room_menu.as_ref().map(|m| &m.0), Some(&v.rooms[0].id));
+            assert_eq!(v.search.read(cx).value().as_ref(), "room");
+            view.update(cx, |v, cx| v.escape(w, cx));
+            w.render_frame(cx);
             w.click(("search-row", 0usize), cx);
             w.render_frame(cx);
             assert!(view.read(cx).global.is_none());
