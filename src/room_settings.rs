@@ -11,7 +11,7 @@ use gpui_kit::base::Disableable;
 pub(super) struct RoomSettings {
     id: String,
     options: Option<RoomOptions>,
-    section: usize,
+    pub(super) section: usize,
     pending: Option<RoomChange>,
     adding: bool,
 }
@@ -239,22 +239,34 @@ impl Messenger {
             w.set_window_title(&title);
         }
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let mut sidebar = drawer::settings_sidebar(&self.search, cx);
+        let kind = if chat.space {
+            tr::space()
+        } else if chat.direct {
+            tr::direct_chat()
+        } else {
+            tr::group()
+        };
+        let mut sidebar = div().flex().flex_col().gap(px(2.));
         let mut found = false;
         for (i, (label, icon, color, tags)) in sections.into_iter().enumerate() {
-            if label.to_lowercase().contains(&query) || tags.contains(&query) {
+            if label.to_lowercase().contains(&query)
+                || tags.contains(&query)
+                || (i == 0 && chat.title.to_lowercase().contains(&query))
+            {
                 found = true;
-                sidebar = sidebar.child(
-                    drawer::settings_item(
-                        ("room-tab", i),
-                        icon,
-                        label,
-                        color,
-                        settings.section == i,
-                    )
+                let item = drawer::settings_item(("room-tab", i), label, settings.section == i)
                     .test_support()
-                    .on_click(cx.listener(move |v, _, _, cx| v.select_room_section(i, cx))),
-                );
+                    .on_click(cx.listener(move |v, _, _, cx| v.select_room_section(i, cx)));
+                sidebar = sidebar.child(if i == 0 {
+                    item.mb_2().child(drawer::identity(
+                        self.avatar(chat, 36., cx),
+                        &chat.title,
+                        kind,
+                    ))
+                } else {
+                    item.child(drawer::settings_icon(icon, color))
+                        .child(div().flex_1().min_w_0().child(label))
+                });
             }
         }
         if !found {
@@ -274,13 +286,6 @@ impl Messenger {
             let room = chat.clone();
             let id = room.id.clone();
             let favourite = room.favourite;
-            let kind = if room.space {
-                tr::space()
-            } else if room.direct {
-                tr::direct_chat()
-            } else {
-                tr::group()
-            };
             let favourite_label = tr::favorite();
             body = body
                 .child(
@@ -328,64 +333,31 @@ impl Messenger {
                             )),
                         ),
                 )
-                .child(
-                    form_group().child(
-                        form_row()
-                            .child(form_label(
-                                tr::address(),
-                                settings
-                                    .options
-                                    .as_ref()
-                                    .and_then(|o| o.main.clone())
-                                    .unwrap_or_else(|| tr::none().into()),
-                            ))
-                            .child(
-                                Button::new("overview-address")
-                                    .compact()
-                                    .label(tr::addresses_disclosure())
-                                    .on_click(
-                                        cx.listener(|v, _, _, cx| v.select_room_section(1, cx)),
-                                    ),
-                            ),
-                    ),
-                )
                 .child(heading(tr::for_me()))
                 .child(
-                    form_group()
-                        .child(
-                            form_row().child(favourite_label).child(
-                                Switch::new("room-favourite")
-                                    .color(rgb(0x087aff))
-                                    .accessibility_label(favourite_label)
-                                    .checked(favourite)
-                                    .disabled(self.busy)
-                                    .on_change(cx.listener(move |v, on: &bool, w, cx| {
-                                        let Some(s) = v.session.clone() else { return };
-                                        let id = id.clone();
-                                        let on = *on;
-                                        v.run(
-                                            w,
-                                            cx,
-                                            move || s.set_favourite(id, on),
-                                            |v, _, w, cx| {
-                                                v.refresh(w, cx);
-                                                cx.emit(settings::Change::RefreshRooms);
-                                            },
-                                        );
-                                    })),
-                            ),
-                        )
-                        .child(separator())
-                        .child(
-                            form_row().child(sections[4].0).child(
-                                Button::new("overview-alerts")
-                                    .compact()
-                                    .label(tr::configure())
-                                    .on_click(
-                                        cx.listener(|v, _, _, cx| v.select_room_section(4, cx)),
-                                    ),
-                            ),
+                    form_group().child(
+                        form_row().child(favourite_label).child(
+                            Switch::new("room-favourite")
+                                .color(rgb(0x087aff))
+                                .accessibility_label(favourite_label)
+                                .checked(favourite)
+                                .disabled(self.busy)
+                                .on_change(cx.listener(move |v, on: &bool, w, cx| {
+                                    let Some(s) = v.session.clone() else { return };
+                                    let id = id.clone();
+                                    let on = *on;
+                                    v.run(
+                                        w,
+                                        cx,
+                                        move || s.set_favourite(id, on),
+                                        |v, _, w, cx| {
+                                            v.refresh(w, cx);
+                                            cx.emit(settings::Change::RefreshRooms);
+                                        },
+                                    );
+                                })),
                         ),
+                    ),
                 );
         } else if settings.section == 4 {
             body = body.child(self.room_notification_controls(&settings.id, cx));
@@ -401,13 +373,12 @@ impl Messenger {
             .bg(tone(0xf7f7f8))
             .text_color(tone(0x101010))
             .child(
-                sidebar.child(div().flex_1()).child(
-                    Button::new("reload-room")
-                        .ghost()
-                        .compact()
-                        .label(tr::refresh())
-                        .disabled(self.busy)
-                        .on_click(cx.listener(|v, _, w, cx| v.change_room(None, None, w, cx))),
+                drawer::settings_sidebar(&self.search, cx).child(
+                    div()
+                        .id("room-sections")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(sidebar),
                 ),
             )
             .child(
@@ -417,10 +388,34 @@ impl Messenger {
                     .flex()
                     .flex_col()
                     .pb_4()
-                    .child(drawer::settings_title(format!(
-                        "{}  /  {}",
-                        chat.title, sections[settings.section].0
-                    )))
+                    .child(
+                        drawer::title_row(px(57.))
+                            .px(px(18.))
+                            .gap_2()
+                            .child(self.settings_navigation(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(rems(17. / 13.))
+                                    .child(sections[settings.section].0),
+                            )
+                            .child(
+                                view::tool(
+                                    "reload-room",
+                                    include_bytes!("icons/refresh-cw.svg"),
+                                    tr::refresh(),
+                                )
+                                .rounded_full()
+                                .size(px(32.))
+                                .disabled(self.busy)
+                                .on_click(
+                                    cx.listener(|v, _, w, cx| v.change_room(None, None, w, cx)),
+                                ),
+                            ),
+                    )
                     .children(self.error_banner())
                     .child(
                         div()
@@ -441,6 +436,16 @@ impl Messenger {
     }
 
     fn select_room_section(&mut self, section: usize, cx: &mut Context<Self>) {
+        if let Some(p) = &self.room_settings
+            && p.section != section
+        {
+            self.settings_history
+                .leave(settings::Section::Room(p.section));
+        }
+        self.show_room_section(section, cx);
+    }
+
+    pub(super) fn show_room_section(&mut self, section: usize, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.room_settings {
             p.section = section;
             p.adding = false;
@@ -1024,6 +1029,12 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find(("submit-alias", 0usize)).is_some());
             w.click(("room-tab", 3usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find("room-rights").is_some());
+            w.click("settings-back", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("add-address").is_some());
+            w.click("settings-next", cx);
             w.render_frame(cx);
             assert!(w.try_find("room-rights").is_some());
             w.click(("room-tab", 4usize), cx);

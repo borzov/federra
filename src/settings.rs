@@ -26,6 +26,81 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
         }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Section {
+    App(Panel),
+    Room(usize),
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    back: Vec<Section>,
+    next: Vec<Section>,
+}
+
+impl Navigation {
+    pub(super) fn leave(&mut self, current: Section) {
+        self.back.push(current);
+        self.next.clear();
+    }
+}
+
+impl Messenger {
+    fn navigate_settings(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.privacy.locked {
+            return;
+        }
+        let current = self
+            .room_settings
+            .as_ref()
+            .map_or(Section::App(self.panel), |r| Section::Room(r.section));
+        let Navigation { back, next } = &mut self.settings_history;
+        let (from, to) = if forward { (next, back) } else { (back, next) };
+        let Some(target) = from.pop() else { return };
+        to.push(current);
+        match target {
+            Section::App(panel) => self.show_section(panel, w, cx),
+            Section::Room(section) => self.show_room_section(section, cx),
+        }
+    }
+
+    pub(super) fn settings_navigation(&self, cx: &Context<Self>) -> Div {
+        use gpui_kit::base::Disableable;
+        let arrow = |forward: bool| {
+            let (id, icon, label, empty) = if forward {
+                (
+                    "settings-next",
+                    include_bytes!("icons/chevron-right.svg").as_slice(),
+                    tr::next(),
+                    self.settings_history.next.is_empty(),
+                )
+            } else {
+                (
+                    "settings-back",
+                    include_bytes!("icons/chevron-left.svg").as_slice(),
+                    tr::back(),
+                    self.settings_history.back.is_empty(),
+                )
+            };
+            view::tool(id, icon, label)
+                .rounded_full()
+                .size(px(32.))
+                .disabled(self.busy || empty)
+                .on_click(cx.listener(move |v, _, w, cx| v.navigate_settings(forward, w, cx)))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded_full()
+            .bg(appearance::subtle_fill())
+            .border_1()
+            .border_color(appearance::surface_border())
+            .child(arrow(false))
+            .child(div().w(px(1.)).h(px(15.)).bg(appearance::surface_border()))
+            .child(arrow(true))
+    }
+}
 impl Messenger {
     pub(super) fn apply_enter_mode(&self, cx: &mut Context<Self>) {
         for input in std::iter::once(&self.draft)

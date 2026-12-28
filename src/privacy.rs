@@ -757,29 +757,31 @@ impl Messenger {
                             .on_click(cx.listener(|v, _, w, cx| v.save_security(true, w, cx))),
                     ),
             )
-            .child(
-                drawer::form_group().children(
-                    [
-                        ("security-devices", tr::devices(), Panel::Devices),
-                        ("security-backup", tr::key_backup(), Panel::Backup),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (id, name, panel))| {
-                        div().when(i > 0, |d| d.child(drawer::separator())).child(
-                            drawer::form_row().child(name).child(
-                                Button::new(id)
-                                    .compact()
-                                    .label(tr::open())
-                                    .accessibility_label(name)
-                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                        v.select_section(panel, w, cx)
-                                    })),
-                            ),
-                        )
-                    }),
-                ),
-            )
+            .when(!self.in_settings, |d| {
+                d.child(
+                    drawer::form_group().children(
+                        [
+                            ("security-devices", tr::devices(), Panel::Devices),
+                            ("security-backup", tr::key_backup(), Panel::Backup),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (id, name, panel))| {
+                            div().when(i > 0, |d| d.child(drawer::separator())).child(
+                                drawer::form_row().child(name).child(
+                                    Button::new(id)
+                                        .compact()
+                                        .label(tr::open())
+                                        .accessibility_label(name)
+                                        .on_click(cx.listener(move |v, _, w, cx| {
+                                            v.select_section(panel, w, cx)
+                                        })),
+                                ),
+                            )
+                        }),
+                    ),
+                )
+            })
             .child(drawer::heading(tr::danger_zone()))
             .child(
                 help(tr::exceptions_apply_to_all_profiles_on_this())

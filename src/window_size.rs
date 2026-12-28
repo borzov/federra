@@ -32,7 +32,7 @@ impl Kind {
             Self::Settings => {
                 let min = size(px(640.), px(440.));
                 (
-                    Some(saved.unwrap_or(size(px(818.), px(516.))).max(&min)),
+                    Some(saved.unwrap_or(size(px(952.), px(676.))).max(&min)),
                     Some(min),
                 )
             }
@@ -184,7 +184,7 @@ mod tests {
             let options = Kind::Settings.options(cx);
             assert_eq!(
                 options.window_bounds.unwrap().get_bounds().size,
-                size(px(818.), px(516.))
+                size(px(952.), px(676.))
             );
             #[cfg(target_os = "macos")]
             {
