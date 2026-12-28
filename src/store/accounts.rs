@@ -86,7 +86,14 @@ mod ios_keychain {
     }
 }
 
+#[cfg(test)]
+mod handoff;
+
 fn entry(name: &str) -> Result<Entry, ChatError> {
+    #[cfg(test)]
+    if let Some(mock) = handoff::mock(name) {
+        return Ok(mock);
+    }
     #[cfg(target_os = "macos")]
     let service = macos::service(name)?;
     #[cfg(not(target_os = "macos"))]
