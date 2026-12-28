@@ -668,9 +668,11 @@ fn synapse_encrypted_round_trip() {
     alice
         .runtime
         .block_on(alice.client.send_queue().set_enabled(false));
-    let wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    // Use the desktop recorder's actual PCM encoding through an offline send and restart.
+    let samples: Vec<i16> = (0..144_000).map(|i| (i % 960 - 480) as i16).collect();
+    let wav = crate::encode_wav(&samples, 48_000).unwrap();
     alice
-        .enqueue_voice(id.clone(), wav.to_vec(), 1, vec![0.0])
+        .enqueue_voice(id.clone(), wav.clone(), 3000, vec![0.015; 100])
         .unwrap();
     let video = dir.path().join("movie.mp4");
     let bytes = b"\0\0\0\x18ftypisom";
@@ -690,8 +692,13 @@ fn synapse_encrypted_round_trip() {
     wait(&alice);
     let voice = receive(&bob, &id, "voice.wav");
     assert_eq!(voice.media, Some(MediaKind::Voice));
-    assert_eq!(voice.duration_ms, Some(1));
-    assert_eq!(bob.download_file(id.clone(), voice.id).unwrap(), wav);
+    assert_eq!(voice.duration_ms, Some(3000));
+    for session in [&bob, &alice] {
+        let data = Transfer::new()
+            .fetch(session, id.clone(), voice.id.clone(), false)
+            .unwrap();
+        assert!(data == wav);
+    }
     let movie = receive(&bob, &id, "movie.mp4");
     assert_eq!(movie.media, Some(MediaKind::Video));
     assert!(matches!(

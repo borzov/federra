@@ -459,9 +459,8 @@ mod tests {
         let (view, cx) = app.add_window_view(super::Messenger::new);
         let progress = cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                let mut clip =
-                    Clip::decode(include_bytes!("../tests/fixtures/voice.m4a").to_vec()).unwrap();
-                clip.samples.fill(0);
+                let (wav, _, _) = crate::voice::encode(&[0; 48_000], 48_000).unwrap();
+                let clip = Clip::decode(wav).unwrap();
                 v.play_voice("$test".into(), clip, w, cx).unwrap();
                 v.player.as_ref().unwrap().progress.clone()
             })
