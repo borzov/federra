@@ -5,6 +5,8 @@ use super::*;
 struct Slots {
     current: Uuid,
     parked: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Uuid>,
 }
 
 const LEGACY: &str = "org.element-native.matrix";
@@ -117,6 +119,16 @@ fn device(id: Uuid) -> Result<Entry, ChatError> {
         entry(&id.to_string())
     }
 }
+fn rename(entry: &Entry, name: &str) -> Result<(), ChatError> {
+    let mut saved = read(entry)?.ok_or(ChatError::Storage)?;
+    saved.alias = crate::sanitize_display_text(name)
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    saved.save(entry)
+}
+
 fn index() -> Result<Entry, ChatError> {
     entry("device-index-v1")
 }
@@ -129,6 +141,7 @@ pub struct AccountSummary {
     pub name: String,
     pub unread: Option<u64>,
     pub muted: bool,
+    pub expired: bool,
 }
 
 #[derive(Default)]
@@ -139,14 +152,37 @@ pub(super) struct AccountManager {
 }
 
 impl Slots {
+    fn ordered(&self) -> Vec<Uuid> {
+        let mut ids = std::collections::HashSet::from([self.current]);
+        ids.extend(&self.parked);
+        self.order
+            .iter()
+            .copied()
+            .chain([self.current])
+            .chain(self.parked.iter().copied())
+            .filter(|id| ids.remove(id))
+            .collect()
+    }
+
+    fn reorder(&mut self, first: Uuid, second: Uuid) -> Result<(), ChatError> {
+        self.order = self.ordered();
+        let pos = |id| {
+            self.order
+                .iter()
+                .position(|v| *v == id)
+                .ok_or(ChatError::Storage)
+        };
+        let (a, b) = (pos(first)?, pos(second)?);
+        self.order.swap(a, b);
+        Ok(())
+    }
+
     fn profiles(
         &self,
-        load: impl Fn(Uuid) -> Result<Option<Saved>, ChatError>,
+        mut load: impl FnMut(Uuid) -> Result<Option<Saved>, ChatError>,
     ) -> Vec<AccountSummary> {
-        let mut seen = std::collections::HashSet::new();
-        std::iter::once(self.current)
-            .chain(self.parked.iter().copied())
-            .filter(|id| seen.insert(*id))
+        self.ordered()
+            .into_iter()
             .filter_map(|id| {
                 let saved = load(id).ok()??;
                 let meta = saved.session.meta;
@@ -154,7 +190,12 @@ impl Slots {
                     slot: id.to_string(),
                     unread: None,
                     muted: false,
-                    name: meta.user_id.localpart().to_owned(),
+                    expired: false,
+                    name: if saved.alias.is_empty() {
+                        meta.user_id.localpart().to_owned()
+                    } else {
+                        saved.alias
+                    },
                     user: meta.user_id.to_string(),
                     device: meta.device_id.to_string(),
                 })
@@ -195,6 +236,7 @@ impl Slots {
         self.select(index, id)
     }
     fn swap(&mut self, index: &Entry, target: Uuid) -> Result<(), ChatError> {
+        self.order = self.ordered();
         let parked = self
             .parked
             .iter_mut()
@@ -439,7 +481,22 @@ impl Session {
         if slots.current != self.store.slot {
             return Err(ChatError::Existing);
         }
-        let mut rows = slots.profiles(|id| read(&device(id)?));
+        let mut expired = std::collections::HashSet::new();
+        let mut rows = slots.profiles(|id| {
+            let saved = read(&device(id)?)?;
+            if let Some(record) = &saved
+                && self
+                    .store
+                    .root
+                    .join(record.folder.to_string())
+                    .join("revoked")
+                    .try_exists()
+                    .unwrap_or(true)
+            {
+                expired.insert(id);
+            }
+            Ok(saved)
+        });
         let live = self
             .store
             .accounts
@@ -454,6 +511,10 @@ impl Session {
             .map_err(|_| ChatError::Storage)?;
         for row in &mut rows {
             let id = Uuid::parse_str(&row.slot).map_err(|_| ChatError::Storage)?;
+            row.expired = expired.contains(&id);
+            if row.expired {
+                continue;
+            }
             row.muted = muted.contains(&id);
             let session = live.get(&id).and_then(std::sync::Weak::upgrade);
             // Never open a database or start a parked send queue to populate a badge.
@@ -475,6 +536,51 @@ impl Session {
             });
         }
         Ok(rows)
+    }
+
+    pub fn reorder_accounts(&self, first: String, second: String) -> Result<(), ChatError> {
+        let _guard = self
+            .store
+            .accounts
+            .live
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
+        let index = index()?;
+        let mut slots = Slots::read(&index)?;
+        if slots.current != self.store.slot {
+            return Err(ChatError::Existing);
+        }
+        slots.reorder(
+            Uuid::parse_str(&first).map_err(|_| ChatError::Storage)?,
+            Uuid::parse_str(&second).map_err(|_| ChatError::Storage)?,
+        )?;
+        slots.save(&index)
+    }
+
+    pub fn rename_account(&self, slot: String, name: String) -> Result<(), ChatError> {
+        let id = Uuid::parse_str(&slot).map_err(|_| ChatError::Storage)?;
+        let live = self
+            .store
+            .accounts
+            .live
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
+        let slots = Slots::read(&index()?)?;
+        if slots.current != self.store.slot || !(id == slots.current || slots.parked.contains(&id))
+        {
+            return Err(ChatError::Existing);
+        }
+        // Serialize the read-modify-write with token rotation, including on parked clients.
+        let other = live.get(&id).and_then(std::sync::Weak::upgrade);
+        let entry = if id == slots.current {
+            self.store.entry.clone()
+        } else if let Some(s) = other {
+            s.store.entry.clone()
+        } else {
+            Arc::new(std::sync::Mutex::new(device(id)?))
+        };
+        let guard = entry.lock().map_err(|_| ChatError::Storage)?;
+        rename(&guard, &name)
     }
 
     /// Manual selection is independent of notification delivery and room membership.
@@ -551,6 +657,7 @@ mod tests {
             (server, client)
         });
         let saved = Saved {
+            alias: String::new(),
             oauth_client_id: None,
             session: client.matrix_auth().session().unwrap(),
             homeserver: server.uri(),
@@ -572,6 +679,9 @@ mod tests {
         assert_eq!(profiles[0].slot, mixed.current.to_string());
         assert_eq!(profiles[1].slot, Uuid::nil().to_string());
         assert_eq!(profiles[0].user, saved.session.meta.user_id.as_str());
+        rename(&target, "  Work\nTest  ").unwrap();
+        assert_eq!(read(&target).unwrap().unwrap().alias, "Work Test");
+        assert_eq!(read(&current).unwrap().unwrap().alias, "");
         assert!(
             slots
                 .activate(&index, &current, &target, Uuid::nil())
@@ -597,6 +707,8 @@ mod tests {
         let mut slots = Slots::default();
         slots.park(&index).unwrap();
         let other = slots.current;
+        assert!(slots.reorder(Uuid::nil(), Uuid::new_v4()).is_err());
+        slots.reorder(Uuid::nil(), other).unwrap();
         slots.swap(&index, Uuid::nil()).unwrap();
         assert!(slots.swap(&index, Uuid::nil()).is_err());
         let mut saved = Slots::read(&index).unwrap();
@@ -604,6 +716,7 @@ mod tests {
         assert_eq!(saved.parked, [other]);
         saved.swap(&index, other).unwrap();
         assert_eq!(Slots::read(&index).unwrap().parked, [Uuid::nil()]);
+        assert_eq!(Slots::read(&index).unwrap().ordered(), [Uuid::nil(), other]);
     }
 
     #[test]

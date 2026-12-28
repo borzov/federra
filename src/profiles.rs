@@ -290,6 +290,7 @@ fn picker_handles_duplicate_users_and_escape_without_changing_the_chat() {
             v.profiles.rows.push(AccountSummary {
                 slot: device.into(),
                 muted: device == "TWO",
+                expired: false,
                 unread: Some(3),
                 name: "Bob".into(),
                 user: "@bob:test".into(),

@@ -46,6 +46,8 @@ enum Credential<'a> {
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    alias: String,
     homeserver: String,
     session: MatrixSession,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +450,7 @@ impl PendingDevice {
             _ => return Err(ChatError::Login),
         };
         let saved = Saved {
+            alias: String::new(),
             homeserver: client.homeserver().to_string(),
             session,
             oauth_client_id,
@@ -577,6 +580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let entry = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
         Saved {
+            alias: String::new(),
             session: client.matrix_auth().session().unwrap(),
             oauth_client_id: None,
             homeserver: server.uri(),
@@ -686,6 +690,7 @@ mod tests {
                 .unwrap();
             let session = client.matrix_auth().session().unwrap();
             let saved = Saved {
+                alias: String::new(),
                 session,
                 oauth_client_id: None,
                 folder,
@@ -906,6 +911,7 @@ fn db_passphrase_uses_256_bit_csprng_and_saved_debug_redacts_secrets() {
     assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
     assert_ne!(a.as_str(), b.as_str());
     let saved = Saved {
+        alias: String::new(),
         homeserver: "https://matrix.example.org".into(),
         session: MatrixSession {
             meta: matrix_sdk::SessionMeta {
