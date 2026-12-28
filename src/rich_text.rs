@@ -114,7 +114,7 @@ pub(super) fn body(
     messenger: Option<WeakEntity<Messenger>>,
     revealed: bool,
 ) -> impl IntoElement {
-    body_on(post, messenger, false, revealed)
+    body_on(post, messenger, appearance::dark(), revealed)
 }
 
 pub(super) fn body_on(
@@ -157,11 +157,22 @@ pub(super) fn body_on(
         let style = HighlightStyle {
             font_weight: span.bold.then_some(FontWeight::BOLD),
             font_style: span.italic.then_some(FontStyle::Italic),
-            color: span
-                .quote
-                .then(|| if blue { rgb(0xd0e6ff) } else { tone(0x62758c) }.into()),
-            background_color: (span.code || hidden)
-                .then(|| if blue { rgb(0x104887) } else { tone(0xe4e9ef) }.into()),
+            color: span.quote.then(|| {
+                if blue {
+                    rgb(0xd0e6ff)
+                } else {
+                    appearance::light_tone(0x62758c)
+                }
+                .into()
+            }),
+            background_color: (span.code || hidden).then(|| {
+                if blue {
+                    rgb(0x104887)
+                } else {
+                    appearance::light_tone(0xe4e9ef)
+                }
+                .into()
+            }),
             strikethrough: span.strike.then(|| StrikethroughStyle {
                 thickness: px(1.),
                 ..Default::default()
@@ -201,7 +212,14 @@ pub(super) fn body_on(
         return container.child(base::SelectableText::new(id, text).highlights(highlights));
     }
     let style = HighlightStyle {
-        color: Some(if blue { rgb(0xffffff) } else { tone(0x14689e) }.into()),
+        color: Some(
+            if blue {
+                rgb(0xffffff)
+            } else {
+                appearance::light_tone(0x14689e)
+            }
+            .into(),
+        ),
         underline: Some(UnderlineStyle {
             thickness: px(1.),
             ..Default::default()

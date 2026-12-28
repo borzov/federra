@@ -1552,7 +1552,7 @@ impl Messenger {
             .on_click(cx.listener(move |v, _, w, cx| v.jump_to_event(target.clone(), w, cx)))
     }
 
-    fn bubble(&self, mine: bool, selected: bool, found: bool) -> Div {
+    fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
         let (bg, text) = self.appearance.bubble_colors(mine);
         self.appearance
             .message_style(div())
@@ -1564,7 +1564,21 @@ impl Messenger {
             .min_w_0()
             .max_w(px(469.))
             .flex_shrink_1()
-            .overflow_hidden()
+            .relative()
+            .when(last && !selected && !found, |d| {
+                let tail = svg()
+                    .data(include_bytes!("icons/bubble-tail.svg").as_slice())
+                    .absolute()
+                    .bottom(px(0.))
+                    .size(px(12.))
+                    .text_color(bg);
+                d.child(if mine {
+                    tail.right(px(-6.))
+                        .with_transformation(Transformation::scale(size(-1., 1.)))
+                } else {
+                    tail.left(px(-6.))
+                })
+            })
             .text_color(if selected || found {
                 tone(0x101010)
             } else {
@@ -1619,19 +1633,17 @@ impl Messenger {
             })
     }
 
-    fn author_label(&self) -> Div {
+    fn author_label(&self, on_dark: bool) -> Div {
         let size = self.appearance.message_size().min(px(15.));
         div()
             .text_size(size)
             .line_height(size + px(3.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(
-                if appearance::dark_fill(self.appearance.bubble_colors(false).0) {
-                    rgb(0x9edbff)
-                } else {
-                    rgb(0x1568a5)
-                },
-            )
+            .text_color(if on_dark {
+                rgb(0x9edbff)
+            } else {
+                rgb(0x1568a5)
+            })
     }
     fn message_status(&self, outgoing: bool, inline: bool) -> Div {
         let size = self.appearance.message_caption();
@@ -2046,10 +2058,10 @@ impl Messenger {
                     d.child(self.search_portrait("preview", None, name, cx))
                 })
                 .child(
-                    self.bubble(mine, false, false)
+                    self.bubble(mine, false, false, true)
                         .id(("bubble", usize::from(mine)))
                         .test_support()
-                        .when(!mine, |d| d.child(self.author_label().child(name)))
+                        .when(!mine, |d| d.child(self.author_label(on_dark).child(name)))
                         .child(Self::inline_text(body, status)),
                 )
         };
@@ -2214,7 +2226,7 @@ impl Messenger {
                 )
             })
             .child(
-                self.bubble(post.mine, selected, found)
+                self.bubble(post.mine, selected, found, !continues_next)
                     .when(continues_next && post.mine, |d| d.rounded_br(px(9.)))
                     .when(continues_next && !post.mine, |d| d.rounded_bl(px(9.)))
                     .id(("bubble", i))
@@ -2242,7 +2254,7 @@ impl Messenger {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    self.author_label()
+                                    self.author_label(on_dark)
                                         .truncate()
                                         .id(("author", index))
                                         .role(Role::Button)
@@ -2271,7 +2283,7 @@ impl Messenger {
                                     .text_color(if on_dark {
                                         rgb(0xffe9a8)
                                     } else {
-                                        tone(0xc27803)
+                                        appearance::light_tone(0xc27803)
                                     })
                                     .child(format!("⚠ {warning}")),
                             )
@@ -2310,7 +2322,7 @@ impl Messenger {
                         let fg = if on_dark {
                             rgb(0xffffff)
                         } else {
-                            tone(0x536980)
+                            appearance::light_tone(0x536980)
                         };
                         d.child(
                             div()
@@ -2335,7 +2347,7 @@ impl Messenger {
                                         let hover_bg = if on_dark {
                                             rgba(0xffffff24)
                                         } else {
-                                            tone(0xeff4f9)
+                                            appearance::light_tone(0xeff4f9)
                                         };
                                         d.child(
                                             div()
@@ -2388,7 +2400,7 @@ impl Messenger {
                         let icon_bg = if on_dark {
                             rgba(0x001b4438)
                         } else {
-                            tone(0x0064ce)
+                            appearance::light_tone(0x0064ce)
                         };
                         let coord_label = point.clone();
                         d.child(
@@ -2447,7 +2459,7 @@ impl Messenger {
                                                 .text_color(if on_dark {
                                                     rgb(0xd8ecff)
                                                 } else {
-                                                    tone(0x146fc8)
+                                                    appearance::light_tone(0x146fc8)
                                                 })
                                                 .child(tr::map_point(&point)),
                                         ),
@@ -2496,7 +2508,7 @@ impl Messenger {
                         let pill_fg = if on_dark {
                             rgb(0xffffff)
                         } else {
-                            tone(0x146fc8)
+                            appearance::light_tone(0x146fc8)
                         };
                         d.child(
                             div()
@@ -2551,7 +2563,7 @@ impl Messenger {
                                 .text_color(if on_dark {
                                     rgb(0xd8ecff)
                                 } else {
-                                    tone(0x14689e)
+                                    appearance::light_tone(0x14689e)
                                 })
                                 .child(crate::tr::pinned()),
                         )

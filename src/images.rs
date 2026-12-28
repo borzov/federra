@@ -217,7 +217,7 @@ impl Messenger {
     }
 
     pub(super) fn inline_media(&self, post: &Post, cx: &Context<Self>) -> Option<impl IntoElement> {
-        self.inline_media_on(post, false, None, cx)
+        self.inline_media_on(post, appearance::dark(), None, cx)
     }
     pub(super) fn inline_media_on(
         &self,
@@ -296,7 +296,7 @@ impl Messenger {
             let icon_bg = if blue {
                 rgba(0x001b4438)
             } else {
-                tone(0x0064ce)
+                appearance::light_tone(0x0064ce)
             };
             let hover_bg = if blue {
                 rgba(0xffffff1c)
@@ -370,7 +370,7 @@ impl Messenger {
                                                 .text_color(if blue {
                                                     rgb(0xd0e6ff)
                                                 } else {
-                                                    tone(0x718196)
+                                                    appearance::light_tone(0x718196)
                                                 })
                                                 .child(format!("{meta} ·")),
                                         )
@@ -382,7 +382,7 @@ impl Messenger {
                                             .text_color(if blue {
                                                 rgb(0xffffff)
                                             } else {
-                                                tone(0x146fc8)
+                                                appearance::light_tone(0x146fc8)
                                             })
                                             .child(action),
                                     ),
@@ -425,7 +425,7 @@ impl Messenger {
             .border_color(appearance::media_outline())
             .bg(rgba(0x7094af18))
             .text_sm()
-            .when(!blue, |d| d.text_color(tone(0x2479b3)));
+            .when(!blue, |d| d.text_color(appearance::light_tone(0x2479b3)));
         Some(
             self.image_slot(slot, key, label, cx)
                 .id(format!("inline-{}", post.id))

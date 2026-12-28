@@ -176,6 +176,11 @@ pub(super) fn tone(light: u32) -> Rgba {
     rgb(color(light, dark(), CONTRAST.get()))
 }
 
+// A light message can be displayed in a dark window.
+pub(super) fn light_tone(light: u32) -> Rgba {
+    rgb(color(light, false, CONTRAST.get()))
+}
+
 fn dark_color(light: u32) -> u32 {
     match light {
         0xf3f1f3 => 0x252930,
@@ -1250,6 +1255,7 @@ mod tests {
         cx.update(|_, cx| {
             let prefs = &view.read(cx).appearance;
             assert!(prefs.mode == Mode::Dark);
+            assert_eq!(super::light_tone(0x14689e), super::rgb(0x14689e));
             assert_eq!(prefs.bubbles, [None, None, Some(0xedffd9), None]);
         });
     }
