@@ -35,6 +35,13 @@ impl Messenger {
         }
         let open_target = target.clone();
         let extra = post.reactions.len().saturating_sub(4);
+        let tint = |mine| match (blue, mine) {
+            (true, true) => rgba(0xffffff32),
+            (true, false) => rgba(0xffffff1c),
+            (false, true) => rgba(0x2479b32b),
+            (false, false) => rgba(0x2479b318),
+        };
+        let foreground = if blue { rgb(0xffffff) } else { rgb(0x193e5b) };
         div()
             .id(("reactions", index))
             .test_support()
@@ -43,7 +50,7 @@ impl Messenger {
             .gap_1()
             .min_w_0()
             .flex_shrink_1()
-            .h_6()
+            .h(px(28.))
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -69,7 +76,7 @@ impl Messenger {
                     })
                     .cursor_pointer()
                     .flex()
-                    .h_6()
+                    .h(px(28.))
                     .flex_none()
                     .gap_1()
                     .items_center()
@@ -77,24 +84,13 @@ impl Messenger {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .bg(if blue {
-                        if mine {
-                            rgb(0xffffff)
-                        } else {
-                            rgba(0xffffff29)
-                        }
-                    } else {
-                        tone(if mine { 0x0057ad } else { 0xe7f1fa })
-                    })
-                    .text_color(if blue {
-                        if mine { rgb(0x0057ad) } else { rgb(0xffffff) }
-                    } else if mine {
-                        rgb(0xffffff)
-                    } else {
-                        tone(0x205d92)
-                    })
+                    .bg(tint(mine))
+                    .text_color(foreground)
+                    .when(mine, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(
                         div()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
                             .max_w(px(54.))
                             .truncate()
                             .when_some(changes, |d, (previous, t)| {
@@ -135,18 +131,14 @@ impl Messenger {
                 d.child(
                     div()
                         .flex()
-                        .h_6()
+                        .h(px(28.))
                         .flex_none()
                         .items_center()
                         .rounded_full()
                         .px(px(6.))
                         .text_xs()
-                        .bg(if blue {
-                            rgba(0xffffff22)
-                        } else {
-                            tone(0xe7f1fa)
-                        })
-                        .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
+                        .bg(tint(false))
+                        .text_color(foreground)
                         .child(format!("+{extra}")),
                 )
             })

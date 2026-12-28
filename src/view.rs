@@ -2579,7 +2579,14 @@ impl Messenger {
                         let status = self
                             .message_status(on_dark, inline)
                             .when(!post.reactions.is_empty(), |d| {
-                                d.child(self.reaction_button(post, i, on_dark, Some(&changes), cx))
+                                d.mt(px(6.))
+                                    .child(self.reaction_button(
+                                        post,
+                                        i,
+                                        on_dark,
+                                        Some(&changes),
+                                        cx,
+                                    ))
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| {

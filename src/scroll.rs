@@ -525,6 +525,7 @@ pub(crate) mod tests {
             let reactions = w.find(("reactions", 99usize)).bounds();
             let delivery = w.find(("delivery", 99usize)).bounds();
             assert!(bubble.bottom() <= timeline.bottom() - px(8.));
+            assert!(reactions.size.height >= px(27.));
             assert!(reactions.origin.x <= bubble.origin.x + px(16.));
             assert!(reactions.right() < delivery.origin.x);
             assert!((reactions.center().y - delivery.center().y).abs() <= px(2.));
