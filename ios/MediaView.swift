@@ -129,8 +129,7 @@ struct MediaMenu: View {
             do {
                 batch = try await load()
                 failure = nil
-            } catch ChatError.AttachmentBatch { failure = String(localized: "Выберите до 10 файлов общим размером до 100 МиБ.") }
-            catch ChatError.TransferSize { failure = String(localized: "Вложение превышает 100 МиБ.") }
+            } catch ChatError.AttachmentBatch { failure = String(localized: "Выберите до 10 файлов.") }
             catch { failure = String(localized: "Не удалось открыть выбранный файл.") }
         }
     }

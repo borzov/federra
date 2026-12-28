@@ -13,8 +13,7 @@ fn prepare_files(
     limit: Option<u64>,
 ) -> Result<Vec<Arc<PreparedFile>>, ChatError> {
     let count = paths.len() as u64;
-    element_native::check_attachment_batch(count, 0)?;
-    let mut total = 0u64;
+    element_native::check_attachment_batch(count)?;
     paths
         .iter()
         .map(|path| {
@@ -27,12 +26,7 @@ fn prepare_files(
             {
                 return Err(ChatError::UploadSize { limit });
             }
-            if count > 1 {
-                element_native::check_attachment_batch(count, total.saturating_add(size))?;
-            }
             let file = PreparedFile::from_path(path)?;
-            total += file.size();
-            element_native::check_attachment_batch(count, total)?;
             Ok(Arc::new(file))
         })
         .collect()
@@ -93,8 +87,8 @@ impl Messenger {
                     }
                     UploadSource::Clipboard(bytes) => {
                         let file = PreparedFile::from_clipboard(bytes)?;
-                        let image = file.preview()?;
-                        (vec![Arc::new(file)], Some(image))
+                        let image = file.preview().ok();
+                        (vec![Arc::new(file)], image)
                     }
                 };
                 if let Some(limit) = limit

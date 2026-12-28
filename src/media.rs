@@ -1,5 +1,5 @@
 use super::*;
-use files::{LIMIT, TRANSFER_LIMIT};
+use files::{LIMIT, SPOOL_THRESHOLD};
 use matrix_sdk::{
     attachment::{AttachmentConfig, AttachmentInfo, BaseAudioInfo, Thumbnail},
     media::MediaRetentionPolicy,
@@ -14,7 +14,7 @@ use ruma::{
         sticker::{StickerEventContent, SyncStickerEvent},
     },
 };
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, Write};
 
 #[derive(Clone, Copy, PartialEq, Debug, uniffi::Enum)]
 pub enum MediaKind {
@@ -253,27 +253,22 @@ const SMALL_LIMIT: usize = 512 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
 enum RequestKind {
-    File,
+    File(Option<u64>),
     Preview,
     Small,
     Avatar,
     Scaled,
 }
 
-fn size_error(limit: usize) -> ChatError {
-    if limit == TRANSFER_LIMIT {
-        ChatError::TransferSize
-    } else {
-        ChatError::AttachmentSize
-    }
-}
-
-fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), ChatError> {
-    if chunk.len() > limit.saturating_sub(data.len()) {
-        return Err(size_error(limit));
-    }
-    data.extend_from_slice(chunk);
-    Ok(())
+fn append(
+    data: &mut tempfile::SpooledTempFile,
+    chunk: &[u8],
+    remaining: &mut u64,
+) -> Result<(), ChatError> {
+    *remaining = remaining
+        .checked_sub(chunk.len() as u64)
+        .ok_or(ChatError::AttachmentSize)?;
+    data.write_all(chunk).map_err(|_| ChatError::Storage)
 }
 
 // The SDK's get_file buffers the complete HTTP body before returning.
@@ -283,9 +278,9 @@ async fn bounded(
     kind: RequestKind,
 ) -> Result<Vec<u8>, ChatError> {
     let limit = match kind {
-        RequestKind::File => TRANSFER_LIMIT,
-        RequestKind::Preview => LIMIT,
-        _ => SMALL_LIMIT,
+        RequestKind::File(size) => size.unwrap_or(u64::MAX),
+        RequestKind::Preview => LIMIT as u64,
+        _ => SMALL_LIMIT as u64,
     };
     let query = match kind {
         RequestKind::Avatar => Some("method=crop&width=128&height=128&animated=false"),
@@ -321,42 +316,54 @@ async fn bounded(
     path.push(server.as_str()).push(id);
     drop(path);
     url.set_query(query);
-    let mut request = client
-        .http_client()
-        .raw()
-        .get(url)
-        .timeout(Duration::from_secs(
-            if matches!(kind, RequestKind::File | RequestKind::Preview) {
-                90
-            } else {
-                8
-            },
-        ));
+    let mut request = client.http_client().raw().get(url);
+    if !matches!(kind, RequestKind::File(_)) {
+        request = request.timeout(Duration::from_secs(if kind == RequestKind::Preview {
+            90
+        } else {
+            8
+        }));
+    }
     if auth {
         request = request.bearer_auth(client.access_token().ok_or(ChatError::Login)?);
     }
-    let mut response = request.send().await.map_err(|_| ChatError::Network)?;
+    // Large transfers may take longer than 90 seconds. Time out stalled reads separately.
+    let idle = Duration::from_secs(90);
+    let mut response = tokio::time::timeout(idle, request.send())
+        .await
+        .map_err(|_| ChatError::Network)?
+        .map_err(|_| ChatError::Network)?;
     if response.status().as_u16() != 200 {
         return Err(ChatError::Attachment);
     }
-    if response.content_length().is_some_and(|s| s > limit as u64) {
-        return Err(size_error(limit));
+    if response.content_length().is_some_and(|s| s > limit) {
+        return Err(ChatError::AttachmentSize);
     }
-    let mut data = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
-    while let Some(chunk) = response.chunk().await.map_err(|_| ChatError::Network)? {
-        append(&mut data, &chunk, limit)?;
+    let mut data = tempfile::spooled_tempfile(SPOOL_THRESHOLD);
+    let mut remaining = limit;
+    while let Some(chunk) = tokio::time::timeout(idle, response.chunk())
+        .await
+        .map_err(|_| ChatError::Network)?
+        .map_err(|_| ChatError::Network)?
+    {
+        append(&mut data, &chunk, &mut remaining)?;
     }
+    data.rewind().map_err(|_| ChatError::Storage)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact((limit - remaining) as usize)
+        .map_err(|_| ChatError::Storage)?;
     if let MediaSource::Encrypted(file) = source {
-        let mut input = data.as_slice();
-        let mut reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut input, (*file).into())
+        let mut reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut data, (*file).into())
             .map_err(|_| ChatError::Attachment)?;
-        let mut plain = Vec::with_capacity(data.len());
         reader
-            .read_to_end(&mut plain)
+            .read_to_end(&mut bytes)
             .map_err(|_| ChatError::Attachment)?;
-        return Ok(plain);
+    } else {
+        data.read_to_end(&mut bytes)
+            .map_err(|_| ChatError::Storage)?;
     }
-    Ok(data)
+    Ok(bytes)
 }
 
 #[derive(uniffi::Object)]
@@ -580,12 +587,7 @@ async fn fetch(
             }
             (source, RequestKind::Preview)
         }
-        (Download::Original, _) => {
-            if size.is_some_and(|n| u64::from(n) > TRANSFER_LIMIT as u64) {
-                return Err(ChatError::TransferSize);
-            }
-            (source, RequestKind::File)
-        }
+        (Download::Original, _) => (source, RequestKind::File(size.map(u64::from))),
     };
     let data = bounded(&session.client, source, kind).await?;
     if mode != Download::Original {
@@ -644,7 +646,7 @@ mod limits {
     }
 
     #[test]
-    fn download_rejects_an_oversized_http_body_without_event_metadata() {
+    fn download_rejects_data_larger_than_declared() {
         use matrix_sdk::test_utils::mocks::MatrixMockServer;
         Runtime::new().unwrap().block_on(async {
             let server = MatrixMockServer::new().await;
@@ -668,18 +670,18 @@ mod limits {
                 .unwrap();
             server
                 .mock_authed_media_download()
-                .ok_bytes(vec![0; TRANSFER_LIMIT + 1])
+                .ok_bytes(vec![0; 11])
                 .expect(1)
                 .mount()
                 .await;
             let result = bounded(
                 &client,
                 MediaSource::Plain("mxc://example.com/file".into()),
-                RequestKind::File,
+                RequestKind::File(Some(10)),
             )
             .await;
             assert!(
-                matches!(result, Err(ChatError::TransferSize)),
+                matches!(result, Err(ChatError::AttachmentSize)),
                 "{:?}",
                 result.err()
             );
@@ -782,13 +784,14 @@ mod limits {
 
     #[test]
     fn untrusted_transfer_cannot_cross_limit() {
-        let mut data = vec![0; LIMIT - 1];
-        append(&mut data, &[1], LIMIT).unwrap();
+        let mut data = tempfile::spooled_tempfile(10);
+        let mut remaining = 1;
+        append(&mut data, &[1], &mut remaining).unwrap();
         assert!(matches!(
-            append(&mut data, &[2], LIMIT),
+            append(&mut data, &[2], &mut remaining),
             Err(ChatError::AttachmentSize)
         ));
-        assert_eq!(data.len(), LIMIT);
+        assert_eq!(data.stream_position().unwrap(), 1);
     }
     #[test]
     fn map_links_are_rebuilt_from_valid_coordinates() {

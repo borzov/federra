@@ -15,14 +15,11 @@ import UniformTypeIdentifiers
 
     static func prepare<T>(_ sources: [T], load: (T) async throws -> PreparedFile) async throws -> UploadBatch {
         let count = UInt64(sources.count)
-        try checkAttachmentBatch(count: count, total: 0)
+        try checkAttachmentBatch(count: count)
         let batch = UploadBatch()
-        var total: UInt64 = 0
         for source in sources {
             try Task.checkCancellation()
             let file = try await load(source)
-            total += file.size()
-            try checkAttachmentBatch(count: count, total: total)
             batch.items.append(UploadItem(file: file))
         }
         return batch

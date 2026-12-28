@@ -434,11 +434,9 @@ pub enum ChatError {
     Attachment,
     #[error("{}", crate::tr::attachment_exceeds_25_mib())]
     AttachmentSize,
-    #[error("{}", crate::tr::attachment_exceeds_100_mib())]
-    TransferSize,
     #[error("{}", crate::tr::server_upload_limit(limit))]
     UploadSize { limit: u64 },
-    #[error("{}", crate::tr::select_up_to_10_files_totaling_at())]
+    #[error("{}", crate::tr::select_up_to_10_files())]
     AttachmentBatch,
     #[error("{}", crate::tr::enter_latitude_from_90_to_90_and())]
     Coordinates,
