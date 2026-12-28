@@ -487,69 +487,95 @@ impl Messenger {
         true
     }
 
-    fn switch_for_notice(&mut self, next: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_profile(
+        &mut self,
+        slot: String,
+        target: Option<Target>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(current) = self.session.clone() else {
             return;
         };
-        let Some(target) = self.desktop.pending.take() else {
+        if self.privacy.locked || current.switch_blocked() || self.busy || !self.desktop.ready {
             return;
-        };
+        }
+        let source = current.clone();
         self.save_draft(cx);
         self.run(
             w,
             cx,
             move || {
+                let next = source.open_account(slot)?;
+                if let Some(t) = &target {
+                    next.check_notice_target(
+                        t.tag.clone().ok_or(ChatError::MissingRoom)?,
+                        t.room.clone(),
+                    )?;
+                }
                 let rooms = next.cached_chats()?;
-                if !rooms
-                    .iter()
-                    .any(|r| r.id == target.room && !r.invited && !r.space)
-                {
+                if target.as_ref().is_some_and(|t| {
+                    !rooms
+                        .iter()
+                        .any(|r| r.id == t.room && !r.invited && !r.space)
+                }) {
                     return Err(ChatError::MissingRoom);
                 }
                 let drafts = next.saved_drafts()?;
-
-                Ok((next, rooms, drafts, target))
+                let settings = next.notice_settings()?;
+                Ok((next, rooms, drafts, settings, target))
             },
-            move |v, (next, rooms, drafts, target), w, cx| {
-                let Some(i) = v
+            move |v, (next, rooms, drafts, settings, target), w, cx| {
+                if v.privacy.locked || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current))
+                {
+                    return;
+                }
+                let hot = v
                     .desktop
                     .background
                     .iter()
-                    .position(|b| Arc::ptr_eq(&b.session, &next))
-                else {
+                    .position(|b| Arc::ptr_eq(&b.session, &next));
+                if target.is_some() && hot.is_none() {
                     v.error = Some(ChatError::Revoked);
-                    return;
-                };
-                // Commit the active slot only while both live sessions still belong to this window.
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current)) {
                     return;
                 }
                 if let Err(e) = current.switch_device(&next) {
                     v.error = Some(e);
                     return;
                 }
-                v.stop_call();
-                let device = v.desktop.background.swap_remove(i);
-                if let Some(session) = v.session.take()
-                    && v.desktop.settings.delivery != Delivery::Off
-                {
+                let state = if let Some(i) = hot {
+                    v.desktop.background.swap_remove(i).state
+                } else {
+                    v.watch_feed(next.sync_feed(), w, cx);
+                    Connection::Offline
+                };
+                if v.desktop.settings.delivery != Delivery::Off {
                     v.desktop.background.push(Background {
-                        session,
+                        session: current,
                         settings: std::mem::take(&mut v.desktop.settings),
                         state: v.connection.unwrap_or(Connection::Offline),
                     });
                 }
                 v.clear_account(w, cx);
                 v.session = Some(next.clone());
-                v.desktop.settings = device.settings;
-                v.connection = Some(device.state);
+                v.desktop.apply_delivery(settings.delivery, settings.tag);
+                v.desktop.keywords.clear();
+                v.desktop.keywords_loaded = false;
+                v.connection = Some(state);
                 v.restore_drafts(drafts);
                 v.replace_rooms(rooms);
-                v.desktop.pending.get_or_insert(target);
+                if v.desktop.pending.is_none() {
+                    v.desktop.pending = target;
+                }
                 v.check_recovery(next, w, cx);
                 v.refresh(w, cx);
             },
         );
+    }
+
+    pub(super) fn select_profile(&mut self, slot: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.desktop.pending = None;
+        self.switch_profile(slot, None, w, cx);
     }
 
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -623,7 +649,11 @@ impl Messenger {
             return;
         }
         if let Some(next) = switch {
-            self.switch_for_notice(next, w, cx);
+            if self.session.as_ref().is_some_and(|s| s.switch_blocked()) {
+                return;
+            }
+            let route = self.desktop.pending.take();
+            self.switch_profile(next.account_slot(), route, w, cx);
             return;
         }
         let Some(room) = self.rooms.iter().find(|r| r.id == target.room).cloned() else {

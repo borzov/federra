@@ -249,7 +249,11 @@ impl Messenger {
                             let _ = window.update(cx, |_, w, _| w.remove_window());
                             w.activate_window();
                             if let Change::SignOut(pause) = change {
-                                v.sign_out(*pause, w, cx);
+                                if *pause {
+                                    v.show_profiles(w, cx);
+                                } else {
+                                    v.sign_out(false, w, cx);
+                                }
                             } else {
                                 v.panel = Panel::DeleteAccount;
                                 v.error = None;

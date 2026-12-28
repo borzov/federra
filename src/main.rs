@@ -68,6 +68,7 @@ struct Messenger {
     opening_settings: bool,
     in_settings: bool,
     images: images::Images,
+    profiles: profiles::Picker,
     desktop: desktop_notifications::Desktop,
     account: Entity<InputState>,
     server: Entity<InputState>,
@@ -329,6 +330,7 @@ impl Messenger {
             restored: false,
             manager: Default::default(),
             accounts: None,
+            profiles: Default::default(),
             desktop: Default::default(),
             address: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(crate::tr::user_server_or_room_server())
@@ -604,8 +606,13 @@ impl Messenger {
             cx.emit(settings::Change::SignOut(pause));
             return;
         }
-        self.stop_call();
         let session = self.session.clone();
+        let slot = session.as_ref().filter(|_| pause).map(|s| s.account_slot());
+        if pause {
+            self.save_draft(cx);
+        } else {
+            self.stop_call();
+        }
         self.run_account_change(
             w,
             cx,
@@ -614,9 +621,10 @@ impl Messenger {
                 Some(client) => client.logout(),
                 None => forget_local_device(),
             },
-            |v, _, w, cx| {
+            move |v, _, w, cx| {
                 v.desktop.reset();
                 v.clear_account(w, cx);
+                v.parked_slot = slot;
                 v.login_ready(w, cx);
             },
         );
@@ -725,6 +733,17 @@ impl Messenger {
 
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_transient_state(w, cx);
+        self.profiles = Default::default();
+        self.settings_name = None;
+        for handle in [
+            self.settings_window.take(),
+            self.room_settings_window.take().map(|(_, h)| h),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
         self.accounts = None;
         self.show_accounts = false;
         self.locked = None;
@@ -1264,6 +1283,7 @@ mod pin_panel;
 mod playback;
 mod poll_panel;
 mod privacy;
+mod profiles;
 mod reaction_picker;
 mod rich_text;
 mod room_settings;

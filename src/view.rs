@@ -1291,7 +1291,7 @@ impl Messenger {
                             .id("sidebar-profile")
                             .tab_index(0)
                             .role(Role::Button)
-                            .aria_label(tr::account())
+                            .aria_label(tr::switch_or_add_account())
                             .cursor_pointer()
                             .flex_1()
                             .min_w_0()
@@ -1303,7 +1303,7 @@ impl Messenger {
                             .rounded_lg()
                             .hover(|d| d.bg(tone(0xeff4f9)))
                             .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
+                            .on_click(cx.listener(|v, _, w, cx| v.show_profiles(w, cx)))
                             .child(self.profile_photo(initial, cx).size(px(30.)).flex_none())
                             .child(
                                 div()
@@ -3497,6 +3497,7 @@ impl Render for Messenger {
             },
         )
         .children(self.room_actions(cx))
+        .children(self.profile_picker(cx))
         .when(drawer, |d| {
             d.child(self.drawer(docked, windowed, window, cx))
         })

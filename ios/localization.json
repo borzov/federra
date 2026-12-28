@@ -6,6 +6,9 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "switch_call_prompt": "Завершить звонок и сменить аккаунт?",
+    "manage_accounts": "Управление аккаунтами",
+    "add_account": "Добавить аккаунт",
     "a_saved_session_already_exists": "Уже есть сохранённая сессия",
     "accept": "Принять",
     "accept_terms_prompt": "Я принимаю Условия использования (нулевая терпимость к неприемлемому контенту) и Политику конфиденциальности",

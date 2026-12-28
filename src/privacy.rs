@@ -178,6 +178,7 @@ impl Messenger {
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.stop_call();
+        self.profiles = Default::default();
         self.privacy.locked = true;
         self.privacy.system_prompt_pending = true;
         self.privacy.failed = false;
