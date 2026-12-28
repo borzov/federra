@@ -72,6 +72,7 @@ struct Messenger {
     account_epoch: u64,
     locations: HashMap<String, profiles::Location>,
     desktop: desktop_notifications::Desktop,
+    profile_name: Entity<InputState>,
     account: Entity<InputState>,
     server: Entity<InputState>,
     target: Option<Arc<LoginTarget>>,
@@ -411,6 +412,8 @@ impl Messenger {
                     .placeholder(crate::tr::recovery_key())
                     .masked(true)
             }),
+            profile_name: cx
+                .new(|cx| InputState::new(window, cx).placeholder(tr::profile_local_name())),
             account: cx.new(|cx| InputState::new(window, cx).placeholder("@user:example.org")),
             target: None,
             registration: None,
@@ -792,6 +795,7 @@ impl Messenger {
             .update(cx, |field, cx| field.set_value("", w, cx));
         for input in [
             &self.search,
+            &self.profile_name,
             &self.account,
             &self.server,
             &self.address,

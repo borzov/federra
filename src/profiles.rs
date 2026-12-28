@@ -5,6 +5,13 @@ use element_native::AccountSummary;
 pub(super) struct Picker {
     rows: Vec<AccountSummary>,
     selected: usize,
+    manage: bool,
+    edit: Option<usize>,
+}
+impl Picker {
+    pub(super) fn visible(&self) -> bool {
+        !self.rows.is_empty()
+    }
 }
 
 pub(super) struct Location {
@@ -82,7 +89,10 @@ impl Messenger {
             move || s.account_profiles(),
             |v, rows, _, cx| {
                 if !v.privacy.locked {
-                    v.profiles = Picker { rows, selected: 0 };
+                    v.profiles = Picker {
+                        rows,
+                        ..Default::default()
+                    };
                     cx.notify();
                 }
             },
@@ -90,12 +100,36 @@ impl Messenger {
     }
 
     fn pick_profile(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let n = self.profiles.rows.len();
+        if index == n + 1 {
+            self.profiles.manage = !self.profiles.manage;
+            self.profiles.selected = 0;
+            cx.notify();
+            return;
+        }
+        if self.profiles.manage && index < n {
+            self.profiles.edit = Some(index);
+            let name = self.profiles.rows[index].name.clone();
+            self.profile_name.update(cx, |field, cx| {
+                field.set_value(name, w, cx);
+                field.focus(w, cx);
+            });
+            cx.notify();
+            return;
+        }
         let picker = std::mem::take(&mut self.profiles);
         cx.notify();
         let Some(session) = self.session.clone() else {
             return;
         };
-        let slot = picker.rows.get(index).map(|p| p.slot.clone());
+        let slot = picker
+            .rows
+            .get(index)
+            .filter(|p| !p.expired)
+            .map(|p| p.slot.clone());
         if slot.as_ref() == Some(&session.account_slot()) {
             return;
         }
@@ -104,9 +138,92 @@ impl Messenger {
             return;
         }
         match slot {
-            Some(slot) => self.select_profile(slot, w, cx),
+            Some(slot) => self.select_profile(slot, false, w, cx),
             None => self.sign_out(true, w, cx),
         }
+    }
+
+    fn edit_profiles(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&Session) -> Result<(), ChatError> + Send + 'static,
+    ) {
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        self.run(
+            w,
+            cx,
+            move || {
+                edit(&s)?;
+                s.account_profiles()
+            },
+            |v, rows, _, cx| {
+                if v.profiles.visible() && !v.privacy.locked {
+                    v.profiles = Picker {
+                        rows,
+                        manage: true,
+                        ..Default::default()
+                    };
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    fn leave_profile(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        let profile = self.profiles.rows[index].clone();
+        self.profiles = Default::default();
+        cx.notify();
+        if profile.slot == s.account_slot() {
+            if s.switch_blocked() {
+                self.error = Some(ChatError::Call);
+            } else {
+                self.panel = Panel::Logout;
+            }
+            return;
+        }
+        let epoch = self.account_epoch;
+        let message = format!(
+            "{} · {}\n{}",
+            profile.user,
+            profile.device,
+            tr::local_keys_will_be_removed_you_may()
+        );
+        let reply = w.prompt(
+            PromptLevel::Warning,
+            tr::sign_out_on_this_computer(),
+            Some(&message),
+            &[tr::cancel(), tr::sign_out_action()],
+            cx,
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            if !matches!(reply.await, Ok(1)) {
+                return;
+            }
+            let _ = this.update_in(cx, |v, w, cx| {
+                if v.account_epoch != epoch || v.privacy.locked {
+                    return;
+                }
+                v.run(
+                    w,
+                    cx,
+                    move || {
+                        s.logout_parked(profile.slot.clone())?;
+                        Ok(profile.slot)
+                    },
+                    |v, slot, _, cx| {
+                        v.remove_background(&slot);
+                        cx.notify();
+                    },
+                );
+            });
+        })
+        .detach();
     }
 
     pub(super) fn profile_key(
@@ -128,7 +245,15 @@ impl Messenger {
             }
             return false;
         }
-        let count = self.profiles.rows.len() + 1;
+        if self.profiles.edit.is_some() {
+            if key != "escape" {
+                return false;
+            }
+            self.profiles.edit = None;
+            cx.notify();
+            return true;
+        }
+        let count = self.profiles.rows.len() + 2;
         match key {
             "escape" => self.profiles = Default::default(),
             "up" => self.profiles.selected = (self.profiles.selected + count - 1) % count,
@@ -172,91 +297,185 @@ impl Messenger {
                     .text_color(tone(0x718196))
                     .child(tr::saved_accounts()),
             );
-        for i in 0..=rows.len() {
-            let mut row = div()
-                .id(("account-choice", i))
-                .test_support()
-                .role(Role::Button)
-                .flex()
-                .items_center()
-                .gap_2()
-                .p_2()
-                .rounded_lg()
-                .cursor_pointer()
-                .when(i == self.profiles.selected, |d| d.bg(tone(0xe6f2ff)))
-                .hover(|d| d.bg(tone(0xeff4f9)))
-                .on_click(cx.listener(move |v, _, w, cx| v.pick_profile(i, w, cx)));
-            if let Some(p) = rows.get(i) {
-                let active = p.slot == current;
-                let label = if rows.iter().filter(|r| r.user == p.user).count() > 1 {
-                    format!("{} · {}", p.user, p.device)
-                } else {
-                    p.user.clone()
-                };
-                row = row
-                    .aria_label(label.clone())
+        if let Some(i) = self.profiles.edit {
+            let p = &rows[i];
+            let slot = p.slot.clone();
+            let active = p.slot == current;
+            menu = menu.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .child(div().truncate().child(p.user.clone()))
+                    .child(div().text_sm().child(tr::profile_local_name()))
+                    .child(Input::new(&self.profile_name))
                     .child(
-                        div()
-                            .size(px(34.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(rgb(0x348eda))
-                            .text_color(rgb(0xffffff))
-                            .child(p.name.chars().take(1).collect::<String>().to_uppercase()),
+                        Button::new("save-profile")
+                            .label(tr::save())
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                let name = v.profile_name.read(cx).value().to_string();
+                                let slot = slot.clone();
+                                v.edit_profiles(w, cx, move |s| s.rename_account(slot, name));
+                            })),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(p.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(tone(0x718196))
-                                    .child(label),
-                            ),
-                    )
-                    .when(p.muted, |d| {
+                    .when(!p.expired, |d| {
                         d.child(
-                            div()
-                                .text_sm()
-                                .text_color(tone(0x718196))
-                                .child("◌")
-                                .id(("profile-muted", i))
-                                .aria_label(tr::notifications_muted()),
+                            Button::new("profile-notices")
+                                .ghost()
+                                .label(if active {
+                                    tr::notifications()
+                                } else {
+                                    tr::profile_notices()
+                                })
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    let slot = v.profiles.rows[i].slot.clone();
+                                    v.profiles = Default::default();
+                                    if active {
+                                        v.open_notification_settings(w, cx);
+                                    } else {
+                                        v.select_profile(slot, true, w, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("leave-profile")
+                                .ghost()
+                                .label(tr::sign_out_action())
+                                .on_click(
+                                    cx.listener(move |v, _, w, cx| v.leave_profile(i, w, cx)),
+                                ),
                         )
                     })
-                    .when_some(p.unread.filter(|n| *n > 0), |d, n| {
-                        d.child(
+                    .child(
+                        Button::new("back-profiles")
+                            .ghost()
+                            .label(tr::cancel())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.profiles.edit = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        } else {
+            for i in 0..rows.len() + 2 {
+                let mut row = div()
+                    .id(("account-choice", i))
+                    .test_support()
+                    .role(Role::Button)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .when(i == self.profiles.selected, |d| d.bg(tone(0xe6f2ff)))
+                    .hover(|d| d.bg(tone(0xeff4f9)))
+                    .on_click(cx.listener(move |v, _, w, cx| v.pick_profile(i, w, cx)));
+                if let Some(p) = rows.get(i) {
+                    let active = p.slot == current;
+                    let label = if p.expired {
+                        format!("{} · {}", p.user, tr::sign_in_again())
+                    } else if rows.iter().filter(|r| r.user == p.user).count() > 1 {
+                        format!("{} · {}", p.user, p.device)
+                    } else {
+                        p.user.clone()
+                    };
+                    row = row
+                        .aria_label(label.clone())
+                        .child(
                             div()
+                                .size(px(34.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_full()
                                 .bg(rgb(0x348eda))
                                 .text_color(rgb(0xffffff))
-                                .px_2()
-                                .text_sm()
-                                .child(n.to_string()),
+                                .child(p.name.chars().take(1).collect::<String>().to_uppercase()),
                         )
-                    })
-                    .when(active, |d| {
-                        d.child(div().text_color(tone(0x348eda)).child("✓"))
-                    });
-            } else {
-                row = row
-                    .aria_label(tr::add_account())
-                    .text_color(tone(0x348eda))
-                    .child("＋")
-                    .child(tr::add_account());
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(p.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(tone(0x718196))
+                                        .child(label),
+                                ),
+                        )
+                        .when(p.muted, |d| {
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(tone(0x718196))
+                                    .child("◌")
+                                    .id(("profile-muted", i))
+                                    .aria_label(tr::notifications_muted()),
+                            )
+                        })
+                        .when_some(p.unread.filter(|n| *n > 0), |d, n| {
+                            d.child(
+                                div()
+                                    .rounded_full()
+                                    .bg(rgb(0x348eda))
+                                    .text_color(rgb(0xffffff))
+                                    .px_2()
+                                    .text_sm()
+                                    .child(n.to_string()),
+                            )
+                        })
+                        .when(active, |d| {
+                            d.child(div().text_color(tone(0x348eda)).child("✓"))
+                        });
+                    if self.profiles.manage {
+                        for (up, j, glyph, title) in [
+                            (true, i.checked_sub(1), "↑", tr::profile_up()),
+                            (false, Some(i + 1), "↓", tr::profile_down()),
+                        ] {
+                            let Some(j) = j.filter(|j| *j < rows.len()) else {
+                                continue;
+                            };
+                            row = row.child(
+                                Button::new((if up { "profile-up" } else { "profile-down" }, i))
+                                    .compact()
+                                    .ghost()
+                                    .label(glyph)
+                                    .accessibility_label(title)
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        cx.stop_propagation();
+                                        let a = v.profiles.rows[i].slot.clone();
+                                        let b = v.profiles.rows[j].slot.clone();
+                                        v.edit_profiles(w, cx, move |s| s.reorder_accounts(a, b));
+                                    })),
+                            );
+                        }
+                    }
+                } else if i == rows.len() {
+                    row = row
+                        .aria_label(tr::add_account())
+                        .text_color(tone(0x348eda))
+                        .child("＋")
+                        .child(tr::add_account());
+                } else {
+                    let title = if self.profiles.manage {
+                        tr::done()
+                    } else {
+                        tr::manage_accounts()
+                    };
+                    row = row.aria_label(title).child(title);
+                }
+                menu = menu.child(row);
             }
-            menu = menu.child(row);
         }
         Some(
             div()

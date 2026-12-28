@@ -108,6 +108,7 @@ struct Inbox: View {
     @State private var selected: Chat?
     @State private var showAccount = false
     @State private var showProfiles = false
+    @State private var profileNotices = false
     @State private var returnSlot: String?
     @State private var privacy = ChatPrivacy(tag: nil)
     @State private var organization: OrganizationSelection?
@@ -210,11 +211,25 @@ struct Inbox: View {
                 }
                 .sheet(isPresented: $showProfiles) {
                     if let session {
-                        AccountPicker(session: session) { [weak session] slot in
+                        AccountPicker(session: session) { [weak session] action in
                             guard let session, self.session === session else { return }
                             showProfiles = false
-                            switchProfile(slot: slot)
+                            switch action {
+                            case .add: switchProfile()
+                            case .open(let slot): switchProfile(slot: slot)
+                            case .notices(let slot):
+                                if slot == session.accountSlot() { profileNotices = true }
+                                else { switchProfile(slot: slot, notices: true) }
+                            case .logout(let slot): signOut(session, slot: slot)
+                            }
                         }
+                    }
+                }
+                .sheet(isPresented: $profileNotices) {
+                    NavigationStack {
+                        Form { NoticeControls(notifications: notifications) }
+                            .navigationTitle("Уведомления")
+                            .toolbar { Button("Готово") { profileNotices = false } }
                     }
                 }
                 .sheet(item: $incoming) { request in
@@ -861,7 +876,26 @@ struct Inbox: View {
         } else { selected = room }
     }
 
-    private func switchProfile(_ route: NoticeRoute? = nil, slot: String? = nil) {
+    private func signOut(_ client: Session, slot: String) {
+        guard !busy, session === client, !lock.locked, phase == .active else { return }
+        if client.accountSlot() == slot {
+            guard !client.switchBlocked() else { failure = errorMessage(error: .Call); return }
+            logout(client)
+            return
+        }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await Task.detached { try client.logoutParked(slot: slot) }.value
+                guard session === client else { return }
+                locations[slot] = nil
+                await notifications.attach(client)
+            } catch { failure = errorMessage(error: error as? ChatError ?? .Storage) }
+        }
+    }
+
+    private func switchProfile(_ route: NoticeRoute? = nil, slot: String? = nil, notices: Bool = false) {
         guard !busy, phase == .active, !lock.locked, connection != .expired,
               session?.switchBlocked() != true else { return }
         if let route {
@@ -903,6 +937,7 @@ struct Inbox: View {
                 rooms = cached
                 session = next
                 restoreLocation(next, openRoom: route == nil)
+                profileNotices = notices
                 notifications.route = route
             } catch {
                 guard session === previous, notifications.route == route else { return }
@@ -969,6 +1004,7 @@ struct Inbox: View {
                 ? AccountLocation(tab: filter.tab, room: selected?.id) : nil
         }
         showProfiles = false
+        profileNotices = false
         returnSlot = nil
         retryNotice = nil
         switchNotice = nil

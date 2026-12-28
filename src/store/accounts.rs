@@ -593,6 +593,25 @@ impl Session {
         self.store.open_slot(id)
     }
 
+    /// Inactive sign-out must never replace or log out the foreground device.
+    pub fn logout_parked(&self, slot: String) -> Result<(), ChatError> {
+        let target = self.open_account(slot)?;
+        let id = target.store.slot;
+        target.logout()?;
+        let mut live = self
+            .store
+            .accounts
+            .live
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
+        live.remove(&id);
+        let index = index()?;
+        let mut slots = Slots::read(&index)?;
+        slots.parked.retain(|v| *v != id);
+        slots.order.retain(|v| *v != id);
+        slots.save(&index)
+    }
+
     /// Mobile has a single foreground sync consumer.
     pub fn activate_account(&self, active: Arc<Session>) -> Result<(), ChatError> {
         active.switch_device(self)?;

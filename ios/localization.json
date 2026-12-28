@@ -6,6 +6,11 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "sign_in_again": "Войти снова",
+    "profile_notices": "Перейти к уведомлениям аккаунта",
+    "profile_down": "Ниже",
+    "profile_up": "Выше",
+    "profile_local_name": "Название на этом устройстве",
     "switch_call_prompt": "Завершить звонок и сменить аккаунт?",
     "manage_accounts": "Управление аккаунтами",
     "add_account": "Добавить аккаунт",

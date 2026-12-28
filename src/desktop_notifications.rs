@@ -487,10 +487,19 @@ impl Messenger {
         true
     }
 
-    pub(super) fn switch_profile(
+    pub(super) fn remove_background(&mut self, slot: &str) {
+        self.desktop
+            .background
+            .retain(|b| b.session.account_slot() != slot);
+        self.desktop.generation = Arc::new(());
+        self.locations.remove(slot);
+    }
+
+    fn switch_profile(
         &mut self,
         slot: String,
         target: Option<Target>,
+        open_notices: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -571,17 +580,27 @@ impl Messenger {
                 v.restore_location(v.desktop.pending.is_none(), w, cx);
                 v.check_recovery(next, w, cx);
                 v.refresh(w, cx);
+                if open_notices {
+                    v.open_notification_settings(w, cx);
+                }
             },
         );
     }
 
-    pub(super) fn select_profile(&mut self, slot: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_profile(
+        &mut self,
+        slot: String,
+        open_notices: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.desktop.pending = None;
-        self.switch_profile(slot, None, w, cx);
+        self.switch_profile(slot, None, open_notices, w, cx);
     }
 
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.privacy.locked
+            || self.profiles.visible()
             || self.busy
             || !self.desktop.ready
             || self.connection == Some(Connection::Expired)
@@ -655,7 +674,7 @@ impl Messenger {
                 return;
             }
             let route = self.desktop.pending.take();
-            self.switch_profile(next.account_slot(), route, w, cx);
+            self.switch_profile(next.account_slot(), route, false, w, cx);
             return;
         }
         let Some(room) = self.rooms.iter().find(|r| r.id == target.room).cloned() else {
