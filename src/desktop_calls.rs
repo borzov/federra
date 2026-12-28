@@ -41,6 +41,7 @@ impl Messenger {
         } else {
             tr::voice_call()
         };
+        let epoch = self.account_epoch;
         let answer = w.prompt(
             PromptLevel::Info,
             label,
@@ -53,7 +54,9 @@ impl Messenger {
                 return;
             }
             let _ = this.update_in(cx, |v, w, cx| {
-                if v.privacy.locked || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                if v.account_epoch != epoch
+                    || v.privacy.locked
+                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
                 {
                     return;
                 }

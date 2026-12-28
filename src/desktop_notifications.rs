@@ -548,7 +548,12 @@ impl Messenger {
                     v.error = Some(ChatError::Revoked);
                     return;
                 }
-                if let Err(e) = current.switch_device(&next) {
+                let switched = if v.desktop.settings.delivery == Delivery::Off {
+                    next.activate_account(current.clone())
+                } else {
+                    current.switch_device(&next)
+                };
+                if let Err(e) = switched {
                     v.error = Some(e);
                     return;
                 }

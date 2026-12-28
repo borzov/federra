@@ -94,6 +94,7 @@ struct CallOverlay: ViewModifier {
     let session: Session?
     let rooms: [Chat]
     let system: SystemCalls?
+    @Binding var startingOrRecording: Bool
     @StateObject private var calls = Calls()
     @StateObject private var share = CallShare()
     @EnvironmentObject private var lock: AppLock
@@ -149,6 +150,9 @@ struct CallOverlay: ViewModifier {
                     }
                     try? await Task.sleep(for: .seconds(1))
                 }
+            }
+            .onChange(of: calls.starting || calls.recording || calls.request != nil, initial: true) {
+                startingOrRecording = calls.starting || calls.recording || calls.request != nil
             }
             .onDisappear { calls.stop(session) }
             .onChange(of: lock.locked) {

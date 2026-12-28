@@ -45,6 +45,7 @@ pub struct CallInfo {
 
 #[derive(Default)]
 pub(crate) struct Line {
+    pub(crate) background: bool,
     current: Option<CallInfo>,
     caller: String,
     seen_caller: bool,
@@ -56,6 +57,17 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    pub(crate) fn new(background: bool) -> Self {
+        Self {
+            background,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn busy(&mut self) -> bool {
+        self.info(now()).is_some_and(|c| !c.phase.terminal())
+    }
+
     pub(super) fn info(&mut self, at: u64) -> Option<CallInfo> {
         let current = self.current.as_mut()?;
         if current.phase.terminal() && at >= self.until {
@@ -72,7 +84,7 @@ impl Line {
     }
 
     fn ring(&mut self, call: CallInfo, caller: String, expires: u64, at: u64) -> bool {
-        if expires <= at || self.recent.contains(&call.id) {
+        if self.background || expires <= at || self.recent.contains(&call.id) {
             return false;
         }
         self.remember(call.id.clone());
@@ -102,6 +114,9 @@ impl Line {
         answering: Option<&str>,
         at: u64,
     ) -> Option<(String, oneshot::Receiver<()>)> {
+        if self.background {
+            return None;
+        }
         let current = self.info(at);
         let id = if let Some(event) = answering {
             let incoming = current?;
@@ -317,6 +332,16 @@ mod tests {
             30000,
             now,
         )
+    }
+
+    #[test]
+    fn background_line_rejects_ring_and_late_start() {
+        let mut line = Line::new(true);
+        assert!(!ring(&mut line, "old", 10));
+        assert!(line.begin("!r:x", false, None, 11).is_none());
+        line.background = false;
+        assert!(line.begin("!r:x", false, None, 12).is_some());
+        assert!(line.busy());
     }
 
     #[test]

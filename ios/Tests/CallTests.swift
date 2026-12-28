@@ -3,6 +3,16 @@ import WebKit
 @testable import Federra
 
 final class CallTests: XCTestCase {
+    func testDelayedAccountSwitchCannotEndAnotherCall() {
+        let pending = CallHandoff(owner: "A", call: "first", route: nil, slot: "B", notices: false)
+        var current = CallInfo(id: "first", room: "!room:test", phase: .active, video: false, seconds: 1)
+        XCTAssertTrue(pending.matches(owner: "A", current: current))
+        XCTAssertFalse(pending.matches(owner: "B", current: current))
+        current.id = "second"
+        XCTAssertFalse(pending.matches(owner: "A", current: current))
+        XCTAssertFalse(pending.matches(owner: "A", current: nil))
+    }
+
     func testRestrictCallNavigation() throws {
         let launch = try XCTUnwrap(URL(string: "http://127.0.0.1:12345/#one"))
         XCTAssertTrue(CallWindow.allows(launch, main: true, launch: launch))

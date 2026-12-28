@@ -368,6 +368,7 @@ impl Store {
             _lock: self._lock.try_clone().map_err(|_| ChatError::Storage)?,
         };
         let session = restore_device(store)?.ok_or(ChatError::Storage)?;
+        session.feed.set_background(true, || Ok(()))?;
         live.insert(slot, Arc::downgrade(&session));
         Ok(session)
     }
@@ -427,10 +428,9 @@ impl Session {
         {
             return Err(ChatError::Revoked);
         }
-        if self.switch_blocked() {
-            return Err(ChatError::Call);
-        }
-        slots.swap(&index, target.store.slot)?;
+        self.feed
+            .set_background(true, || slots.swap(&index, target.store.slot))?;
+        target.feed.set_background(false, || Ok(()))?;
         live.insert(self.store.slot, Arc::downgrade(self));
         Ok(())
     }
@@ -631,12 +631,14 @@ impl Session {
         } else {
             let index = index()?;
             let mut slots = Slots::read(&index)?;
-            slots.activate(
-                &index,
-                &device(slots.current)?,
-                &device(self.store.slot)?,
-                self.store.slot,
-            )
+            self.feed.set_background(false, || {
+                slots.activate(
+                    &index,
+                    &device(slots.current)?,
+                    &device(self.store.slot)?,
+                    self.store.slot,
+                )
+            })
         }
     }
 
@@ -652,7 +654,7 @@ impl Session {
         {
             return Err(ChatError::Existing);
         }
-        slots.park(&index)?;
+        self.feed.set_background(true, || slots.park(&index))?;
         self.stop_sending();
         Ok(())
     }

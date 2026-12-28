@@ -152,12 +152,13 @@ pub struct SyncFeed {
 impl SyncFeed {
     #[cfg(test)]
     pub(super) fn start(client: Client) -> Self {
-        Self::start_with_records(client, None)
+        Self::start_with_records(client, None, false)
     }
 
     pub(super) fn start_with_records(
         client: Client,
         records: Option<private::OwnedRecords>,
+        background: bool,
     ) -> Self {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
@@ -166,7 +167,7 @@ impl SyncFeed {
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
         let room_cache = Arc::new(std::sync::Mutex::new(RoomMetaCache::default()));
-        let calls = Arc::new(std::sync::Mutex::new(calls::Line::default()));
+        let calls = Arc::new(std::sync::Mutex::new(calls::Line::new(background)));
         let worker = tokio::spawn(listen(
             calls.clone(),
             presence.clone(),
@@ -246,9 +247,35 @@ impl Drop for SyncFeed {
 }
 
 #[derive(Default)]
-pub(super) struct FeedSlot(std::sync::Mutex<Option<Arc<SyncFeed>>>);
+pub(super) struct FeedSlot(
+    std::sync::Mutex<Option<Arc<SyncFeed>>>,
+    std::sync::atomic::AtomicBool,
+);
 
 impl FeedSlot {
+    // Hold the line across publication so that a late ring or start cannot slip past the guard.
+    pub(super) fn set_background(
+        &self,
+        background: bool,
+        commit: impl FnOnce() -> Result<(), ChatError>,
+    ) -> Result<(), ChatError> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut line = guard.as_ref().map(|feed| feed.line());
+        if background && line.as_mut().is_some_and(|l| l.busy()) {
+            return Err(ChatError::Call);
+        }
+        commit()?;
+        self.1
+            .store(background, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut line) = line {
+            if background {
+                line.shutdown();
+            }
+            line.background = background;
+        }
+        Ok(())
+    }
+
     pub(super) fn get(&self) -> Option<Arc<SyncFeed>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -300,6 +327,7 @@ impl Session {
                 Arc::new(SyncFeed::start_with_records(
                     self.client.clone(),
                     Some(self.owned_records()),
+                    self.feed.1.load(std::sync::atomic::Ordering::Relaxed),
                 ))
             })
             .clone()

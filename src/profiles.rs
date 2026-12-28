@@ -133,12 +133,52 @@ impl Messenger {
         if slot.as_ref() == Some(&session.account_slot()) {
             return;
         }
-        if session.switch_blocked() {
-            self.error = Some(ChatError::Call);
+        self.request_profile(slot, false, w, cx);
+    }
+
+    fn request_profile(
+        &mut self,
+        slot: Option<String>,
+        notices: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.session.clone() else {
+            return;
+        };
+        if let Some(call) = s.call_info().filter(|_| s.switch_blocked()) {
+            let epoch = self.account_epoch;
+            let reply = w.prompt(
+                PromptLevel::Warning,
+                tr::switch_call_prompt(),
+                None,
+                &[tr::cancel(), tr::end_call()],
+                cx,
+            );
+            cx.spawn_in(w, async move |this, cx| {
+                if !matches!(reply.await, Ok(1)) {
+                    return;
+                }
+                let _ = this.update_in(cx, |v, w, cx| {
+                    if v.account_epoch != epoch
+                        || v.privacy.locked
+                        || v.busy
+                        || v.inline_recording()
+                        || s.call_info().is_none_or(|c| c.id != call.id)
+                    {
+                        return;
+                    }
+                    s.end_call(call.id);
+                    if !s.switch_blocked() {
+                        v.request_profile(slot, notices, w, cx);
+                    }
+                });
+            })
+            .detach();
             return;
         }
         match slot {
-            Some(slot) => self.select_profile(slot, false, w, cx),
+            Some(slot) => self.select_profile(slot, notices, w, cx),
             None => self.sign_out(true, w, cx),
         }
     }
@@ -334,7 +374,7 @@ impl Messenger {
                                     if active {
                                         v.open_notification_settings(w, cx);
                                     } else {
-                                        v.select_profile(slot, true, w, cx);
+                                        v.request_profile(Some(slot), true, w, cx);
                                     }
                                 })),
                         )

@@ -91,6 +91,18 @@ private struct AccountContent<Content: View>: View {
     }
 }
 
+struct CallHandoff {
+    let owner: String
+    let call: String
+    let route: NoticeRoute?
+    let slot: String?
+    let notices: Bool
+
+    func matches(owner: String, current: CallInfo?) -> Bool {
+        self.owner == owner && current?.id == call && current?.phase.finished == false
+    }
+}
+
 struct Inbox: View {
     @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var phase
@@ -108,6 +120,8 @@ struct Inbox: View {
     @State private var selected: Chat?
     @State private var showAccount = false
     @State private var showProfiles = false
+    @State private var handoff: CallHandoff?
+    @State private var startingOrRecording = false
     @State private var profileNotices = false
     @State private var returnSlot: String?
     @State private var privacy = ChatPrivacy(tag: nil)
@@ -283,10 +297,10 @@ struct Inbox: View {
                 login.safeAreaInset(edge: .bottom) { statusMessages }
             }
         }
-        .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls))
+        .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, locked in
-            if locked { showProfiles = false }
+            if locked { showProfiles = false; handoff = nil }
             followNotice()
         }
         .onChange(of: phase) { _, phase in
@@ -295,6 +309,20 @@ struct Inbox: View {
         }
         .onChange(of: busy) { _, _ in followNotice() }
         .onChange(of: notifications.route) { _, _ in followNotice() }
+        .alert("Завершить звонок и сменить аккаунт?", isPresented: Binding(
+            get: { handoff != nil }, set: { if !$0 { handoff = nil } }
+        ), presenting: handoff) { request in
+            Button("Завершить звонок", role: .destructive) {
+                guard let session, phase == .active, !lock.locked, !busy, !startingOrRecording,
+                      request.route == notifications.route,
+                      request.matches(owner: session.accountSlot(), current: session.callInfo()) else { return }
+                session.endCall(id: request.call)
+                switchProfile(request.route, slot: request.slot, notices: request.notices)
+            }
+            Button("Отмена", role: .cancel) {
+                if notifications.route == request.route { notifications.route = nil }
+            }
+        }
         .alert("Переключить аккаунт для этого уведомления?", isPresented: Binding(
             get: { switchNotice != nil }, set: { if !$0 { switchNotice = nil } }
         ), presenting: switchNotice) { route in
@@ -818,7 +846,7 @@ struct Inbox: View {
     }
 
     private func followNotice(afterOnlineRefresh: Bool = false) {
-        guard let route = notifications.route, !showProfiles, !busy, checked, connection != .expired,
+        guard let route = notifications.route, handoff == nil, !showProfiles, !profileNotices, !busy, checked, connection != .expired,
               notifications.attached(to: session) else { switchNotice = nil; return }
         switch route.destination(notifications.settings, profiles: notifications.profiles,
                                  unlocked: phase == .active && !lock.locked) {
@@ -896,12 +924,19 @@ struct Inbox: View {
     }
 
     private func switchProfile(_ route: NoticeRoute? = nil, slot: String? = nil, notices: Bool = false) {
-        guard !busy, phase == .active, !lock.locked, connection != .expired,
-              session?.switchBlocked() != true else { return }
+        guard !busy, phase == .active, !lock.locked, connection != .expired else { return }
+        if startingOrRecording || notifications.systemCalls?.waitingForSync == true {
+            failure = errorMessage(error: .InUse)
+            return
+        }
+        if route == nil { notifications.route = nil }
+        if let session, let call = session.callInfo(), !call.phase.finished {
+            handoff = CallHandoff(owner: session.accountSlot(), call: call.id, route: route, slot: slot, notices: notices)
+            return
+        }
         if let route {
             guard notifications.route == route, route.tag != nil else { return }
         } else {
-            notifications.route = nil
             guard let slot else {
                 if let session { logout(session, pause: true) }
                 return
@@ -926,7 +961,8 @@ struct Inbox: View {
                     return (next, try next.cachedChats(), try next.savedDrafts())
                 }.value
                 guard session === previous, notifications.route == route, connection != .expired,
-                      phase == .active, !lock.locked else { return }
+                      phase == .active, !lock.locked, !startingOrRecording,
+                      notifications.systemCalls?.waitingForSync != true else { return }
                 if let tag = route?.tag {
                     try next.activateNotice(active: previous, tag: tag)
                 } else if let previous {
@@ -977,7 +1013,11 @@ struct Inbox: View {
     }
 
     private func logout(_ client: Session, pause: Bool = false) {
-        guard !busy else { return }
+        guard !busy, session === client else { return }
+        if startingOrRecording || client.switchBlocked() || notifications.systemCalls?.waitingForSync == true {
+            failure = errorMessage(error: .InUse)
+            return
+        }
         busy = true
         Task {
             defer { busy = false }
@@ -1004,6 +1044,7 @@ struct Inbox: View {
                 ? AccountLocation(tab: filter.tab, room: selected?.id) : nil
         }
         showProfiles = false
+        handoff = nil
         profileNotices = false
         returnSlot = nil
         retryNotice = nil

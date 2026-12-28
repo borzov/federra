@@ -48,6 +48,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     private weak var session: Session?
     private var tag = ""
     private var current: PushCall?
+    var waitingForSync: Bool { current?.matched == false }
     private var declined = FinishedCalls()
     private var finished = FinishedCalls()
     private var answer: CXAnswerCallAction?
