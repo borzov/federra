@@ -268,6 +268,10 @@ impl SyncFeed {
 
 #[uniffi::export]
 impl Session {
+    pub fn switch_blocked(&self) -> bool {
+        self.call_info().is_some_and(|c| !c.phase.terminal())
+    }
+
     pub fn call_info(&self) -> Option<CallInfo> {
         self.feed.get()?.line().info(now())
     }

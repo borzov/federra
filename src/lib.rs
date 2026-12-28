@@ -477,7 +477,7 @@ pub fn error_message(error: ChatError) -> String {
 #[derive(uniffi::Object)]
 pub struct Session {
     drafts: std::sync::OnceLock<drafts::Writer>,
-    feed: std::sync::OnceLock<Arc<SyncFeed>>,
+    feed: sync::FeedSlot,
     client: Client,
     runtime: Handle,
     store: store::Store,
@@ -516,7 +516,7 @@ impl Session {
             let mut rooms = self.client.joined_rooms();
             rooms.extend(self.client.invited_rooms());
             let me = self.client.user_id().ok_or(ChatError::Login)?;
-            let feed = self.feed.get().cloned();
+            let feed = self.feed.get();
             let blocked = organize::blocked_users(&self.client);
             let mut result = Vec::with_capacity(rooms.len());
             let mut to_load = Vec::new();

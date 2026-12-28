@@ -335,16 +335,44 @@ impl Store {
 }
 
 impl Session {
-    pub fn switch_device(&self, target: &Session) -> Result<(), ChatError> {
+    pub fn switch_device(self: &Arc<Self>, target: &Session) -> Result<(), ChatError> {
+        if !Arc::ptr_eq(&self.store.accounts, &target.store.accounts) {
+            return Err(ChatError::Storage);
+        }
+        let mut live = self
+            .store
+            .accounts
+            .live
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
         let index = index()?;
         let mut slots = Slots::read(&index)?;
         if slots.current != self.store.slot
-            || target.store.root != self.store.root
-            || target.store.saved()?.is_none()
+            || target.store.slot == self.store.slot
+            || !live
+                .get(&target.store.slot)
+                .is_some_and(|s| std::ptr::eq(s.as_ptr(), target))
         {
             return Err(ChatError::Storage);
         }
-        slots.swap(&index, target.store.slot)
+        let saved = target.store.saved()?.ok_or(ChatError::Storage)?;
+        let marker = target.store.bind_revocation_marker(saved.folder);
+        if marker
+            != target
+                .store
+                .root
+                .join(saved.folder.to_string())
+                .join("revoked")
+            || marker.try_exists().map_err(|_| ChatError::Storage)?
+        {
+            return Err(ChatError::Revoked);
+        }
+        if self.switch_blocked() {
+            return Err(ChatError::Call);
+        }
+        slots.swap(&index, target.store.slot)?;
+        live.insert(self.store.slot, Arc::downgrade(self));
+        Ok(())
     }
 }
 
@@ -406,6 +434,13 @@ impl Session {
         self.store.open_slot(id)
     }
 
+    /// Mobile has a single foreground sync consumer.
+    pub fn activate_account(&self, active: Arc<Session>) -> Result<(), ChatError> {
+        active.switch_device(self)?;
+        active.stop_sending();
+        Ok(())
+    }
+
     /// Called only after membership and the user's confirmation have been checked.
     pub fn activate_notice(
         &self,
@@ -414,9 +449,7 @@ impl Session {
     ) -> Result<(), ChatError> {
         self.require_notice_tag(&tag)?;
         if let Some(current) = active {
-            current.switch_device(self)?;
-            current.stop_sending();
-            Ok(())
+            self.activate_account(current)
         } else {
             let index = index()?;
             let mut slots = Slots::read(&index)?;
@@ -430,6 +463,9 @@ impl Session {
     }
 
     pub fn pause_account(&self) -> Result<(), ChatError> {
+        if self.switch_blocked() {
+            return Err(ChatError::Call);
+        }
         let index = index()?;
         let mut slots = Slots::read(&index)?;
         let saved = self.store.saved()?.ok_or(ChatError::Storage)?;

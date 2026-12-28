@@ -245,10 +245,20 @@ impl Drop for SyncFeed {
     }
 }
 
+#[derive(Default)]
+pub(super) struct FeedSlot(std::sync::Mutex<Option<Arc<SyncFeed>>>);
+
+impl FeedSlot {
+    pub(super) fn get(&self) -> Option<Arc<SyncFeed>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 impl Session {
     pub(super) fn stop_sending(&self) {
         self.runtime.block_on(async {
-            if let Some(feed) = self.feed.get() {
+            let stopped = self.feed.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(feed) = stopped {
                 feed.stop().await;
             }
             // A finishing sync must not re-enable a parked device's queue.
@@ -282,7 +292,10 @@ impl SyncFeed {
 impl Session {
     pub fn sync_feed(&self) -> Arc<SyncFeed> {
         self.feed
-            .get_or_init(|| {
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| {
                 let _guard = self.runtime.enter();
                 Arc::new(SyncFeed::start_with_records(
                     self.client.clone(),
@@ -689,7 +702,11 @@ fn shared_runtime_reuses_one_pool_and_session_drop_stops_sync_worker() {
         runtime: first.clone(),
         store: store::Store::lock(dir.path().into(), entry).unwrap(),
     };
+    let first_feed = session.sync_feed();
+    assert!(Arc::ptr_eq(&first_feed, &session.sync_feed()));
+    session.stop_sending();
     let feed = session.sync_feed();
+    assert!(!Arc::ptr_eq(&first_feed, &feed));
     drop(session);
     assert_eq!(
         first.block_on(async {

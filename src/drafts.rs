@@ -15,6 +15,7 @@ pub struct SavedDraft {
 }
 
 enum Job {
+    Flush(oneshot::Sender<()>),
     Save(Room, Option<ComposerDraft>, Option<OwnedEventId>),
     Load(
         Room,
@@ -51,6 +52,9 @@ impl Writer {
         let worker = runtime.spawn(async move {
             while let Some(job) = jobs.recv().await {
                 match job {
+                    Job::Flush(tx) => {
+                        let _ = tx.send(());
+                    }
                     Job::Load(room, root, tx) => {
                         let draft = room
                             .load_composer_draft(Some(&root))
@@ -133,6 +137,17 @@ impl Session {
     /// Load once at startup, before the composer accepts edits.
     pub fn saved_drafts(&self) -> Result<Vec<SavedDraft>, ChatError> {
         self.runtime.block_on(async {
+            // A live background session may still have the last keystroke queued.
+            if let Some(writer) = self.drafts.get() {
+                let (tx, rx) = oneshot::channel();
+                writer
+                    .sender
+                    .as_ref()
+                    .ok_or(ChatError::Storage)?
+                    .send(Job::Flush(tx))
+                    .map_err(|_| ChatError::Storage)?;
+                rx.await.map_err(|_| ChatError::Storage)?;
+            }
             let mut drafts = vec![];
             for room in self.client.joined_rooms() {
                 if let Some(draft) = room
@@ -286,6 +301,7 @@ fn async_writer_preserves_order_and_flushes_on_drop() {
     session
         .save_draft(id.clone(), "persisted".into(), None)
         .unwrap();
+    assert_eq!(session.saved_drafts().unwrap()[0].text, "persisted");
     drop(session);
 
     let persisted = runtime
