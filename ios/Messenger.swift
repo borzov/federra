@@ -106,6 +106,8 @@ struct Inbox: View {
     @State private var invitation: Chat?
     @State private var selected: Chat?
     @State private var showAccount = false
+    @State private var showProfiles = false
+    @State private var returnSlot: String?
     @State private var privacy = ChatPrivacy(tag: nil)
     @State private var organization: OrganizationSelection?
     @State private var confirmLogout = false
@@ -186,7 +188,7 @@ struct Inbox: View {
                                     Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
                                     Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
                                 }
-                                Button("Сменить или добавить аккаунт") { logout(session, pause: true) }.disabled(busy)
+                                Button("Сменить или добавить аккаунт") { showProfiles = true }.disabled(busy)
                                 logoutButton(session)
                                 NavigationLink("Удалить аккаунт") {
                                     AccountDeletion(session: session, busy: $busy) { error in
@@ -204,6 +206,15 @@ struct Inbox: View {
                     }
                     .safeAreaInset(edge: .bottom) { statusMessages }
                     .tabItem { Label("Настройки", systemImage: "gearshape") }.tag(true)
+                }
+                .sheet(isPresented: $showProfiles) {
+                    if let session {
+                        AccountPicker(session: session) { [weak session] slot in
+                            guard let session, self.session === session else { return }
+                            showProfiles = false
+                            switchProfile(slot: slot)
+                        }
+                    }
                 }
                 .sheet(item: $incoming) { request in
                     if let session {
@@ -258,7 +269,10 @@ struct Inbox: View {
         }
         .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls))
         .id(session.map(ObjectIdentifier.init))
-        .onChange(of: lock.locked) { _, _ in followNotice() }
+        .onChange(of: lock.locked) { _, locked in
+            if locked { showProfiles = false }
+            followNotice()
+        }
         .onChange(of: phase) { _, phase in
             if phase != .active { notifications.preview = nil }
             followNotice()
@@ -457,6 +471,13 @@ struct Inbox: View {
                     }
                 }
                 .disabled(busy)
+                .toolbar {
+                    if let returnSlot {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Отмена") { Task { await restore(slot: returnSlot) } }.disabled(busy)
+                        }
+                    }
+                }
                 .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
             }
         }
@@ -531,7 +552,12 @@ struct Inbox: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button { showProfiles = true } label: {
+                        Text(verbatim: session.deviceLabel().dropFirst().prefix(1).uppercased())
+                            .font(.headline).foregroundStyle(.white)
+                            .frame(width: 30, height: 30).background(.blue.gradient, in: Circle())
+                    }.accessibilityLabel("Сменить или добавить аккаунт").disabled(busy)
                     Button("Папки, архив и пространства", systemImage: "folder") {
                         organization = OrganizationSelection(action: .home)
                     }
@@ -569,6 +595,16 @@ struct Inbox: View {
             drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
             rooms = cached
             session = client
+            if client != nil {
+                returnSlot = nil
+                target = nil
+                password = ""
+                account = ""
+                server = ""
+                registrationToken = ""
+                registering = false
+                termsAccepted = false
+            }
             if client == nil { await notifications.attach(nil) }
             checked = true
         } catch let error as ChatError {
@@ -615,6 +651,7 @@ struct Inbox: View {
                     session = try await Task.detached { try target.signIn(password: secret) }.value
                 }
                 self.target = nil
+                returnSlot = nil
                 account = ""
                 server = ""
             } catch ChatError.Existing {
@@ -764,7 +801,7 @@ struct Inbox: View {
     }
 
     private func followNotice(afterOnlineRefresh: Bool = false) {
-        guard let route = notifications.route, !busy, checked, connection != .expired,
+        guard let route = notifications.route, !showProfiles, !busy, checked, connection != .expired,
               notifications.attached(to: session) else { switchNotice = nil; return }
         switch route.destination(notifications.settings, profiles: notifications.profiles,
                                  unlocked: phase == .active && !lock.locked) {
@@ -822,24 +859,43 @@ struct Inbox: View {
         } else { selected = room }
     }
 
-    private func switchProfile(_ route: NoticeRoute) {
-        guard !busy, let tag = route.tag, notifications.route == route,
-              phase == .active, !lock.locked else { return }
+    private func switchProfile(_ route: NoticeRoute? = nil, slot: String? = nil) {
+        guard !busy, phase == .active, !lock.locked, connection != .expired,
+              session?.switchBlocked() != true else { return }
+        if let route {
+            guard notifications.route == route, route.tag != nil else { return }
+        } else {
+            notifications.route = nil
+            guard let slot else {
+                if let session { logout(session, pause: true) }
+                return
+            }
+            guard let session, slot != session.accountSlot() else { return }
+        }
         let previous = session
         busy = true
         Task {
             defer { busy = false }
             do {
                 let (next, cached, saved) = try await Task.detached {
-                    guard let profile = try savedNoticeProfiles(active: previous).first(where: { $0.settings.tag == tag })
-                    else { throw ChatError.Notifications }
-                    let next = profile.session
-                    try next.checkNoticeTarget(tag: tag, room: route.room)
+                    let next: Session
+                    if let route, let tag = route.tag {
+                        guard let profile = try savedNoticeProfiles(active: previous).first(where: { $0.settings.tag == tag })
+                        else { throw ChatError.Notifications }
+                        next = profile.session
+                        try next.checkNoticeTarget(tag: tag, room: route.room)
+                    } else if let previous, let slot {
+                        next = try previous.openAccount(slot: slot)
+                    } else { throw ChatError.Storage }
                     return (next, try next.cachedChats(), try next.savedDrafts())
                 }.value
                 guard session === previous, notifications.route == route, connection != .expired,
                       phase == .active, !lock.locked else { return }
-                try next.activateNotice(active: previous, tag: tag)
+                if let tag = route?.tag {
+                    try next.activateNotice(active: previous, tag: tag)
+                } else if let previous {
+                    try next.activateAccount(active: previous)
+                } else { return }
                 clearAccount(keepRegistration: true)
                 drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
                 rooms = cached
@@ -848,7 +904,8 @@ struct Inbox: View {
             } catch {
                 guard session === previous, notifications.route == route else { return }
                 notifications.route = nil
-                retryNotice = route
+                if let route { retryNotice = route }
+                else { failure = errorMessage(error: error as? ChatError ?? .Storage) }
             }
         }
     }
@@ -888,11 +945,14 @@ struct Inbox: View {
                     if pause { try client.pauseAccount() } else { try client.logout() }
                 }.value
                 clearAccount(keepRegistration: pause)
+                if pause { returnSlot = client.accountSlot() }
             } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
         }
     }
 
     private func clearAccount(keepRegistration: Bool = false) {
+        showProfiles = false
+        returnSlot = nil
         retryNotice = nil
         switchNotice = nil
         password = ""

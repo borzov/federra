@@ -13,6 +13,7 @@ targets:
       - Resources
       - ../target/ios/Localized
       - Messenger.swift
+      - AccountPicker.swift
       - CallView.swift
       - CallShare.swift
       - SystemCalls.swift
