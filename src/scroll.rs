@@ -483,12 +483,12 @@ pub(crate) mod tests {
             let reply = w.find(("bubble", 2usize)).bounds();
             assert_eq!(next.left(), first.left());
             assert!(next.size.height < first.size.height);
-            assert_eq!(reply.size.height, px(32.));
+            assert_eq!(reply.size.height, px(30.));
             assert!(
                 (w.find("timeline").bounds().right() - reply.right() - px(10.)).abs() <= px(1.)
             );
-            assert!((next.top() - first.bottom() - px(4.)).abs() <= px(1.));
-            assert!((reply.top() - next.bottom() - px(4.)).abs() <= px(1.));
+            assert!((next.top() - first.bottom() - px(3.)).abs() <= px(1.));
+            assert!((reply.top() - next.bottom() - px(5.)).abs() <= px(1.));
         });
     }
 

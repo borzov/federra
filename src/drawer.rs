@@ -505,7 +505,7 @@ impl Messenger {
             Panel::Backup => (tr::key_backup(), self.account_panel(cx).into_any_element()),
             Panel::Appearance => (
                 tr::appearance(),
-                self.appearance_panel(cx).into_any_element(),
+                self.appearance_panel(w, cx).into_any_element(),
             ),
             Panel::Notifications => (
                 tr::notifications_title(),
@@ -1376,16 +1376,31 @@ mod window_tests {
             assert!(incoming.bottom() < outgoing.top());
             assert!(incoming.left() < outgoing.left() && incoming.right() < outgoing.right());
             assert!(delivery.right() <= outgoing.right() && delivery.bottom() <= outgoing.bottom());
+            for i in 0usize..4 {
+                let control = w.find(("color-control", i)).bounds();
+                assert!(control.left() >= area.left() && control.right() <= area.right());
+            }
             for id in [
                 "theme-choice",
+                "width-choice",
                 "font-choice",
                 "message-font",
-                "width-choice",
             ] {
+                if w.find(id).bounds().bottom() > area.bottom() {
+                    w.scroll(
+                        "info-panel",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                            gpui_kit::px(0.),
+                            gpui_kit::px(-240.),
+                        )),
+                        cx,
+                    );
+                    w.render_frame(cx);
+                }
                 let segment = w.find(id).bounds();
                 assert!(segment.left() >= area.left() && segment.right() <= area.right());
                 assert!(
-                    segment.bottom() <= area.bottom(),
+                    segment.top() >= area.top() && segment.bottom() <= area.bottom(),
                     "{id}: {segment:?} {area:?}"
                 );
             }

@@ -37,6 +37,8 @@ pub(super) struct Appearance {
     pattern: Pattern,
     background: Palette,
     ink: Palette,
+    // Incoming background/text, then outgoing background/text. None follows the theme.
+    bubbles: [Option<u32>; 4],
     interface: Typeface,
     messages: Typeface,
 }
@@ -315,7 +317,43 @@ fn appearance_row() -> Div {
     drawer::form_row().min_h(px(34.)).py_0()
 }
 
+fn luminance(c: u32) -> f64 {
+    let linear = |x: u32| {
+        let v = (x & 255) as f64 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
+}
+
+fn rgb24(c: Rgba) -> u32 {
+    let channel = |x: f32| (x * 255.).round() as u32;
+    channel(c.r) << 16 | channel(c.g) << 8 | channel(c.b)
+}
+
+pub(super) fn dark_fill(bg: Rgba) -> bool {
+    luminance(rgb24(bg)) < 0.179
+}
+
 impl Appearance {
+    pub(super) fn bubble_colors(&self, mine: bool) -> (Rgba, Rgba) {
+        let i = usize::from(mine) * 2;
+        let bg = self.bubbles[i]
+            .map(rgb)
+            .unwrap_or_else(|| tone(if mine { 0x0064ce } else { 0xffffff }));
+        let text = self.bubbles[i + 1].map(rgb).unwrap_or_else(|| {
+            if dark_fill(bg) {
+                rgb(0xffffff)
+            } else {
+                rgb(0x101010)
+            }
+        });
+        (bg, text)
+    }
+
     pub(super) fn wallpaper(&self, size: Size<Pixels>) -> Div {
         let background = div()
             .absolute()
@@ -437,7 +475,7 @@ impl Appearance {
         let size = self.message_size();
         d.font_family(self.messages.name())
             .text_size(size)
-            .line_height((size * 1.25).round())
+            .line_height((size * 1.22).round())
     }
 
     #[cfg(feature = "desktop-tests")]
@@ -793,9 +831,88 @@ impl Messenger {
             })
     }
 
-    pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
+    fn bubble_controls(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        use component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+        let mut group = drawer::form_group();
+        for (i, label) in [(0, tr::incoming_messages()), (2, tr::my_messages())] {
+            let (bg, fg) = self.appearance.bubble_colors(i == 2);
+            let a = luminance(rgb24(bg)) + 0.05;
+            let b = luminance(rgb24(fg)) + 0.05;
+            let hint = if a.max(b) / a.min(b) < 4.5 {
+                tr::low_text_contrast()
+            } else {
+                ""
+            };
+            let mut row = drawer::form_row().child(drawer::form_label(label, hint));
+            for (key, caption, color) in [
+                (i, tr::background_color(), bg),
+                (i + 1, tr::text_color(), fg),
+            ] {
+                let owner = cx.weak_entity();
+                let state = w.use_keyed_state(
+                    ("bubble-color", key),
+                    cx,
+                    |w, cx: &mut Context<ColorPickerState>| {
+                        cx.subscribe_in(
+                            &cx.entity(),
+                            w,
+                            move |_, _, event: &ColorPickerEvent, w, cx| {
+                                let ColorPickerEvent::Change(value) = event;
+                                let _ = owner.update(cx, |v, cx| {
+                                    let mut prefs = v.appearance.clone();
+                                    prefs.bubbles[key] = value.map(|h| rgb24(h.to_rgb()));
+                                    v.change_appearance(prefs, w, cx);
+                                });
+                            },
+                        )
+                        .detach();
+                        ColorPickerState::new(w, cx).default_value(color)
+                    },
+                );
+                if !state.read(cx).is_open()
+                    && state.read(cx).value().map(|h| rgb24(h.to_rgb())) != Some(rgb24(color))
+                {
+                    state.update(cx, |v, cx| v.set_value(color, w, cx));
+                }
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_sm()
+                        .child(if key == i {
+                            tr::background_color()
+                        } else {
+                            tr::text()
+                        })
+                        .child(
+                            div().id(("color-control", key)).test_support().child(
+                                ColorPicker::new(&state)
+                                    .accessibility_label(format!("{label} · {caption}"))
+                                    .featured_colors(
+                                        [
+                                            0xffffff, 0x101010, 0x0064ce, 0xedffd9, 0x15522f,
+                                            0xfce6ea, 0x202c38,
+                                        ]
+                                        .map(|c| rgb(c).into())
+                                        .to_vec(),
+                                    ),
+                            ),
+                        ),
+                );
+            }
+            if i > 0 {
+                group = group.child(drawer::separator())
+            }
+            group = group.child(row);
+        }
+        group
+    }
+
+    pub(super) fn appearance_panel(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let current = &self.appearance;
         let contrast = tr::increase_contrast();
+        let colors = self.bubble_controls(w, cx);
         use component::tab::{Tab, TabBar};
         let group =
             |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
@@ -827,12 +944,32 @@ impl Messenger {
             .flex()
             .flex_col()
             .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(drawer::heading(tr::messages()).py_0())
+                    .child(
+                        Button::new("reset-colors")
+                            .compact()
+                            .ghost()
+                            .disabled(current.bubbles == [None; 4])
+                            .label(tr::reset_colors())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let mut prefs = v.appearance.clone();
+                                prefs.bubbles = [None; 4];
+                                v.change_appearance(prefs, w, cx);
+                            })),
+                    ),
+            )
+            .child(
                 self.message_preview(cx)
                     .rounded(px(12.))
                     .border_1()
                     .border_color(appearance::surface_border())
                     .py(px(4.)),
             )
+            .child(colors.mt(px(6.)))
             .child(
                 drawer::form_group()
                     .mt(px(6.))
@@ -986,6 +1123,15 @@ mod tests {
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(816.), gpui_kit::px(566.)));
         cx.update(|w, cx| {
             w.render_frame(cx);
+            w.scroll(
+                "info-panel",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-460.),
+                )),
+                cx,
+            );
+            w.render_frame(cx);
             assert!(
                 w.find("wallpaper-ink").bounds().bottom() <= w.find("info-panel").bounds().bottom(),
                 "{:?} {:?}",
@@ -1040,6 +1186,30 @@ mod tests {
     }
 
     #[test]
+    fn bubble_colors_are_independent_and_old_preferences_still_load() {
+        let mut settings = Appearance::load(br#"{"language":"ru"}"#).unwrap();
+        assert_eq!(settings.bubbles, [None; 4]);
+        settings.bubbles = [
+            Some(0xffcc88),
+            Some(0x39290b),
+            Some(0x144098),
+            Some(0xeeeeff),
+        ];
+        let saved = Appearance::load(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved.bubble_colors(false),
+            (super::rgb(0xffcc88), super::rgb(0x39290b))
+        );
+        assert_eq!(
+            saved.bubble_colors(true),
+            (super::rgb(0x144098), super::rgb(0xeeeeff))
+        );
+        settings.bubbles = [Some(0x101010), None, Some(0xfafafa), None];
+        assert_eq!(settings.bubble_colors(false).1, super::rgb(0xffffff));
+        assert_eq!(settings.bubble_colors(true).1, super::rgb(0x101010));
+    }
+
+    #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
             high_contrast: true,
@@ -1064,22 +1234,13 @@ mod tests {
             pattern: super::Pattern::Waves,
             background: super::Palette::Lilac,
             ink: super::Palette::Mint,
+            bubbles: [None; 4],
         };
         assert!(
             serde_json::from_slice::<Appearance>(&serde_json::to_vec(&settings).unwrap()).unwrap()
                 == settings
         );
-        fn luminance(c: u32) -> f64 {
-            let linear = |x: u32| {
-                let v = (x & 255) as f64 / 255.;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
-        }
+        use super::luminance;
         assert!(Appearance::default().pattern == super::Pattern::Solid);
         for night in [false, true] {
             for contrast in [false, true] {

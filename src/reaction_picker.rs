@@ -150,23 +150,6 @@ impl Messenger {
                         .child(format!("+{extra}")),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .size(px(22.))
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(if blue {
-                        rgba(0xffffff22)
-                    } else {
-                        tone(0xe7f1fa)
-                    })
-                    .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
-                    .text_xs()
-                    .child("+"),
-            )
             .into_any_element()
     }
 
