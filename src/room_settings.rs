@@ -202,36 +202,61 @@ impl Messenger {
         let Some(chat) = self.rooms.iter().find(|r| r.id == settings.id) else {
             return div();
         };
-        let sections: [(&str, &[u8], u32, &str); 5] = [
+        let sections: [(&str, &[u8], u32, &[&str]); 5] = [
             (
                 tr::overview(),
                 include_bytes!("icons/users.svg"),
                 0x858c97,
-                "описание название фото избранное description name photo favorites",
+                &[
+                    "описание название фото избранное description name photo favorites",
+                    tr::description(),
+                    tr::name(),
+                    tr::photo(),
+                    tr::favorite(),
+                ],
             ),
             (
                 tr::addresses(),
                 include_bytes!("icons/link.svg"),
                 0xaa57df,
-                "ссылка каталог публикация alias link directory publish",
+                &[
+                    "ссылка каталог публикация alias link directory publish",
+                    tr::copy_link(),
+                    tr::list_in_directory(),
+                    tr::publication(),
+                    tr::publish(),
+                    tr::name_or_alias_server(),
+                ],
             ),
             (
                 tr::security(),
                 include_bytes!("icons/lock-keyhole.svg"),
                 0xff5148,
-                "доступ шифрование история вступление пространства запрос access encryption history join spaces knock",
+                &[
+                    "доступ шифрование история вступление пространства запрос access encryption history join spaces knock",
+                    tr::access(),
+                    tr::end_to_end_encryption(),
+                    tr::who_can_read_history(),
+                    tr::who_can_join(),
+                    tr::space_members(),
+                ],
             ),
             (
                 tr::permissions(),
                 include_bytes!("icons/key-round.svg"),
                 0xd78b28,
-                "роли редактирование права roles edit permissions",
+                &[
+                    "роли редактирование права roles edit permissions",
+                    tr::members_and_roles(),
+                    tr::edit_room(),
+                    tr::editing(),
+                ],
             ),
             (
                 tr::notifications_title(),
                 include_bytes!("icons/bell.svg"),
                 0x308be9,
-                "звук sound",
+                &["звук sound", tr::sound_alerts_banners(), tr::custom_sound()],
             ),
         ];
         let title = format!("{} — {}", sections[settings.section].0, chat.title);
@@ -250,7 +275,7 @@ impl Messenger {
         let mut found = false;
         for (i, (label, icon, color, tags)) in sections.into_iter().enumerate() {
             if label.to_lowercase().contains(&query)
-                || tags.contains(&query)
+                || tags.iter().any(|tag| tag.to_lowercase().contains(&query))
                 || (i == 0 && chat.title.to_lowercase().contains(&query))
             {
                 found = true;
@@ -1059,7 +1084,9 @@ mod tests {
             assert!(view.read(cx).group_editing());
             w.click("cancel-group", cx);
             view.update(cx, |v, cx| {
-                v.search.update(cx, |f, cx| f.set_value("история", w, cx));
+                v.search.update(cx, |f, cx| {
+                    f.set_value(crate::tr::who_can_read_history(), w, cx)
+                });
                 v.address.update(cx, |f, cx| f.set_value("draft", w, cx));
                 v.finish_alias(None, w, cx);
                 v.finish_alias(Some("previous"), w, cx);
