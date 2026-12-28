@@ -616,10 +616,13 @@ impl Messenger {
         }
         let session = self.session.clone();
         let slot = session.as_ref().filter(|_| pause).map(|s| s.account_slot());
+        if session.as_ref().is_some_and(|s| s.switch_blocked()) {
+            self.error = Some(ChatError::Call);
+            cx.notify();
+            return;
+        }
         if pause {
             self.save_draft(cx);
-        } else {
-            self.stop_call();
         }
         self.run_account_change(
             w,

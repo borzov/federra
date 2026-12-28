@@ -1330,6 +1330,12 @@ impl Messenger {
                                                 .child(user.to_owned()),
                                         )
                                     }),
+                            )
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/chevron-up.svg"))
+                                    .size(px(14.))
+                                    .text_color(tone(0x718196)),
                             ),
                     )
                     .child(

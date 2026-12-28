@@ -87,8 +87,9 @@ impl Messenger {
             w,
             cx,
             move || s.account_profiles(),
-            |v, rows, _, cx| {
+            |v, rows, w, cx| {
                 if !v.privacy.locked {
+                    v.focus.focus(w, cx);
                     v.profiles = Picker {
                         rows,
                         ..Default::default()
@@ -199,8 +200,9 @@ impl Messenger {
                 edit(&s)?;
                 s.account_profiles()
             },
-            |v, rows, _, cx| {
+            |v, rows, w, cx| {
                 if v.profiles.visible() && !v.privacy.locked {
+                    v.focus.focus(w, cx);
                     v.profiles = Picker {
                         rows,
                         manage: true,
@@ -289,6 +291,7 @@ impl Messenger {
             if key != "escape" {
                 return false;
             }
+            self.focus.focus(w, cx);
             self.profiles.edit = None;
             cx.notify();
             return true;
@@ -391,7 +394,8 @@ impl Messenger {
                         Button::new("back-profiles")
                             .ghost()
                             .label(tr::cancel())
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                v.focus.focus(w, cx);
                                 v.profiles.edit = None;
                                 cx.notify();
                             })),
@@ -458,7 +462,12 @@ impl Messenger {
                                 div()
                                     .text_sm()
                                     .text_color(tone(0x718196))
-                                    .child("◌")
+                                    .child(
+                                        svg()
+                                            .data(include_bytes!("icons/bell-off.svg"))
+                                            .size(px(15.))
+                                            .text_color(tone(0x718196)),
+                                    )
                                     .id(("profile-muted", i))
                                     .aria_label(tr::notifications_muted()),
                             )
@@ -524,7 +533,8 @@ impl Messenger {
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|v, _, _, cx| {
+                    cx.listener(|v, _, w, cx| {
+                        v.focus.focus(w, cx);
                         v.profiles = Default::default();
                         cx.stop_propagation();
                         cx.notify();
@@ -561,6 +571,15 @@ fn picker_handles_duplicate_users_and_escape_without_changing_the_chat() {
     cx.update(|w, cx| {
         w.render_frame(cx);
         assert!(w.try_find(("account-choice", 2usize)).is_some());
+        w.click(("account-choice", 3usize), cx);
+        w.render_frame(cx);
+        assert!(view.read(cx).profiles.manage);
+        w.click(("account-choice", 1usize), cx);
+        w.render_frame(cx);
+        assert_eq!(view.read(cx).profiles.edit, Some(1));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(view.read(cx).profiles.edit.is_none());
         w.press("down", cx);
         assert_eq!(view.read(cx).profiles.selected, 1);
         w.press("escape", cx);

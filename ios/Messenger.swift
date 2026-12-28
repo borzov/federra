@@ -167,6 +167,7 @@ struct Inbox: View {
                 TabView(selection: $showAccount) {
                     NavigationStack { AccountContent(account: activeAccount, content: chats) }
                         .safeAreaInset(edge: .bottom) { statusMessages }
+                        .background(AccountTabHold { if !busy && !lock.locked { showProfiles = true } })
                         .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }.tag(false)
                     NavigationStack {
                         AccountContent(account: activeAccount) { session in
@@ -221,6 +222,7 @@ struct Inbox: View {
                         .navigationTitle("Настройки")
                     }
                     .safeAreaInset(edge: .bottom) { statusMessages }
+                    .background(AccountTabHold { if !busy && !lock.locked { showProfiles = true } })
                     .tabItem { Label("Настройки", systemImage: "gearshape") }.tag(true)
                 }
                 .sheet(isPresented: $showProfiles) {
@@ -308,6 +310,9 @@ struct Inbox: View {
             followNotice()
         }
         .onChange(of: busy) { _, _ in followNotice() }
+        .onChange(of: showProfiles || profileNotices) { _, visible in
+            if !visible { followNotice() }
+        }
         .onChange(of: notifications.route) { _, _ in followNotice() }
         .alert("Завершить звонок и сменить аккаунт?", isPresented: Binding(
             get: { handoff != nil }, set: { if !$0 { handoff = nil } }

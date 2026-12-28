@@ -126,3 +126,38 @@ struct AccountPicker: View {
         }
     }
 }
+
+// SwiftUI tabItem does not forward long presses. Keep the regular Settings tap.
+struct AccountTabHold: UIViewControllerRepresentable {
+    let open: () -> Void
+
+    final class Observer: UIViewController, UIGestureRecognizerDelegate {
+        var open: (() -> Void)?
+        private lazy var hold = UILongPressGestureRecognizer(target: self, action: #selector(held))
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hold.delegate = self
+            tabBarController?.tabBar.addGestureRecognizer(hold)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            hold.view?.removeGestureRecognizer(hold)
+            super.viewWillDisappear(animated)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let bar = gestureRecognizer.view as? UITabBar, bar.items?.count == 2,
+                  traitCollection.userInterfaceIdiom == .phone else { return false }
+            let right = touch.location(in: bar).x >= bar.bounds.midX
+            return right == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
+        }
+
+        @objc private func held() {
+            if hold.state == .began { open?() }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Observer { Observer() }
+    func updateUIViewController(_ observer: Observer, context: Context) { observer.open = open }
+}
