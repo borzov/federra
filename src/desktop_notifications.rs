@@ -63,6 +63,13 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
+    pub(super) fn background_profile(&self, slot: &str) -> Option<Arc<Session>> {
+        self.background
+            .iter()
+            .find(|b| b.state != Connection::Expired && b.session.account_slot() == slot)
+            .map(|b| b.session.clone())
+    }
+
     pub(super) fn apply_delivery(&mut self, delivery: Delivery, tag: String) {
         self.generation = Arc::new(());
         self.settings = NoticeSettings { delivery, tag };

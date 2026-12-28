@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Change {
     OpenNotifications,
     RefreshRooms,
+    ProfileChanged,
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
@@ -35,26 +36,6 @@ impl Messenger {
                 field.set_submit_on_enter(!self.appearance.modified_enter, cx)
             });
         }
-    }
-
-    pub(super) fn load_settings_name(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.session.clone() else {
-            return;
-        };
-        let request = cx.background_spawn(async move {
-            let page = s
-                .manage(element_native::Manage::Profile, String::new())
-                .ok()?;
-            page.rows.get(1).map(|row| row.label.clone())
-        });
-        cx.spawn(async move |this, cx| {
-            let name = request.await;
-            let _ = this.update(cx, |v, cx| {
-                v.settings_name = name.filter(|n| n != tr::no_name_set());
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -136,7 +117,7 @@ impl Messenger {
                 v.desktop.ready = main.desktop.ready;
                 v.desktop.settings.delivery = main.desktop.settings.delivery;
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
-                v.load_settings_name(cx);
+                v.settings_name = main.settings_name.clone();
                 if section == Panel::Notifications {
                     v.load_notification_keywords(w, cx);
                 }
@@ -218,6 +199,7 @@ impl Messenger {
                     }
                     match change {
                         Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        Change::ProfileChanged => v.images.clear_avatar(None, cx),
                         Change::RefreshRooms => v.refresh(w, cx),
                         Change::Appearance(value) => {
                             v.reader_list = None;

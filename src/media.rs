@@ -460,6 +460,24 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
 }
 
 impl Session {
+    pub fn profile_thumbnail(&self) -> Result<(Option<String>, Option<Vec<u8>>), ChatError> {
+        use ruma::api::client::profile::{AvatarUrl, DisplayName};
+        self.runtime.block_on(async {
+            let profile = self
+                .client
+                .account()
+                .fetch_user_profile()
+                .await
+                .map_err(|_| ChatError::Network)?;
+            let name = profile.get_static::<DisplayName>().ok().flatten();
+            let photo = match profile.get_static::<AvatarUrl>().ok().flatten() {
+                Some(uri) => avatar_data(&self.client, uri).await.ok(),
+                None => None,
+            };
+            Ok((name, photo))
+        })
+    }
+
     /// None selects the signed-in user's profile. Room photos require membership.
     pub fn avatar_thumbnail(&self, id: Option<&str>) -> Result<Vec<u8>, ChatError> {
         self.load_avatar(id, None)

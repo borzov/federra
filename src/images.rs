@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Avatar(Option<String>),
+    Profile(String),
     Member(String, String),
     Attachment(String, String),
 }
 
 #[derive(Default)]
 pub(super) struct Images {
+    pub(super) profile_names: HashMap<String, String>,
     ready: HashMap<Key, (Instant, Option<Arc<RenderImage>>)>,
     pending: HashMap<Key, Task<()>>,
 }
@@ -43,6 +45,7 @@ impl Images {
 
     pub(super) fn clear(&mut self, cx: &mut App) {
         self.pending.clear();
+        self.profile_names.clear();
         for (_, (_, image)) in self.ready.drain() {
             if let Some(image) = image {
                 cx.drop_image(image, None);
@@ -109,7 +112,10 @@ impl Images {
 
 impl Messenger {
     fn load_image(&mut self, key: Key, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = (match &key {
+            Key::Profile(slot) => self.desktop.background_profile(slot),
+            _ => self.session.clone(),
+        }) else {
             return;
         };
         if self.images.pending.len() >= 3
@@ -122,23 +128,41 @@ impl Messenger {
         let renderer = cx.svg_renderer();
         let request = key.clone();
         let task = cx.background_spawn(async move {
+            let mut profile_name = None;
             let bytes = match request {
+                Key::Avatar(None) | Key::Profile(_) => {
+                    session.profile_thumbnail().and_then(|(name, data)| {
+                        profile_name = Some(name.filter(|s| !s.trim().is_empty()));
+                        data.ok_or(ChatError::Attachment)
+                    })
+                }
                 Key::Member(room, user) => session.member_thumbnail(&room, &user),
                 Key::Avatar(room) => session.avatar_thumbnail(room.as_deref()),
                 Key::Attachment(room, event) => session.inline_thumbnail(&room, &event),
             };
-            bytes.and_then(|data| {
+            let image = bytes.and_then(|data| {
                 Image::from_bytes(ImageFormat::Png, data)
                     .to_image_data(renderer)
                     .map_err(|_| ChatError::Attachment)
-            })
+            });
+            (profile_name, image)
         });
         self.images.pending.insert(
             key.clone(),
             cx.spawn(async move |this, cx| {
-                let image = task.await;
+                let (name, image) = task.await;
                 let _ = this.update(cx, |v, cx| {
                     v.images.pending.remove(&key);
+                    if let Some(name) = name {
+                        if let Key::Profile(slot) = &key {
+                            v.images.profile_names.remove(slot);
+                            if let Some(name) = name {
+                                v.images.profile_names.insert(slot.clone(), name);
+                            }
+                        } else {
+                            v.settings_name = name;
+                        }
+                    }
                     v.images.finish(key, image, cx);
                     cx.notify();
                 });
@@ -153,7 +177,7 @@ impl Messenger {
         fallback: impl IntoElement,
         cx: &Context<Self>,
     ) -> Div {
-        let avatar = matches!(key, Key::Avatar(_) | Key::Member(..));
+        let avatar = !matches!(key, Key::Attachment(..));
         let slot = match self.images.cached(&key) {
             Some(Some(image)) => slot.child(
                 img(image.clone())
@@ -415,22 +439,34 @@ impl Messenger {
         )
     }
     pub(super) fn profile_photo(&self, initial: String, cx: &Context<Self>) -> Div {
-        self.image_slot(
-            div()
-                .size(px(84.))
-                .rounded_full()
-                .border_1()
-                .border_color(appearance::media_outline())
-                .bg(rgb(0x599bd8))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_3xl()
-                .text_color(rgb(0xffffff)),
-            Key::Avatar(None),
-            initial,
-            cx,
-        )
+        self.account_photo(initial, None, cx)
+    }
+
+    pub(super) fn account_photo(
+        &self,
+        initial: String,
+        background: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let photo = div()
+            .size(px(84.))
+            .rounded_full()
+            .border_1()
+            .border_color(appearance::media_outline())
+            .bg(rgb(0x599bd8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_3xl()
+            .text_color(rgb(0xffffff));
+        if let Some(slot) = background {
+            if self.desktop.background_profile(slot).is_none() {
+                return photo.child(initial);
+            }
+            self.image_slot(photo, Key::Profile(slot.to_owned()), initial, cx)
+        } else {
+            self.image_slot(photo, Key::Avatar(None), initial, cx)
+        }
     }
 
     pub(super) fn avatar(&self, chat: &Chat, size: f32, cx: &Context<Self>) -> Div {

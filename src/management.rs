@@ -472,7 +472,10 @@ impl Messenger {
             return;
         }
         let route = action.clone();
-        let profile_changed = matches!(action, Manage::Avatar | Manage::RemoveAvatar);
+        let profile_changed = matches!(
+            action,
+            Manage::Avatar | Manage::RemoveAvatar | Manage::RenameProfile
+        );
         self.run(
             w,
             cx,
@@ -484,6 +487,9 @@ impl Messenger {
                 };
                 if profile_changed {
                     v.images.clear_avatar(None, cx);
+                    if v.in_settings {
+                        cx.emit(settings::Change::ProfileChanged);
+                    }
                 }
                 if matches!(route, Manage::Invite { .. }) {
                     v.invite_succeeded(w, cx);
@@ -506,7 +512,6 @@ impl Messenger {
                     {
                         v.manager = Default::default();
                         v.panel = parent;
-                        v.load_settings_name(cx);
                         cx.notify();
                         return;
                     }

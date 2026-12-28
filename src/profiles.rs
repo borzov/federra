@@ -1,6 +1,16 @@
 use super::*;
 use element_native::AccountSummary;
 
+fn profile_title<'a>(user: &str, alias: &'a str, name: Option<&'a str>) -> &'a str {
+    if user.trim_start_matches('@').split(':').next() == Some(alias) {
+        name.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(alias)
+    } else {
+        alias
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
     rows: Vec<AccountSummary>,
@@ -425,19 +435,20 @@ impl Messenger {
                     } else {
                         p.user.clone()
                     };
+                    let name = if active {
+                        self.settings_name.as_deref()
+                    } else {
+                        self.images.profile_names.get(&p.slot).map(String::as_str)
+                    };
+                    let title = profile_title(&p.user, &p.name, name);
+                    let initial = title.chars().take(1).collect::<String>().to_uppercase();
                     row = row
-                        .aria_label(label.clone())
+                        .aria_label(format!("{title} · {label}"))
                         .child(
-                            div()
+                            self.account_photo(initial, (!active).then_some(p.slot.as_str()), cx)
                                 .size(px(34.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(rgb(0x348eda))
-                                .text_color(rgb(0xffffff))
-                                .child(p.name.chars().take(1).collect::<String>().to_uppercase()),
+                                .text_base()
+                                .flex_none(),
                         )
                         .child(
                             div()
@@ -447,7 +458,7 @@ impl Messenger {
                                     div()
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(p.name.clone()),
+                                        .child(title.to_owned()),
                                 )
                                 .child(
                                     div()
@@ -586,4 +597,23 @@ fn picker_handles_duplicate_users_and_escape_without_changing_the_chat() {
         assert!(view.read(cx).profiles.rows.is_empty());
         assert!(view.read(cx).current.is_some());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_title;
+    #[test]
+    fn profile_title_prefers_a_local_alias_then_the_matrix_name() {
+        let user = "@boris:example.org";
+        assert_eq!(
+            profile_title(user, "boris", Some("Борис Петров")),
+            "Борис Петров"
+        );
+        assert_eq!(
+            profile_title(user, "Работа", Some("Борис Петров")),
+            "Работа"
+        );
+        assert_eq!(profile_title(user, "boris", Some("  ")), "boris");
+        assert_eq!(profile_title(user, "boris", None), "boris");
+    }
 }
