@@ -94,7 +94,9 @@ for size in 16 32 128 256 512; do
     sips -Z "$size" "$icon" --out "$base.png" >/dev/null
     sips -Z "$((size*2))" "$icon" --out "$base@2x.png" >/dev/null
 done
-iconutil -c icns "$work/icon.iconset" -o "$res/Federra.icns"
+# Give macOS a new resource name when the notification icon artwork changes.
+icon_file="Federra-$(shasum -a 256 "$icon" | cut -c1-12).icns"
+iconutil -c icns "$work/icon.iconset" -o "$res/$icon_file"
 python3 scripts/localize.py macos "$res"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
@@ -102,7 +104,7 @@ plutil -insert CFBundleExecutable -string federra "$plist"
 plutil -insert CFBundleName -string "Federra" "$plist"
 plutil -insert CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-org.example.ElementNative}" "$plist"
 plutil -insert CFBundleDevelopmentRegion -string en "$plist"
-plutil -insert CFBundleIconFile -string Federra.icns "$plist"
+plutil -insert CFBundleIconFile -string "$icon_file" "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$number" "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
