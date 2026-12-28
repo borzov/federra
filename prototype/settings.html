@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Federra · Настройки</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<header>
+  <div class="brand"><img alt="" src="../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png">Federra <span>Макеты</span></div>
+  <div class="seg" role="group" aria-label="Окно"><button data-scope="app">Приложение</button><button data-scope="room">Комната</button></div>
+  <div class="seg" role="group" aria-label="Вариант"><button data-mode="a">А · Разделы</button><button data-mode="b">Б · Обзор</button></div>
+</header>
+<main>
+  <aside>
+    <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+    <label class="search"><input type="search" placeholder="Поиск настроек" aria-label="Поиск настроек"></label>
+    <nav aria-label="Разделы"></nav>
+  </aside>
+  <article>
+    <div class="bar"><button id="side" aria-label="Разделы"></button><div class="arrows"><button id="back" aria-label="Назад"></button><button id="next" aria-label="Вперёд"></button></div><h1></h1><button id="theme" aria-label="Сменить тему макета"></button></div>
+    <div id="body"></div>
+  </article>
+</main>
+<footer><span id="hint"></span><button id="reset">Сбросить макет</button></footer>
+<dialog><h2></h2><p></p><div><button id="cancel">Отмена</button><button id="confirm">Применить</button></div></dialog>
+<script src="icons.js"></script>
+<script src="settings.js"></script>
+</body></html>
