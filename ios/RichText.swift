@@ -47,6 +47,20 @@ func canOpenMessageLink(_ url: URL) -> Bool {
     inspectLink(url: url.absoluteString).safe
 }
 
+private let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+func roomLinks(in text: String) -> AttributedString {
+    var result = AttributedString(text)
+    guard text.contains("matrix.to/"), let linkDetector else { return result }
+    for match in linkDetector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        guard let url = match.url, linkedRoom(link: url.absoluteString) != nil,
+              let range = Range(match.range, in: text),
+              let indices = Range(range, in: result) else { continue }
+        result[indices].link = url
+    }
+    return result
+}
+
 struct RichText: View {
     let post: Post
     @AppStorage("chat.text") private var size = MessageSize.standard
@@ -88,11 +102,11 @@ struct RichText: View {
     }
 
     private var content: AttributedString {
-        guard !post.spans.isEmpty else { return AttributedString(post.body) }
+        guard !post.spans.isEmpty else { return roomLinks(in: post.body) }
         var result = AttributedString()
         for span in post.spans {
             let text = span.spoiler && !revealed ? String(span.text.map { $0 == "\n" ? $0 : "░" }) : span.text
-            var part = AttributedString(text)
+            var part = span.spoiler || span.code || span.link != nil ? AttributedString(text) : roomLinks(in: text)
             if span.quote { part.foregroundColor = Color.secondary }
             if !span.spoiler, !span.code, let url = span.link {
                 part.link = URL(string: url)

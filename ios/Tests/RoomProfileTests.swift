@@ -23,6 +23,11 @@ final class RoomProfileTests: XCTestCase {
     }
 
     func testMatrixLinksOpenOnlyJoinedRoomIDs() throws {
+        let hash = "Fk_A8UUEIPZlnjZT-puCTmPMPukw-Y5emVrvx-jK7HU"
+        let url = "https://matrix.to/#/%21" + hash
+        let rich = roomLinks(in: "Комната " + url)
+        XCTAssertEqual(rich.runs.compactMap { $0.link?.absoluteString }, [url])
+        XCTAssertEqual(linkedRoom(link: url), "!" + hash)
         let id = "!room:example.org"
         let link = try XCTUnwrap(matrixToUrl(id: id))
         XCTAssertEqual(linkedRoom(link: link), id)

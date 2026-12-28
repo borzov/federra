@@ -108,6 +108,11 @@ struct ProtectedInbox: View {
             Color(.systemBackground).ignoresSafeArea()
             if opened || !lock.locked {
                 Inbox(notifications: notifications)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard let room = linkedRoom(link: url.absoluteString) else { return .systemAction }
+                        notifications.route = NoticeRoute(room: room, tag: nil, event: linkedEvent(link: url.absoluteString))
+                        return .handled
+                    })
                     .environmentObject(lock)
                     .disabled(lock.locked)
                     .accessibilityHidden(lock.locked || phase != .active)

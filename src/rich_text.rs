@@ -75,6 +75,40 @@ fn links(text: &str) -> Vec<(std::ops::Range<usize>, Link)> {
         .collect()
 }
 
+fn open_destination(
+    url: &str,
+    messenger: Option<&WeakEntity<Messenger>>,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let Some((id, event)) = element_native::linked_target(url) else {
+        return cx.open_url(url);
+    };
+    let Some(view) = messenger else { return };
+    let _ = view.update(cx, |v, cx| {
+        if v.busy
+            || v.privacy.locked
+            || v.inline_recording()
+            || v.connection == Some(Connection::Expired)
+        {
+            return;
+        }
+        if let Some(room) = v.rooms.iter().find(|room| room.id == id).cloned() {
+            if room.invited || room.space {
+                v.open(room, w, cx);
+            } else {
+                v.open_linked(room, event, w, cx);
+            }
+        } else {
+            // Unknown links go through the same explicit confirmation as a pasted room ID.
+            v.new_chat(w, cx);
+            v.invitation = None;
+            v.address.update(cx, |field, cx| field.set_value(id, w, cx));
+            v.start(false, w, cx);
+        }
+    });
+}
+
 pub(super) fn body(
     post: &Post,
     messenger: Option<WeakEntity<Messenger>>,
@@ -215,7 +249,7 @@ pub(super) fn body_on(
                     let must_confirm =
                         matches!(target, Link::Confirm(_)) || check.suspicious_homograph;
                     if !must_confirm {
-                        cx.open_url(url);
+                        open_destination(url, messenger.as_ref(), w, cx);
                     } else {
                         let detail = match check.warning {
                             Some(warning) => format!("{warning}\n\n{url}"),
@@ -229,9 +263,13 @@ pub(super) fn body_on(
                             cx,
                         );
                         let url = url.clone();
+                        let messenger = messenger.clone();
+                        let window = w.window_handle();
                         cx.spawn(async move |cx| {
                             if matches!(answer.await, Ok(1)) {
-                                cx.update(|cx| cx.open_url(&url));
+                                let _ = window.update(cx, |_, w, cx| {
+                                    open_destination(&url, messenger.as_ref(), w, cx)
+                                });
                             }
                         })
                         .detach();
@@ -299,6 +337,37 @@ mod tests {
         assert_eq!(found[3].1, Link::Member("@me:matrix.org:8448".into()));
         assert_eq!(found[4].1, Link::Nick("Ник".into()));
         assert!(links("javascript:alert(1) file:///tmp/a.org https://a.org@b.com a@b.com?bcc=z@z.com @ @x:").is_empty());
+    }
+
+    #[test]
+    fn encoded_matrix_room_links_stay_in_the_app() {
+        struct Scene(gpui_kit::WeakEntity<crate::Messenger>);
+        impl Render for Scene {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut post = scroll::page(0..1, false).posts.remove(0);
+                post.body =
+                    "https://matrix.to/#/%21Fk_A8UUEIPZlnjZT-puCTmPMPukw-Y5emVrvx-jK7HU".into();
+                body(&post, Some(self.0.clone()), false).into_any_element()
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let mut view = None;
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let messenger = cx.new(|cx| crate::Messenger::new(w, cx));
+            let scene = cx.new(|_| Scene(messenger.downgrade()));
+            view = Some(messenger);
+            base::Root::new(scene, w, cx)
+        });
+        cx.update(|w, cx| w.render_frame(cx));
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        assert_eq!(cx.opened_url(), None);
+        cx.update(|_, cx| {
+            assert_eq!(
+                view.unwrap().read(cx).room_review.as_deref(),
+                Some("!Fk_A8UUEIPZlnjZT-puCTmPMPukw-Y5emVrvx-jK7HU")
+            )
+        });
     }
 
     #[test]
