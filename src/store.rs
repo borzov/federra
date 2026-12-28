@@ -5,7 +5,7 @@ pub(crate) use accounts::erase_local_profiles;
 pub(crate) use accounts::erase_profiles;
 mod accounts;
 mod deactivation;
-pub use accounts::{LocalAccount, saved_accounts, select_account};
+pub use accounts::{AccountSummary, LocalAccount, saved_accounts, select_account};
 pub use deactivation::DeletionChallenge;
 mod refresh;
 mod registration;
@@ -144,6 +144,7 @@ pub(crate) struct Store {
     retired: std::sync::OnceLock<Uuid>,
     pub(crate) revocation_marker: std::sync::OnceLock<PathBuf>,
     slot: Uuid,
+    accounts: Arc<accounts::AccountManager>,
     _lock: File,
 }
 
@@ -345,6 +346,7 @@ impl Store {
             retired: Default::default(),
             revocation_marker: Default::default(),
             slot,
+            accounts: Default::default(),
             _lock: lock,
         })
     }

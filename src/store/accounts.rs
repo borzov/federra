@@ -121,7 +121,42 @@ fn index() -> Result<Entry, ChatError> {
     entry("device-index-v1")
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct AccountSummary {
+    pub slot: String,
+    pub user: String,
+    pub device: String,
+    pub name: String,
+}
+
+#[derive(Default)]
+pub(super) struct AccountManager {
+    // All clients sharing device.lock must also share the owner of each open database.
+    live: std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Weak<Session>>>,
+}
+
 impl Slots {
+    fn profiles(
+        &self,
+        load: impl Fn(Uuid) -> Result<Option<Saved>, ChatError>,
+    ) -> Vec<AccountSummary> {
+        let mut seen = std::collections::HashSet::new();
+        std::iter::once(self.current)
+            .chain(self.parked.iter().copied())
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| {
+                let saved = load(id).ok()??;
+                let meta = saved.session.meta;
+                Some(AccountSummary {
+                    slot: id.to_string(),
+                    name: meta.user_id.localpart().to_owned(),
+                    user: meta.user_id.to_string(),
+                    device: meta.device_id.to_string(),
+                })
+            })
+            .collect()
+    }
+
     fn read(index: &Entry) -> Result<Self, ChatError> {
         match index.get_password() {
             Ok(s) => serde_json::from_str(&s).map_err(|_| ChatError::Storage),
@@ -255,6 +290,28 @@ pub fn saved_notice_profiles(
 }
 
 impl Store {
+    fn open_slot(&self, slot: Uuid) -> Result<Arc<Session>, ChatError> {
+        let mut live = self.accounts.live.lock().map_err(|_| ChatError::Storage)?;
+        if let Some(session) = live.get(&slot).and_then(std::sync::Weak::upgrade) {
+            return Ok(session);
+        }
+        let store = Store {
+            accounts: self.accounts.clone(),
+            danger: self.danger,
+            root: self.root.clone(),
+            slot,
+            entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
+            record_lock: Default::default(),
+            cipher: Default::default(),
+            retired: Default::default(),
+            revocation_marker: Default::default(),
+            _lock: self._lock.try_clone().map_err(|_| ChatError::Storage)?,
+        };
+        let session = restore_device(store)?.ok_or(ChatError::Storage)?;
+        live.insert(slot, Arc::downgrade(&session));
+        Ok(session)
+    }
+
     /// Share the process lock, never the device key, SQLite directory or token callbacks.
     fn notice_profiles(&self) -> Result<Vec<NoticeProfile>, ChatError> {
         let slots = Slots::read(&index()?)?;
@@ -264,19 +321,8 @@ impl Store {
             if !seen.insert(slot) {
                 continue;
             }
-            let store = Store {
-                danger: self.danger,
-                root: self.root.clone(),
-                slot,
-                entry: Arc::new(std::sync::Mutex::new(device(slot)?)),
-                record_lock: Default::default(),
-                cipher: Default::default(),
-                retired: Default::default(),
-                revocation_marker: Default::default(),
-                _lock: self._lock.try_clone().map_err(|_| ChatError::Storage)?,
-            };
             // A revoked or missing device must not block other accounts.
-            if let Ok(Some(session)) = restore_device(store)
+            if let Ok(session) = self.open_slot(slot)
                 && let Ok(settings) = session.notice_settings()
                 && settings.delivery != Delivery::Off
                 && !settings.tag.is_empty()
@@ -310,20 +356,21 @@ pub struct LocalAccount {
 
 #[uniffi::export]
 pub fn saved_accounts() -> Result<Vec<LocalAccount>, ChatError> {
-    Slots::read(&index()?)?
-        .parked
-        .into_iter()
-        .map(|id| {
-            let saved = read(&device(id)?)?.ok_or(ChatError::Storage)?;
-            Ok(LocalAccount {
-                slot: id.to_string(),
-                label: format!(
-                    "{} · {}",
-                    saved.session.meta.user_id, saved.session.meta.device_id
-                ),
-            })
+    let slots = Slots::read(&index()?)?;
+    Ok(slots
+        .profiles(|id| {
+            if id == slots.current {
+                Ok(None)
+            } else {
+                read(&device(id)?)
+            }
         })
-        .collect()
+        .into_iter()
+        .map(|p| LocalAccount {
+            slot: p.slot,
+            label: format!("{} · {}", p.user, p.device),
+        })
+        .collect())
 }
 
 #[uniffi::export]
@@ -337,6 +384,28 @@ pub fn select_account(slot: String) -> Result<(), ChatError> {
 
 #[uniffi::export]
 impl Session {
+    pub fn account_slot(&self) -> String {
+        self.store.slot.to_string()
+    }
+
+    pub fn account_profiles(&self) -> Result<Vec<AccountSummary>, ChatError> {
+        let slots = Slots::read(&index()?)?;
+        if slots.current != self.store.slot {
+            return Err(ChatError::Existing);
+        }
+        Ok(slots.profiles(|id| read(&device(id)?)))
+    }
+
+    /// Manual selection is independent of notification delivery and room membership.
+    pub fn open_account(&self, slot: String) -> Result<Arc<Session>, ChatError> {
+        let id = Uuid::parse_str(&slot).map_err(|_| ChatError::Storage)?;
+        let slots = Slots::read(&index()?)?;
+        if slots.current != self.store.slot || id == slots.current || !slots.parked.contains(&id) {
+            return Err(ChatError::Existing);
+        }
+        self.store.open_slot(id)
+    }
+
     /// Called only after membership and the user's confirmation have been checked.
     pub fn activate_notice(
         &self,
@@ -401,6 +470,19 @@ mod tests {
         };
         saved.save(&current).unwrap();
         saved.save(&target).unwrap();
+        let other = Uuid::new_v4();
+        let mut mixed = Slots::read(&index).unwrap();
+        mixed.parked.extend([mixed.current, other, Uuid::nil()]);
+        let profiles = mixed.profiles(|id| {
+            if id == other {
+                return Err(ChatError::Storage);
+            }
+            read(&target)
+        });
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].slot, mixed.current.to_string());
+        assert_eq!(profiles[1].slot, Uuid::nil().to_string());
+        assert_eq!(profiles[0].user, saved.session.meta.user_id.as_str());
         assert!(
             slots
                 .activate(&index, &current, &target, Uuid::nil())

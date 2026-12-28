@@ -75,8 +75,8 @@ mod text;
 mod threads;
 mod timeline;
 pub use store::{
-    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device,
-    login, resume_session, saved_accounts, select_account,
+    AccountSummary, DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login,
+    forget_local_device, login, resume_session, saved_accounts, select_account,
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
