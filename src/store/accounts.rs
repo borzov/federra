@@ -127,10 +127,13 @@ pub struct AccountSummary {
     pub user: String,
     pub device: String,
     pub name: String,
+    pub unread: Option<u64>,
+    pub muted: bool,
 }
 
 #[derive(Default)]
 pub(super) struct AccountManager {
+    muted: std::sync::Mutex<std::collections::HashSet<Uuid>>,
     // All clients sharing device.lock must also share the owner of each open database.
     live: std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Weak<Session>>>,
 }
@@ -149,6 +152,8 @@ impl Slots {
                 let meta = saved.session.meta;
                 Some(AccountSummary {
                     slot: id.to_string(),
+                    unread: None,
+                    muted: false,
                     name: meta.user_id.localpart().to_owned(),
                     user: meta.user_id.to_string(),
                     device: meta.device_id.to_string(),
@@ -290,6 +295,19 @@ pub fn saved_notice_profiles(
 }
 
 impl Store {
+    pub(crate) fn remember_delivery(&self, delivery: Delivery) {
+        let mut muted = self
+            .accounts
+            .muted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if delivery == Delivery::Off {
+            muted.insert(self.slot);
+        } else {
+            muted.remove(&self.slot);
+        }
+    }
+
     fn open_slot(&self, slot: Uuid) -> Result<Arc<Session>, ChatError> {
         let mut live = self.accounts.live.lock().map_err(|_| ChatError::Storage)?;
         if let Some(session) = live.get(&slot).and_then(std::sync::Weak::upgrade) {
@@ -421,7 +439,42 @@ impl Session {
         if slots.current != self.store.slot {
             return Err(ChatError::Existing);
         }
-        Ok(slots.profiles(|id| read(&device(id)?)))
+        let mut rows = slots.profiles(|id| read(&device(id)?));
+        let live = self
+            .store
+            .accounts
+            .live
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
+        let muted = self
+            .store
+            .accounts
+            .muted
+            .lock()
+            .map_err(|_| ChatError::Storage)?;
+        for row in &mut rows {
+            let id = Uuid::parse_str(&row.slot).map_err(|_| ChatError::Storage)?;
+            row.muted = muted.contains(&id);
+            let session = live.get(&id).and_then(std::sync::Weak::upgrade);
+            // Never open a database or start a parked send queue to populate a badge.
+            let source = if id == slots.current {
+                Some(self)
+            } else {
+                session
+                    .as_deref()
+                    .filter(|s| !row.muted && s.feed.get().is_some())
+            };
+            row.unread = source.map(|s| {
+                s.client
+                    .joined_rooms()
+                    .iter()
+                    .filter(|r| !r.is_space())
+                    .fold(0u64, |sum, r| {
+                        sum.saturating_add(r.unread_notification_counts().notification_count)
+                    })
+            });
+        }
+        Ok(rows)
     }
 
     /// Manual selection is independent of notification delivery and room membership.

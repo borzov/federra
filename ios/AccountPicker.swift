@@ -33,6 +33,14 @@ struct AccountPicker: View {
                                 }
                             }
                             Spacer()
+                            if profile.muted {
+                                Image(systemName: "bell.slash").foregroundStyle(.secondary)
+                                    .accessibilityLabel("Уведомления отключены")
+                            }
+                            if let unread = profile.unread, unread > 0 {
+                                Text(verbatim: String(unread)).font(.caption.bold()).foregroundStyle(.white)
+                                    .padding(.horizontal, 7).padding(.vertical, 3).background(.blue, in: Capsule())
+                            }
                             if active { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])

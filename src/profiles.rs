@@ -225,6 +225,27 @@ impl Messenger {
                                     .child(label),
                             ),
                     )
+                    .when(p.muted, |d| {
+                        d.child(
+                            div()
+                                .text_sm()
+                                .text_color(tone(0x718196))
+                                .child("◌")
+                                .id(("profile-muted", i))
+                                .aria_label(tr::notifications_muted()),
+                        )
+                    })
+                    .when_some(p.unread.filter(|n| *n > 0), |d, n| {
+                        d.child(
+                            div()
+                                .rounded_full()
+                                .bg(rgb(0x348eda))
+                                .text_color(rgb(0xffffff))
+                                .px_2()
+                                .text_sm()
+                                .child(n.to_string()),
+                        )
+                    })
                     .when(active, |d| {
                         d.child(div().text_color(tone(0x348eda)).child("✓"))
                     });
@@ -268,6 +289,8 @@ fn picker_handles_duplicate_users_and_escape_without_changing_the_chat() {
         for device in ["ONE", "TWO"] {
             v.profiles.rows.push(AccountSummary {
                 slot: device.into(),
+                muted: device == "TWO",
+                unread: Some(3),
                 name: "Bob".into(),
                 user: "@bob:test".into(),
                 device: device.into(),

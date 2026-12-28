@@ -256,7 +256,9 @@ async fn mac_settings(client: &private::Records<'_>) -> Result<NoticeSettings, C
 #[cfg(target_os = "macos")]
 impl Session {
     pub fn mac_notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(mac_settings(&self.records()))
+        self.runtime
+            .block_on(mac_settings(&self.records()))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
     }
 }
 
@@ -436,10 +438,14 @@ impl Session {
     }
 
     pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(settings(&self.records()))
+        self.runtime
+            .block_on(settings(&self.records()))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
     }
     pub fn set_delivery(&self, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(configure(&self.records(), delivery))
+        self.runtime
+            .block_on(configure(&self.records(), delivery))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
     }
     pub fn register_voip(
         &self,
