@@ -303,7 +303,14 @@ impl Messenger {
             cx,
             move || {
                 use std::io::Write;
-                let data = request.download(s.clone(), room.id, event, false)?;
+                let data = request
+                    .download(s.clone(), room.id, event, false)
+                    .map_err(|error| match error {
+                        ChatError::Attachment if kind == MediaKind::Voice => {
+                            ChatError::VoiceDownload
+                        }
+                        other => other,
+                    })?;
                 if image {
                     let data = element_native::display_photo(&data)?;
                     return Ok((
@@ -312,14 +319,12 @@ impl Messenger {
                         None,
                     ));
                 }
-                if kind == MediaKind::Voice {
-                    if let Some(clip) = playback::Clip::decode(&data) {
-                        return Ok((None, None, Some(clip)));
-                    }
-                    // Never pass a rejected Opus voice clip to an external application.
-                    if data.starts_with(b"OggS") && data.get(28..36) == Some(b"OpusHead") {
-                        return Err(ChatError::Attachment);
-                    }
+                if kind == MediaKind::Voice
+                    && !data.starts_with(b"ID3")
+                    && !data.starts_with(&[0xff, 0xfb])
+                {
+                    let clip = playback::Clip::decode(data).ok_or(ChatError::VoiceFormat)?;
+                    return Ok((None, None, Some(clip)));
                 }
                 let suffix = player_suffix(kind, &data)?;
                 let mut file = s.playback_file(suffix)?;

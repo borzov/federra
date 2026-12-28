@@ -12,33 +12,105 @@ pub(super) struct Clip {
 }
 
 impl Clip {
-    pub(super) fn decode(bytes: &[u8]) -> Option<Self> {
+    pub(super) fn decode(bytes: Vec<u8>) -> Option<Self> {
         if bytes.starts_with(b"OggS") {
-            return Self::from_samples(element_native::decode_opus(bytes)?, 48000);
+            return Self::from_samples(element_native::decode_opus(&bytes)?, 48000);
         }
-        if bytes.get(12..20)? != b"fmt \x10\0\0\0" || bytes.get(36..40)? != b"data" {
-            return None;
+        if bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+            return Self::container(bytes);
         }
-        let rate = u32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?);
+        let wav = hound::WavReader::new(bytes.as_slice()).ok()?;
+        let spec = wav.spec();
+        let rate = spec.sample_rate;
         if !(8000..=192000).contains(&rate)
-            || bytes.get(20..24)? != [1, 0, 1, 0]
-            || bytes.get(32..36)? != [2, 0, 16, 0]
+            || !matches!(spec.channels, 1 | 2)
+            || spec.bits_per_sample != 16
+            || spec.sample_format != hound::SampleFormat::Int
+            || wav.duration() > rate * 301
         {
             return None;
         }
-        let len = u32::from_le_bytes(bytes.get(40..44)?.try_into().ok()?) as usize;
-        if len == 0
-            || !len.is_multiple_of(2)
-            || len > rate as usize * 602
-            || len != bytes.len() - 44
-        {
-            return None;
-        }
-        let wav = hound::WavReader::new(bytes).ok()?;
-        let samples = wav
+        let mut samples = wav
             .into_samples::<i16>()
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
+        if spec.channels == 2 {
+            for i in 0..samples.len() / 2 {
+                samples[i] = ((samples[2 * i] as i32 + samples[2 * i + 1] as i32) / 2) as i16;
+            }
+            samples.truncate(samples.len() / 2);
+        }
+        Self::from_samples(samples, rate)
+    }
+
+    // iOS records AAC in M4A. Browsers can wrap Opus in WebM instead of Ogg.
+    fn container(bytes: Vec<u8>) -> Option<Self> {
+        use symphonia::core::{
+            codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS},
+            formats::{TrackType, probe::Hint},
+            io::MediaSourceStream,
+        };
+        use symphonia::default::{get_codecs, get_probe};
+        let stream =
+            MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+        let mut reader = get_probe()
+            .probe(&Hint::new(), stream, Default::default(), Default::default())
+            .ok()?;
+        let track = reader.default_track(TrackType::Audio)?;
+        let id = track.id;
+        let params = track.codec_params.as_ref()?.audio()?;
+        let mut samples = Vec::new();
+        let rate = match params.codec {
+            CODEC_ID_OPUS => {
+                let mut decoder = opus_decoder::OpusDecoder::new(48000, 1).ok()?;
+                let mut frame = vec![0; decoder.max_frame_size_per_channel()];
+                while let Some(packet) = reader.next_packet().ok()? {
+                    if packet.track_id != id {
+                        continue;
+                    }
+                    if packet.data.is_empty() || packet.data.len() > 65536 {
+                        return None;
+                    }
+                    let n = decoder.decode(&packet.data, &mut frame, false).ok()?;
+                    if n == 0 || samples.len() + n > 48000 * 301 {
+                        return None;
+                    }
+                    samples.extend_from_slice(frame.get(..n)?);
+                }
+                48000
+            }
+            CODEC_ID_AAC => {
+                let mut decoder = get_codecs()
+                    .make_audio_decoder(params, &Default::default())
+                    .ok()?;
+                let mut frame = Vec::<i16>::new();
+                let mut rate = None;
+                while let Some(packet) = reader.next_packet().ok()? {
+                    if packet.track_id != id {
+                        continue;
+                    }
+                    let buf = decoder.decode(&packet).ok()?;
+                    let hz = buf.spec().rate();
+                    let channels = buf.spec().channels().count();
+                    if !matches!(channels, 1 | 2)
+                        || !(8000..=192000).contains(&hz)
+                        || *rate.get_or_insert(hz) != hz
+                        || samples.len() + buf.samples_interleaved() / channels > hz as usize * 301
+                    {
+                        return None;
+                    }
+                    frame.resize(buf.samples_interleaved(), 0);
+                    buf.copy_to_slice_interleaved(&mut frame);
+                    samples.extend(
+                        frame
+                            .chunks_exact(channels)
+                            .map(|p| ((p[0] as i32 + p[channels - 1] as i32) / 2) as i16),
+                    );
+                }
+                rate?
+            }
+            _ => return None,
+        };
         Self::from_samples(samples, rate)
     }
 
@@ -116,7 +188,7 @@ fn output<T: SizedSample + FromSample<f32>>(
             move |_| errors.failed.store(true, Relaxed),
             None,
         )
-        .map_err(|_| ChatError::Attachment)
+        .map_err(|_| ChatError::VoiceOutput)
 }
 
 pub(super) struct Player {
@@ -141,12 +213,12 @@ impl Messenger {
     ) -> Result<(), ChatError> {
         let device = cpal::default_host()
             .default_output_device()
-            .ok_or(ChatError::Attachment)?;
+            .ok_or(ChatError::VoiceOutput)?;
         let config = device
             .default_output_config()
-            .map_err(|_| ChatError::Attachment)?;
+            .map_err(|_| ChatError::VoiceOutput)?;
         if config.channels() == 0 || config.sample_rate().0 == 0 {
-            return Err(ChatError::Attachment);
+            return Err(ChatError::VoiceOutput);
         }
         let length = clip.samples.len();
         let rate = clip.rate as usize;
@@ -157,9 +229,9 @@ impl Messenger {
             SampleFormat::I16 => output::<i16>(&device, &config, clip, progress.clone()),
             SampleFormat::U16 => output::<u16>(&device, &config, clip, progress.clone()),
             SampleFormat::I32 => output::<i32>(&device, &config, clip, progress.clone()),
-            _ => Err(ChatError::Attachment),
+            _ => Err(ChatError::VoiceOutput),
         }?;
-        stream.play().map_err(|_| ChatError::Attachment)?;
+        stream.play().map_err(|_| ChatError::VoiceOutput)?;
         let _timer = cx.spawn_in(w, async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -169,7 +241,7 @@ impl Messenger {
                     this.update_in(cx, |v, _, cx| {
                         let Some(p) = &v.player else { return false };
                         if p.progress.failed.load(Relaxed) {
-                            v.error = Some(ChatError::Attachment);
+                            v.error = Some(ChatError::VoiceOutput);
                             v.player = None;
                         } else if p.progress.displayed_position() >= p.length {
                             v.player = None;
@@ -217,7 +289,7 @@ impl Messenger {
         if result {
             p.paused = !p.paused;
         } else {
-            self.error = Some(ChatError::Attachment);
+            self.error = Some(ChatError::VoiceOutput);
             self.player = None;
         }
         cx.notify();
@@ -377,15 +449,77 @@ mod tests {
         assert_eq!(p.displayed_position(), 0);
     }
 
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    #[ignore = "requires an audio output device"]
+    fn voice_reaches_default_audio_output() {
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(super::Messenger::new);
+        let progress = cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let mut clip =
+                    Clip::decode(include_bytes!("../tests/fixtures/voice.m4a").to_vec()).unwrap();
+                clip.samples.fill(0);
+                v.play_voice("$test".into(), clip, w, cx).unwrap();
+                v.player.as_ref().unwrap().progress.clone()
+            })
+        });
+        for _ in 0..100 {
+            if progress.displayed_position() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!progress.failed.load(super::Relaxed));
+        assert!(progress.displayed_position() > 0);
+    }
+
+    #[test]
+    fn stereo_pcm_with_extra_wav_chunks_is_mixed_down() {
+        let mut wav = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::new(&mut wav, spec).unwrap();
+        for n in [4000i16, 2000, -500, -1500] {
+            writer.write_sample(n).unwrap();
+        }
+        writer.finalize().unwrap();
+        let mut bytes = wav.into_inner();
+        bytes.splice(36..36, *b"JUNK\x02\0\0\0ab");
+        let length = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&length.to_le_bytes());
+        let clip = Clip::decode(bytes).unwrap();
+        assert_eq!(clip.samples, [3000, -1000]);
+    }
+
+    #[test]
+    fn plays_aac_and_webm_voice_notes_in_memory() {
+        for bytes in [
+            include_bytes!("../tests/fixtures/voice.m4a").as_slice(),
+            include_bytes!("../tests/fixtures/voice.webm").as_slice(),
+        ] {
+            let clip = Clip::decode(bytes.to_vec()).expect("voice format");
+            assert!(clip.samples.len() >= clip.rate as usize / 12);
+            assert!(clip.peaks.iter().any(|&v| v > 0.04));
+            assert!(Clip::decode(bytes[..24].to_vec()).is_none());
+        }
+    }
+
     #[test]
     fn opus_trims_encoder_delay_and_padding_and_rejects_corruption() {
         // 100 ms of 440 Hz, encoded with ffmpeg's libopus at 24 kb/s.
         let bytes = include_bytes!("../tests/fixtures/tone.ogg");
-        assert!(Clip::decode(&bytes[..bytes.len() - 1]).is_none());
+        assert!(Clip::decode(bytes[..bytes.len() - 1].to_vec()).is_none());
         let mut bad = *bytes;
         bad[bytes.len() - 1] ^= 1;
-        assert!(Clip::decode(&bad).is_none());
-        let clip = Clip::decode(bytes).unwrap();
+        assert!(Clip::decode(bad.to_vec()).is_none());
+        let clip = Clip::decode(bytes.to_vec()).unwrap();
         assert_eq!((clip.rate, clip.samples.len()), (48000, 4800));
         assert!(clip.peaks.iter().any(|&v| v > 0.05));
     }
@@ -394,12 +528,12 @@ mod tests {
     fn native_voice_round_trip_rejects_truncation_and_invalid_rate() {
         let samples = [0, 16384, -16384, 32767].repeat(400);
         let (mut wav, _, _) = crate::voice::encode(&samples, 16000).unwrap();
-        let clip = Clip::decode(&wav).unwrap();
+        let clip = Clip::decode(wav.clone()).unwrap();
         assert_eq!(clip.samples, samples);
         assert_eq!(clip.peaks.len(), 48);
         assert_eq!(clip.rate, 16000);
-        assert!(Clip::decode(&wav[..wav.len() - 1]).is_none());
+        assert!(Clip::decode(wav[..wav.len() - 1].to_vec()).is_none());
         wav[24..28].fill(0);
-        assert!(Clip::decode(&wav).is_none());
+        assert!(Clip::decode(wav.clone()).is_none());
     }
 }

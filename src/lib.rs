@@ -472,6 +472,12 @@ pub enum ChatError {
     DevicePassword,
     #[error("{}", crate::tr::could_not_start_verification_make_sure_both())]
     Verification,
+    #[error("{}", crate::tr::voice_download_error())]
+    VoiceDownload,
+    #[error("{}", crate::tr::voice_format_error())]
+    VoiceFormat,
+    #[error("{}", crate::tr::voice_output_error())]
+    VoiceOutput,
 }
 
 #[uniffi::export]
