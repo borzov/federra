@@ -287,6 +287,12 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     })
 }
 
+impl Post {
+    fn preview_text(&self) -> &str {
+        preview_body(&self.body, self.reply_to.is_some())
+    }
+}
+
 // Matrix plain-text replies prepend a quoted fallback for older clients.
 fn preview_body(body: &str, reply: bool) -> &str {
     if reply && body.starts_with("> <@") {
@@ -614,7 +620,7 @@ impl Session {
                     let latest_event = preview.as_ref().map(|p| p.id.clone());
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
-                            .chat_preview(preview_body(&p.body, p.reply_to.is_some()))
+                            .chat_preview(p.preview_text())
                             .chars()
                             .take(140)
                             .collect()

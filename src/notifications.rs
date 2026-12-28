@@ -185,10 +185,10 @@ impl Inbox {
                     .find(|e| e.event_id().is_some_and(|id| id.as_str() == post.id))
                     .and_then(|event| edits::CachedEvent::read(event, true))
                     .and_then(|event| edits::Edits::default().cached(event, me))
-                    .map(|item| item.protection.preview(&item.body))
+                    .map(|item| line(&item.protection.preview(item.preview_text())))
                     .unwrap_or_else(|| tr::new_message().into())
             } else {
-                post.body
+                line(post.preview_text())
             };
             self.pending.push_back((
                 sender,
@@ -196,7 +196,7 @@ impl Inbox {
                     event: post.id,
                     room: room.to_owned(),
                     title: line(&post.sender),
-                    body: line(&body),
+                    body,
                 },
             ));
         }
@@ -552,18 +552,61 @@ mod tests {
     use serde_json::json;
 
     fn message(id: &str, sender: &str) -> Notification {
+        with_content(
+            id,
+            sender,
+            json!({"body":"private\ntext","msgtype":"m.text"}),
+        )
+    }
+
+    fn with_content(id: &str, sender: &str, content: serde_json::Value) -> Notification {
         Notification {
             actions: vec![Action::Notify],
             event: Raw::<AnySyncTimelineEvent>::from_json_string(
                 json!({
                     "sender":sender,"event_id":id,"origin_server_ts":123,"type":"m.room.message",
-                    "content":{"body":"private\ntext","msgtype":"m.text"}
+                    "content":content
                 })
                 .to_string(),
             )
             .unwrap()
             .into(),
         }
+    }
+
+    #[test]
+    fn reply_previews_strip_fallback_before_flattening_and_keep_security_warnings() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        let me = user_id!("@me:host");
+        let body = format!("> <@a:test> {}\n> quote\n\nОтвет", "x".repeat(180));
+        let reply = with_content(
+            "$reply",
+            "@other:host",
+            json!({
+                "msgtype":"m.text", "body":body,
+                "m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}
+            }),
+        );
+        let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &reply.event else {
+            unreachable!()
+        };
+        let timeline = [TimelineEvent::from_plaintext(raw.clone())];
+        let preview = |item: &Notification, events| {
+            let mut inbox = Inbox::default();
+            inbox.collect(me, "!room:host", std::slice::from_ref(item), false, events);
+            inbox.take(Delivery::Preview, None).remove(0).body
+        };
+        assert_eq!(preview(&reply, None), "Ответ");
+        assert_eq!(
+            preview(&reply, Some(&timeline)),
+            MessageProtection::PlainInEncryptedRoom.preview("Ответ")
+        );
+        let quote = with_content(
+            "$plain",
+            "@other:host",
+            json!({"msgtype":"m.text", "body":body}),
+        );
+        assert_eq!(preview(&quote, None), line(&body));
     }
 
     #[test]
