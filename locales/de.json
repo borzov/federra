@@ -127,6 +127,8 @@
   "call_connecting": "Verbindung wird hergestellt…",
   "call_declined": "Anruf abgelehnt",
   "call_ended": "Anruf beendet",
+  "call_mic_off": "Mikro aus",
+  "call_mic_on": "Mikro an",
   "call_missed": "Verpasster Anruf",
   "call_privacy": "Element Call 0.30.2 (GitHub) verarbeitet deine Matrix-ID, Geräte-, Raum- und Teilnehmerdaten sowie Medienschlüssel.",
   "call_reconnecting": "Verbindung wird wiederhergestellt…",

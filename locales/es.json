@@ -127,6 +127,8 @@
   "call_connecting": "Conectando…",
   "call_declined": "Llamada rechazada",
   "call_ended": "Llamada finalizada",
+  "call_mic_off": "Silenciar micrófono",
+  "call_mic_on": "Activar micrófono",
   "call_missed": "Llamada perdida",
   "call_privacy": "Element Call 0.30.2 (GitHub) procesará tu ID de Matrix, datos del dispositivo, sala y participantes y las claves multimedia.",
   "call_reconnecting": "Reconectando…",

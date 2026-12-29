@@ -127,6 +127,8 @@
   "call_connecting": "接続中…",
   "call_declined": "通話が拒否されました",
   "call_ended": "通話終了",
+  "call_mic_off": "マイクをオフ",
+  "call_mic_on": "マイクをオン",
   "call_missed": "不在着信",
   "call_privacy": "Element Call 0.30.2 (GitHub) が Matrix ID、端末、ルーム、参加者の情報とメディア暗号鍵を処理します。",
   "call_reconnecting": "再接続中…",

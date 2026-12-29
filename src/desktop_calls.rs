@@ -104,6 +104,13 @@ impl Messenger {
             CallPhase::Missed => tr::call_missed(),
             CallPhase::Ended => tr::call_ended(),
         };
+        let microphone = self
+            .session
+            .as_ref()
+            .and_then(|s| s.call_microphone(&call.id));
+        let room = call.room.clone();
+        let focus_id = call.id.clone();
+        let mic_id = call.id.clone();
         let incoming = call.phase == CallPhase::Incoming;
         let id = call.id.clone();
         let active = matches!(
@@ -130,6 +137,46 @@ impl Messenger {
             )
             .when(call.phase == CallPhase::Active, |d| {
                 d.child(format!("{}:{:02}", call.seconds / 60, call.seconds % 60))
+            })
+            .when(active && !incoming, |d| {
+                d.when(self.current.as_ref().is_none_or(|c| c.id != room), |d| {
+                    d.child(
+                        Button::new("call-chat")
+                            .compact()
+                            .label(tr::open_chat())
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if let Some(chat) = v.rooms.iter().find(|c| c.id == room).cloned() {
+                                    v.open(chat, w, cx);
+                                }
+                            })),
+                    )
+                })
+                .when_some(microphone, |d, enabled| {
+                    d.child(
+                        Button::new("call-mic")
+                            .compact()
+                            .label(if enabled {
+                                tr::call_mic_off()
+                            } else {
+                                tr::call_mic_on()
+                            })
+                            .on_click(cx.listener(move |v, _, _, _| {
+                                if let Some(s) = &v.session {
+                                    s.set_call_microphone(&mic_id, !enabled);
+                                }
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("call-tab")
+                        .compact()
+                        .label(tr::return_to_browser())
+                        .on_click(cx.listener(move |v, _, _, _| {
+                            if let Some(s) = &v.session {
+                                s.focus_call(&focus_id);
+                            }
+                        })),
+                )
             })
             .when(incoming, |d| {
                 d.child(

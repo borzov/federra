@@ -5,7 +5,13 @@ use ruma::events::{
     rtc::notification::{CallIntent, NotificationType},
 };
 use std::collections::VecDeque;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Control {
+    Focus,
+    Microphone(bool),
+}
 
 pub(super) fn now() -> u64 {
     ruma::MilliSecondsSinceUnixEpoch::now().get().into()
@@ -54,9 +60,43 @@ pub(crate) struct Line {
     until: u64,
     started: Option<u64>,
     stop: Option<oneshot::Sender<()>>,
+    controls: Option<mpsc::Sender<Control>>,
+    microphone: Option<bool>,
 }
 
 impl Line {
+    fn live(&self, id: &str) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|c| c.id == id && !c.phase.terminal())
+    }
+
+    pub(super) fn attach_controls(&mut self, id: &str) -> mpsc::Receiver<Control> {
+        let (tx, rx) = mpsc::channel(4);
+        if self.live(id) {
+            self.controls = Some(tx);
+        }
+        rx
+    }
+
+    fn control(&self, id: &str, command: Control) {
+        if self.live(id)
+            && let Some(tx) = &self.controls
+        {
+            let _ = tx.try_send(command);
+        }
+    }
+
+    pub(super) fn report_microphone(&mut self, id: &str, enabled: bool) {
+        if self.live(id) {
+            self.microphone = Some(enabled);
+        }
+    }
+
+    fn microphone(&self, id: &str) -> Option<bool> {
+        self.live(id).then_some(self.microphone).flatten()
+    }
+
     pub(crate) fn new(background: bool) -> Self {
         Self {
             background,
@@ -165,22 +205,22 @@ impl Line {
     }
 
     pub(super) fn finish(&mut self, id: &str, phase: CallPhase, at: u64) -> bool {
-        if !self
-            .current
-            .as_ref()
-            .is_some_and(|c| c.id == id && !c.phase.terminal())
-        {
+        if !self.live(id) {
             return false;
         }
         self.transition(id, phase, at);
         self.info(at);
         self.started = None;
         self.until = at + 5000;
+        self.controls = None;
+        self.microphone = None;
         self.stop.take();
         true
     }
 
     pub(crate) fn shutdown(&mut self) {
+        self.controls = None;
+        self.microphone = None;
         self.stop.take();
         self.current = None;
     }
@@ -281,6 +321,24 @@ impl SyncFeed {
     }
 }
 
+impl Session {
+    pub fn call_microphone(&self, id: &str) -> Option<bool> {
+        self.feed.get()?.line().microphone(id)
+    }
+
+    pub fn set_call_microphone(&self, id: &str, enabled: bool) {
+        if let Some(feed) = self.feed.get() {
+            feed.line().control(id, Control::Microphone(enabled));
+        }
+    }
+
+    pub fn focus_call(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            feed.line().control(id, Control::Focus);
+        }
+    }
+}
+
 #[uniffi::export]
 impl Session {
     pub fn switch_blocked(&self) -> bool {
@@ -332,6 +390,24 @@ mod tests {
             30000,
             now,
         )
+    }
+
+    #[test]
+    fn controls_cannot_reach_a_later_call() {
+        let mut line = Line::default();
+        let (first, _stop) = line.begin("!r:x", false, None, 1).unwrap();
+        let mut controls = line.attach_controls(&first);
+        line.report_microphone(&first, true);
+        assert_eq!(line.microphone(&first), Some(true));
+        line.control(&first, Control::Microphone(false));
+        assert_eq!(controls.try_recv().unwrap(), Control::Microphone(false));
+        line.finish(&first, CallPhase::Ended, 2);
+        let (next, _stop) = line.begin("!r:x", true, None, 3).unwrap();
+        let mut controls = line.attach_controls(&next);
+        line.report_microphone(&first, true);
+        line.control(&first, Control::Focus);
+        assert!(controls.try_recv().is_err());
+        assert_eq!(line.microphone(&next), None);
     }
 
     #[test]

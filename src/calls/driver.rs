@@ -1,4 +1,10 @@
-use super::{CallPhase, Line, Permissions, bridge::Bridge, element, line::now, settings};
+use super::{
+    CallPhase, Line, Permissions,
+    bridge::Bridge,
+    element,
+    line::{Control, now},
+    settings,
+};
 use crate::{ChatError, Session, TrustShield, tr};
 use axum::extract::ws::{Message, WebSocket};
 use matrix_sdk::{
@@ -309,7 +315,7 @@ impl Call {
             handle: &handle,
             request: OnceLock::new(),
         };
-        let relay = channel.relay(socket, stop);
+        let relay = channel.relay(socket, stop, calls, id);
         let driver = driver.run(self.room.clone(), permissions);
         let assets = element::serve(self.listener, self.parent);
         tokio::pin!(relay, driver, assets);
@@ -350,6 +356,8 @@ impl Channel<'_> {
         &self,
         mut socket: WebSocket,
         mut stop: oneshot::Receiver<()>,
+        calls: &Mutex<Line>,
+        id: &str,
     ) -> Result<CallPhase, ()> {
         let Self {
             room,
@@ -359,6 +367,10 @@ impl Channel<'_> {
             handle,
             request,
         } = self;
+        let mut controls = calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .attach_controls(id);
         let mut ending = false;
         let grace = Duration::from_secs(3);
         let mut deadline = Instant::now() + Duration::from_secs(210);
@@ -375,6 +387,16 @@ impl Channel<'_> {
                     let hangup = json!({"api":"toWidget","widgetId":widget,"action":"im.vector.hangup","requestId":uuid::Uuid::new_v4().to_string(),"data":{}});
                     write(&mut socket, hangup.to_string()).await?;
                 }
+                Some(control) = controls.recv(), if !ending => {
+                    let packet = match control {
+                        Control::Focus => json!({"focus":true}),
+                        Control::Microphone(enabled) => json!({
+                            "api":"toWidget","widgetId":widget,"action":"io.element.device_mute",
+                            "requestId":uuid::Uuid::new_v4().to_string(),"data":{"audio_enabled":enabled}
+                        }),
+                    };
+                    write(&mut socket, packet.to_string()).await?;
+                }
                 message = handle.recv() => {
                     let raw = message.ok_or(())?;
                     let packet: Value = serde_json::from_str(&raw).map_err(|_|())?;
@@ -388,6 +410,13 @@ impl Channel<'_> {
                     let Some(Ok(Message::Text(raw))) = message else {return Err(())};
                     let mut packet: Value = serde_json::from_str(raw.as_str()).map_err(|_|())?;
                     if packet["widgetId"] != *widget {return Err(())}
+                    if packet["action"] == "io.element.device_mute" {
+                        let state = if packet["api"] == "fromWidget" { &packet["data"] } else { &packet["response"] };
+                        if let Some(enabled) = state["audio_enabled"].as_bool() {
+                            calls.lock().unwrap_or_else(|e| e.into_inner()).report_microphone(id, enabled);
+                        }
+                        if packet["api"] == "toWidget" { continue; }
+                    }
                     if packet["api"] == "fromWidget" {
                         if packet["action"] == "send_to_device" && !timeout(
                             Duration::from_secs(3), trusted_recipients(&packet["data"], room, *strict)

@@ -4,11 +4,13 @@ history.replaceState(null, "", "/");
 const channel = new WebSocket("ws://" + location.host + "/call", ticket);
 const frame = document.createElement("iframe");
 const statusText = document.querySelector("p");
-let origin, widgetId;
+const title = document.title;
+let origin, widgetId, ended;
+window.addEventListener("focus", () => { if (frame.isConnected) document.title = title; });
 function closeCall() {
     frame.remove();
     channel.close();
-    statusText.textContent = document.title;
+    statusText.textContent = document.title = ended || title;
 }
 window.addEventListener("pagehide", closeCall);
 channel.onclose = closeCall;
@@ -19,10 +21,10 @@ channel.onmessage = event => {
         const url = new URL(packet.url);
         origin = url.origin;
         widgetId = packet.id;
-        document.title = packet.ended;
+        ended = packet.ended;
         if (!window.isSecureContext || !window.RTCPeerConnection ||
             !(window.RTCRtpScriptTransform || RTCRtpSender.prototype.createEncodedStreams)) {
-            document.title = packet.unsupported;
+            ended = packet.unsupported;
             closeCall();
             return;
         }
@@ -32,6 +34,10 @@ channel.onmessage = event => {
         frame.referrerPolicy = "no-referrer";
         frame.src = url.href;
         document.body.append(frame);
+    } else if (packet.focus === true) {
+        document.title = "▶ " + title;
+        window.focus();
+        frame.focus();
     } else if (packet.widgetId === widgetId) {
         frame.contentWindow.postMessage(packet, origin);
     }

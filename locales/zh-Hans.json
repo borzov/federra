@@ -127,6 +127,8 @@
   "call_connecting": "正在连接…",
   "call_declined": "通话已拒绝",
   "call_ended": "通话已结束",
+  "call_mic_off": "关闭麦克风",
+  "call_mic_on": "打开麦克风",
   "call_missed": "未接来电",
   "call_privacy": "Element Call 0.30.2 (GitHub) 将处理你的 Matrix ID、设备、聊天室、参与者信息以及媒体密钥。",
   "call_reconnecting": "正在重新连接…",

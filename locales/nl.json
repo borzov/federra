@@ -127,6 +127,8 @@
   "call_connecting": "Verbinden…",
   "call_declined": "Oproep geweigerd",
   "call_ended": "Oproep beëindigd",
+  "call_mic_off": "Microfoon uit",
+  "call_mic_on": "Microfoon aan",
   "call_missed": "Gemiste oproep",
   "call_privacy": "Element Call 0.30.2 (GitHub) verwerkt je Matrix-ID, apparaat-, kamer- en deelnemersgegevens en mediasleutels.",
   "call_reconnecting": "Opnieuw verbinden…",
