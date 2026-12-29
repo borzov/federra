@@ -29,7 +29,28 @@ private final class PreviewAccount: Session, @unchecked Sendable {
     override func chatContacts() throws -> [InviteContact] {
         try mentionOptions(id: "", query: "").map { InviteContact(id: $0.id, name: $0.name, room: "group", recent: true) }
     }
+    override func userVerified(userId: String) -> Bool? { false }
+    override func myProfile(request: Transfer) throws -> ProfilePhoto {
+        ProfilePhoto(name: "Анна Лебедева", photo: try portrait(room: "group", user: "a", request: request))
+    }
     override func manage(action: Manage, input: String) throws -> Management {
+        func row(_ label: String, _ action: Manage = .info) -> Choice {
+            Choice(member: nil, label: label, action: action, prompt: nil, confirmation: nil)
+        }
+        if action == .profile {
+            return Management(title: "Мой профиль", rows: [
+                row(deviceLabel()), row("Анна Лебедева"), row("Имя", .renameProfile),
+                row("Фото", .avatar), row("Заблокированные пользователи", .blockedUsers)
+            ])
+        }
+        if case .member(let id, let user) = action {
+            return Management(title: "Илья Орлов", rows: [
+                row(user), row("Участник · 0 · В комнате"), row("Написать", .direct(user: user)),
+                row("Заблокировать", .block(user: user, blocked: true)), row("Пожаловаться", .reportUser(user: user)),
+                row("Модератор", .moderate(id: id, user: user, operation: .moderator)),
+                row("Исключить из группы", .moderate(id: id, user: user, operation: .kick))
+            ])
+        }
         let rows = try chatContacts().enumerated().map { i, contact in
             let badge = MemberBadge(name: contact.name, role: i < 2 ? "Администратор" : "Участник",
                                     rank: i < 2 ? 50 : 0, state: nil)
@@ -235,6 +256,9 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Media", MediaGallery(session: session, room: chat.id, timeline: history))
         try await capture("Mention", MentionPicker(session: session, room: chat.id, online: true,
                                                    source: "@", text: .constant("@")))
+        try await capture("Profile", OrganizationView(session: session, start: .profile, openChat: { _ in }, accounts: {}))
+        try await capture("Role", OrganizationView(session: session, start: .member(id: chat.id, user: "@user1:example.org"),
+                                                   openChat: { _ in }))
         try await capture("Members", OrganizationView(session: session, start: .members(id: chat.id), openChat: { _ in }))
         try await capture("New", StartChat(session: session, invitation: nil, rooms: [chat], online: true,
                                             revision: 1, completed: { _, _, _ in }))

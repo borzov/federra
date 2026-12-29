@@ -199,6 +199,7 @@ struct Inbox: View {
     @State private var selected: Chat?
     @State private var showAccount = false
     @State private var showProfiles = false
+    @State private var accountsAfterProfile = false
     @State private var handoff: CallHandoff?
     @State private var startingOrRecording = false
     @State private var profileNotices = false
@@ -350,14 +351,22 @@ struct Inbox: View {
                         NavigationStack { VerificationScreen(session: session, target: .incoming(request)) }
                     }
                 }
-                .fullScreenCover(item: $organization) { item in
+                .fullScreenCover(item: $organization, onDismiss: {
+                    if accountsAfterProfile {
+                        accountsAfterProfile = false
+                        if !lock.locked { showProfiles = true }
+                    }
+                }) { item in
                     if let session {
                         if case .room(let id) = item.action,
                            let room = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
                             ChatProfile(session: session, room: room, rooms: rooms, online: connection == .online,
                                         people: item.people, openChat: openManagedChat)
                         } else {
-                            OrganizationView(session: session, start: item.action, openChat: openManagedChat)
+                            OrganizationView(session: session, start: item.action, openChat: openManagedChat, accounts: {
+                                accountsAfterProfile = true
+                                organization = nil
+                            })
                         }
                     }
                 }

@@ -205,19 +205,17 @@ struct ChatProfile: View {
     }
 
     private var profileHeader: some View {
-        VStack(spacing: 9) {
+        ProfileHeader(name: room.title) {
             ChatAvatar(room: room, session: session, online: online,
                        revision: session.avatarRevision(roomId: room.id), size: 94)
-                .shadow(color: .black.opacity(0.11), radius: 4, y: 1)
-            Text(verbatim: room.title).font(.title2.bold()).tracking(-0.5).multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        } detail: {
             if let peer {
                 let status = online ? session.syncFeed().contactActivity(users: [peer])[peer] : nil
-                ContactStatus(activity: status).font(.subheadline).foregroundStyle(.secondary)
+                ContactStatus(activity: status)
             } else if let people = members, people.joined > 0 {
-                RoomCounts(people: people, online: online).font(.subheadline)
+                RoomCounts(people: people, online: online)
             }
-        }.padding(.vertical, 4)
+        }
     }
 
     private var shortcuts: some View {

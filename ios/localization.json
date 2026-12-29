@@ -6,6 +6,17 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "profile_display": "Отображаемое имя",
+    "profile_others": "Другие аккаунты",
+    "profile_change_photo": "Изменить фото",
+    "group_member_role": "Роль в группе",
+    "matrix_rights": "Права Matrix",
+    "member_write": "Написать",
+    "history_title": "История",
+    "history_word": "Слово или автор",
+    "history_local": "На устройстве",
+    "history_remote": "На сервере",
+    "member": "Участник",
     "room_about": "О группе",
     "room_contact": "Контакт",
     "room_security": "Шифрование",

@@ -155,14 +155,30 @@ struct DirectorySearch: View {
     }
 }
 
+struct ProfileHeader<Avatar: View, Detail: View>: View {
+    let name: String
+    @ViewBuilder let avatar: () -> Avatar
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        VStack(spacing: 9) {
+            avatar().shadow(color: .black.opacity(0.11), radius: 4, y: 1)
+            Text(verbatim: name).font(.title2.bold()).tracking(-0.5)
+                .fixedSize(horizontal: false, vertical: true)
+            detail().font(.subheadline).foregroundStyle(.secondary)
+        }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 4)
+    }
+}
+
 struct ProfileBar<Trailing: View>: View {
     let title: LocalizedStringKey
+    var back: (() -> Void)? = nil
     @ViewBuilder let trailing: () -> Trailing
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         HStack {
-            Button("Назад", systemImage: "chevron.left") { dismiss() }
+            Button("Назад", systemImage: "chevron.left") { if let back { back() } else { dismiss() } }
                 .labelStyle(.iconOnly).frame(width: 44, height: 44).background(ChatStyle.paper, in: Circle())
             Text(title).font(.headline).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
