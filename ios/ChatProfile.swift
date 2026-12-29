@@ -27,11 +27,19 @@ struct RoomAlertsPicker: View {
 struct RoomCounts: View {
     let people: RoomPeople
     let online: Bool
+    @Environment(\.locale) private var locale
+
+    static func label(_ count: UInt64, language: String?) -> String {
+        guard language == "ru" else { return "\(String(localized: "Участники")) · \(count)" }
+        let plural = (11...14).contains(count % 100) ? 0 : count % 10
+        let noun = plural == 1 ? "участник" : (2...4).contains(plural) ? "участника" : "участников"
+        return "\(count) \(noun)"
+    }
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "person.2.fill").accessibilityHidden(true)
-            Text(verbatim: String(people.joined)).accessibilityLabel("Участники").accessibilityValue(String(people.joined))
+            Text(verbatim: Self.label(people.joined, language: locale.language.languageCode?.identifier))
+                .layoutPriority(1)
             if let count = people.online, online {
                 ViewThatFits(in: .horizontal) {
                     Text(verbatim: "· \(count) " + String(localized: "В сети").lowercased())
@@ -91,7 +99,7 @@ struct ChatProfile: View {
                     }
                     let columns = textSize.isAccessibilitySize ? 1 : textSize >= .xxLarge ? 2 : (room.encrypted ? 4 : 3)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-                        if room.encrypted {
+                        if room.allowsCalls {
                             Menu {
                                 Button("Аудиозвонок", systemImage: "phone") { call(video: false) }
                                 Button("Видеозвонок", systemImage: "video") { call(video: true) }

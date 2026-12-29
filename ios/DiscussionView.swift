@@ -8,6 +8,7 @@ struct DiscussionSelection: Identifiable {
 struct DiscussionView: View {
     let session: Session
     let room: String
+    let online: Bool
     let target: DiscussionSelection
     let revision: Int
     let sendHelp: String?
@@ -130,9 +131,8 @@ struct DiscussionView: View {
                 }
             }
             let input = Binding(get: { draft }, set: { draft = $0; save() })
-            MentionPicker(session: session, room: room, text: input.text)
             HStack(alignment: .bottom, spacing: 2) {
-                ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение в ветке"))
+                ComposerField(mentions: MentionRoom(session: session, room: room, online: online), draft: input, focused: $composing, placeholder: String(localized: "Сообщение в ветке"))
                 Button("Отправить", systemImage: "arrow.up.circle.fill", action: send)
                     .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
                     .disabled(!canSubmit(body: draft.text, busy: sending))

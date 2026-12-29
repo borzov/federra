@@ -131,12 +131,7 @@ struct OrganizationView: View {
                 } label: {
                     HStack(spacing: 12) {
                         if let member = choice.member, case .member(let room, let user) = choice.action {
-                            RemotePortrait(session: session, room: room, user: user, name: member.name, size: 44)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: member.name).font(.headline)
-                                Text(verbatim: user).font(.caption).foregroundStyle(.secondary)
-                                if let state = member.state { Text(verbatim: state).font(.caption).foregroundStyle(.orange) }
-                            }
+                            PersonRow(session: session, room: room, id: user, name: member.name, state: member.state)
                         } else {
                             Image(systemName: choice.action.symbol).foregroundStyle(.tint).frame(width: 24)
                             Text(verbatim: choice.label)

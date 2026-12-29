@@ -33,6 +33,13 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
 }
 
 final class ConversationPresentationTests: XCTestCase {
+    func testCountHandlesRussianTeensAndSingular() {
+        XCTAssertEqual(RoomCounts.label(1, language: "ru"), "1 участник")
+        XCTAssertEqual(RoomCounts.label(12, language: "ru"), "12 участников")
+        XCTAssertEqual(RoomCounts.label(23, language: "ru"), "23 участника")
+        XCTAssertNotNil(UIImage(named: "ChatPattern"))
+    }
+
     @MainActor
     func testShortConversationRequestsHistoryOnScreen() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

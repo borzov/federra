@@ -2,8 +2,9 @@ import SwiftUI
 
 extension Post {
     var protectedPreview: String {
-        guard protection != .insecureSource, let warning = messageWarning(protection: protection) else { return body }
-        return "⚠ \(warning) · \(body)"
+        let preview = spans.contains(where: \.spoiler) ? spans.map { $0.spoiler ? "•••" : $0.text }.joined() : body
+        guard protection != .insecureSource, let warning = messageWarning(protection: protection) else { return preview }
+        return "⚠ \(warning) · \(preview)"
     }
 
     @ViewBuilder var timelineWarning: some View {
@@ -63,6 +64,8 @@ func roomLinks(in text: String) -> AttributedString {
 
 struct RichText: View {
     let post: Post
+    var selectable = true
+    var reserveTime: Date?
     @AppStorage("chat.text") private var size = MessageSize.standard
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
@@ -70,7 +73,16 @@ struct RichText: View {
     @State private var revealed = false
 
     var body: some View {
-        Text(content).font(size.font).textSelection(.enabled)
+        Group {
+            if selectable { Text(content).textSelection(.enabled) }
+            else if let reserveTime {
+                // Reserve the last line for the live stamp, including local AM/PM and delivery icons.
+                let gap = post.mine ? "\u{00a0}\u{2003}\u{2003}" : "\u{00a0}\u{2002}"
+                let time = reserveTime.formatted(date: .omitted, time: .shortened).replacingOccurrences(of: " ", with: "\u{00a0}")
+                (Text(content) + Text(verbatim: gap + time).font(.caption2.monospacedDigit()).foregroundColor(.clear))
+                    .accessibilityLabel(Text(content))
+            } else { Text(content) }
+        }.font(size.font).tracking(-0.22)
             .environment(\.openURL, OpenURLAction { url in
                 destination = url
                 return .handled

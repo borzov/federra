@@ -177,21 +177,10 @@ struct StartChat: View {
                     } label: {
                         HStack {
                             if group { Image(systemName: selected ? "checkmark.circle.fill" : "circle") }
-                            RemotePortrait(session: session, room: contact.room, user: contact.id, name: contact.name, size: 44)
-                            VStack(alignment: .leading) {
-                                Text(verbatim: contact.name).font(.headline)
-                                Text(verbatim: contact.id).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 2)
-                            if let status = activity[contact.id] {
-                                if status.online { Text("В сети").font(.caption).foregroundStyle(.secondary) }
-                                else if let time = status.lastActive {
-                                    Text(Date(timeIntervalSince1970: Double(time) / 1000), format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
+                            PersonRow(session: session, room: contact.room, id: contact.id,
+                                      name: contact.name, activity: activity[contact.id])
                         }
-                    }.buttonStyle(.plain).accessibilityAddTraits(group && selected ? .isSelected : [])
+                    }.listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)).buttonStyle(.plain).accessibilityAddTraits(group && selected ? .isSelected : [])
                 }
             }
         }

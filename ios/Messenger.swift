@@ -1404,6 +1404,13 @@ struct Conversation: View {
     @State private var readTarget: String?
     @State private var confirmRead = false
     @State private var reactionTarget: String?
+    @State private var actionID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var actionPost: Post? {
+        guard let actionID else { return nil }
+        return posts.first { $0.id == actionID && !blockedUsers.contains($0.sender) }
+    }
     @State private var reactionInformed = false
     @State private var confirmDelete = false
     @State private var failure: String?
@@ -1417,7 +1424,7 @@ struct Conversation: View {
     @State private var pendingRefresh = false
 
     private var activity: ChatActivity {
-        let covered = organization != nil || archive != nil || discussion != nil || forwarding != nil
+        let covered = actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
             || inspecting != nil || reactionTarget != nil || !selection.isEmpty || showTrust
             || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed
         return ChatActivity(active: foreground && activeRoom?.id == room.id && phase == .active, locked: lock.locked, online: online,
@@ -1466,7 +1473,6 @@ struct Conversation: View {
 
     var body: some View {
         let current = rooms.first { $0.id == room.id }
-        let title = current?.title ?? room.title
         let badge = current?.unread ?? 0
         let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
         let away = visibleBottom != nil && visibleBottom != posts.last?.id
@@ -1493,23 +1499,24 @@ struct Conversation: View {
                         let layout = MessageLayout(previous: index > 0 ? snapshot[index - 1] : nil, post: post, unread: unread)
                         VStack(spacing: 4) {
                             if layout.showDate {
-                                Text(layout.date, style: .date)
-                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Text(layout.date, format: .dateTime.day().month(.wide))
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.white)
                                     .padding(.horizontal, 12).padding(.vertical, 4)
-                                    .background(.thinMaterial, in: Capsule()).padding(.vertical, 6)
+                                    .background(Color(red: 0.25, green: 0.35, blue: 0.43).opacity(0.65), in: Capsule()).padding(.vertical, 6)
                             }
                             if unread {
                                 Text("Непрочитанные сообщения").font(.caption.bold()).foregroundStyle(.blue)
                                     .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                             }
-                            HStack(alignment: .bottom, spacing: 6) {
+                            let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
+                            let last = next.map { !MessageLayout(previous: post, post: $0, unread: $0.id == firstUnread).continued } ?? true
+                            HStack(alignment: .bottom, spacing: 7) {
                                 if !selection.isEmpty {
                                     Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
                                         .font(.title2).foregroundStyle(.blue)
                                 }
                                 if needsAuthor(post) {
-                                    let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
-                                    if let next, MessageLayout(previous: post, post: next, unread: next.id == firstUnread).continued {
+                                    if !last {
                                         Color.clear.frame(width: 32, height: 1)
                                     } else {
                                         Button {
@@ -1521,7 +1528,7 @@ struct Conversation: View {
                                         }.accessibilityLabel(Text(verbatim: people?.names[post.sender] ?? post.sender))
                                     }
                                 }
-                                bubble(post, layout, reader)
+                                bubble(post, layout, reader, last: last)
                             }
                             .allowsHitTesting(selection.isEmpty)
                             .accessibilityHidden(!selection.isEmpty)
@@ -1543,7 +1550,8 @@ struct Conversation: View {
                                 }
                             }
                         }
-                        .padding(.top, layout.continued ? 2 : 9)
+                        .padding(.top, layout.continued ? 3 : 10)
+                        .padding(.bottom, index == snapshot.count - 1 ? 14 : 0)
                     }
                 }
                 .scrollTargetLayout()
@@ -1551,7 +1559,7 @@ struct Conversation: View {
                     guard let viewport = proxy.bounds(of: .scrollView) else { return false }
                     return HistoryEdge.needsPage(top: -viewport.minY, viewport: viewport.height)
                 } action: { nearHead = $0 }
-                .padding(.horizontal, 9).padding(.vertical, 6)
+                .padding(.horizontal, 10).padding(.top, 5)
             }
             .task(id: nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread) {
                 guard nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread else { return }
@@ -1602,6 +1610,9 @@ struct Conversation: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
+                    ChatHeader(room: current ?? room, session: session, online: online, people: people) {
+                        organization = OrganizationSelection(action: .room(id: room.id), people: people)
+                    } actions: { chatActions }
                     if let sendHelp = people?.sendHelp { SessionHelp(session: session, text: sendHelp) }
                     if let trust = people?.trust {
                         let plain = trust.shield == .unencrypted
@@ -1609,9 +1620,16 @@ struct Conversation: View {
                         let detail = plain ? String(localized: "Чат без сквозного шифрования") : trust.detail
                         let compact = trust.shield == .incomplete ? String(localized: "Проверены не все устройства") : String(localized: "Безопасность чата")
                         Button { showTrust = true } label: {
-                            Label(warning ? detail : compact, systemImage: warning || trust.shield == .incomplete ? "exclamationmark.triangle" : "lock")
-                                .font(.caption).lineLimit(typeSize.isAccessibilitySize ? nil : 2).padding(5)
-                                .foregroundStyle(warning ? Color.red : Color.primary)
+                            HStack(spacing: 8) {
+                                Image(systemName: warning || trust.shield == .incomplete ? "exclamationmark.shield" : "lock.shield")
+                                    .foregroundStyle(warning ? Color.red : .orange)
+                                Text(verbatim: warning ? detail : compact)
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }
+                            .font(.footnote.weight(.medium)).foregroundStyle(warning ? Color.red : .secondary)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, minHeight: 35).contentShape(Rectangle())
+                            .overlay(alignment: .top) { Divider() }
                         }
                         .accessibilityLabel(Text(verbatim: detail))
                         .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }
@@ -1634,64 +1652,18 @@ struct Conversation: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .background(Color(.secondarySystemBackground))
+                .background(ChatStyle.glass).background(.regularMaterial)
             }
             .background(wallpaper.backdrop)
             .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
-        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-        .toolbarRole(.editor)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button {
-                    organization = OrganizationSelection(action: .room(id: room.id), people: people)
-                } label: {
-                    HStack(spacing: 8) {
-                        VStack(spacing: 1) {
-                            Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
-                            if room.direct, let people, people.joined == 2, let peer = people.directPeer {
-                                Text(verbatim: peer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            } else if let people, people.joined > 0 {
-                                RoomCounts(people: people, online: online).font(.caption)
-                            }
-                        }
-                        ChatAvatar(room: current ?? room, session: session, online: online,
-                                   revision: session.avatarRevision(roomId: room.id), size: 37)
-                            .fixedSize()
-                    }.frame(maxWidth: max(96, chatWidth - 168), minHeight: 44)
-                }.buttonStyle(.plain).accessibilityHint("Информация о чате")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button(searching ? String(localized: "Закрыть поиск") : String(localized: "Поиск"), systemImage: searching ? "xmark" : "magnifyingglass") {
-                        searching.toggle()
-                        found = nil
-                    }
-                    if room.encrypted && !room.space && !room.invited {
-                        Group {
-                            Button("Аудиозвонок", systemImage: "phone") {
-                                calls.request = .init(room: room.id, video: false, answer: nil)
-                            }
-                            Button("Видеозвонок", systemImage: "video") {
-                                calls.request = .init(room: room.id, video: true, answer: nil)
-                            }
-                        }.disabled(!online || calls.recording || calls.starting || calls.info != nil)
-                    }
-                    Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
-                        readTarget = posts.last?.id
-                        confirmRead = readTarget != nil
-                    }.disabled(posts.isEmpty || sending)
-                    Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
-                        .disabled(sending || history == nil)
-                } label: { Label("Меню чата", systemImage: "ellipsis") }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $archive) { hit in
             if let timeline { ArchiveView(hit: hit, timeline: timeline) }
         }
         .sheet(item: $discussion) { target in
-            DiscussionView(session: session, room: room.id, target: target, revision: revision,
+            DiscussionView(session: session, room: room.id, online: online, target: target, revision: revision,
                            sendHelp: people?.sendHelp, pending: pending.filter { $0.threadRoot == target.id })
         }
         .sheet(item: $forwarding) { batch in
@@ -1777,8 +1749,25 @@ struct Conversation: View {
                 }
                 typingLabel
                 if selection.isEmpty { composer } else { batchBar }
-            }.padding(.horizontal, 8).padding(.vertical, 6).background(.bar)
+            }.padding(.horizontal, 9).padding(.vertical, 8).background(ChatStyle.glass).background(.regularMaterial)
         }
+        .allowsHitTesting(actionID == nil)
+        .accessibilityHidden(actionID != nil)
+        .overlay {
+            if let post = actionPost {
+                MessageActions(post: post, author: post.mine ? String(localized: "Вы") : people?.names[post.sender] ?? post.sender,
+                               canPin: canPin, sending: sending, editing: editing != nil, informed: reactionInformed,
+                               close: { actionID = nil }, choose: { perform($0, id: post.id) }, react: { key in
+                    guard actionPost?.id == post.id else { return }
+                    actionID = nil
+                    react(post.id, key: key)
+                })
+                .id(post.id).transition(.opacity)
+            }
+        }
+        .onChange(of: actionPost?.id) { _, id in if id == nil { actionID = nil } }
+        .onChange(of: lock.locked) { if lock.locked { actionID = nil } }
+        .onChange(of: phase) { if phase != .active { actionID = nil } }
         .onChange(of: draft.text) { _, text in typing(canType && !text.isEmpty) }
         .onChange(of: canType) { _, enabled in if !enabled { typing(false) } }
         .onDisappear { typing(false) }
@@ -1809,6 +1798,29 @@ struct Conversation: View {
         }
     }
 
+    @ViewBuilder private var chatActions: some View {
+        Button(searching ? String(localized: "Закрыть поиск") : String(localized: "Поиск"), systemImage: searching ? "xmark" : "magnifyingglass") {
+            searching.toggle()
+            found = nil
+        }
+        if room.allowsCalls {
+            Group {
+                Button("Аудиозвонок", systemImage: "phone") {
+                    calls.request = .init(room: room.id, video: false, answer: nil)
+                }
+                Button("Видеозвонок", systemImage: "video") {
+                    calls.request = .init(room: room.id, video: true, answer: nil)
+                }
+            }.disabled(!online || calls.recording || calls.starting || calls.info != nil)
+        }
+        Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
+            readTarget = posts.last?.id
+            confirmRead = readTarget != nil
+        }.disabled(posts.isEmpty || sending)
+        Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
+            .disabled(sending || history == nil)
+    }
+
     @ViewBuilder private var composer: some View {
         if editing != nil {
             HStack {
@@ -1825,15 +1837,14 @@ struct Conversation: View {
             }
         }
         let input = editing == nil ? $draft : $editDraft
-        MentionPicker(session: session, room: room.id, text: input.text)
-        HStack(alignment: .bottom, spacing: 2) {
+        HStack(alignment: .bottom, spacing: 5) {
             if editing == nil {
                 MediaMenu(session: session, room: room, timeline: timeline,
                           sending: $sending, failure: $failure) {
                     await load(older: false)
                 }.disabled(sending)
             }
-            ComposerField(draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
+            ComposerField(mentions: MentionRoom(session: session, room: room.id, online: online), draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
                 .id(editing)
             if editing == nil && draft.text.isEmpty {
                 VoiceButton(session: session, room: room) { await load(older: false) }
@@ -1885,11 +1896,15 @@ struct Conversation: View {
         MessageStatus(session: session, room: room.id, post: post, date: layout.date, people: people)
     }
 
-    private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy, last: Bool) -> some View {
+        let color = ChatStyle.author(post.sender, scheme: scheme)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: last && !post.mine ? 6 : 18,
+                                           bottomTrailingRadius: last && post.mine ? 6 : 18, topTrailingRadius: 18)
+        return VStack(alignment: .leading, spacing: 3) {
             post.timelineWarning
             if needsAuthor(post) && !layout.continued {
-                Text(verbatim: people?.names[post.sender] ?? post.sender).font(.caption.bold()).foregroundStyle(.blue)
+                Text(verbatim: people?.names[post.sender] ?? post.sender).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(color).lineLimit(1)
             }
             if let root = post.threadRoot {
                 Button("К ветке", systemImage: "bubble.left.and.bubble.right") {
@@ -1917,7 +1932,8 @@ struct Conversation: View {
                     }
                 } label: {
                     let original = posts.first { $0.id == id }
-                    ReplyPreview(original: original, author: original.flatMap { people?.names[$0.sender] })
+                    ReplyPreview(original: original, author: original.flatMap { $0.mine ? String(localized: "Вы") : people?.names[$0.sender] }, tint: color)
+                        .padding(.vertical, 3)
                 }.buttonStyle(.plain)
             }
             if let point = post.coordinates, let url = URL(string: "https://maps.apple.com/?ll=" + point) {
@@ -1927,9 +1943,11 @@ struct Conversation: View {
                 if post.media != .document {
                     MediaPreview(session: session, room: room.id, post: post)
                 }
-                Button { download(post.id, name: name) } label: {
-                    Label(name, systemImage: "arrow.down.doc")
-                }.disabled(sending)
+                if post.media != .photo && post.media != .sticker && post.media != .video {
+                    Button { download(post.id, name: name) } label: {
+                        Label(name, systemImage: "arrow.down.doc")
+                    }.disabled(sending)
+                }
             }
             if post.undecrypted {
                 Label { Text(verbatim: post.body) } icon: { Image(systemName: "lock") }
@@ -1938,15 +1956,21 @@ struct Conversation: View {
                 if post.reactions.isEmpty && post.poll == nil {
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .bottom, spacing: 6) {
-                            RichText(post: post).fixedSize(horizontal: true, vertical: true)
+                            RichText(post: post, selectable: false).fixedSize(horizontal: true, vertical: true)
                             messageStatus(post, layout).fixedSize()
                         }
                         VStack(alignment: .trailing, spacing: 1) {
-                            RichText(post: post)
-                            messageStatus(post, layout)
+                            if post.edited || post.pinned || post.protection == .insecureSource || typeSize.isAccessibilitySize ||
+                                post.spans.contains(where: \.spoiler) {
+                                RichText(post: post, selectable: false)
+                                messageStatus(post, layout)
+                            } else {
+                                RichText(post: post, selectable: false, reserveTime: layout.date)
+                                    .overlay(alignment: .bottomTrailing) { messageStatus(post, layout).fixedSize() }
+                            }
                         }
                     }
-                } else { RichText(post: post) }
+                } else { RichText(post: post, selectable: false) }
             }
             if let poll = post.poll {
                 PollCard(session: session, room: room.id, event: post.id, poll: poll, mine: post.mine)
@@ -1962,75 +1986,61 @@ struct Conversation: View {
                 }
             }
         }
-        .padding(.horizontal, 11).padding(.vertical, 7)
-        .background(found == post.id ? Color.yellow.opacity(0.5) :
-                    (post.mine ? outgoingBubble(scheme) : Color(.secondarySystemGroupedBackground)),
-                    in: UnevenRoundedRectangle(topLeadingRadius: 17, bottomLeadingRadius: post.mine ? 17 : 5,
-                                                bottomTrailingRadius: post.mine ? 5 : 17, topTrailingRadius: 17))
+        .padding(.horizontal, 11).padding(.vertical, 8)
+        .frame(minWidth: 82, alignment: .leading)
+        .background {
+            shape.fill(found == post.id ? Color.yellow.opacity(0.5) : (post.mine ? outgoingBubble(scheme) : ChatStyle.paper))
+                .shadow(color: .black.opacity(0.09), radius: 0.7, y: 0.8)
+        }
+        .contentShape(shape)
         .accessibilityActions {
-            replyButton(post)
+            Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }.disabled(editing != nil)
             Button("Реакция") { reactionTarget = post.id }.disabled(sending)
+            Button("Ещё") { showActions(post.id) }
         }
-        .contextMenu {
-            Button("Выбрать", systemImage: "checkmark.circle") {
-                composing = false
-                selection = [post.id]
-            }.disabled(sending || editing != nil)
-            Button("Реакция", systemImage: "face.smiling") {
-                reactionTarget = post.id
-            }.disabled(sending)
-            if !post.mine {
-                Button("Автор и модерация", systemImage: "person.crop.circle") {
-                    organization = OrganizationSelection(action: .message(id: room.id, event: post.id, user: post.sender))
-                }
-                Button("Упомянуть", systemImage: "at") {
-                    draft.text = appendMention(text: draft.text, sender: post.sender)
-                    composing = true
-                }.disabled(sending || editing != nil)
-            }
-            replyButton(post)
-            if post.threadRoot == nil {
-                Button("Открыть ветку", systemImage: "bubble.left.and.bubble.right") {
-                    discussion = DiscussionSelection(id: post.id, reply: nil)
-                }.disabled(sending)
-            }
-            if canPin {
-                Button(post.pinned ? String(localized: "Открепить…") : String(localized: "Закрепить…"), systemImage: post.pinned ? "pin.slash" : "pin") {
-                    pinTarget = post
-                    confirmPin = true
-                }.disabled(sending)
-            }
-            if post.forwardable || post.filename != nil {
-                Button("Переслать…", systemImage: "arrowshape.turn.up.right") {
-                    forwarding = MessageBatch(posts: [post], selected: [post.id])
-                }.disabled(sending)
-            }
-            Button("Ещё о сообщении", systemImage: "info.circle") { inspecting = post }
-            if post.editable {
-                Button("Изменить", systemImage: "pencil") {
-                    editing = post.id
-                    editDraft = Draft(editing: post)
-                    composing = true
-                }.disabled(sending || editing != nil)
-            }
-            if post.mine {
-                Button("Удалить…", systemImage: "trash", role: .destructive) {
-                    pendingDelete = [post.id]
-                    confirmDelete = true
-                }.disabled(sending)
-            }
-            if !post.undecrypted {
-                Button("Скопировать", systemImage: "doc.on.doc") { UIPasteboard.general.string = post.body }
-            }
-        }
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.38).onEnded { _ in showActions(post.id) })
         .modifier(SwipeReply(enabled: editing == nil) { reply(to: post) })
-        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 310, alignment: post.mine ? .trailing : .leading)
+        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : min(520, (chatWidth - 20) * 0.81), alignment: post.mine ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: post.mine ? .trailing : .leading)
     }
 
-    private func replyButton(_ post: Post) -> some View {
-        Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }
-            .disabled(editing != nil)
+    private func showActions(_ id: String) {
+        guard actionID == nil, selection.isEmpty, !lock.locked,
+              posts.contains(where: { $0.id == id && !blockedUsers.contains($0.sender) }) else { return }
+        composing = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { actionID = id }
+    }
+
+    private func perform(_ action: MessageAction, id: String) {
+        guard let post = actionPost, post.id == id, !lock.locked,
+              action.enabled(sending: sending, editing: editing != nil),
+              MessageAction.primary(for: post, canPin: canPin).contains(action) ||
+              MessageAction.additional(for: post).contains(action) else { return }
+        actionID = nil
+        switch action {
+        case .select: selection = [id]
+        case .react: reactionTarget = id
+        case .moderate:
+            organization = OrganizationSelection(action: .message(id: room.id, event: id, user: post.sender))
+        case .mention:
+            draft.text = appendMention(text: draft.text, sender: post.sender)
+            composing = true
+        case .reply: reply(to: post)
+        case .thread: discussion = DiscussionSelection(id: id, reply: nil)
+        case .pin, .unpin:
+            pinTarget = post
+            confirmPin = true
+        case .forward: forwarding = MessageBatch(posts: [post], selected: [id])
+        case .details: inspecting = post
+        case .edit:
+            editing = id
+            editDraft = Draft(editing: post)
+            composing = true
+        case .delete:
+            pendingDelete = [id]
+            confirmDelete = true
+        case .copy: UIPasteboard.general.string = post.body
+        }
     }
 
     private func reply(to post: Post) {

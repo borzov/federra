@@ -46,7 +46,15 @@ struct ComposerSelection {
     }
 }
 
+struct MentionRoom {
+    let session: Session
+    let room: String
+    let online: Bool
+}
+
 struct ComposerField: View {
+    var mentions: MentionRoom?
+    @State private var mentionSource: String?
     @Binding var draft: Draft
     @Binding var focused: Bool
     let placeholder: String
@@ -66,6 +74,10 @@ struct ComposerField: View {
                     }
                 }
             Menu {
+                if mentions != nil {
+                    Button("Упомянуть", systemImage: "at") { showPeople() }
+                    Divider()
+                }
                 format("Жирный", "bold", .bold)
                 format("Курсив", "italic", .italic)
                 format("Подчёркнутый", "underline", .underline)
@@ -88,7 +100,19 @@ struct ComposerField: View {
                 Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
             }.accessibilityLabel("Вставить эмодзи")
         }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 21))
+        .tint(.secondary)
+        .background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 23))
+        .overlay { RoundedRectangle(cornerRadius: 23).stroke(Color.secondary.opacity(0.18), lineWidth: 0.7) }
+        .onChange(of: draft.text) { _, value in
+            if focused, mentionQuery(text: value) == "" { showPeople() }
+        }
+        .fullScreenCover(isPresented: Binding(get: { mentionSource != nil }, set: { if !$0 { mentionSource = nil } }),
+                         onDismiss: { focused = true }) {
+            if let mentions, let mentionSource {
+                MentionPicker(session: mentions.session, room: mentions.room, online: mentions.online,
+                              source: mentionSource, text: $draft.text)
+            }
+        }
         .sheet(isPresented: $emoji) {
             NavigationStack {
                 EmojiGrid { key in
@@ -104,6 +128,12 @@ struct ComposerField: View {
             Button("Сохранить") { apply(.link, url: url) }.disabled(!inspectLink(url: url).safe)
             Button("Отмена", role: .cancel) {}
         }
+    }
+
+    private func showPeople() {
+        guard mentions != nil else { return }
+        focused = false
+        mentionSource = draft.text
     }
 
     private func format(_ label: LocalizedStringKey, _ icon: String, _ action: Format) -> some View {

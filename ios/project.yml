@@ -14,6 +14,8 @@ targets:
       - ../target/ios/Raven.png
       - ../target/ios/Localized
       - Messenger.swift
+      - ChatComponents.swift
+      - MessageActions.swift
       - AccountPicker.swift
       - CallView.swift
       - CallShare.swift
@@ -46,7 +48,7 @@ targets:
         Release:
           APNS_ENVIRONMENT: production
       base:
-        CURRENT_PROJECT_VERSION: 25
+        CURRENT_PROJECT_VERSION: 26
         DEVELOPMENT_TEAM: 4C524G83X7
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

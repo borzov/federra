@@ -229,11 +229,13 @@ struct VoiceButton: View {
     @State private var showing = false
 
     var body: some View {
-        Button("Записать голосовое", systemImage: "mic.circle.fill") {
+        Button {
             playback.stop()
             showing = true
+        } label: {
+            Label("Записать голосовое", systemImage: "mic").labelStyle(.iconOnly).font(.title3)
+                .foregroundStyle(.white).frame(width: 44, height: 44).background(.tint, in: Circle())
         }
-        .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
         .disabled(calls.info != nil || calls.starting)
         .sheet(isPresented: $showing) {
             VoiceRecorder(session: session, room: room, reload: reload)
@@ -505,8 +507,8 @@ struct MediaPreview: View {
                     else { download(small: false) }
                 } label: {
                     RoundedRectangle(cornerRadius: 12).fill(.secondary.opacity(0.10))
-                        .aspectRatio(tile ? 1 : 4.0 / 3, contentMode: .fit)
-                        .frame(maxWidth: tile ? .infinity : 250)
+                        .aspectRatio(tile ? 1 : 1.5, contentMode: .fit)
+                        .frame(maxWidth: tile ? .infinity : 237)
                         .overlay {
                             if let image {
                                 if tile { Image(uiImage: image).resizable().scaledToFill() }

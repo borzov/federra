@@ -17,17 +17,18 @@ enum HistoryEdge {
 struct ReplyPreview: View {
     let original: Post?
     var author: String?
+    var tint: Color = .blue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: author ?? original?.sender ?? String(localized: "Ответ на сообщение"))
-                .font(.caption.bold()).foregroundStyle(.blue).lineLimit(1)
+                .font(.subheadline.bold()).foregroundStyle(tint).lineLimit(1)
             Text(verbatim: original?.protectedPreview ?? String(localized: "Исходное сообщение недоступно"))
                 .font(.subheadline).foregroundStyle(.primary).lineLimit(2)
         }
         .padding(.vertical, 5).padding(.horizontal, 9)
-        .background(Color.blue.opacity(0.10))
-        .overlay(alignment: .leading) { Rectangle().fill(.blue).frame(width: 3) }
+        .background(tint.opacity(0.09))
+        .overlay(alignment: .leading) { Rectangle().fill(tint).frame(width: 3) }
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 }
@@ -66,6 +67,7 @@ struct MessageStatus: View {
     let date: Date
     let people: RoomPeople?
     @AppStorage("chat.readers") private var readers = true
+    @Environment(\.colorScheme) private var scheme
     @State private var showingReaders = false
 
     var body: some View {
@@ -79,11 +81,10 @@ struct MessageStatus: View {
                     Button {
                         showingReaders = true
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark.circle.fill")
-                            Text(String(post.readerCount))
+                        HStack(spacing: -6) {
+                            Image(systemName: "checkmark")
+                            Image(systemName: "checkmark")
                         }
-                        .foregroundStyle(Color.accentColor)
                         .padding(10).contentShape(Rectangle()).padding(-10)
                     }
                     .buttonStyle(.plain)
@@ -113,8 +114,8 @@ struct MessageStatus: View {
                 }
             }
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
+        .font(.caption2).monospacedDigit()
+        .foregroundStyle(post.mine ? (scheme == .dark ? Color.mint : Color(red: 0.14, green: 0.44, blue: 0.32)) : Color.secondary)
     }
 }
 

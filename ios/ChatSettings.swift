@@ -40,9 +40,7 @@ func outgoingBubble(_ scheme: ColorScheme) -> Color {
 }
 
 enum Wallpaper: String {
-    var backdrop: LinearGradient {
-        LinearGradient(colors: [color, self == .sky ? .mint.opacity(0.16) : color], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+    var backdrop: ChatBackdrop { ChatBackdrop(wallpaper: self) }
     case sky, mint, gray
     var color: Color {
         switch self {
@@ -58,7 +56,7 @@ enum MessageSize: Int, CaseIterable {
     var font: Font {
         switch self {
         case .small: .callout
-        case .standard: .body
+        case .standard: .callout
         case .large: .title3
         }
     }

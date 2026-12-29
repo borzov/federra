@@ -46,7 +46,8 @@ impl Session {
                     name,
                 })
             })
-            .take(5)
+            // The full-screen iOS picker is scrollable. Desktop shows a five-row popover.
+            .take(if cfg!(target_os = "ios") { 100 } else { 5 })
             .collect())
     }
 }

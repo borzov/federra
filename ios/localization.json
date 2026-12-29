@@ -6,6 +6,16 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "room_about": "О группе",
+    "room_contact": "Контакт",
+    "room_security": "Шифрование",
+    "room_url": "Ссылка",
+    "room_pins": "Закреплённые",
+    "people_search": "Поиск по имени",
+    "post_info": "Сведения",
+    "post_more": "Ещё",
+    "msg_self": "Вы",
+    "input_clear": "Очистить",
     "room_call": "Звонок",
     "room_sound": "Звук",
     "call_camera": "Камера",

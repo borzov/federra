@@ -35,6 +35,27 @@ final class ConversationTests: XCTestCase {
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
     }
 
+    func testActionPanelRespectsCurrentPermissionsAndSpoilers() {
+        var item = post("hidden", 1)
+        item.forwardable = true
+        XCTAssertEqual(MessageAction.primary(for: item, canPin: true), [.reply, .thread, .forward, .copy, .details, .pin])
+        item.spans = [TextSpan(text: item.body, bold: false, italic: false, code: false, strike: false,
+                              underline: false, link: nil, spoiler: true, quote: false, pre: false)]
+        XCTAssertFalse(item.protectedPreview.contains(item.body))
+        item.undecrypted = true
+        item.forwardable = false
+        item.threadRoot = "thread"
+        XCTAssertEqual(MessageAction.primary(for: item, canPin: false), [.reply, .details])
+        XCTAssertFalse(MessageAction.additional(for: item).contains(.delete))
+        XCTAssertFalse(MessageAction.mention.enabled(sending: false, editing: true))
+        XCTAssertFalse(MessageAction.pin.enabled(sending: true, editing: false))
+    }
+
+    func testMentionOnlyReplacesThePendingToken() {
+        XCTAssertEqual(MentionPicker.inserting("@m:test", into: "Привет @ан"), "Привет @m:test ")
+        XCTAssertEqual(MentionPicker.inserting("@m:test", into: "@other:test "), "@other:test @m:test ")
+    }
+
     func testHistoryPreviewKeepsTheBodyAndCriticalWarnings() {
         var message = post("history", 1)
         message.protection = .insecureSource

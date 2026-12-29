@@ -3,42 +3,59 @@ import SwiftUI
 struct MentionPicker: View {
     let session: Session
     let room: String
+    let online: Bool
+    let source: String
     @Binding var text: String
-    @State private var choices: [MentionOption] = []
-    @State private var source = ""
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var results: [MentionOption]?
+    @State private var failed = false
+
+    static func inserting(_ id: String, into text: String) -> String {
+        if mentionQuery(text: text) != nil { return completeMention(text: text, sender: id) }
+        return appendMention(text: text, sender: id)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if source == text {
-                ForEach(choices, id: \.id) { member in
-                    Button {
-                        guard source == text else { return }
-                        text = completeMention(text: text, sender: member.id)
-                    } label: {
-                        HStack {
-                            RemotePortrait(session: session, room: room, user: member.id, name: member.name, size: 34)
-                            VStack(alignment: .leading) {
-                                Text(verbatim: member.name).font(.subheadline.bold())
-                                Text(verbatim: member.id).font(.caption).foregroundStyle(.secondary)
-                            }.lineLimit(1)
-                        }.frame(minHeight: 44)
+        VStack(spacing: 10) {
+            ProfileBar(title: "Упомянуть") { Color.clear }
+            DirectorySearch(query: $query).padding(.horizontal, 16)
+            ScrollView {
+                if failed { Text("Список недоступен").foregroundStyle(.secondary) }
+                else if let results {
+                    if results.isEmpty { ContentUnavailableView("Ничего не найдено", systemImage: "person") }
+                    let status = online ? session.syncFeed().contactActivity(users: results.map(\.id)) : [:]
+                    LazyVStack(spacing: 0) {
+                        ForEach(results, id: \.id) { member in
+                            if member.id != results.first?.id { Divider().padding(.leading, 48) }
+                            Button {
+                                guard source == text else { dismiss(); return }
+                                text = Self.inserting(member.id, into: source)
+                                dismiss()
+                            } label: {
+                                PersonRow(session: session, room: room, id: member.id, name: member.name,
+                                          activity: status[member.id])
+                            }.buttonStyle(.plain)
+                        }
                     }
-                }
-            }
+                    .padding(.horizontal, 14).background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 19))
+                } else { ProgressView() }
+            }.scrollDismissesKeyboard(.interactively).padding(.horizontal, 16)
         }
-        .task(id: text) {
-            choices = []
-            let draft = text
-            guard let query = mentionQuery(text: draft) else { return }
+        .background(ChatStyle.surface).onAppear { query = mentionQuery(text: source) ?? "" }
+        .onChange(of: text) { if text != source { dismiss() } }
+        .task(id: query) {
+            results = nil
+            failed = false
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             do {
-                try await Task.sleep(for: .milliseconds(150))
-                let options = try await Task.detached { [session, room] in
-                    try session.mentionOptions(id: room, query: query)
+                if !term.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
+                let matches = try await Task.detached { [session, room] in
+                    try session.mentionOptions(id: room, query: term)
                 }.value
-                guard !Task.isCancelled, text == draft else { return }
-                source = draft
-                choices = options
-            } catch { return }
+                guard !Task.isCancelled else { return }
+                results = matches
+            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }
