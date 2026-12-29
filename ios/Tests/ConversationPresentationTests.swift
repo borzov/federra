@@ -26,6 +26,18 @@ private final class PreviewAccount: Session, @unchecked Sendable {
          "Ольга Иванова", "Андрей Левин", "Соня Белова", "Алексей Вишневский"].enumerated()
             .map { MentionOption(id: "@user\($0.offset):example.org", name: $0.element) }
     }
+    override func chatContacts() throws -> [InviteContact] {
+        try mentionOptions(id: "", query: "").map { InviteContact(id: $0.id, name: $0.name, room: "group", recent: true) }
+    }
+    override func manage(action: Manage, input: String) throws -> Management {
+        let rows = try chatContacts().enumerated().map { i, contact in
+            let badge = MemberBadge(name: contact.name, role: i < 2 ? "Администратор" : "Участник",
+                                    rank: i < 2 ? 50 : 0, state: nil)
+            return Choice(member: badge, label: contact.name, action: .member(id: "group", user: contact.id),
+                          prompt: nil, confirmation: nil)
+        }
+        return Management(title: "Участники", rows: rows)
+    }
     override func typingUsers(roomId: String) -> [String] { [] }
     override func blockedUserIds() -> [String] { [] }
     override func avatarRevision(roomId: String) -> UInt64 { 0 }
@@ -144,6 +156,10 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Media", MediaGallery(session: session, room: chat.id, timeline: history))
         try await capture("Mention", MentionPicker(session: session, room: chat.id, online: true,
                                                    source: "@", text: .constant("@")))
+        try await capture("Members", OrganizationView(session: session, start: .members(id: chat.id), openChat: { _ in }))
+        try await capture("New", StartChat(session: session, invitation: nil, rooms: [chat], online: true,
+                                            revision: 1, completed: { _, _, _ in }))
+        try await capture("Poll", PollForm(session: session, room: chat.id))
         var item = try XCTUnwrap(page.posts.first)
         item.body = "Давайте в восемь у причала?"
         item.forwardable = true

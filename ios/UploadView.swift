@@ -96,15 +96,16 @@ struct UploadView: View {
             .disabled(sending)
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Вложения")
-            .navigationBarTitleDisplayMode(.inline)
+            .groupedScreen()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() }.disabled(sending) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if sending || checking { ProgressView() }
-                    else {
-                        Button(failed ? String(localized: "Повторить") : String(localized: "Отправить"), action: send)
-                            .disabled(batch.items.isEmpty || batch.exceeds(limit: limit))
-                    }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if sending || checking { ProgressView().padding() }
+                else {
+                    Button(failed ? String(localized: "Повторить") : String(localized: "Отправить"), action: send)
+                        .buttonStyle(PrimaryActionStyle()).padding(.horizontal)
+                        .disabled(batch.items.isEmpty || batch.exceeds(limit: limit))
                 }
             }
             .interactiveDismissDisabled(sending)

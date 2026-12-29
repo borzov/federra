@@ -11,7 +11,8 @@ struct DiscussionView: View {
     let online: Bool
     let target: DiscussionSelection
     let revision: Int
-    let sendHelp: String?
+    let people: RoomPeople?
+    @Environment(\.colorScheme) private var scheme
     let pending: [PendingMessage]
     @Environment(\.dismiss) private var dismiss
     @Environment(DraftWrites.self) private var writes
@@ -41,38 +42,13 @@ struct DiscussionView: View {
                         }.disabled(loading).frame(maxWidth: .infinity)
                     }
                     ForEach(posts, id: \.id) { post in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                RemotePortrait(session: session, room: room, user: post.sender, name: post.sender, size: 30)
-                                Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
-                                post.keySourceBadge
-                            }
-                            if let id = post.replyTo {
-                                Button { bottom = id } label: { quote(id) }
-                                    .disabled(!posts.contains { $0.id == id })
-                            }
-                            RichText(post: post)
-                            post.timelineWarning
-                            if post.edited { Text("изменено").font(.caption).foregroundStyle(.secondary) }
-                            if !post.mine {
-                                Button("Упомянуть") {
-                                    draft.text = appendMention(text: draft.text, sender: post.sender)
-                                    save()
-                                    composing = true
-                                }.font(.caption).disabled(sending)
-                            }
-                            Button("Ответить") { reply(to: post) }.font(.caption)
-                        }
-                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(post.id == target.id ? Color.blue.opacity(0.13) : Color(.systemBackground),
-                                    in: RoundedRectangle(cornerRadius: 14))
-                        .modifier(SwipeReply(enabled: loaded) { reply(to: post) })
+                        entry(post)
                     }
                 }.scrollTargetLayout().padding()
             }
             .scrollPosition(id: $bottom, anchor: .bottom)
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(String(localized: "Ветка · загружено ответов \(max(0, posts.count - 1))"))
+            .navigationTitle("Ветка")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
             .interactiveDismissDisabled(sending)
@@ -86,6 +62,50 @@ struct DiscussionView: View {
         }
     }
 
+    private func entry(_ post: Post) -> some View {
+        let root = post.id == target.id
+        let name = people?.names[post.sender] ?? post.sender
+        return HStack(alignment: .bottom, spacing: 7) {
+            if !root && !post.mine {
+                RemotePortrait(session: session, room: room, user: post.sender, name: name, size: 32)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(verbatim: name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .foregroundStyle(root ? .primary : ChatStyle.author(post.sender, scheme: scheme))
+                    Menu {
+                        Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }
+                        if !post.mine {
+                            Button("Упомянуть", systemImage: "at") {
+                                draft.text = appendMention(text: draft.text, sender: post.sender)
+                                save()
+                                composing = true
+                            }
+                        }
+                    } label: {
+                        Label("Ещё", systemImage: "ellipsis").labelStyle(.iconOnly)
+                            .padding(12).contentShape(Rectangle()).padding(-12)
+                    }.disabled(sending)
+                }
+                if let id = post.replyTo {
+                    Button { bottom = id } label: { quote(id) }
+                        .disabled(!posts.contains { $0.id == id })
+                }
+                post.timelineWarning
+                HStack(alignment: .bottom, spacing: 6) {
+                    RichText(post: post)
+                    MessageStatus(session: session, room: room, post: post,
+                                  date: Date(timeIntervalSince1970: Double(post.timestamp) / 1000), people: people)
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+            .frame(maxWidth: root ? .infinity : nil, alignment: .leading)
+            .background(post.mine && !root ? outgoingBubble(scheme) : ChatStyle.paper, in: RoundedRectangle(cornerRadius: 18))
+            .modifier(SwipeReply(enabled: loaded && !sending) { reply(to: post) })
+        }
+        .frame(maxWidth: .infinity, alignment: post.mine ? .trailing : .leading)
+    }
+
     private func reply(to post: Post) {
         draft.reply = post.id
         save()
@@ -93,7 +113,8 @@ struct DiscussionView: View {
     }
 
     private func quote(_ id: String) -> some View {
-        ReplyPreview(original: posts.first { $0.id == id })
+        let post = posts.first { $0.id == id }
+        return ReplyPreview(original: post, author: post.flatMap { people?.names[$0.sender] })
     }
 
     private var composer: some View {
@@ -114,7 +135,7 @@ struct DiscussionView: View {
                     markRead(last.id)
                 }.disabled(marking).font(.callout)
             }
-            if let sendHelp { SessionHelp(session: session, text: sendHelp) }
+            if let sendHelp = people?.sendHelp { SessionHelp(session: session, text: sendHelp) }
             if let last = pending.last {
                 if let reason = last.reason { Text(verbatim: reason).font(.caption).foregroundStyle(.red) }
                 Text(verbatim: (last.failed ? String(localized: "Ошибка отправки · ") : String(localized: "В очереди · ")) + last.body)

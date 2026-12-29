@@ -60,6 +60,25 @@ extension Post {
     }
 }
 
+struct ReaderList: View {
+    let session: Session
+    let room: String
+    let post: Post
+    let people: RoomPeople?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(post.readBy(people?.readers ?? []), id: \.self) { id in
+                PersonRow(session: session, room: room, id: id, name: people?.names[id] ?? id)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+            }
+            .navigationTitle("Прочитали").groupedScreen()
+            .toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+}
+
 struct MessageStatus: View {
     let session: Session
     let room: String
@@ -91,23 +110,8 @@ struct MessageStatus: View {
                     .accessibilityLabel("Прочитали")
                     .accessibilityValue(String(post.readerCount))
                     .sheet(isPresented: $showingReaders) {
-                        NavigationStack {
-                            List(post.readBy(people?.readers ?? []), id: \.self) { id in
-                                HStack {
-                                    RemotePortrait(session: session, room: room, user: id, name: people?.names[id] ?? id, size: 42)
-                                    VStack(alignment: .leading) {
-                                    if let name = people?.names[id], name != id {
-                                        Text(verbatim: name).font(.headline)
-                                    }
-                                    Text(verbatim: id).font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .navigationTitle("Прочитали")
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { Button("Готово") { showingReaders = false } }
-                        }
-                        .presentationDetents([.medium, .large])
+                        ReaderList(session: session, room: room, post: post, people: people)
+                            .presentationDetents([.medium, .large])
                     }
                 } else {
                     Image(systemName: "checkmark").accessibilityLabel("Отправлено")
@@ -180,15 +184,18 @@ struct RoomPins: View {
                     Button {
                         selection = ArchiveHit(posts: [post], target: post.id)
                     } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(verbatim: post.sender).font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: post.protectedPreview).lineLimit(3).foregroundStyle(.primary)
+                        HStack(spacing: 12) {
+                            RemotePortrait(session: session, room: room, user: post.sender, name: post.sender, size: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: post.sender).font(.subheadline.bold()).lineLimit(1)
+                                Text(verbatim: post.protectedPreview).lineLimit(3).foregroundStyle(.primary)
+                            }
                         }
                     }
                 }
             } else { ProgressView() }
         }
-        .navigationTitle("Закреплено")
+        .navigationTitle("Закреплённые").groupedScreen()
         .task {
             let result = try? await Task.detached { [session, room] in try session.fetchPinnedPosts(id: room) }.value
             guard !Task.isCancelled else { return }

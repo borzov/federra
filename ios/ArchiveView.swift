@@ -106,6 +106,10 @@ struct MessageDetails: View {
     let room: String
     let post: Post
     let revision: Int
+    let people: RoomPeople?
+    let rooms: [Chat]
+    @State private var readers = false
+    @State private var batch: MessageBatch?
     @Environment(\.dismiss) private var dismiss
     @State private var event: EventInspection?
     @State private var unavailable = false
@@ -117,7 +121,7 @@ struct MessageDetails: View {
                     HStack {
                         RemotePortrait(session: session, room: room, user: post.sender, name: post.sender, size: 44)
                         VStack(alignment: .leading) {
-                            Text(verbatim: post.sender).font(.headline)
+                            Text(verbatim: people?.names[post.sender] ?? post.sender).font(.headline)
                             Text(Date(timeIntervalSince1970: Double(post.timestamp) / 1000),
                                  format: .dateTime.day().month().year().hour().minute().second())
                                 .font(.subheadline).foregroundStyle(.secondary)
@@ -126,6 +130,23 @@ struct MessageDetails: View {
                     post.protectionNotice
                     RichText(post: post)
                 }
+                Section {
+                    if post.mine, post.readerCount > 0, !(people?.readers.isEmpty ?? true) {
+                        Button { readers = true } label: {
+                            ProfileRow(title: "Прочитали", symbol: "checkmark.circle", value: String(post.readerCount))
+                        }
+                    }
+                    if !post.undecrypted {
+                        Button { UIPasteboard.general.string = post.body } label: {
+                            ProfileRow(title: "Скопировать", symbol: "square.on.square")
+                        }
+                    }
+                    if post.forwardable || post.filename != nil {
+                        Button { batch = MessageBatch(posts: [post], selected: [post.id]) } label: {
+                            ProfileRow(title: "Переслать", symbol: "arrowshape.turn.up.right")
+                        }
+                    }
+                }.buttonStyle(.plain).listRowInsets(EdgeInsets())
                 if let event {
                     if !event.versions.isEmpty {
                         Section("История правок") {
@@ -152,7 +173,11 @@ struct MessageDetails: View {
                     Text("Исходное сообщение недоступно")
                 } else { ProgressView() }
             }
-            .navigationTitle("Ещё о сообщении").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Сведения о сообщении").groupedScreen()
+            .sheet(isPresented: $readers) { ReaderList(session: session, room: room, post: post, people: people) }
+            .sheet(item: $batch) { batch in
+                ForwardView(session: session, source: room, batch: batch, queued: { _ in }, rooms: rooms)
+            }
             .toolbar { Button("Готово") { dismiss() } }
             .task(id: revision) {
                 let result = try? await Task.detached { [session, room, post] in

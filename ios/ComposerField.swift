@@ -60,13 +60,16 @@ struct ComposerField: View {
     @Binding var focused: Bool
     let placeholder: String
     @State private var selection: ComposerSelection?
+    @State private var formatting = false
+    @State private var mentionAfterFormatting = false
     @State private var emoji = false
     @State private var link = false
     @State private var url = ""
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
-            ComposerEditor(document: $draft.document, selection: $selection, focused: $focused, placeholder: placeholder)
+            ComposerEditor(document: $draft.document, selection: $selection,
+                           focused: formatting ? .constant(false) : $focused, placeholder: placeholder)
                 .frame(minHeight: 44)
                 .overlay(alignment: .leading) {
                     if draft.text.isEmpty {
@@ -74,27 +77,7 @@ struct ComposerField: View {
                             .lineLimit(1).minimumScaleFactor(0.55).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-            Menu {
-                if mentions != nil {
-                    Button("Упомянуть", systemImage: "at") { showPeople() }
-                    Divider()
-                }
-                format("Жирный", "bold", .bold)
-                format("Курсив", "italic", .italic)
-                format("Подчёркнутый", "underline", .underline)
-                format("Зачёркнутый", "strikethrough", .strike)
-                format("Моноширинный", "chevron.left.forwardslash.chevron.right", .code)
-                format("Спойлер", "eye.slash", .spoiler)
-                Button("Ссылка…", systemImage: "link") { url = ""; link = true }
-                    .disabled((selection?.range(in: draft.document)?.length ?? 0) == 0)
-                Divider()
-                format("Цитата", "text.quote", .quote)
-                format("Блок кода", "curlybraces", .pre)
-                format("Маркированный список", "list.bullet", .bullet)
-                format("Нумерованный список", "list.number", .ordered)
-                Divider()
-                format("Очистить форматирование", "eraser", .clear)
-            } label: {
+            Button { focused = false; formatting = true } label: {
                 Image(systemName: "textformat").frame(width: 44, height: 44)
             }.accessibilityLabel("Форматирование")
             Button { emoji = true } label: {
@@ -104,9 +87,9 @@ struct ComposerField: View {
         .tint(.secondary)
         .background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 23))
         .overlay { RoundedRectangle(cornerRadius: 23).stroke(Color.secondary.opacity(0.18), lineWidth: 0.7) }
-        .onChange(of: mentionSource != nil || emoji || link) { _, presented in covered?.wrappedValue = presented }
+        .onChange(of: mentionSource != nil || formatting || mentionAfterFormatting || emoji || link) { _, presented in covered?.wrappedValue = presented }
         .onChange(of: draft.text) { _, value in
-            if focused, mentionQuery(text: value) == "" { showPeople() }
+            if focused, !formatting, mentionQuery(text: value) == "" { showPeople() }
         }
         .fullScreenCover(isPresented: Binding(get: { mentionSource != nil }, set: { if !$0 { mentionSource = nil } }),
                          onDismiss: { focused = true }) {
@@ -115,6 +98,12 @@ struct ComposerField: View {
                               source: mentionSource, text: $draft.text)
             }
         }
+        .fullScreenCover(isPresented: $formatting, onDismiss: {
+            if mentionAfterFormatting {
+                mentionAfterFormatting = false
+                showPeople()
+            } else { focused = true }
+        }) { formatPanel }
         .sheet(isPresented: $emoji) {
             NavigationStack {
                 EmojiGrid { key in
@@ -125,6 +114,53 @@ struct ComposerField: View {
                     .toolbar { Button("Готово") { emoji = false } }
             }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
+    }
+
+    private var formatPanel: some View {
+        VStack(spacing: 0) {
+            ProfileBar(title: "Форматирование") { Color.clear }
+            ScrollView {
+                VStack(spacing: 16) {
+                    InsetCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Сообщение").font(.footnote).foregroundStyle(.secondary)
+                            ComposerEditor(document: $draft.document, selection: $selection,
+                                           focused: $focused, placeholder: placeholder)
+                                .frame(minHeight: 44)
+                        }.padding(14)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 6)], spacing: 6) {
+                        format("Жирный", "bold", .bold)
+                        format("Курсив", "italic", .italic)
+                        format("Зачёркнутый", "strikethrough", .strike)
+                        format("Моноширинный", "chevron.left.forwardslash.chevron.right", .code)
+                    }
+                    InsetCard {
+                        if mentions != nil {
+                            Button { mentionAfterFormatting = true; formatting = false } label: {
+                                ProfileRow(title: "Упомянуть", symbol: "at")
+                            }
+                            Divider()
+                        }
+                        Button { url = ""; link = true } label: { ProfileRow(title: "Ссылка…", symbol: "link") }
+                            .disabled((selection?.range(in: draft.document)?.length ?? 0) == 0)
+                        Divider()
+                        DisclosureGroup("Ещё") {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92))]) {
+                                format("Подчёркнутый", "underline", .underline)
+                                format("Спойлер", "eye.slash", .spoiler)
+                                format("Цитата", "text.quote", .quote)
+                                format("Блок кода", "curlybraces", .pre)
+                                format("Маркированный список", "list.bullet", .bullet)
+                                format("Нумерованный список", "list.number", .ordered)
+                                format("Очистить форматирование", "eraser", .clear)
+                            }
+                        }.padding(15)
+                    }.buttonStyle(.plain)
+                    Button("Готово") { formatting = false }.buttonStyle(PrimaryActionStyle())
+                }.padding(.horizontal, 16)
+            }.scrollDismissesKeyboard(.interactively)
+        }.background(ChatStyle.surface).tint(.accentColor)
         .alert("Адрес ссылки", isPresented: $link) {
             TextField("https://", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)
             Button("Сохранить") { apply(.link, url: url) }.disabled(!inspectLink(url: url).safe)
@@ -139,7 +175,7 @@ struct ComposerField: View {
     }
 
     private func format(_ label: LocalizedStringKey, _ icon: String, _ action: Format) -> some View {
-        Button(label, systemImage: icon) { apply(action) }
+        Button { apply(action) } label: { ShortcutLabel(title: label, symbol: icon) }
     }
 
     private func apply(_ action: Format, url: String? = nil) {

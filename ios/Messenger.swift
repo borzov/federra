@@ -275,9 +275,9 @@ struct Inbox: View {
                                         Form {
                                             NoticeControls(notifications: notifications)
                                             NavigationLink {
-                                                Form { KeywordSettings(session: session) }.navigationTitle("Ключевые слова")
+                                                Form { KeywordSettings(session: session) }.navigationTitle("Ключевые слова").groupedScreen()
                                             } label: { SettingsLabel(title: "Ключевые слова", icon: "number", color: .orange) }
-                                        }.navigationTitle("Уведомления")
+                                        }.navigationTitle("Уведомления").groupedScreen()
                                     } label: { SettingsLabel(title: "Уведомления", icon: "bell", color: .red) }
                                     NavigationLink { PrivacySettings(session: session, privacy: privacy) } label: {
                                         SettingsLabel(title: "Конфиденциальность", icon: "lock", color: .teal)
@@ -1681,13 +1681,13 @@ struct Conversation: View {
         }
         .sheet(item: $discussion) { target in
             DiscussionView(session: session, room: room.id, online: online, target: target, revision: revision,
-                           sendHelp: people?.sendHelp, pending: pending.filter { $0.threadRoot == target.id })
+                           people: people, pending: pending.filter { $0.threadRoot == target.id })
         }
         .sheet(item: $forwarding) { batch in
             ForwardView(session: session, source: room.id, batch: batch, queued: { selection.remove($0) }, rooms: rooms)
         }
         .sheet(item: $inspecting) { post in
-            MessageDetails(session: session, room: room.id, post: post, revision: revision)
+            MessageDetails(session: session, room: room.id, post: post, revision: revision, people: people, rooms: rooms)
         }
         .alert("Экспорт чата", isPresented: $confirmExport) {
             Button("TXT") { exportChat(.txt) }

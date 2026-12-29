@@ -34,18 +34,16 @@ struct PollForm: View {
                 }
                 Toggle(String(localized: "Показать результаты только после завершения"), isOn: $hideResults)
                 Label("Один вариант ответа. Голосование не анонимное.", systemImage: "person.2").font(.footnote).foregroundStyle(.secondary)
+                Button("Создать") { submit() }.primaryRow().disabled(!valid || busy)
                 if failed { Text("Не удалось создать опрос. Проверьте соединение и права в комнате.").foregroundStyle(.red) }
             }
             .disabled(busy)
             .navigationTitle("Новый опрос")
-            .navigationBarTitleDisplayMode(.inline)
+            .groupedScreen()
             .interactiveDismissDisabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }.disabled(busy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Создать") { submit() }.disabled(!valid || busy)
                 }
             }
         }
