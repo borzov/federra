@@ -3,6 +3,9 @@ mod bridge;
 mod driver;
 mod element;
 mod line;
+// Keep native calls off the shipping path until encrypted media passes N3.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) mod native;
 pub use driver::CallLaunch;
 pub(super) use line::Line;
 pub use line::{CallInfo, CallPhase};

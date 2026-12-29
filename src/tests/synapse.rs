@@ -1455,3 +1455,132 @@ fn matrix_rtc_element_web() {
         s.end_call(l.id);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires local Synapse and LiveKit in scripts/test-matrixrtc-media.sh"]
+fn matrix_rtc_native_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = device(18708, "native", dir.path(), "fixture", None);
+    wait(&owner);
+    let id = owner
+        .start_chat(String::new(), Some("Native".into()))
+        .unwrap();
+    let room = owner.joined(&id).unwrap();
+    let joined = || {
+        room.is_device_in_active_room_call(room.own_user_id(), owner.client.device_id().unwrap())
+    };
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(owner.check_call_room(&room))
+            .is_some()
+    });
+    assert!(!joined());
+    let attempt = owner.start_native_call(id.clone(), false, None).unwrap();
+    assert!(owner.start_native_call(id.clone(), true, None).is_err());
+    pairing::until(joined);
+    owner.end_call(attempt.clone());
+    pairing::until(|| !joined());
+    let next = owner.start_native_call(id, false, None).unwrap();
+    owner.end_call(attempt);
+    pairing::until(joined);
+    assert_eq!(owner.call_info().unwrap().id, next);
+    owner.end_call(next);
+    pairing::until(|| !joined());
+    let guest = device(18708, "peer", &dir.path().join("peer"), "fixture", None);
+    wait(&guest);
+    let dm = owner
+        .start_chat("@peer:localhost:8448".into(), None)
+        .unwrap();
+    pairing::until(|| {
+        guest
+            .cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == dm && c.invited)
+    });
+    guest.respond_to_invite(dm.clone(), true).unwrap();
+    let dm_room = owner.joined(&dm).unwrap();
+    let remote = guest.joined(&dm).unwrap();
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(owner.check_call_room(&dm_room))
+            .is_some()
+    });
+    pairing::until(|| {
+        guest
+            .runtime
+            .block_on(guest.check_call_room(&remote))
+            .is_some()
+    });
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(dm_room.get_member(guest.client.user_id().unwrap()))
+            .ok()
+            .flatten()
+            .is_some_and(|member| {
+                *member.membership() == ruma::events::room::member::MembershipState::Join
+            })
+    });
+    let incoming = || {
+        guest
+            .call_info()
+            .filter(|c| c.room == dm && c.phase == CallPhase::Incoming)
+    };
+    let attempt = owner.start_native_call(dm.clone(), true, None).unwrap();
+    pairing::until(|| incoming().is_some());
+    guest.end_call(incoming().unwrap().id);
+    pairing::until(|| {
+        owner
+            .call_info()
+            .is_some_and(|c| c.id == attempt && c.phase == CallPhase::Declined)
+    });
+    pairing::until(|| !dm_room.has_active_room_call() && !remote.has_active_room_call());
+    let retry = owner.start_native_call(dm.clone(), false, None).unwrap();
+    pairing::until(|| incoming().is_some() && remote.has_active_room_call());
+    let answer = guest
+        .start_native_call(dm.clone(), false, Some(incoming().unwrap().id))
+        .unwrap();
+    pairing::until(|| dm_room.active_room_call_participants().len() == 2);
+    std::thread::sleep(Duration::from_secs(13));
+    assert_eq!(remote.active_room_call_participants().len(), 2);
+    owner.end_call(retry);
+    guest.end_call(answer);
+    pairing::until(|| !dm_room.has_active_room_call() && !remote.has_active_room_call());
+
+    let third = device(18708, "third", &dir.path().join("third"), "fixture", None);
+    wait(&third);
+    let group = owner
+        .start_chat(
+            "@peer:localhost:8448 @third:localhost:8448".into(),
+            Some("Group".into()),
+        )
+        .unwrap();
+    for s in [&guest, &third] {
+        pairing::until(|| {
+            s.cached_chats()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == group && c.invited)
+        });
+        s.respond_to_invite(group.clone(), true).unwrap();
+    }
+    let mut attempts = vec![];
+    for (n, s) in [&owner, &guest, &third].into_iter().enumerate() {
+        let room = s.joined(&group).unwrap();
+        pairing::until(|| {
+            s.runtime.block_on(s.check_call_room(&room)).is_some()
+                && room.active_room_call_participants().len() == n
+        });
+        attempts.push((s, s.start_native_call(group.clone(), false, None).unwrap()));
+    }
+    let room = owner.joined(&group).unwrap();
+    pairing::until(|| room.active_room_call_participants().len() == 3);
+    for (s, id) in attempts {
+        s.end_call(id);
+    }
+    pairing::until(|| !room.has_active_room_call());
+}

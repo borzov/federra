@@ -3,9 +3,16 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-export ELEMENT_CALL_ARCHIVE="${ELEMENT_CALL_ARCHIVE:?Set ELEMENT_CALL_ARCHIVE to the official embedded release archive}"
-cargo test --locked --lib calls::element::check_element_release -- --ignored --exact
-node -e 'require("playwright-core")'
+if [[ ${1:-} == --native-membership ]]; then
+    [[ $(uname -s) == Darwin ]] || exit 2
+    users=(native peer third)
+else
+    export ELEMENT_CALL_ARCHIVE="${ELEMENT_CALL_ARCHIVE:?Set ELEMENT_CALL_ARCHIVE to the official embedded release archive}"
+    cargo test --locked --lib calls::element::check_element_release -- --ignored --exact
+    node -e 'require("playwright-core")'
+    users=(alex blair cleo)
+    if [[ -n ${ELEMENT_WEB_DIR:-} ]]; then users+=(drew erin fran); fi
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/federra-rtc.XXXXXXXXXXXXXXXX")
 label="org.federra.matrixrtc=${work##*/}"
 test_pid=
@@ -62,8 +69,6 @@ chown -R 991:991 /data && exec /start.py run')
 for i in {1..35};do if curl -sf http://localhost:18708/health >/dev/null;then break;fi;sleep 1;done
 curl -fsS http://localhost:18708/health >/dev/null
 ELEMENT_TEST_PASSWORD=$(openssl rand -hex 22)
-users=(alex blair cleo)
-if [[ -n ${ELEMENT_WEB_DIR:-} ]]; then users+=(drew erin fran); fi
 for name in "${users[@]}"; do
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$hs" register_new_matrix_user \
         -c /data/homeserver.yaml -u "$name" --password-file /dev/stdin --no-admin http://localhost:8008 >/dev/null 2>&1
@@ -80,10 +85,14 @@ rm -f "$work/live.env"
 # Run each test in its own process group so TERM also stops its children.
 run_media_test() {
     local status=0
+    cargo test --locked --lib -- --list --exact "tests::synapse::$1" | grep -Fx "tests::synapse::$1: test" >/dev/null
     set -m
     ELEMENT_TEST_PASSWORD="$ELEMENT_TEST_PASSWORD" cargo test --locked --lib "tests::synapse::$1" -- --ignored --exact --nocapture > >(awk '
         /^(incoming|outgoing|group) receiver [012] \{"audio":\[[0-9,]+\],"video":\[[0-9,]+\]\}$/ {print}
         /^(AssertionError|Error|TimeoutError|TypeError) matrixrtc-[a-z]+.cjs:[0-9]+$/ {print}
+        /^thread .* panicked at src\/tests\/synapse.rs:[0-9:]+:$/ {print "failure at", $NF}
+        /^called .* value: (Forbidden|OpenId|Transport|Sfu)$/ {print "failure", $NF}
+        /^test result: ok. [0-9]+ passed/ {print "passed", $4}
         /^stopped receiver 1 video 0$/ {print}
     ') 2>&1 &
     test_pid=$!
@@ -96,6 +105,10 @@ run_media_test() {
     fi
     echo "$1 completed"
 }
+if [[ ${1:-} == --native-membership ]]; then
+    run_media_test matrix_rtc_native_membership
+    exit 0
+fi
 run_media_test matrix_rtc_media
 if [[ -n ${ELEMENT_WEB_DIR:-} ]]; then
     run_media_test matrix_rtc_element_web

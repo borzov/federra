@@ -54,6 +54,8 @@ pub(crate) struct Line {
     pub(crate) background: bool,
     current: Option<CallInfo>,
     caller: String,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) native_invitation: Option<String>,
     seen_caller: bool,
     answering: bool,
     recent: VecDeque<String>,
@@ -65,7 +67,7 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    fn live(&self, id: &str) -> bool {
+    pub(super) fn live(&self, id: &str) -> bool {
         self.current
             .as_ref()
             .is_some_and(|c| c.id == id && !c.phase.terminal())
@@ -174,6 +176,10 @@ impl Line {
             uuid::Uuid::new_v4().to_string()
         };
         let (tx, rx) = oneshot::channel();
+        #[cfg(all(test, target_os = "macos"))]
+        {
+            self.native_invitation = None;
+        }
         self.stop = Some(tx);
         self.started = None;
         self.answering = answering.is_some();
@@ -263,6 +269,18 @@ impl Line {
                     expires,
                     at,
                 );
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            AnySyncMessageLikeEvent::RtcDecline(event)
+                if let Some(ev) = event.as_original()
+                    && ev.sender != me
+                    && self.native_invitation.as_deref()
+                        == Some(ev.content.relates_to.event_id.as_str())
+                    && let Some(call) = self.info(at)
+                    && call.room == room.room_id().as_str()
+                    && call.phase == CallPhase::Outgoing =>
+            {
+                self.finish(&call.id, CallPhase::Declined, at);
             }
             AnySyncMessageLikeEvent::RtcDecline(event)
                 if let Some(ev) = event.as_original()

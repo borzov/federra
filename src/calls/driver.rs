@@ -80,7 +80,7 @@ impl Session {
 }
 
 impl Session {
-    async fn prepare_call(&self, room: &Room, video: bool, answer: bool) -> Option<(Bridge, Call)> {
+    pub(crate) async fn check_call_room(&self, room: &Room) -> Option<()> {
         if room.is_space()
             || !room.power_levels().await.ok()?.user_can_send_state(
                 room.own_user_id(),
@@ -94,6 +94,11 @@ impl Session {
         {
             return None;
         }
+        Some(())
+    }
+
+    async fn prepare_call(&self, room: &Room, video: bool, answer: bool) -> Option<(Bridge, Call)> {
+        self.check_call_room(room).await?;
         let ongoing = room.has_active_room_call() || answer;
         let transports = self
             .client
