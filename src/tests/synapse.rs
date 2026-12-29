@@ -1625,13 +1625,9 @@ fn matrix_rtc_native_audio() {
         !device.as_str().is_empty() && device.as_str().chars().all(|x| x.is_ascii_alphanumeric())
     );
     let start = |session: &Session, probe: &mut audio::Probe, answer| {
-        let (inbox, rx) = Inbox::open(
-            session.joined(&id).unwrap(),
-            user.clone(),
-            device.clone(),
-            crate::calls::native::Format::Legacy,
-        )
-        .unwrap();
+        let (inbox, rx) =
+            Inbox::element_web_probe(session.joined(&id).unwrap(), user.clone(), device.clone())
+                .unwrap();
         session.sync_feed().line().native_inbox = Some(inbox);
         let (attempt, grant) = session
             .prepare_native_call(
@@ -1672,6 +1668,7 @@ fn matrix_rtc_native_audio() {
             writeln!(input, "true").unwrap();
         }
         pairing::until(|| room.is_device_in_active_room_call(&user, &device));
+        assert!(Inbox::open(room.clone(), user.clone(), device.clone()).is_none());
         println!("audio member 1");
         let index = rx.recv_timeout(Duration::from_secs(16)).unwrap();
         println!("audio key 1");
@@ -1831,7 +1828,7 @@ fn matrix_rtc_native_sticky() {
                     })
         });
     }
-    let mut old = None;
+    let mut previous = [None, None];
     for caller in 0..2 {
         let callee = 1 - caller;
         let (a, first) = sides[caller]
@@ -1857,21 +1854,39 @@ fn matrix_rtc_native_sticky() {
             let j = 1 - i;
             pairing::until(|| active(i, i).is_some() && active(i, j).is_some());
             assert!(!rooms[i].has_active_room_call());
-            let (inbox, rx) = Inbox::open(
-                rooms[i].clone(),
-                user(j).to_owned(),
-                device(j).to_owned(),
-                Format::Sticky,
-            )
-            .unwrap();
+            let (inbox, rx) =
+                Inbox::open(rooms[i].clone(), user(j).to_owned(), device(j).to_owned()).unwrap();
             sides[i].sync_feed().line().native_inbox = Some(inbox);
             let identity = |n| format!("{}:{}", user(n), device(n));
             probes[i].connect(&grants[i].url, &grants[i].jwt, &identity(i), &identity(j));
             rx
         });
         drop(grants);
-        assert_ne!(old, active(0, 0));
-        old = active(0, 0);
+        for i in 0..2 {
+            let Some(old) = previous[i].replace(active(i, i).unwrap()) else {
+                continue;
+            };
+            let j = 1 - i;
+            assert_ne!(Some(&old), previous[i].as_ref());
+            // A delayed Olm event from the right device, but its previous membership.
+            // Reuse slot zero so accepting it would suppress the new key below.
+            let stale = serde_json::json!({
+                "room_id":id, "member_id":old, "member":{"claimed_device_id":device(i)},
+                "media_key":{"index":0,"key":ruma::serde::Base64::<ruma::serde::base64::Standard>::new(vec![7;16]).encode()}
+            });
+            let failures = sides[i]
+                .runtime
+                .block_on(sides[i].client.send_encrypted_to_device(
+                    &"m.rtc.encryption_key".into(),
+                    std::collections::BTreeMap::from([(
+                        user(j).to_owned(),
+                        vec![device(j).to_owned().into()],
+                    )]),
+                    ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&stale).unwrap()),
+                ))
+                .unwrap();
+            assert!(failures.is_empty());
+        }
         let send = |i: usize, attempt: &str, key: &Key| {
             sides[i].runtime.block_on(sides[i].send_media_key(
                 attempt,
@@ -1902,6 +1917,7 @@ fn matrix_rtc_native_sticky() {
             assert!(rx[i].try_recv().is_err());
             assert!(sides[i].take_media_key("stale", index).is_none());
             let key = sides[i].take_media_key(&attempts[i], index).unwrap();
+            assert!(key.as_slice() != [7; 16]);
             assert!(sides[i].take_media_key(&attempts[i], index).is_none());
             probes[i].install("remote", index, &key);
         }

@@ -98,21 +98,38 @@ impl Inbox {
         room: Room,
         user: OwnedUserId,
         device: OwnedDeviceId,
-        format: super::Format,
     ) -> Option<(Self, std::sync::mpsc::Receiver<u8>)> {
-        let generation = match format {
-            super::Format::Legacy => None,
-            super::Format::Sticky => Some(Binding {
-                local: super::sticky::active(
-                    &room,
-                    room.own_user_id(),
-                    room.client().device_id()?,
-                )?,
-                remote: super::sticky::active(&room, &user, &device)?,
-            }),
+        if room.has_active_room_call() {
+            return None;
+        }
+        let generation = Binding {
+            local: super::sticky::active(&room, room.own_user_id(), room.client().device_id()?)?,
+            remote: super::sticky::active(&room, &user, &device)?,
         };
+        Some(Self::channel(room, user, device, Some(generation)))
+    }
+
+    // Web 1.12.24 does not publish the UUID from its key packets in room state.
+    // Measure media interoperability only on the isolated Synapse fixture.
+    #[cfg(test)]
+    pub(crate) fn element_web_probe(
+        room: Room,
+        user: OwnedUserId,
+        device: OwnedDeviceId,
+    ) -> Option<(Self, std::sync::mpsc::Receiver<u8>)> {
+        (room.client().homeserver().as_str() == "http://127.0.0.1:18708/"
+            && user.as_str() == "@erin:localhost:8448")
+            .then(|| Self::channel(room, user, device, None))
+    }
+
+    fn channel(
+        room: Room,
+        user: OwnedUserId,
+        device: OwnedDeviceId,
+        generation: Option<Binding>,
+    ) -> (Self, std::sync::mpsc::Receiver<u8>) {
         let (keys, rx) = std::sync::mpsc::sync_channel(8);
-        Some((
+        (
             Self {
                 generation,
                 room,
@@ -123,14 +140,15 @@ impl Inbox {
                 pending: Default::default(),
             },
             rx,
-        ))
+        )
     }
 
     fn active(&self) -> bool {
         match &self.generation {
             Some(id) => {
-                super::sticky::active(&self.room, &self.user, &self.device).as_ref()
-                    == Some(&id.remote)
+                !self.room.has_active_room_call()
+                    && super::sticky::active(&self.room, &self.user, &self.device).as_ref()
+                        == Some(&id.remote)
                     && self.room.client().device_id().is_some_and(|device| {
                         super::sticky::active(&self.room, self.room.own_user_id(), device).as_ref()
                             == Some(&id.local)
