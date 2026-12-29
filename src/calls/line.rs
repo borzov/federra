@@ -56,6 +56,8 @@ pub(crate) struct Line {
     caller: String,
     #[cfg(all(test, target_os = "macos"))]
     pub(super) native_invitation: Option<String>,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) native_inbox: Option<super::native::keys::Inbox>,
     seen_caller: bool,
     answering: bool,
     recent: VecDeque<String>,
@@ -220,6 +222,10 @@ impl Line {
         self.until = at + 5000;
         self.controls = None;
         self.microphone = None;
+        #[cfg(all(test, target_os = "macos"))]
+        {
+            self.native_inbox = None;
+        }
         self.stop.take();
         true
     }
@@ -227,6 +233,10 @@ impl Line {
     pub(crate) fn shutdown(&mut self) {
         self.controls = None;
         self.microphone = None;
+        #[cfg(all(test, target_os = "macos"))]
+        {
+            self.native_inbox = None;
+        }
         self.stop.take();
         self.current = None;
     }

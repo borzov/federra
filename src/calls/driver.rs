@@ -168,7 +168,7 @@ fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
     }
 }
 
-async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
+pub(super) async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
     let Some(users) = body["messages"].as_object() else {
         return false;
     };

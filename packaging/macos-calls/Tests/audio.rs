@@ -1,0 +1,76 @@
+// Standalone process for LiveKit's global manual audio mode. The main queue must run.
+use std::ffi::{CString, c_char};
+use std::io::{self, BufRead, Read};
+
+#[link(name = "AudioProbe")]
+unsafe extern "C" {
+    fn rtc_start(
+        id: u64,
+        url: *const c_char,
+        jwt: *const c_char,
+        local: *const c_char,
+        remote: *const c_char,
+    ) -> i32;
+    fn rtc_key(id: u64, local: i32, index: i32, bytes: *const u8) -> i32;
+    fn rtc_publish(id: u64) -> i32;
+    fn rtc_heard(id: u64) -> i32;
+    fn rtc_stop(id: u64) -> i32;
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRunLoopRunInMode(mode: *const (), seconds: f64, once: u8) -> i32;
+    static kCFRunLoopDefaultMode: *const ();
+}
+
+fn run() -> Option<()> {
+    let mut input = io::stdin().lock();
+    let mut id = 0;
+    loop {
+        let mut line = String::new();
+        (&mut input).take(70000).read_line(&mut line).ok()?;
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        // SAFETY: All strings live through the call. rtc_key copies exactly 16 bytes.
+        let result = unsafe {
+            match fields.as_slice() {
+                ["start", url, token, local, remote] if *url == "ws://localhost:18710" => {
+                    id += 1;
+                    let [url, jwt, local, remote] =
+                        [url, token, local, remote].map(|s| CString::new(*s).ok());
+                    rtc_start(
+                        id,
+                        url?.as_ptr(),
+                        jwt?.as_ptr(),
+                        local?.as_ptr(),
+                        remote?.as_ptr(),
+                    )
+                }
+                [kind @ ("local" | "remote"), index] => {
+                    let mut bytes = [0; 16];
+                    input.read_exact(&mut bytes).ok()?;
+                    rtc_key(
+                        id,
+                        i32::from(*kind == "local"),
+                        index.parse::<u8>().ok()?.into(),
+                        bytes.as_ptr(),
+                    )
+                }
+                ["publish"] => rtc_publish(id),
+                ["heard"] => rtc_heard(id),
+                ["stop"] => rtc_stop(id),
+                ["quit"] => return Some(()),
+                _ => return None,
+            }
+        };
+        println!("rtc {result}");
+    }
+}
+
+fn main() {
+    std::thread::spawn(|| std::process::exit(i32::from(run().is_none())));
+    // SAFETY: CoreFoundation exports the default mode for the process lifetime.
+    loop {
+        unsafe {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 0);
+        }
+    }
+}

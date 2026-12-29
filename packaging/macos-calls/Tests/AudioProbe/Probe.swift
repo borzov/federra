@@ -1,0 +1,249 @@
+import LiveKit
+import AVFoundation
+
+// One detector per attempt. WebRTC delivers PCM on its renderer queue.
+private final class Detector: NSObject, AudioRenderer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var blocks: Int32 = 0
+    var count: Int32 { lock.withLock { blocks } }
+
+    func render(pcmBuffer buffer: AVAudioPCMBuffer) {
+        let n = Int(buffer.frameLength)
+        let rate = buffer.format.sampleRate
+        guard rate >= 8000, Double(n) >= rate * 0.008 else { return }
+        let stride = buffer.stride
+        let floats = buffer.floatChannelData?[0]
+        let shorts = buffer.int16ChannelData?[0]
+        guard floats != nil || shorts != nil else { return }
+        // Goertzel power relative to total energy rejects silence and the local 1100 Hz tone.
+        let coefficient = 2 * cos(2 * .pi * 700 / rate)
+        var a = 0.0, b = 0.0, energy = 0.0
+        for i in 0..<n {
+            let offset = i * stride
+            let x = floats.map { Double($0[offset]) } ?? Double(shorts![offset]) / 32768
+            energy += x * x
+            (a, b) = (x + coefficient * a - b, a)
+        }
+        let power = a * a + b * b - coefficient * a * b
+        guard energy > 0.000001 * Double(n), 2 * power > 0.65 * Double(n) * energy else { return }
+        lock.withLock { if blocks < Int32.max { blocks += 1 } }
+    }
+}
+
+@MainActor
+private final class Probe: NSObject, RoomDelegate {
+    static var current: Probe?
+    static var last: UInt64?
+    let id: UInt64
+    let local: String
+    let remote: String
+    let detector = Detector()
+    let keys = BaseKeyProvider(options: KeyProviderOptions(
+        sharedKey: false, ratchetWindowSize: 10, keyRingSize: 256,
+        discardFrameWhenCryptorNotReady: true, keyDerivationAlgorithm: .hkdf, keySize: .bits128
+    ))
+    lazy var room = Room(delegate: self, roomOptions: RoomOptions(
+        encryptionOptions: EncryptionOptions(keyProvider: keys)
+    ))
+    private var track: RemoteAudioTrack?
+    private var publication: RemoteTrackPublication?
+    private var tone: Task<Void, Never>?
+    private var pending: Task<Int32, Never>?
+    private var cleanup: Task<Void, Never>?
+    private var connected = false
+    private var keyed = false
+
+    init(_ id: UInt64, local: String, remote: String) {
+        self.id = id
+        self.local = local
+        self.remote = remote
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant,
+                          didSubscribeTrack publication: RemoteTrackPublication) {
+        Task { @MainActor [weak self] in
+            guard let self, self.cleanup == nil, Probe.current === self,
+                  participant.identity?.stringValue == self.remote,
+                  let audio = publication.track as? RemoteAudioTrack else { return }
+            self.track?.remove(audioRenderer: self.detector)
+            self.publication = publication
+            self.track = audio
+            audio.add(audioRenderer: self.detector)
+        }
+    }
+
+    nonisolated func room(_ room: Room, participant: RemoteParticipant,
+                          didUnsubscribeTrack publication: RemoteTrackPublication) {
+        Task { @MainActor [weak self] in
+            guard let self, self.publication === publication else { return }
+            self.detach()
+        }
+    }
+
+    nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
+        Task { @MainActor [weak self] in await self?.stop() }
+    }
+
+    private func detach() {
+        track?.remove(audioRenderer: detector)
+        track = nil
+        publication = nil
+    }
+
+    func stop() async {
+        if let cleanup { return await cleanup.value }
+        pending?.cancel()
+        tone?.cancel()
+        detach()
+        let cleanup = Task { [pending, tone, room] in
+            _ = await pending?.value
+            await tone?.value
+            await room.disconnect()
+        }
+        self.cleanup = cleanup
+        await cleanup.value
+        if Probe.current === self { Probe.current = nil }
+    }
+
+    func run(_ operation: @escaping @MainActor () async -> Int32) async -> Int32 {
+        guard pending == nil, cleanup == nil else { return -2 }
+        let job = Task { await operation() }
+        pending = job
+        let result = await withTaskCancellationHandler(operation: { await job.value },
+                                                       onCancel: { job.cancel() })
+        pending = nil
+        guard cleanup == nil else { return -2 }
+        if result < 0 { await stop() }
+        return result
+    }
+
+    func connect(url: String, token: String) async -> Int32 {
+        guard !Task.isCancelled, AudioManager.shared.isManualRenderingMode else { return -3 }
+        do { try await room.connect(url: url, token: token) } catch { return -4 }
+        guard !Task.isCancelled, room.localParticipant.identity?.stringValue == local else { return -4 }
+        connected = true
+        return 0
+    }
+
+    var ready: Bool { connected && cleanup == nil }
+
+    func install(_ key: Data, local isLocal: Bool, index: Int32) -> Int32 {
+        guard ready else { return -2 }
+        keys.setKey(keyData: key, participantId: isLocal ? local : remote, index: index)
+        if isLocal {
+            keys.setCurrentKeyIndex(index)
+            keyed = true
+        }
+        return 0
+    }
+
+    func publish() async -> Int32 {
+        guard ready, keyed, tone == nil else { return -5 }
+        return await run { await self.sendTone() }
+    }
+
+    private func sendTone() async -> Int32 {
+        guard !Task.isCancelled, AudioManager.shared.isManualRenderingMode else { return -3 }
+        let audio = await LocalAudioTrack.createTrack(options: .noProcessing)
+        guard !Task.isCancelled, ready, AudioManager.shared.isManualRenderingMode else { return -3 }
+        do { _ = try await room.localParticipant.publish(audioTrack: audio) } catch { return -6 }
+        guard !Task.isCancelled, ready, AudioManager.shared.isManualRenderingMode else { return -3 }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480),
+              let samples = buffer.floatChannelData?[0] else { return -6 }
+        buffer.frameLength = 480
+        // Eleven full periods per block, so the loop has no phase discontinuity.
+        for i in 0..<480 { samples[i] = Float(0.25 * sin(2 * .pi * 1100 * Double(i) / 48000)) }
+        tone = Task { [weak self] in
+            let clock = ContinuousClock()
+            var next = clock.now
+            while !Task.isCancelled {
+                guard AudioManager.shared.isManualRenderingMode else {
+                    Task { @MainActor [weak self] in await self?.stop() }
+                    return
+                }
+                AudioManager.shared.mixer.capture(appAudio: buffer)
+                next = max(next + .milliseconds(10), clock.now)
+                do { try await clock.sleep(until: next) } catch { return }
+            }
+        }
+        return 0
+    }
+}
+
+private final class Reply: @unchecked Sendable {
+    let done = DispatchSemaphore(value: 0)
+    var result: Int32 = -7
+}
+
+// Rust calls on worker threads only. The main run loop must remain live.
+private func call(_ id: UInt64, _ body: @escaping @MainActor @Sendable () async -> Int32) -> Int32 {
+    guard !Thread.isMainThread else { return -1 }
+    let reply = Reply()
+    let task = Task { @MainActor in
+        guard !Task.isCancelled else { return }
+        reply.result = await body()
+        reply.done.signal()
+    }
+    guard reply.done.wait(timeout: .now() + 30) == .success else {
+        task.cancel()
+        Task { @MainActor in
+            if let probe = Probe.current, probe.id == id { await probe.stop() }
+        }
+        return -7
+    }
+    return reply.result
+}
+
+@_cdecl("rtc_start")
+public func rtc_start(attempt: UInt64, url: UnsafePointer<CChar>, token: UnsafePointer<CChar>,
+                      local: UnsafePointer<CChar>, remote: UnsafePointer<CChar>) -> Int32 {
+    guard let url = String(validatingCString: url), let token = String(validatingCString: token),
+          let local = String(validatingCString: local), let remote = String(validatingCString: remote),
+          !url.isEmpty, !token.isEmpty, !local.isEmpty, !remote.isEmpty, local != remote else { return -1 }
+    return call(attempt) {
+        guard Probe.current == nil, Probe.last.map({ attempt > $0 }) ?? true else { return -2 }
+        do { try AudioManager.shared.setManualRenderingMode(true) } catch { return -3 }
+        guard AudioManager.shared.isManualRenderingMode, !Task.isCancelled else { return -3 }
+        let probe = Probe(attempt, local: local, remote: remote)
+        Probe.current = probe
+        Probe.last = attempt
+        return await probe.run { await probe.connect(url: url, token: token) }
+    }
+}
+
+@_cdecl("rtc_key")
+public func rtc_key(attempt: UInt64, local: Int32, index: Int32, bytes: UnsafePointer<UInt8>) -> Int32 {
+    guard (0...255).contains(index) else { return -1 }
+    let data = Data(bytes: bytes, count: 16)
+    return call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt else { return -2 }
+        return probe.install(data, local: local == 1, index: index)
+    }
+}
+
+@_cdecl("rtc_publish")
+public func rtc_publish(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt else { return -2 }
+        return await probe.publish()
+    }
+}
+
+@_cdecl("rtc_heard")
+public func rtc_heard(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt, probe.ready else { return -2 }
+        return probe.detector.count
+    }
+}
+
+@_cdecl("rtc_stop")
+public func rtc_stop(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current else { return Probe.last == attempt ? 0 : -2 }
+        guard probe.id == attempt else { return -2 }
+        await probe.stop()
+        return 0
+    }
+}

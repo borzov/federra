@@ -1,5 +1,6 @@
 //! MatrixRTC control path under test. Media and UI remain gated on interoperability.
 mod auth;
+pub(crate) mod keys;
 
 use super::{CallPhase, MEMBERS, line::now};
 use crate::Session;
@@ -148,6 +149,16 @@ impl Session {
         video: bool,
         answering: Option<String>,
     ) -> Result<String, AuthError> {
+        self.prepare_native_call(room_id, video, answering)
+            .map(|(id, _)| id)
+    }
+
+    pub(crate) fn prepare_native_call(
+        &self,
+        room_id: String,
+        video: bool,
+        answering: Option<String>,
+    ) -> Result<(String, Grant), AuthError> {
         let room = self.joined(&room_id).map_err(|_| AuthError::Forbidden)?;
         let feed = self.sync_feed();
         let (id, mut stop) = feed
@@ -218,7 +229,6 @@ impl Session {
         let attempt = id.clone();
         self.runtime.spawn(async move {
             let _guard = guard;
-            let _grant: Grant = grant;
             let phase = loop {
                 tokio::select! {
                     _ = &mut stop => break CallPhase::Ended,
@@ -230,7 +240,7 @@ impl Session {
             member.leave().await;
             feed.line().finish(&attempt, phase, now());
         });
-        Ok(id)
+        Ok((id, grant))
     }
 }
 

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod audio;
 mod organization;
 mod polls;
 mod room;
@@ -1583,4 +1585,182 @@ fn matrix_rtc_native_membership() {
         s.end_call(id);
     }
     pairing::until(|| !room.has_active_room_call());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-native.sh --audio and ELEMENT_WEB_DIR"]
+fn matrix_rtc_native_audio() {
+    use crate::calls::native::keys::{Inbox, Key};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = device(18708, "native", dir.path(), "fixture", None);
+    wait(&s);
+    let user = ruma::UserId::parse("@erin:localhost:8448").unwrap();
+    let id = s.start_chat(user.to_string(), None).unwrap();
+    let room = s.joined(&id).unwrap();
+    let mut web = Command::new("node")
+        .args(["scripts/matrixrtc-element.cjs", "native"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env_remove("ELEMENT_TEST_PASSWORD")
+        .spawn()
+        .unwrap();
+    let mut input = web.stdin.take().unwrap();
+    let mut output = BufReader::new(web.stdout.take().unwrap()).lines();
+    let mut read = || output.next().unwrap().unwrap();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!([id, std::env::var("ELEMENT_TEST_PASSWORD").unwrap()])
+    )
+    .unwrap();
+    assert!(read() == "ready");
+    let device: ruma::OwnedDeviceId = read().into();
+    assert!(
+        !device.as_str().is_empty() && device.as_str().chars().all(|x| x.is_ascii_alphanumeric())
+    );
+    let start = |session: &Session, probe: &mut audio::Probe, answer| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        session.sync_feed().line().native_inbox = Some(Inbox {
+            room: session.joined(&id).unwrap(),
+            user: user.clone(),
+            device: device.clone(),
+            keys: tx,
+        });
+        let (attempt, grant) = session
+            .prepare_native_call(id.clone(), true, answer)
+            .unwrap();
+        probe.connect(
+            &grant.url,
+            &grant.jwt,
+            &format!(
+                "{}:{}",
+                session.client.user_id().unwrap(),
+                session.client.device_id().unwrap()
+            ),
+            &format!("{user}:{device}"),
+        );
+        (attempt, rx)
+    };
+    let mut probe = audio::Probe::new();
+    for incoming in [false, true] {
+        let answer = if incoming {
+            assert!(read() == "dial");
+            pairing::until(|| {
+                s.call_info()
+                    .is_some_and(|c| c.phase == CallPhase::Incoming && c.room == id)
+                    && room.is_device_in_active_room_call(&user, &device)
+            });
+            Some(s.call_info().unwrap().id)
+        } else {
+            None
+        };
+        let (attempt, rx) = start(&s, &mut probe, answer);
+        assert_eq!(probe.command("publish"), -5);
+        if !incoming {
+            writeln!(input, "true").unwrap();
+        }
+        pairing::until(|| room.is_device_in_active_room_call(&user, &device));
+        println!("audio member 1");
+        let (index, inbound) = rx.recv_timeout(Duration::from_secs(16)).unwrap();
+        println!("audio key 1");
+        let generate = || {
+            let mut key = Key::default();
+            getrandom::fill(key.as_mut()).unwrap();
+            key
+        };
+        let wrong = generate();
+        probe.install("remote", index, &wrong);
+        let mut sample = || {
+            writeln!(input, "\"sample\"").unwrap();
+            let count = read().parse::<i32>().unwrap();
+            println!("audio sample {count}");
+            count
+        };
+        for local in [255, 0] {
+            let key = generate();
+            probe.install("local", local, &key);
+            if local == 255 {
+                assert_eq!(probe.command("publish"), 0);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(sample(), 0);
+            if local == 255 {
+                assert_eq!(probe.command("heard"), 0);
+                assert!(room.is_device_in_active_room_call(&user, &device));
+                probe.install("remote", index, &inbound);
+            }
+            let before = probe.command("heard");
+            assert!(before >= 0);
+            s.runtime
+                .block_on(s.send_media_key(&room, &user, &device, local, &key))
+                .unwrap();
+            println!("audio sent 1");
+            assert!((0..6).any(|_| sample() >= 10));
+            assert!(probe.command("heard") > before + 10);
+        }
+        if incoming {
+            // A second Matrix device enters the same call and leaves. Only the original remains.
+            let other = self::device(18708, "native", &dir.path().join("other"), "fixture", None);
+            wait(&other);
+            let second = other.client.device_id().unwrap();
+            let active = || room.is_device_in_active_room_call(room.own_user_id(), second);
+            pairing::until(|| other.joined(&id).is_ok_and(|r| r.has_active_room_call()));
+            let mut listener = audio::Probe::new();
+            let (extra, other_keys) = start(&other, &mut listener, None);
+            pairing::until(active);
+            let (slot, bytes) = other_keys.recv_timeout(Duration::from_secs(10)).unwrap();
+            listener.install("remote", slot, &bytes);
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(listener.command("heard") > 10);
+            // Keep only the test receiver connected with its old key to verify exclusion.
+            other.end_call(extra);
+            pairing::until(|| !active());
+            assert!(
+                s.runtime
+                    .block_on(s.send_media_key(&room, room.own_user_id(), second, 1, &generate()))
+                    .is_none()
+            );
+            let (next, replacement) = rx.recv_timeout(Duration::from_secs(12)).unwrap();
+            assert_ne!(index, next);
+            assert!(inbound.as_slice() != replacement.as_slice());
+            std::thread::sleep(Duration::from_secs(3));
+            let excluded = listener.command("heard");
+            assert!(excluded > 0);
+            let held = probe.command("heard");
+            std::thread::sleep(Duration::from_millis(900));
+            assert_eq!(probe.command("heard"), held);
+            probe.install("remote", next, &replacement);
+            // Element can issue distinct updates on entry and on departure.
+            while let Ok((slot, bytes)) = rx.recv_timeout(Duration::from_millis(500)) {
+                probe.install("remote", slot, &bytes);
+            }
+            assert!(sample() >= 10);
+            pairing::until(|| probe.command("heard") > held + 10);
+            assert_eq!(listener.command("heard"), excluded);
+            assert_eq!(listener.command("stop"), 0);
+            listener.quit();
+        }
+        writeln!(input, "\"silence\"").unwrap();
+        assert!(read() == "silent");
+        std::thread::sleep(Duration::from_secs(1));
+        let quiet = probe.command("heard");
+        assert!(quiet > 0);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(probe.command("heard"), quiet);
+        assert!(room.is_device_in_active_room_call(&user, &device));
+        assert_eq!(probe.command("stop"), 0);
+        assert_eq!(probe.command("stop"), 0);
+        writeln!(input, "\"leave\"").unwrap();
+        assert!(read() == "leave");
+        s.end_call(attempt);
+        pairing::until(|| !room.has_active_room_call());
+    }
+    probe.quit();
+    assert!(web.wait().unwrap().success());
 }

@@ -5,7 +5,7 @@ const { createInterface } = require("node:readline");
 const { assertMedia, newPage, open, reader, launch, wait } = require("./matrixrtc-media.cjs");
 
 async function element(browser, password, port) {
-    const page = await newPage(browser, syntheticScreen);
+    const page = await newPage(browser, process.argv[2] === "native" ? syntheticAudio : syntheticScreen);
     const base = "http://localhost:" + port;
 
     await page.route(base + "/**", route => {
@@ -53,6 +53,34 @@ async function main() {
         const video = page.getByRole("button", { name: "Video call", exact: true }).first();
         const join = page.getByRole("button", { name: /^Join/ }).first();
         await enter(page, room);
+        if (process.argv[2] === "native") {
+            const device = await page.evaluate(() => window.mxMatrixClientPeg.get().getDeviceId());
+            process.stdout.write(device + "\n");
+            assert.equal(await read(), true);
+            await join.click();
+            const measure = async () => {
+                const peer = await elementCall(page, 1);
+                for (;;) {
+                    const command = await read();
+                    if (command === "leave") return await leave(peer);
+                    if (command === "silence") {
+                        await peer.frame.evaluate(() => {
+                            for (const { oscillator } of window.sources) oscillator.stop();
+                        });
+                        process.stdout.write("silent\n");
+                        continue;
+                    }
+                    assert.equal(command, "sample");
+                    const hits = await peer.frame.evaluate(sampleAudio);
+                    process.stdout.write(hits + "\n");
+                }
+            };
+            await measure();
+            await video.click();
+            await page.getByText("Element Call", { exact: true }).first().click({ timeout: 1200 }).catch(() => {});
+            process.stdout.write("dial\n");
+            return await measure();
+        }
         const outgoing = await open(browser, await read(), 0, syntheticScreen);
         await join.click();
         const first = await elementCall(page, 1);
@@ -170,4 +198,68 @@ async function share(sender, receiver) {
     const stopped = await receiver();
     await wait(2500);
     assertMedia(stopped, await receiver(), 1);
+}
+
+// Change only Chromium's simulated input. Element still handles signalling and keys.
+function syntheticAudio() {
+    if (!navigator.mediaDevices) return;
+    const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async options => {
+        const stream = await get(options);
+        for (const track of stream.getAudioTracks()) {
+            const context = new AudioContext();
+            const oscillator = context.createOscillator();
+            oscillator.frequency.value = 700;
+            const output = context.createMediaStreamDestination();
+            oscillator.connect(output);
+            oscillator.start();
+            await context.resume();
+            stream.removeTrack(track);
+            track.stop();
+            stream.addTrack(output.stream.getAudioTracks()[0]);
+            (window.sources ??= []).push({ context, oscillator, output });
+        }
+        return stream;
+    };
+}
+
+async function sampleAudio() {
+    const tracks = [];
+    let inbound;
+    for (let i = 0; i < 20 && !tracks.length; i++) {
+        for (const connection of pc) {
+            for (const stat of (await connection.getStats()).values()) {
+                if (stat.type !== "inbound-rtp" || stat.kind !== "audio" || !stat.bytesReceived) continue;
+                const receiver = connection.getReceivers().find(r => r.track?.id === stat.trackIdentifier);
+                if (receiver?.track.readyState === "live") {
+                    tracks.push(receiver.track);
+                    inbound = { connection, stat };
+                }
+            }
+        }
+        if (!tracks.length) await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    if (tracks.length !== 1) return -1 - tracks.length;
+    const ctx = new AudioContext();
+    try {
+        const analyser = ctx.createAnalyser();
+        analyser.smoothingTimeConstant = 0;
+        ctx.createMediaStreamSource(new MediaStream(tracks)).connect(analyser);
+        await ctx.resume();
+        const spectrum = new Float32Array(analyser.frequencyBinCount);
+        let hits = 0;
+        for (let n = 0; n < 20; n++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            analyser.getFloatFrequencyData(spectrum);
+            const peak = Math.max(...spectrum);
+            const hz = spectrum.indexOf(peak) * ctx.sampleRate / analyser.fftSize;
+            if (peak > -55 && Math.abs(hz - 1100) < 40) hits++;
+        }
+        const current = (await inbound.connection.getStats()).get(inbound.stat.id);
+        if (hits && !(current?.totalSamplesReceived > inbound.stat.totalSamplesReceived &&
+                      current.totalAudioEnergy > inbound.stat.totalAudioEnergy)) return -2;
+        return hits;
+    } finally {
+        await ctx.close();
+    }
 }

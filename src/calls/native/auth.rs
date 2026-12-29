@@ -11,9 +11,9 @@ use zeroize::Zeroizing;
 const MAX_BODY: usize = 64 * 1024;
 
 #[derive(Deserialize)]
-pub(super) struct Grant {
-    pub(super) url: String,
-    pub(super) jwt: Zeroizing<String>,
+pub(crate) struct Grant {
+    pub(crate) url: String,
+    pub(crate) jwt: Zeroizing<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,7 +11,7 @@ rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "
 "$bin/c-smoke" && "$bin/rust-smoke"
 ```
 
-Единственная функция C ABI — `int32_t federra_calls_self_test(void)`.
+Единственная функция C ABI библиотеки CallMedia — `int32_t federra_calls_self_test(void)`.
 Ноль означает успех, 1 означает ошибку параметров, 2 означает самопроизвольную смену
 индекса, 3 означает ошибку выбора индекса или разделения ключей. Проверка использует
 только синтетические байты и настоящий BaseKeyProvider.

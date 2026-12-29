@@ -6,6 +6,10 @@ umask 077
 if [[ ${1:-} == --native-membership ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     users=(native peer third)
+elif [[ ${1:-} == --native-audio ]]; then
+    [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} && -d ${ELEMENT_WEB_DIR:-} ]] || exit 2
+    node -e 'require("playwright-core")'
+    users=(native erin)
 else
     export ELEMENT_CALL_ARCHIVE="${ELEMENT_CALL_ARCHIVE:?Set ELEMENT_CALL_ARCHIVE to the official embedded release archive}"
     cargo test --locked --lib calls::element::check_element_release -- --ignored --exact
@@ -90,9 +94,10 @@ run_media_test() {
     ELEMENT_TEST_PASSWORD="$ELEMENT_TEST_PASSWORD" cargo test --locked --lib "tests::synapse::$1" -- --ignored --exact --nocapture > >(awk '
         /^(incoming|outgoing|group) receiver [012] \{"audio":\[[0-9,]+\],"video":\[[0-9,]+\]\}$/ {print}
         /^(AssertionError|Error|TimeoutError|TypeError) matrixrtc-[a-z]+.cjs:[0-9]+$/ {print}
-        /^thread .* panicked at src\/tests\/synapse.rs:[0-9:]+:$/ {print "failure at", $NF}
+        /^thread .* panicked at src\/tests\/synapse.rs:[0-9:]+:$/ {print "failure at", $NF; fflush()}
         /^called .* value: (Forbidden|OpenId|Transport|Sfu)$/ {print "failure", $NF}
         /^test result: ok. [0-9]+ passed/ {print "passed", $4}
+        /^audio (start|local|remote|publish|heard|sample|stop|member|key|sent) -?[0-9]+$/ {print; fflush()}
         /^stopped receiver 1 video 0$/ {print}
     ') 2>&1 &
     test_pid=$!
@@ -107,6 +112,9 @@ run_media_test() {
 }
 if [[ ${1:-} == --native-membership ]]; then
     run_media_test matrix_rtc_native_membership
+    exit 0
+elif [[ ${1:-} == --native-audio ]]; then
+    run_media_test matrix_rtc_native_audio
     exit 0
 fi
 run_media_test matrix_rtc_media
