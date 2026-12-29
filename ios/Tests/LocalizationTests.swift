@@ -1,8 +1,9 @@
 import XCTest
+@testable import Federra
 
 final class LocalizationTests: XCTestCase {
     func testWelcomeHasInAppRavenArtwork() {
-        XCTAssertNotNil(Bundle.main.url(forResource: "Raven", withExtension: "png"))
+        XCTAssertNotNil(Raven.artwork)
     }
 
     func testNativeResources() throws {

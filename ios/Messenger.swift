@@ -4,9 +4,10 @@ import Security
 import SwiftUI
 
 struct Raven: View {
+    static let artwork = Bundle.main.path(forResource: "Raven", ofType: "png").flatMap(UIImage.init(contentsOfFile:))
     let size: CGFloat
     var body: some View {
-        Image("Raven").resizable().scaledToFit().frame(width: size, height: size)
+        Image(uiImage: Self.artwork ?? UIImage()).resizable().scaledToFit().frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
             .shadow(color: .black.opacity(0.09), radius: 10, y: 6).accessibilityHidden(true)
     }
