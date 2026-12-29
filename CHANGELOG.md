@@ -7,6 +7,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Added
 
 - Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call. Use a compatible desktop browser or keep Federra open on iOS. The experimental iOS sharing control shows only the Federra window.
+- Open the chat, mute or unmute the microphone, and request focus for the existing browser tab from the desktop call bar.
 - Register a separate optional iOS VoIP channel and match CallKit answers to encrypted invitations from the active account.
 - On iOS, keep push notifications enabled for saved accounts and confirm before switching from a notification. Reply, mark a message read privately or mute a chat from a system banner. Message previews stay in the unlocked app.
 - Verify contacts on iOS by comparing seven emoji and transfer encrypted room keys with a passphrase through Files.
@@ -32,6 +33,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- After consent, Federra downloads Element Call 0.30.2 from GitHub and verifies it before use. On macOS and Windows, Federra rechecks the cached copy after restarting to avoid another download.
+- Reuse message indexes while scrolling on iOS and keep the current selection when new messages arrive.
 - Replace the mobile bottom tab bar in the desktop sidebar with a compact macOS profile footer, surface custom chat folders directly in the sidebar tab strip, and enforce a `420×480` minimum main window size.
 - Redesign file attachment bubbles with compact Telegram-style spacing, human-readable file sizes, and guaranteed visible file extensions even when long filenames truncate.
 - Improve macOS dark mode and outgoing bubble contrast across polls (with inline End Poll confirmation), location cards, thread reply pills, undecrypted notices, and elevated popovers, menus, modals, bubbles, and avatars.
@@ -41,6 +44,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Recheck the active chat and app lock before opening a notification on iOS. A duplicate response no longer dismisses a newer preview.
+- Stop sharing the Federra window when the iOS call view closes and ignore late CallKit callbacks after cancellation or an account switch.
 - Save a numbered copy of desktop attachments when the destination exists. Report download and save failures separately and retry after token renewal.
 - Preserve newer edits during a send and surface failed draft writes and deletions with an option to retry before switching profiles.
 - Keep iOS account activation off the main actor and clear thread loading warnings after a successful refresh.
