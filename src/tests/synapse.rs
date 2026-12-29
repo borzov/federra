@@ -1203,7 +1203,28 @@ fn check_call_bridge(session: &Session, launch: &CallLaunch) {
                 denied |= reply["response"]["error"]["message"] == "Forbidden";
                 requested |= reply["action"] == "capabilities";
             }
+            let mute = json!({"api":"fromWidget","widgetId":widget,"action":"io.element.device_mute",
+                "requestId":"state","data":{"audio_enabled":true}});
+            socket.send(Message::Text(mute.to_string().into())).await.unwrap();
+            let mut focused = false;
+            loop {
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                if reply["requestId"] == "state" {
+                    assert_eq!(session.call_microphone(&launch.id), Some(true));
+                    session.focus_call(&launch.id);
+                    session.set_call_microphone(&launch.id, false);
+                } else if reply["focus"] == true {
+                    focused = true;
+                } else if reply["action"] == "io.element.device_mute" {
+                    assert!(focused);
+                    assert_eq!(reply["widgetId"], widget);
+                    assert_eq!(reply["data"]["audio_enabled"], false);
+                    break;
+                }
+            }
             session.end_call(launch.id.clone());
+            assert_eq!(session.call_microphone(&launch.id), None);
             loop {
                 let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 let reply: Value = serde_json::from_str(&raw).unwrap();
@@ -1216,4 +1237,112 @@ fn check_call_bridge(session: &Session, launch: &CallLaunch) {
             .await
             .expect("call bridge stalled");
     });
+}
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-media.sh"]
+fn matrix_rtc_media() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let mut passed = [false; 2];
+    for (round, signed) in [true, false].into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ["alex", "blair", "cleo"]
+            .map(|name| device(18708, name, &dir.path().join(name), "fixture", None));
+        for s in &sessions {
+            wait(s);
+        }
+        let id = sessions[0]
+            .start_chat(
+                "@blair:localhost:8448 @cleo:localhost:8448".into(),
+                Some("Lab".into()),
+            )
+            .unwrap();
+        for s in &sessions[1..] {
+            pairing::until(|| {
+                s.cached_chats()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.id == id && c.invited)
+            });
+            s.respond_to_invite(id.clone(), true).unwrap();
+        }
+        for (i, s) in sessions.iter().enumerate() {
+            pairing::until(|| {
+                s.joined(&id).is_ok_and(|room| {
+                    s.runtime
+                        .block_on(room.latest_encryption_state())
+                        .is_ok_and(|state| state.is_encrypted())
+                        && s.runtime.block_on(room.power_levels()).is_ok_and(|levels| {
+                            levels.user_can_send_state(
+                                room.own_user_id(),
+                                ruma::events::StateEventType::from(
+                                    "org.matrix.msc3401.call.member",
+                                ),
+                            )
+                        })
+                })
+            });
+            let peer = &sessions[(i + 1) % 3].client;
+            pairing::until(|| {
+                s.runtime
+                    .block_on(
+                        s.client
+                            .encryption()
+                            .get_device(peer.user_id().unwrap(), peer.device_id().unwrap()),
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.is_cross_signed_by_owner() == signed)
+            });
+        }
+        let launches = sessions
+            .each_ref()
+            .map(|s| s.start_call(id.clone(), true, None).unwrap());
+        let mut probe = Command::new("node")
+            .arg("scripts/matrixrtc-media.cjs")
+            .arg(if signed { "signed" } else { "unsigned" })
+            .stdout(Stdio::piped())
+            .env_remove("ELEMENT_TEST_PASSWORD")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            probe.stdin.take().unwrap(),
+            &launches.each_ref().map(|l| &l.url),
+        )
+        .unwrap();
+        let expected = if signed {
+            CallPhase::Active
+        } else {
+            CallPhase::Untrusted
+        };
+        let mut seen = [false; 3];
+        for _ in 0..450 {
+            for (i, s) in sessions.iter().enumerate() {
+                seen[i] |= s.call_info().is_some_and(|c| c.phase == expected);
+            }
+            if seen.iter().all(|ok| *ok) || probe.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if signed {
+            let mut command = String::new();
+            BufReader::new(probe.stdout.take().unwrap())
+                .read_line(&mut command)
+                .unwrap();
+            if command.trim() == "leave" {
+                sessions[2].end_call(launches[2].id.clone());
+            }
+        }
+        passed[round] = probe.wait().unwrap().success() && seen == [true; 3];
+        println!(
+            "Expected {expected:?}, observed {seen:?}, probe passed {}",
+            passed[round]
+        );
+    }
+    assert_eq!(passed, [true; 2]);
 }
