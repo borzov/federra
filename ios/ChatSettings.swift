@@ -71,8 +71,7 @@ struct SettingsLabel: View {
         Label {
             Text(title)
         } icon: {
-            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(.white)
-                .frame(width: 30, height: 30).background(color.gradient, in: RoundedRectangle(cornerRadius: 8))
+            RowIcon(symbol: icon, color: color)
         }
     }
 }

@@ -344,7 +344,7 @@ struct Inbox: View {
                         NavigationStack { VerificationScreen(session: session, target: .incoming(request)) }
                     }
                 }
-                .sheet(item: $organization) { item in
+                .fullScreenCover(item: $organization) { item in
                     if let session {
                         if case .room(let id) = item.action,
                            let room = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
@@ -1629,7 +1629,7 @@ struct Conversation: View {
                             .font(.footnote.weight(.medium)).foregroundStyle(warning ? Color.red : .secondary)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .frame(maxWidth: .infinity, minHeight: 35).contentShape(Rectangle())
-                            .overlay(alignment: .top) { Divider() }
+                            .overlay(alignment: .top) { Color.secondary.opacity(0.16).frame(height: 0.5) }
                         }
                         .accessibilityLabel(Text(verbatim: detail))
                         .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }

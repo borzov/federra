@@ -521,7 +521,7 @@ struct MediaPreview: View {
                                 Image(systemName: "play.fill").padding(8).background(.ultraThinMaterial, in: Circle()).padding(6)
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: tile ? 0 : 12))
                 }
                 .accessibilityLabel(openTile != nil || request == nil ? String(localized: "Открыть") : String(localized: "Отменить загрузку"))
                 .accessibilityValue(Text(verbatim: post.filename ?? post.body))

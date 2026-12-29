@@ -37,9 +37,10 @@ extension Chat {
 
 struct ContactStatus: View {
     let activity: ContactActivity?
+    var highlight = true
     var body: some View {
         if let activity {
-            if activity.online { Text("В сети").foregroundStyle(.tint) }
+            if activity.online { Text("В сети").foregroundStyle(highlight ? Color.accentColor : Color.secondary) }
             else if let time = activity.lastActive {
                 Text(Date(timeIntervalSince1970: Double(time) / 1000),
                      format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
@@ -72,7 +73,7 @@ struct ChatHeader<Actions: View>: View {
                             if room.direct, people.joined == 2, let peer = people.directPeer {
                                 let status = online ? session.syncFeed().contactActivity(users: [peer])[peer] : nil
                                 Group {
-                                    if status?.online == true || status?.lastActive != nil { ContactStatus(activity: status) }
+                                    if status?.online == true || status?.lastActive != nil { ContactStatus(activity: status, highlight: false) }
                                     else { Text(verbatim: peer) }
                                 }.font(.footnote).foregroundStyle(.secondary)
                             } else if people.joined > 0 {
@@ -151,5 +152,63 @@ struct ProfileBar<Trailing: View>: View {
                 .accessibilityAddTraits(.isHeader)
             trailing().frame(width: 44, height: 44)
         }.padding(.horizontal, 9).padding(.vertical, 8)
+    }
+}
+
+struct InsetCard<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(spacing: 0, content: content)
+            .background(ChatStyle.paper).clipShape(RoundedRectangle(cornerRadius: 19))
+    }
+}
+
+struct RowIcon: View {
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Image(systemName: symbol).font(.callout.weight(.medium)).foregroundStyle(.white)
+            .frame(width: 29, height: 29).background(color, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityHidden(true)
+    }
+}
+
+struct ProfileRow: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var color: Color = .blue
+    var value: String?
+    var detail: String?
+    var warning = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            RowIcon(symbol: symbol, color: color)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout).foregroundStyle(.primary)
+                if let detail {
+                    Text(verbatim: detail).font(.footnote).foregroundStyle(warning ? Color.red : .secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if let value { Text(verbatim: value).font(.subheadline).foregroundStyle(.secondary) }
+            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 51)
+        .contentShape(Rectangle()).multilineTextAlignment(.leading)
+    }
+}
+
+struct ShortcutLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(systemName: symbol).font(.title2.weight(.light))
+            Text(title).font(.caption.weight(.medium))
+        }
+        .multilineTextAlignment(.center).padding(.vertical, 9)
+        .frame(maxWidth: .infinity, minHeight: 65).foregroundStyle(.tint)
+        .background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 16))
     }
 }
