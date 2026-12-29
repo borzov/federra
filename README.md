@@ -12,7 +12,7 @@ Sign in with your existing [Matrix](https://matrix.org/) account and keep your r
 
 You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development.
 
-**Call preview in the 0.2.0 development branch.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default desktop browser or inside the foreground iOS app. Confirm only if you trust the web client at `call.element.io` with your Matrix ID, device and room information, participant list and call encryption keys. It can update independently of Federra. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
+**Call preview in the 0.2.0 development branch.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default desktop browser or inside the foreground iOS app. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
 
 ## What you can do
 

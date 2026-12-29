@@ -37,6 +37,10 @@ bindings = ["uniffi/cli"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
+flate2 = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 futures-util = "0.3"
 argon2 = "0.6"
 getrandom = "0.4"

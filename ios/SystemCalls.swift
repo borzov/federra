@@ -34,6 +34,13 @@ struct PushCall {
         matched || other?.phase.finished == false
     }
 
+    func canRing(tag: String, info: CallInfo?) -> Bool {
+        guard !tag.isEmpty, route?.tag == tag else { return false }
+        guard let info else { return true }
+        if matches(info, tag: tag) { return info.phase == .incoming }
+        return info.phase.finished
+    }
+
     func matches(_ call: CallInfo, tag: String) -> Bool {
         route?.tag == tag && !tag.isEmpty && route?.event == call.id && route?.room == call.room
     }
@@ -56,7 +63,8 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
 
     init?(bundle: Bundle = .main) {
         guard let gateway = bundle.object(forInfoDictionaryKey: "MatrixVoIPGateway") as? String,
-              URL(string: gateway)?.scheme == "https",
+              let url = URL(string: gateway), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil,
               let appID = bundle.object(forInfoDictionaryKey: "MatrixVoIPAppID") as? String,
               !appID.isEmpty, appID != bundle.object(forInfoDictionaryKey: "MatrixPushAppID") as? String,
               let modes = bundle.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
@@ -76,9 +84,12 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     }
 
     func attach(_ client: Session?, settings: NoticeSettings?) {
-        if session != nil && session !== client { finish(.remoteEnded) }
+        let nextTag = settings?.delivery == .off ? "" : (settings?.tag ?? "")
+        if (session != nil && session !== client) || (current != nil && current?.route?.tag != nextTag) {
+            finish(.remoteEnded)
+        }
         session = client
-        tag = settings?.delivery == .off ? "" : (settings?.tag ?? "")
+        tag = nextTag
         if let token = registry.pushToken(for: .voIP) { register(token) }
     }
 
@@ -109,7 +120,8 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         let route = NoticeRoute.response(payload.dictionaryPayload, identifier: UNNotificationDefaultActionIdentifier)
         let duplicate = current != nil && current?.route == route
         let call = (duplicate ? current : nil) ?? PushCall(route: route)
-        let reject = route == nil || finished.contains(route) || (current != nil && !duplicate) || (session != nil && route?.tag != tag)
+        let reject = route == nil || finished.contains(route) || (!duplicate && (current != nil
+            || (session != nil && !call.canRing(tag: tag, info: session?.callInfo()))))
         if !reject { current = call }
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: "Federra")
@@ -121,13 +133,14 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
             DispatchQueue.main.async {
                 defer { completion() }
                 guard let self else { return }
-                if reject && error == nil {
+                if error == nil && (reject || self.current?.id != call.id) {
                     self.provider.reportCall(with: call.id, endedAt: Date(), reason: .failed)
                 } else if error != nil && !duplicate && self.current?.id == call.id {
-                    self.current = nil
+                    self.clear()
                 }
             }
         }
+        guard !duplicate, !reject else { return }
         Task {
             try? await Task.sleep(for: .seconds(25))
             if current?.id == call.id && current?.matched == false {
@@ -189,12 +202,13 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     }
 
     func providerDidReset(_ provider: CXProvider) {
+        declined.remember(current?.route)
         if let info = session?.callInfo(), current?.matches(info, tag: tag) == true { session?.endCall(id: info.id) }
         clear()
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        guard action.callUUID == current?.id else { action.fail(); return }
+        guard action.callUUID == current?.id, answer == nil else { action.fail(); return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             answer = action
@@ -212,7 +226,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard let call = current, call.id == action.callUUID else { action.fail(); return }
-        if !call.matched { declined.remember(call.route) }
+        declined.remember(call.route)
         if let info = session?.callInfo(), call.matches(info, tag: tag) { session?.endCall(id: info.id) }
         clear()
         action.fulfill()

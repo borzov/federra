@@ -1,4 +1,10 @@
-use super::{CallPhase, ELEMENT, Line, Permissions, bridge::Bridge, line::now, settings};
+use super::{
+    CallPhase, Line, Permissions,
+    bridge::Bridge,
+    element,
+    line::{Control, now},
+    settings,
+};
 use crate::{ChatError, Session, TrustShield, tr};
 use axum::extract::ws::{Message, WebSocket};
 use matrix_sdk::{
@@ -21,6 +27,7 @@ use tokio::{
 pub struct CallLaunch {
     pub id: String,
     pub url: String,
+    pub widget_port: u16,
 }
 
 #[uniffi::export]
@@ -54,13 +61,14 @@ impl Session {
         let launch = CallLaunch {
             id: id.clone(),
             url: bridge.url(),
+            widget_port: call.url.port().ok_or(ChatError::Call)?,
         };
         let calls = feed.calls.clone();
         self.runtime.spawn(async move {
             let _guard = guard;
             let phase = tokio::select! {
                 _ = &mut stop => CallPhase::Ended,
-                result = timeout(Duration::from_secs(45), bridge.connect(ELEMENT.into())) => match result {
+                result = timeout(Duration::from_secs(45), bridge.connect(call.url.origin().ascii_serialization())) => match result {
                     Ok(Some(socket)) => call.run(socket, &calls, &id, stop).await,
                     _ => CallPhase::Failed,
                 }
@@ -102,8 +110,11 @@ impl Session {
             return None;
         }
         let bridge = Bridge::bind().await.ok()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
+        let origin = format!("http://{}", listener.local_addr().ok()?);
         let settings = settings(
             bridge.origin(),
+            &origin,
             room.direct_targets_length() > 0,
             ongoing,
             video,
@@ -116,9 +127,12 @@ impl Session {
         );
         let url = settings.generate_webview_url(room, props).await.ok()?;
         let device = self.client.device_id()?.to_owned();
+        let parent = bridge.origin().into();
         Some((
             bridge,
             Call {
+                parent,
+                listener,
                 room: room.clone(),
                 device,
                 settings,
@@ -131,6 +145,8 @@ impl Session {
 }
 
 struct Call {
+    listener: tokio::net::TcpListener,
+    parent: String,
     room: Room,
     device: ruma::OwnedDeviceId,
     settings: WidgetSettings,
@@ -299,11 +315,13 @@ impl Call {
             handle: &handle,
             request: OnceLock::new(),
         };
-        let relay = channel.relay(socket, stop);
+        let relay = channel.relay(socket, stop, calls, id);
         let driver = driver.run(self.room.clone(), permissions);
-        tokio::pin!(relay, driver);
+        let assets = element::serve(self.listener, self.parent);
+        tokio::pin!(relay, driver, assets);
         loop {
             tokio::select! {
+                _ = &mut assets => return CallPhase::Failed,
                 _ = &mut driver => return CallPhase::Failed,
                 result = &mut relay => return result.unwrap_or(CallPhase::Failed),
                 _ = tick.tick() => {
@@ -338,6 +356,8 @@ impl Channel<'_> {
         &self,
         mut socket: WebSocket,
         mut stop: oneshot::Receiver<()>,
+        calls: &Mutex<Line>,
+        id: &str,
     ) -> Result<CallPhase, ()> {
         let Self {
             room,
@@ -347,9 +367,13 @@ impl Channel<'_> {
             handle,
             request,
         } = self;
+        let mut controls = calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .attach_controls(id);
         let mut ending = false;
         let grace = Duration::from_secs(3);
-        let mut deadline = Instant::now() + Duration::from_secs(90);
+        let mut deadline = Instant::now() + Duration::from_secs(210);
         let mut delay = None;
 
         loop {
@@ -362,6 +386,16 @@ impl Channel<'_> {
                     deadline = Instant::now() + grace;
                     let hangup = json!({"api":"toWidget","widgetId":widget,"action":"im.vector.hangup","requestId":uuid::Uuid::new_v4().to_string(),"data":{}});
                     write(&mut socket, hangup.to_string()).await?;
+                }
+                Some(control) = controls.recv(), if !ending => {
+                    let packet = match control {
+                        Control::Focus => json!({"focus":true}),
+                        Control::Microphone(enabled) => json!({
+                            "api":"toWidget","widgetId":widget,"action":"io.element.device_mute",
+                            "requestId":uuid::Uuid::new_v4().to_string(),"data":{"audio_enabled":enabled}
+                        }),
+                    };
+                    write(&mut socket, packet.to_string()).await?;
                 }
                 message = handle.recv() => {
                     let raw = message.ok_or(())?;
@@ -376,6 +410,13 @@ impl Channel<'_> {
                     let Some(Ok(Message::Text(raw))) = message else {return Err(())};
                     let mut packet: Value = serde_json::from_str(raw.as_str()).map_err(|_|())?;
                     if packet["widgetId"] != *widget {return Err(())}
+                    if packet["action"] == "io.element.device_mute" {
+                        let state = if packet["api"] == "fromWidget" { &packet["data"] } else { &packet["response"] };
+                        if let Some(enabled) = state["audio_enabled"].as_bool() {
+                            calls.lock().unwrap_or_else(|e| e.into_inner()).report_microphone(id, enabled);
+                        }
+                        if packet["api"] == "toWidget" { continue; }
+                    }
                     if packet["api"] == "fromWidget" {
                         if packet["action"] == "send_to_device" && !timeout(
                             Duration::from_secs(3), trusted_recipients(&packet["data"], room, *strict)
