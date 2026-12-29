@@ -93,9 +93,12 @@ struct ForwardView: View {
             if choices.isEmpty { Text("Нет доступных чатов") }
             ForEach(choices, id: \.id) { chat in
                 Button { recipient = chat } label: {
-                    VStack(alignment: .leading) {
-                        Text(verbatim: chat.title)
-                        Text(verbatim: chat.id).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        ChatAvatar(room: chat, session: session, online: true, revision: nil, size: 44)
+                        VStack(alignment: .leading) {
+                            Text(verbatim: chat.title).font(.headline).foregroundStyle(.primary)
+                            Text(verbatim: chat.id).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

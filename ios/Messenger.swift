@@ -1381,6 +1381,10 @@ struct Conversation: View {
     @State private var reactionInformed = false
     @State private var confirmDelete = false
     @State private var failure: String?
+    @State private var chatWidth: CGFloat = 320
+    @Environment(\.colorScheme) private var scheme
+    @State private var nearHead = false
+    @State private var stalled = false
     @State private var loadFailed = false
     private var people: RoomPeople? { history?.people }
     @State private var showTrust = false
@@ -1444,9 +1448,17 @@ struct Conversation: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if hasOlder {
-                        Button("Показать более ранние сообщения") {
-                            Task { await load(older: true) }
-                        }.disabled(loading)
+                        Group {
+                            if stalled || loadFailed {
+                                Button("Показать более ранние сообщения") {
+                                    Task { await load(older: true) }
+                                }.disabled(loading)
+                            } else if loading {
+                                ProgressView()
+                            } else {
+                                Color.clear.frame(height: 1)
+                            }
+                        }
                     }
                     let snapshot = posts
                     ForEach(loaded?.rows ?? [], id: \.id) { index, _ in
@@ -1464,10 +1476,24 @@ struct Conversation: View {
                                 Text("Непрочитанные сообщения").font(.caption.bold()).foregroundStyle(.blue)
                                     .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                             }
-                            HStack(spacing: 6) {
+                            HStack(alignment: .bottom, spacing: 6) {
                                 if !selection.isEmpty {
                                     Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
                                         .font(.title2).foregroundStyle(.blue)
+                                }
+                                if !post.mine && !room.direct {
+                                    let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
+                                    if let next, MessageLayout(previous: post, post: next, unread: next.id == firstUnread).continued {
+                                        Color.clear.frame(width: 32, height: 1)
+                                    } else {
+                                        Button {
+                                            organization = OrganizationSelection(action: .member(id: room.id, user: post.sender))
+                                        } label: {
+                                            RemotePortrait(session: session, room: room.id, user: post.sender,
+                                                           name: people?.names[post.sender] ?? post.sender, size: 32, online: online)
+                                                .padding(6).contentShape(Rectangle()).padding(-6)
+                                        }.accessibilityLabel(Text(verbatim: people?.names[post.sender] ?? post.sender))
+                                    }
                                 }
                                 bubble(post, layout, reader)
                             }
@@ -1495,7 +1521,16 @@ struct Conversation: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding()
+                .onGeometryChange(for: Bool.self) { proxy in
+                    guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                    return HistoryEdge.needsPage(top: -viewport.minY, viewport: viewport.height)
+                } action: { nearHead = $0 }
+                .padding(.horizontal, 9).padding(.vertical, 6)
+            }
+            .task(id: nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread) {
+                guard nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread else { return }
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                if !loading { await load(older: true) }
             }
             .scrollDismissesKeyboard(.immediately)
             .defaultScrollAnchor(.bottom)
@@ -1546,11 +1581,11 @@ struct Conversation: View {
                         let plain = trust.shield == .unencrypted
                         let warning = plain || trust.shield == .identityChanged || trust.shield == .pinChanged || trust.shield == .unverifiedDevices
                         let detail = plain ? String(localized: "Чат без сквозного шифрования") : trust.detail
-                        let compact = typeSize.isAccessibilitySize && !warning
+                        let compact = trust.shield == .incomplete ? String(localized: "Проверены не все устройства") : String(localized: "Безопасность чата")
                         Button { showTrust = true } label: {
-                            Label(compact ? String(localized: "Безопасность чата") : detail, systemImage: warning ? "exclamationmark.triangle" : "lock")
+                            Label(warning ? detail : compact, systemImage: warning || trust.shield == .incomplete ? "exclamationmark.triangle" : "lock")
                                 .font(.caption).lineLimit(typeSize.isAccessibilitySize ? nil : 2).padding(5)
-                                .foregroundStyle(warning ? Color.red : Color.secondary)
+                                .foregroundStyle(warning ? Color.red : Color.primary)
                         }
                         .accessibilityLabel(Text(verbatim: detail))
                         .alert("Безопасность чата", isPresented: $showTrust) {} message: { Text(verbatim: detail) }
@@ -1575,49 +1610,58 @@ struct Conversation: View {
                 .frame(maxWidth: .infinity)
                 .background(Color(.secondarySystemBackground))
             }
-            .toolbar {
-                Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
-                    .disabled(sending || history == nil)
-                Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
-                    readTarget = posts.last?.id
-                    confirmRead = readTarget != nil
-                }.disabled(posts.isEmpty || sending)
-                Button(searching ? String(localized: "Закрыть поиск") : String(localized: "Поиск"), systemImage: searching ? "xmark" : "magnifyingglass") {
-                    searching.toggle()
-                    found = nil
-                }
-            }
-            .background(wallpaper.color)
+            .background(wallpaper.backdrop)
             .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbarRole(.editor)
         .toolbar {
-            if room.encrypted && !room.space && !room.invited {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Аудиозвонок", systemImage: "phone") {
-                            calls.request = .init(room: room.id, video: false, answer: nil)
-                        }
-                        Button("Видеозвонок", systemImage: "video") {
-                            calls.request = .init(room: room.id, video: true, answer: nil)
-                        }
-                    } label: { Label("Аудиозвонок", systemImage: "phone") }
-                    .disabled(!online || calls.recording || calls.starting || calls.info != nil)
-                }
-            }
             ToolbarItem(placement: .principal) {
                 Button {
                     organization = OrganizationSelection(action: .room(id: room.id))
                 } label: {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 3) {
-                            Text(verbatim: title).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.right").font(.caption2)
+                    HStack(spacing: 8) {
+                        VStack(spacing: 1) {
+                            Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
+                            if !room.direct, let people {
+                                HStack(spacing: 4) {
+                                    Label(String(people.joined), systemImage: "person.2.fill")
+                                    if let count = people.online, online {
+                                        Text(verbatim: "· \(count) " + String(localized: "В сети").lowercased())
+                                    }
+                                }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
-                        Text(verbatim: String(session.deviceLabel().prefix { $0 != " " }))
-                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        ChatAvatar(room: current ?? room, session: session, online: online,
+                                   revision: session.avatarRevision(roomId: room.id), size: 37)
+                            .fixedSize()
+                    }.frame(maxWidth: max(96, chatWidth - 168), minHeight: 44)
+                }.buttonStyle(.plain).accessibilityHint("Информация о чате")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(searching ? String(localized: "Закрыть поиск") : String(localized: "Поиск"), systemImage: searching ? "xmark" : "magnifyingglass") {
+                        searching.toggle()
+                        found = nil
                     }
-                }.accessibilityHint("Информация о чате")
+                    if room.encrypted && !room.space && !room.invited {
+                        Group {
+                            Button("Аудиозвонок", systemImage: "phone") {
+                                calls.request = .init(room: room.id, video: false, answer: nil)
+                            }
+                            Button("Видеозвонок", systemImage: "video") {
+                                calls.request = .init(room: room.id, video: true, answer: nil)
+                            }
+                        }.disabled(!online || calls.recording || calls.starting || calls.info != nil)
+                    }
+                    Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
+                        readTarget = posts.last?.id
+                        confirmRead = readTarget != nil
+                    }.disabled(posts.isEmpty || sending)
+                    Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
+                        .disabled(sending || history == nil)
+                } label: { Label("Меню чата", systemImage: "ellipsis") }
             }
         }
         .sheet(item: $archive) { hit in
@@ -1751,7 +1795,8 @@ struct Conversation: View {
             }
         } else if let reply = draft.reply {
             HStack {
-                Text("↪ " + (posts.first { $0.id == reply }?.protectedPreview ?? String(localized: "Ответ на сообщение"))).lineLimit(1).font(.callout)
+                let original = posts.first { $0.id == reply }
+                ReplyPreview(original: original, author: original.flatMap { people?.names[$0.sender] })
                 Spacer()
                 Button("Отменить ответ", systemImage: "xmark") { draft.reply = nil }.labelStyle(.iconOnly)
             }
@@ -1808,10 +1853,14 @@ struct Conversation: View {
         .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.large).disabled(sending)
     }
 
+    private func messageStatus(_ post: Post, _ layout: MessageLayout) -> some View {
+        MessageStatus(session: session, room: room.id, post: post, date: layout.date, people: people)
+    }
+
     private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             post.timelineWarning
-            if !post.mine && !layout.continued {
+            if !room.direct && !post.mine && !layout.continued {
                 Text(verbatim: people?.names[post.sender] ?? post.sender).font(.caption.bold()).foregroundStyle(.blue)
             }
             if let root = post.threadRoot {
@@ -1839,9 +1888,9 @@ struct Conversation: View {
                         }
                     }
                 } label: {
-                    Text("↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Ответ на сообщение")))
-                        .font(.caption).lineLimit(2)
-                }
+                    let original = posts.first { $0.id == id }
+                    ReplyPreview(original: original, author: original.flatMap { people?.names[$0.sender] })
+                }.buttonStyle(.plain)
             }
             if let point = post.coordinates, let url = URL(string: "https://maps.apple.com/?ll=" + point) {
                 Link(String(localized: "Открыть на карте · ") + point, destination: url)
@@ -1858,22 +1907,38 @@ struct Conversation: View {
                 Label { Text(verbatim: post.body) } icon: { Image(systemName: "lock") }
                     .foregroundStyle(.secondary)
             } else if post.filename != post.body {
-                RichText(post: post)
+                if post.reactions.isEmpty && post.poll == nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .bottom, spacing: 6) {
+                            RichText(post: post).fixedSize(horizontal: true, vertical: true)
+                            messageStatus(post, layout).fixedSize()
+                        }
+                        VStack(alignment: .trailing, spacing: 1) {
+                            RichText(post: post)
+                            messageStatus(post, layout)
+                        }
+                    }
+                } else { RichText(post: post) }
             }
             if let poll = post.poll {
                 PollCard(session: session, room: room.id, event: post.id, poll: poll, mine: post.mine)
             }
-            if !post.reactions.isEmpty {
-                ReactionBar(reactions: post.reactions, informed: reactionInformed,
-                            toggle: { react(post.id, key: $0) }, more: { reactionTarget = post.id })
-                    .disabled(sending)
+            if post.undecrypted || post.filename == post.body || !post.reactions.isEmpty || post.poll != nil {
+                HStack(alignment: .bottom) {
+                    if !post.reactions.isEmpty {
+                        ReactionBar(reactions: post.reactions, informed: reactionInformed,
+                                    toggle: { react(post.id, key: $0) }, more: { reactionTarget = post.id })
+                            .disabled(sending)
+                    }
+                    messageStatus(post, layout)
+                }
             }
-            MessageStatus(post: post, date: layout.date, people: people)
         }
         .padding(.horizontal, 11).padding(.vertical, 7)
         .background(found == post.id ? Color.yellow.opacity(0.5) :
-                    (post.mine ? Color.blue.opacity(0.17) : Color(.systemBackground)),
-                    in: RoundedRectangle(cornerRadius: 16))
+                    (post.mine ? outgoingBubble(scheme) : Color(.secondarySystemGroupedBackground)),
+                    in: UnevenRoundedRectangle(topLeadingRadius: 17, bottomLeadingRadius: post.mine ? 17 : 5,
+                                                bottomTrailingRadius: post.mine ? 5 : 17, topTrailingRadius: 17))
         .accessibilityActions {
             replyButton(post)
             Button("Реакция") { reactionTarget = post.id }.disabled(sending)
@@ -2018,6 +2083,9 @@ struct Conversation: View {
                 self.reactionTarget = nil
             }
             let rows = page.posts.enumerated().map { (index: $0.offset, id: $0.element.id) }
+            if older {
+                stalled = HistoryEdge.stalled(previous: posts.first?.id, next: page.posts.first?.id, more: page.hasOlder)
+            } else if page.posts.first?.id != posts.first?.id { stalled = false }
             loaded = (page, rows)
             if !selection.isEmpty { selection.formIntersection(rows.lazy.map(\.id)) }
             if position != visibleBottom { visibleBottom = position }

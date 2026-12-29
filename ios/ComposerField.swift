@@ -97,7 +97,7 @@ struct ComposerField: View {
                 }
                     .navigationTitle("Вставить эмодзи").navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Готово") { emoji = false } }
-            }.presentationDetents([.medium, .large])
+            }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         }
         .alert("Адрес ссылки", isPresented: $link) {
             TextField("https://", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)

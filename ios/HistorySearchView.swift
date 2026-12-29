@@ -63,7 +63,12 @@ struct HistorySearchView: View {
                     if !matches.isEmpty {
                         Section("Чаты") {
                             ForEach(matches, id: \.id) { room in
-                                Button { open(room) } label: { Text(verbatim: room.title) }
+                                Button { open(room) } label: {
+                                    HStack {
+                                        ChatAvatar(room: room, session: session, online: true, revision: nil, size: 40)
+                                        Text(verbatim: room.title).font(.headline)
+                                    }
+                                }.buttonStyle(.plain)
                             }
                         }
                     }

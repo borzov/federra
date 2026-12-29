@@ -15,7 +15,13 @@ struct MentionPicker: View {
                         guard source == text else { return }
                         text = completeMention(text: text, sender: member.id)
                     } label: {
-                        Text(verbatim: member.name + "  " + member.id).lineLimit(1)
+                        HStack {
+                            RemotePortrait(session: session, room: room, user: member.id, name: member.name, size: 34)
+                            VStack(alignment: .leading) {
+                                Text(verbatim: member.name).font(.subheadline.bold())
+                                Text(verbatim: member.id).font(.caption).foregroundStyle(.secondary)
+                            }.lineLimit(1)
+                        }.frame(minHeight: 44)
                     }
                 }
             }

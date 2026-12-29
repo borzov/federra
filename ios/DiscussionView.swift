@@ -42,6 +42,7 @@ struct DiscussionView: View {
                     ForEach(posts, id: \.id) { post in
                         VStack(alignment: .leading, spacing: 5) {
                             HStack {
+                                RemotePortrait(session: session, room: room, user: post.sender, name: post.sender, size: 30)
                                 Text(verbatim: post.sender).font(.caption.bold()).foregroundStyle(.blue)
                                 post.keySourceBadge
                             }
@@ -91,8 +92,7 @@ struct DiscussionView: View {
     }
 
     private func quote(_ id: String) -> some View {
-        Text(verbatim: "↪ " + (posts.first { $0.id == id }?.protectedPreview ?? String(localized: "Недоступное сообщение")))
-            .font(.caption).lineLimit(2).foregroundStyle(.secondary)
+        ReplyPreview(original: posts.first { $0.id == id })
     }
 
     private var composer: some View {

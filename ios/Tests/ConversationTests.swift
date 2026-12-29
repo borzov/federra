@@ -2,6 +2,16 @@ import XCTest
 @testable import Federra
 
 final class ConversationTests: XCTestCase {
+    func testPaginationStopsWhenServerReturnsTheSameHead() {
+        XCTAssertTrue(HistoryEdge.needsPage(top: -120, viewport: 600))
+        XCTAssertFalse(HistoryEdge.needsPage(top: -800, viewport: 600))
+        XCTAssertTrue(HistoryEdge.needsPage(top: 230, viewport: 600))
+        XCTAssertFalse(HistoryEdge.needsPage(top: 0, viewport: 0))
+        XCTAssertTrue(HistoryEdge.stalled(previous: "a", next: "a", more: true))
+        XCTAssertFalse(HistoryEdge.stalled(previous: "a", next: "b", more: true))
+        XCTAssertFalse(HistoryEdge.stalled(previous: nil, next: nil, more: false))
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 3600)!

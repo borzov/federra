@@ -35,7 +35,14 @@ enum ChatTheme: String {
     }
 }
 
+func outgoingBubble(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color(red: 0.09, green: 0.31, blue: 0.28) : Color(red: 0.82, green: 0.96, blue: 0.87)
+}
+
 enum Wallpaper: String {
+    var backdrop: LinearGradient {
+        LinearGradient(colors: [color, self == .sky ? .mint.opacity(0.16) : color], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
     case sky, mint, gray
     var color: Color {
         switch self {

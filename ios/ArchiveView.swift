@@ -38,7 +38,12 @@ struct ArchiveView: View {
                         }
                         post.timelineWarning
                         RichText(post: post)
-                        if post.edited { Text("изменено").font(.caption) }
+                        HStack {
+                            if post.edited { Text("изменено") }
+                            if post.timestamp > 0 {
+                                Text(Date(timeIntervalSince1970: Double(post.timestamp) / 1000), format: .dateTime.day().month().hour().minute())
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
                     }
                     .listRowBackground(post.id == current.target ? Color.yellow.opacity(0.25) : Color.clear)
                 }

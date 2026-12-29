@@ -1,5 +1,33 @@
 import SwiftUI
 
+enum HistoryEdge {
+    static func needsPage(top: CGFloat, viewport: CGFloat) -> Bool {
+        viewport > 0 && top >= -viewport / 2
+    }
+
+    static func stalled(previous: String?, next: String?, more: Bool) -> Bool {
+        more && previous == next
+    }
+}
+
+struct ReplyPreview: View {
+    let original: Post?
+    var author: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: author ?? original?.sender ?? String(localized: "Ответ на сообщение"))
+                .font(.caption.bold()).foregroundStyle(.blue).lineLimit(1)
+            Text(verbatim: original?.protectedPreview ?? String(localized: "Исходное сообщение недоступно"))
+                .font(.subheadline).foregroundStyle(.primary).lineLimit(2)
+        }
+        .padding(.vertical, 5).padding(.horizontal, 9)
+        .background(Color.blue.opacity(0.10))
+        .overlay(alignment: .leading) { Rectangle().fill(.blue).frame(width: 3) }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+}
+
 struct MessageLayout {
     let date: Date
     let showDate: Bool
@@ -28,6 +56,8 @@ extension Post {
 }
 
 struct MessageStatus: View {
+    let session: Session
+    let room: String
     let post: Post
     let date: Date
     let people: RoomPeople?
@@ -58,11 +88,14 @@ struct MessageStatus: View {
                     .sheet(isPresented: $showingReaders) {
                         NavigationStack {
                             List(post.readBy(people?.readers ?? []), id: \.self) { id in
-                                VStack(alignment: .leading) {
+                                HStack {
+                                    RemotePortrait(session: session, room: room, user: id, name: people?.names[id] ?? id, size: 42)
+                                    VStack(alignment: .leading) {
                                     if let name = people?.names[id], name != id {
                                         Text(verbatim: name).font(.headline)
                                     }
                                     Text(verbatim: id).font(.subheadline).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             .navigationTitle("Прочитали")
