@@ -37,7 +37,9 @@ echo "$hs" >"$work/hs"
 for i in {1..35};do if curl -sf http://localhost:18708/health >/dev/null;then break;fi;sleep 1;done
 curl -fsS http://localhost:18708/health
 ELEMENT_TEST_PASSWORD=$(openssl rand -hex 22)
-for name in alex blair cleo;do
+users=(alex blair cleo)
+if [[ -n ${ELEMENT_WEB_DIR:-} ]]; then users+=(drew erin fran); fi
+for name in "${users[@]}"; do
  docker exec -i "$hs" sh -c 'read -r pass;register_new_matrix_user -c /data/homeserver.yaml -u "$1" -p "$pass" --no-admin http://localhost:8008' sh "$name" <<<"$ELEMENT_TEST_PASSWORD" >/dev/null
 done
 export ELEMENT_TEST_PASSWORD
@@ -51,3 +53,6 @@ docker run -d --rm --network "container:$hs" -v "$PWD/live.yaml:/etc/live.yaml:r
 docker run -d --rm --network "container:$hs" --env-file live.env -e LIVEKIT_URL=ws://localhost:18710 -e LIVEKIT_FULL_ACCESS_HOMESERVERS=localhost:8448 -e LIVEKIT_INSECURE_SKIP_VERIFY_TLS=YES_I_KNOW_WHAT_I_AM_DOING ghcr.io/element-hq/lk-jwt-service@sha256:6beec945a59b9b8b02161d29884abc2c1e5af9a376c1a2ccabbec3e26b07cf0c >jwt
 )
 cargo test --locked --lib tests::synapse::matrix_rtc_media -- --ignored --exact --nocapture
+if [[ -n ${ELEMENT_WEB_DIR:-} ]]; then
+    cargo test --locked --lib tests::synapse::matrix_rtc_element_web -- --ignored --exact --nocapture
+fi
