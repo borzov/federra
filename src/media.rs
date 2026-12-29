@@ -108,8 +108,28 @@ fn resized_image(data: &[u8], edge: u32) -> Result<Thumbnail, ChatError> {
     })
 }
 
+#[derive(uniffi::Record)]
+pub struct ProfilePhoto {
+    pub name: Option<String>,
+    pub photo: Option<Vec<u8>>,
+}
+
 #[uniffi::export]
 impl Session {
+    pub fn my_profile(&self) -> Result<ProfilePhoto, ChatError> {
+        let (name, photo) = self.profile_thumbnail()?;
+        Ok(ProfilePhoto {
+            name: name
+                .map(|s| crate::security::sanitize_display_text(&s))
+                .filter(|s| !s.trim().is_empty()),
+            photo,
+        })
+    }
+
+    pub fn member_avatar(&self, room: &str, user: &str) -> Result<Vec<u8>, ChatError> {
+        self.member_thumbnail(room, user)
+    }
+
     pub fn room_avatar(&self, id: &str) -> Result<Vec<u8>, ChatError> {
         self.avatar_thumbnail(Some(id))
     }

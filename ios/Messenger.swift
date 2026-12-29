@@ -188,6 +188,7 @@ struct Inbox: View {
     @State private var writes = DraftWrites()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ChatListFilter()
+    @State private var profiles: [String: ProfilePhoto] = [:]
     @State private var locations: [String: AccountLocation] = [:]
     @State private var checked = false
     @State private var confirmForget = false
@@ -254,9 +255,17 @@ struct Inbox: View {
                                     Button {
                                         organization = OrganizationSelection(action: .profile)
                                     } label: {
-                                        Label("Мой профиль", systemImage: "person.crop.circle")
+                                        let profile = profiles[session.accountSlot()]
+                                        HStack(spacing: 14) {
+                                            Portrait(name: profile?.name ?? session.deviceLabel(), photo: profile?.image, size: 60)
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(profile?.name ?? String(localized: "Мой профиль")).font(.headline)
+                                                Text(verbatim: session.deviceLabel()).font(.footnote).foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                        }.foregroundStyle(.primary)
                                     }
-                                    Text(verbatim: session.deviceLabel()).font(.footnote).foregroundStyle(.secondary)
                                 }
                                 Section {
                                     NavigationLink { AppearanceSettings() } label: { Label("Оформление", systemImage: "paintbrush") }
@@ -305,7 +314,7 @@ struct Inbox: View {
                 }
                 .sheet(isPresented: $showProfiles) {
                     if let session {
-                        AccountPicker(session: session) { [weak session] action in
+                        AccountPicker(session: session, photos: profiles) { [weak session] action in
                             guard let session, self.session === session else { return }
                             showProfiles = false
                             switch action {
@@ -433,6 +442,11 @@ struct Inbox: View {
                         }
                 }
             }
+        }
+        .task(id: connection == .online && organization == nil && phase == .active && !lock.locked ? session.map(ObjectIdentifier.init) : nil) {
+            guard let session, connection == .online, organization == nil, phase == .active, !lock.locked else { return }
+            let photo = try? await Task.detached(priority: .utility) { try session.myProfile() }.value
+            if !Task.isCancelled, self.session === session, let photo { profiles[session.accountSlot()] = photo }
         }
         .task { if !checked { await restore() } }
         .task(id: session.map(ObjectIdentifier.init)) {
@@ -681,7 +695,23 @@ struct Inbox: View {
         let visible = filter.visibleRooms(rooms)
         let generation = activeAccount.generation
         return VStack(spacing: 0) {
-            ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
+            HStack {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Поиск чатов", text: $filter.search).autocorrectionDisabled()
+                    if !filter.search.isEmpty {
+                        Button("Отмена", systemImage: "xmark.circle.fill") { filter.search = "" }.labelStyle(.iconOnly)
+                    }
+                }.padding(.horizontal, 10).frame(minHeight: 38).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                Button("Поиск везде", systemImage: "text.magnifyingglass") { showSearch = true }
+                    .labelStyle(.iconOnly).font(.title2).frame(width: 44, height: 44)
+            }.padding(.leading).padding(.trailing, 8)
+            HStack(spacing: 0) {
+                ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
+                Button("Папки, архив и пространства", systemImage: "folder") {
+                    organization = OrganizationSelection(action: .home)
+                }.labelStyle(.iconOnly).frame(width: 44, height: 44).padding(.trailing, 8)
+            }
             Divider()
             List(visible, id: \.id) { room in
                 Button {
@@ -719,7 +749,7 @@ struct Inbox: View {
                     ContentUnavailableView("Чаты не найдены", systemImage: "bubble.left.and.bubble.right")
                 }
             }
-            .searchable(text: $filter.search, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Поиск чатов"))
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle("Чаты")
             // SwiftUI can keep the destination closure after a pop and hold the device lock.
             .navigationDestination(item: $selected) { [weak session] room in
@@ -744,16 +774,14 @@ struct Inbox: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button { showProfiles = true } label: {
-                        Text(verbatim: session.deviceLabel().dropFirst().prefix(1).uppercased())
-                            .font(.headline).foregroundStyle(.white)
-                            .frame(width: 30, height: 30).background(.blue.gradient, in: Circle())
+                        let profile = profiles[session.accountSlot()]
+                        HStack(spacing: 4) {
+                            Portrait(name: profile?.name ?? session.deviceLabel(), photo: profile?.image, size: 34)
+                            Image(systemName: "chevron.down").font(.caption2.bold())
+                        }.accessibilityValue(profile?.name ?? session.deviceLabel())
                     }.accessibilityLabel("Сменить или добавить аккаунт").disabled(busy)
-                    Button("Папки, архив и пространства", systemImage: "folder") {
-                        organization = OrganizationSelection(action: .home)
-                    }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Поиск везде", systemImage: "magnifyingglass") { showSearch = true }
                     Button("Новый чат", systemImage: "square.and.pencil") {
                         invitation = nil
                         showStart = true
@@ -1068,6 +1096,7 @@ struct Inbox: View {
             do {
                 try await Task.detached { try client.logoutParked(slot: slot) }.value
                 guard session === client else { return }
+                profiles[slot] = nil
                 locations[slot] = nil
                 await notifications.attach(client)
             } catch { failure = errorMessage(error: error as? ChatError ?? .Storage) }
@@ -1211,6 +1240,7 @@ struct Inbox: View {
 
     private func clearAccount(keepRegistration: Bool = false) {
         if let session {
+            if !keepRegistration { profiles[session.accountSlot()] = nil }
             locations[session.accountSlot()] = keepRegistration
                 ? AccountLocation(tab: filter.tab, room: selected?.id) : nil
         }

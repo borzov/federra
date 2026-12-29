@@ -43,6 +43,15 @@ final class RoomFilterTests: XCTestCase {
         XCTAssertEqual(picked.address(""), "@b:test")
     }
 
+    func testActivityKeepsUnknownContactsInTheirOriginalOrder() {
+        let contacts = ["a", "b", "c", "d"].map { InviteContact(id: $0, name: $0, room: "", recent: false) }
+        let sorted = ChatPicker.byActivity(contacts, [
+            "b": ContactActivity(online: false, lastActive: 500),
+            "d": ContactActivity(online: true, lastActive: nil)
+        ])
+        XCTAssertEqual(sorted.map(\.id), ["d", "b", "a", "c"])
+    }
+
     func testOrderedRoomIDs() {
         let rooms = sampleRooms
         for (index, expected) in ["ABE","A","BE","B","B","ABE"].enumerated() {

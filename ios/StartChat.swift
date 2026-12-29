@@ -18,6 +18,14 @@ struct ChatPicker {
         }
     }
 
+    static func byActivity(_ contacts: [InviteContact], _ activity: [String: ContactActivity]) -> [InviteContact] {
+        func rank(_ contact: InviteContact) -> UInt64 {
+            let value = activity[contact.id]
+            return value?.online == true ? .max : value?.lastActive ?? 0
+        }
+        return contacts.sorted { rank($0) > rank($1) }
+    }
+
     static func requiresJoin(_ text: String) -> Bool {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.hasPrefix("#") || value.hasPrefix("!")
@@ -48,6 +56,7 @@ struct StartChat: View {
     @State private var address = ""
     @State private var title = ""
     @State private var contacts: [InviteContact] = []
+    @State private var activity: [String: ContactActivity] = [:]
     @State private var picker = ChatPicker()
     @State private var memberSearch = ""
     @State private var confirmJoin = false
@@ -59,7 +68,9 @@ struct StartChat: View {
             Form {
                 if let invitation {
                     Section {
-                        Text(verbatim: invitation.title).font(.headline)
+                        ChatAvatar(room: invitation, session: session, online: false, revision: nil, size: 80)
+                            .frame(maxWidth: .infinity)
+                        Text(verbatim: invitation.title).font(.headline).frame(maxWidth: .infinity)
                         Text(verbatim: invitation.id).foregroundStyle(.secondary)
                     }
                     Button("Принять") { start() }
@@ -77,20 +88,23 @@ struct StartChat: View {
                         TextField(group ? String(localized: "Участники") : String(localized: "Matrix ID или адрес комнаты"), text: $address)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     } footer: {
-                        Text(group ? String(localized: "Укажите Matrix ID через запятую. Группа будет закрытой, с шифрованием.") :
-                             String(localized: "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат."))
+                        if group || !address.isEmpty { Text(group ? String(localized: "Укажите Matrix ID через запятую. Группа будет закрытой, с шифрованием.") :
+                             String(localized: "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат.")) }
                     }
+                    if group || !address.isEmpty {
                     Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
                         if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
                         else { start() }
                     }
                         .disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
                 if let failure { Text(failure).foregroundStyle(.red) }
                 if invitation == nil { suggestions }
             }
             .disabled(busy)
             .overlay { if busy { ProgressView() } }
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(invitation == nil ? String(localized: "Новый чат") : String(localized: "Приглашение"))
             .toolbar { Button("Отмена") { dismiss() }.disabled(busy) }
             .interactiveDismissDisabled(busy)
@@ -102,7 +116,11 @@ struct StartChat: View {
             }
             .task {
                 guard invitation == nil else { return }
-                do { contacts = try await Task.detached { [session] in try session.chatContacts() }.value }
+                do {
+                    let list = try await Task.detached { [session] in try session.chatContacts() }.value
+                    activity = session.syncFeed().contactActivity(users: list.map(\.id))
+                    contacts = ChatPicker.byActivity(list, activity)
+                }
                 catch { failure = String(localized: "Не удалось прочитать список чатов") }
             }
         }
@@ -133,12 +151,21 @@ struct StartChat: View {
                     } label: {
                         HStack {
                             if group { Image(systemName: selected ? "checkmark.circle.fill" : "circle") }
+                            RemotePortrait(session: session, room: contact.room, user: contact.id, name: contact.name, size: 44)
                             VStack(alignment: .leading) {
-                                Text(verbatim: contact.name).foregroundStyle(.primary)
+                                Text(verbatim: contact.name).font(.headline)
                                 Text(verbatim: contact.id).font(.caption).foregroundStyle(.secondary)
                             }
+                            Spacer(minLength: 2)
+                            if let status = activity[contact.id] {
+                                if status.online { Text("В сети").font(.caption).foregroundStyle(.secondary) }
+                                else if let time = status.lastActive {
+                                    Text(Date(timeIntervalSince1970: Double(time) / 1000), format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                         }
-                    }.accessibilityAddTraits(group && selected ? .isSelected : [])
+                    }.buttonStyle(.plain).accessibilityAddTraits(group && selected ? .isSelected : [])
                 }
             }
         }

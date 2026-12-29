@@ -318,7 +318,7 @@ impl Timeline {
             let live = feed.presence.lock().unwrap_or_else(|e| e.into_inner());
             let mut known = ids.iter().filter_map(|id| live.get(id)).peekable();
             if known.peek().is_some() {
-                people.online = Some(known.filter(|&&online| online).count() as u64);
+                people.online = Some(known.filter(|activity| activity.online).count() as u64);
             }
         }
     }

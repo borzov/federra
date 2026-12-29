@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AccountPicker: View {
     let session: Session
+    let photos: [String: ProfilePhoto]
     enum Action { case add, open(String), notices(String), logout(String) }
     let choose: (Action) -> Void
     @State private var manage = false
@@ -63,6 +64,7 @@ struct AccountPicker: View {
             } }
         }
         .interactiveDismissDisabled(saving)
+        .presentationDragIndicator(.visible)
         .presentationDetents([.medium, .large])
         .task { update { _ in } }
     }
@@ -71,6 +73,9 @@ struct AccountPicker: View {
 
     private func row(_ profile: AccountSummary) -> some View {
         let active = profile.slot == session.accountSlot()
+        let saved = photos[profile.slot]
+        let local = String(profile.user.dropFirst().prefix { $0 != ":" })
+        let display = profile.name == local ? (saved?.name ?? profile.name) : profile.name
         return Button {
             if manage {
                 name = profile.name
@@ -79,11 +84,9 @@ struct AccountPicker: View {
             else { choose(profile.expired ? .add : .open(profile.slot)) }
         } label: {
             HStack(spacing: 12) {
-                Text(verbatim: profile.name.prefix(1).uppercased())
-                    .font(.headline).foregroundStyle(.white)
-                    .frame(width: 40, height: 40).background(.blue.gradient, in: Circle())
+                Portrait(name: display, photo: saved?.image, size: 46)
                 VStack(alignment: .leading) {
-                    Text(verbatim: profile.name).font(.headline)
+                    Text(verbatim: display).font(.headline).foregroundStyle(.primary)
                     Text(verbatim: profile.user).font(.subheadline).foregroundStyle(.secondary)
                     if profiles.contains(where: { $0.user == profile.user && $0.slot != profile.slot }) {
                         Text(verbatim: profile.device).font(.caption).foregroundStyle(.secondary)

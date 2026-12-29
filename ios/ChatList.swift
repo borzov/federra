@@ -100,17 +100,10 @@ struct ChatTabs: View {
     }
 }
 
-struct ChatAvatar: View {
-    let room: Chat
-    let session: Session
-    let online: Bool
-    let revision: UInt64?
-
-    private struct PhotoKey: Equatable {
-        let online: Bool
-        let revision: UInt64?
-    }
-    @State private var photo: UIImage?
+struct Portrait: View {
+    let name: String
+    let photo: UIImage?
+    let size: CGFloat
 
     var body: some View {
         ZStack {
@@ -118,25 +111,66 @@ struct ChatAvatar: View {
                 Image(uiImage: photo).resizable().scaledToFill()
             } else {
                 let colors: [Color] = [.blue, .indigo, .teal, .purple, .pink, .orange]
-                let index = room.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % colors.count }
+                let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % colors.count }
                 Circle().fill(colors[index].gradient)
-                Text(verbatim: String(room.title.prefix(1)).uppercased())
-                    .font(.title3.bold()).foregroundStyle(.white)
+                Text(verbatim: name.drop(while: { $0 == "@" }).prefix(1).uppercased())
+                    .font(.system(size: size * 0.42, weight: .semibold)).foregroundStyle(.white)
             }
-        }
-        .frame(width: 52, height: 52)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-        .task(id: PhotoKey(online: online, revision: revision)) {
-            guard !room.invited else { photo = nil; return }
-            // Skip rows that scroll out of view before starting blocking SDK work.
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled else { return }
-            let image = await Task.detached(priority: .utility) { [session, id = room.id] () -> UIImage? in
-                guard let data = try? session.roomAvatar(id: id) else { return nil }
-                return UIImage(data: data)?.preparingForDisplay()
-            }.value
-            if !Task.isCancelled { photo = image }
-        }
+        }.frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
     }
+}
+
+struct ChatAvatar: View {
+    let room: Chat
+    let session: Session
+    let online: Bool
+    let revision: UInt64?
+    var size: CGFloat = 54
+
+    var body: some View {
+        RemotePortrait(session: session, room: room.id, name: room.title, size: size,
+                       online: online, revision: revision, invited: room.invited)
+    }
+}
+
+struct RemotePortrait: View {
+    let session: Session
+    let room: String
+    var user: String?
+    let name: String
+    let size: CGFloat
+    var online = true
+    var revision: UInt64?
+    var invited = false
+    @State private var photo: UIImage?
+
+    private struct Key: Hashable {
+        let session: ObjectIdentifier
+        let room: String
+        let user: String?
+        let online: Bool
+        let revision: UInt64?
+        let invited: Bool
+    }
+
+    var body: some View {
+        Portrait(name: name, photo: photo, size: size)
+            .task(id: Key(session: ObjectIdentifier(session), room: room, user: user,
+                          online: online, revision: revision, invited: invited)) {
+                photo = nil
+                guard !invited else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                let image = await Task.detached(priority: .utility) { [session, room, user] () -> UIImage? in
+                    let data = try? user.map { try session.memberAvatar(room: room, user: $0) }
+                        ?? session.roomAvatar(id: room)
+                    return data.flatMap { UIImage(data: $0)?.preparingForDisplay() }
+                }.value
+                if !Task.isCancelled { photo = image }
+            }
+    }
+}
+
+extension ProfilePhoto {
+    var image: UIImage? { photo.flatMap { UIImage(data: $0) } }
 }

@@ -17,7 +17,14 @@ pub enum Connection {
     Expired,
 }
 
-type Presence = Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, bool>>>;
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct ContactActivity {
+    pub online: bool,
+    pub last_active: Option<u64>,
+}
+
+type Presence =
+    Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, ContactActivity>>>;
 
 #[derive(Clone)]
 pub(crate) struct CachedRoomMeta {
@@ -296,6 +303,21 @@ impl Session {
 
 #[uniffi::export]
 impl SyncFeed {
+    pub fn contact_activity(
+        &self,
+        users: Vec<String>,
+    ) -> std::collections::HashMap<String, ContactActivity> {
+        let live = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        users
+            .into_iter()
+            .filter_map(|user| {
+                let id = <&UserId>::try_from(user.as_str()).ok()?;
+                let activity = *live.get(id)?;
+                Some((user, activity))
+            })
+            .collect()
+    }
+
     /// One consumer per native window. A closed feed ends the UI task.
     pub async fn next(&self) -> Option<Connection> {
         let mut updates = self.updates.lock().await;
@@ -483,7 +505,18 @@ async fn listen(
                     {
                         let online =
                             event.content.presence == ruma::presence::PresenceState::Online;
-                        status_changed |= live.insert(event.sender, online) != Some(online);
+                        let last_active = event.content.last_active_ago.and_then(|age| {
+                            u64::from(ruma::MilliSecondsSinceUnixEpoch::now().0)
+                                .checked_sub(u64::from(age))
+                        });
+                        let previous = live.insert(
+                            event.sender,
+                            ContactActivity {
+                                online,
+                                last_active,
+                            },
+                        );
+                        status_changed |= previous.map(|state| state.online) != Some(online);
                     }
                 }
                 for event in &response.to_device {
