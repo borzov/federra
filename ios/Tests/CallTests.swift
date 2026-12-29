@@ -68,7 +68,12 @@ final class CallTests: XCTestCase {
             const canvas = document.createElement('canvas');
             await window.federraDisplay(canvas.toDataURL('image/jpeg').split(',')[1]);
             await window.federraDisplay(null);
-            return stream.getAudioTracks().length === 0 && ended && track.readyState === 'ended';
+            const next = await navigator.mediaDevices.getDisplayMedia();
+            track.stop();
+            const stillSharing = typeof window.federraDisplay === 'function';
+            window.dispatchEvent(new Event('pagehide'));
+            return stream.getAudioTracks().length === 0 && ended && track.readyState === 'ended'
+                && stillSharing && next.getVideoTracks()[0].readyState === 'ended';
             """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(result as? Bool, true)
     }

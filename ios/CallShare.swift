@@ -35,23 +35,35 @@ final class CallShare: NSObject, ObservableObject, WKScriptMessageHandlerWithRep
         const stop = track.stop.bind(track);
         try { await native.postMessage('start'); }
         catch { stop(); throw new DOMException('Cancelled', 'NotAllowedError'); }
-        window.federraDisplay = async data => {
+        const finish = () => {
+          if (window.federraDisplay !== display) return;
+          delete window.federraDisplay;
+          window.removeEventListener('pagehide', track.stop);
+          stop();
+        };
+        const display = async data => {
           if (!data) {
-            delete window.federraDisplay;
-            stop();
+            finish();
             track.dispatchEvent(new Event('ended'));
             return;
           }
           const image = new Image();
           image.src = 'data:image/jpeg;base64,' + data;
           await image.decode();
+          if (window.federraDisplay !== display) return;
           if (canvas.width !== image.width || canvas.height !== image.height) {
             canvas.width = image.width;
             canvas.height = image.height;
           }
           context.drawImage(image, 0, 0);
         };
-        track.stop = () => { stop(); delete window.federraDisplay; native.postMessage('stop'); };
+        window.federraDisplay = display;
+        track.stop = () => {
+          if (window.federraDisplay !== display) return;
+          finish();
+          native.postMessage('stop').catch(() => {});
+        };
+        window.addEventListener('pagehide', track.stop, {once: true});
         return stream;
       };
     })();
@@ -85,7 +97,7 @@ final class CallShare: NSObject, ObservableObject, WKScriptMessageHandlerWithRep
     }
 
     func start() {
-        guard reply != nil, !starting, recorder.isAvailable, !recorder.isRecording else { stop(); return }
+        guard UIApplication.shared.applicationState == .active, reply != nil, !starting, recorder.isAvailable, !recorder.isRecording else { stop(); return }
         let token = generation
         starting = true
         recorder.startCapture { [weak self] sample, type, error in
