@@ -78,6 +78,23 @@ final class CallTests: XCTestCase {
         XCTAssertEqual(result as? Bool, true)
     }
 
+    func testLatePushDoesNotRingAfterSyncAnswerOrTagChange() {
+        let push = PushCall(route: NoticeRoute(room: "!room:test", tag: "device", event: "$a"))
+        var call = CallInfo(id: "$a", room: "!room:test", phase: .incoming, video: false, seconds: 0)
+        XCTAssertTrue(push.canRing(tag: "device", info: nil))
+        XCTAssertTrue(push.canRing(tag: "device", info: call))
+        XCTAssertFalse(push.canRing(tag: "", info: nil))
+        XCTAssertFalse(push.canRing(tag: "other", info: nil))
+        for phase in [CallPhase.connecting, .active, .reconnecting, .ended, .missed, .declined] {
+            call.phase = phase
+            XCTAssertFalse(push.canRing(tag: "device", info: call))
+        }
+        call.id = "$previous"
+        XCTAssertTrue(push.canRing(tag: "device", info: call))
+        call.phase = .incoming
+        XCTAssertFalse(push.canRing(tag: "device", info: call))
+    }
+
     func testOldStatusDoesNotCancelNextPushUntilMatched() {
         var next = PushCall(route: NoticeRoute(room: "!room:test", tag: "device", event: "$next"))
         let old = CallInfo(id: "$old", room: "!room:test", phase: .ended, video: false, seconds: 0)

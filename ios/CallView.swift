@@ -144,7 +144,9 @@ struct CallOverlay: ViewModifier {
             .task(id: phase) {
                 guard let session else { return }
                 while !Task.isCancelled {
-                    if !lock.locked {
+                    if lock.locked {
+                        system?.locked()
+                    } else {
                         calls.refresh(session)
                         system?.reconcile(calls.info, active: phase == .active, calls: calls)
                     }
@@ -154,7 +156,11 @@ struct CallOverlay: ViewModifier {
             .onChange(of: calls.starting || calls.recording || calls.request != nil, initial: true) {
                 startingOrRecording = calls.starting || calls.recording || calls.request != nil
             }
-            .onDisappear { calls.stop(session) }
+            .onDisappear {
+                share.stop()
+                system?.locked()
+                calls.stop(session)
+            }
             .onChange(of: lock.locked) {
                 if lock.locked {
                     share.stop()
