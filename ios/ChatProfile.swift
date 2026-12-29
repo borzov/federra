@@ -196,7 +196,7 @@ struct ChatProfile: View {
                 if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
             }
             .sheet(item: $archive) { hit in
-                if let timeline { ArchiveView(hit: hit, timeline: timeline) }
+                if let timeline { ArchiveView(hit: hit, timeline: timeline, session: session, room: room.id, title: room.title, people: members, allowServer: !room.encrypted) }
             }
             .sheet(item: $destination) { item in
                 OrganizationView(session: session, start: item.action, openChat: openChat)

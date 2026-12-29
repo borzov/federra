@@ -36,6 +36,19 @@ final class ConversationTests: XCTestCase {
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
     }
 
+    func testArchiveFindsAuthorsAndOnlyVisiblePreviewText() {
+        let first = post("Берег", 1, "@user:test")
+        var second = post("скрыто", 2, "@other:test")
+        second.spans = [TextSpan(text: second.body, bold: false, italic: false, code: false, strike: false,
+                                 underline: false, link: nil, spoiler: true, quote: false, pre: false)]
+        let hit = ArchiveHit(posts: [first, second], target: first.id)
+        XCTAssertEqual(hit.matching("", names: [:]), hit.posts)
+        XCTAssertEqual(hit.matching("бер", names: [:]), [first])
+        XCTAssertEqual(hit.matching("@other", names: [:]), [second])
+        XCTAssertEqual(hit.matching("лиза", names: [first.sender: "Лиза"]), [first])
+        XCTAssertTrue(hit.matching("скрыто", names: [:]).isEmpty)
+    }
+
     func testActionPanelRespectsCurrentPermissionsAndSpoilers() {
         var item = post("hidden", 1)
         item.forwardable = true

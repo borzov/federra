@@ -94,6 +94,7 @@
   "group_member_role": "グループの役割",
   "matrix_rights": "Matrix の権限",
   "member_write": "メッセージを送信",
+  "history_expand": "メッセージをタップして展開します。",
   "history_title": "履歴",
   "history_word": "単語または投稿者",
   "history_local": "デバイス上",

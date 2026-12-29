@@ -94,6 +94,7 @@
   "group_member_role": "Rôle dans le groupe",
   "matrix_rights": "Autorisations Matrix",
   "member_write": "Écrire",
+  "history_expand": "Touchez un message pour le développer.",
   "history_title": "Historique",
   "history_word": "Mot ou auteur",
   "history_local": "Sur l’appareil",

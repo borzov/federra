@@ -866,7 +866,7 @@ private struct GalleryViewer: View {
         }
         .onChange(of: selected) { missing = false }
         .background(.black).preferredColorScheme(.dark).tint(.white)
-        .sheet(item: $context) { ArchiveView(hit: $0, timeline: timeline) }
+        .sheet(item: $context) { ArchiveView(hit: $0, timeline: timeline, session: session, room: room) }
     }
 }
 

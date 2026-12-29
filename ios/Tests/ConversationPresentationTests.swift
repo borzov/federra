@@ -275,7 +275,7 @@ final class ConversationPresentationTests: XCTestCase {
         var item = try XCTUnwrap(page.posts[1])
         try await capture("Forward", ForwardView(session: session, source: "source", batch: MessageBatch(posts: [item], selected: [item.id]),
                                                  queued: { _ in }, rooms: [chat]))
-        try await capture("History", ArchiveView(hit: ArchiveHit(posts: page.posts, target: item.id), timeline: history))
+        try await capture("History", ArchiveView(hit: ArchiveHit(posts: page.posts, target: item.id), timeline: history, session: session, room: chat.id, title: chat.title, people: page.people))
         var read = page.people
         read.readers = try session.chatContacts().prefix(4).map(\.id)
         for contact in try session.chatContacts() { read.names[contact.id] = contact.name }

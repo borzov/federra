@@ -201,7 +201,7 @@ struct RoomPins: View {
             guard !Task.isCancelled else { return }
             pins = result ?? PinnedPosts(posts: [], incomplete: true)
         }
-        .sheet(item: $selection) { ArchiveView(hit: $0, timeline: timeline, pinned: true) }
+        .sheet(item: $selection) { ArchiveView(hit: $0, timeline: timeline, pinned: true, session: session, room: room) }
     }
 }
 
@@ -266,7 +266,7 @@ struct PinnedBar: View {
         }
         .sheet(item: $selection) { hit in
             if let post = items.first(where: { $0.id == hit.target }) {
-                ArchiveView(hit: ArchiveHit(posts: [post], target: post.id), timeline: timeline, pinned: true)
+                ArchiveView(hit: ArchiveHit(posts: [post], target: post.id), timeline: timeline, pinned: true, session: session, room: request.room, people: page.people)
             }
         }
     }

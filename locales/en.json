@@ -94,6 +94,7 @@
   "group_member_role": "Group role",
   "matrix_rights": "Matrix permissions",
   "member_write": "Message",
+  "history_expand": "Tap a message to expand it.",
   "history_title": "History",
   "history_word": "Word or author",
   "history_local": "On device",

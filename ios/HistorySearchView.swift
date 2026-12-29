@@ -25,13 +25,32 @@ extension ActiveAccount {
     }
 }
 
+struct HistoryScope: View {
+    let remote: Bool
+    let available: Bool
+    let select: (Bool) -> Void
+    @State private var confirm = false
+
+    var body: some View {
+        Picker("История", selection: Binding(get: { remote }, set: { server in
+            if !server { select(false) } else if available { confirm = true }
+        })) {
+            Text("На устройстве").tag(false)
+            Text("На сервере").tag(true).disabled(!available)
+        }.pickerStyle(.segmented)
+        .confirmationDialog("Отправить запрос серверу для чатов без шифрования", isPresented: $confirm) {
+            Button("Отправить запрос серверу для чатов без шифрования") { if available { select(true) } }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+}
+
 struct HistorySearchView: View {
     let account: ActiveAccount
     let session: Session
     let rooms: [Chat]
     @State var filters: SearchFilters
     let open: (Chat) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var search: HistorySearch?
     @State private var request: Task<Void, Never>?
     @State private var page: HistoryPage?
@@ -40,84 +59,94 @@ struct HistorySearchView: View {
     @State private var failure: String?
     @State private var context: ArchiveHit?
     @State private var timeline: Timeline?
+    @State private var contextRoom: Chat?
 
     var body: some View {
         NavigationStack {
-            List {
-                DirectorySearch(query: $filters.text, placeholder: "Сообщения")
-                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                DisclosureGroup("Ещё") {
-                    TextField("Matrix ID автора", text: $filters.author)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Toggle("Медиа и файлы", isOn: $filters.filesOnly)
-                    Toggle("Дата сообщения", isOn: Binding(
-                        get: { filters.day != nil }, set: { filters.day = $0 ? Date() : nil }
-                    ))
-                    if let day = filters.day {
-                        DatePicker("Дата", selection: Binding(get: { day }, set: { filters.day = $0 }),
-                                   displayedComponents: .date)
-                    }
-                }
-                let query = filters.query()
-                if !query.text.isEmpty && query.author.isEmpty && !filters.filesOnly && filters.day == nil {
-                    let matches = rooms.filter { roomTitleMatches(title: $0.title, query: query.text) }
-                    if !matches.isEmpty {
-                        Section("Чаты") {
-                            ForEach(matches, id: \.id) { room in
-                                Button { open(room) } label: {
-                                    HStack {
-                                        ChatAvatar(room: room, session: session, online: true, revision: nil, size: 40)
-                                        Text(verbatim: room.title).font(.headline)
-                                    }
-                                }.buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-                if !query.text.isEmpty && rooms.contains(where: { !$0.encrypted }) {
-                    Button {
-                        find(server: !remote)
-                    } label: {
-                        if remote { Label("Локальная история", systemImage: "iphone") }
-                        else { Label("Отправить запрос серверу для чатов без шифрования", systemImage: "network") }
-                    }.disabled(loading)
-                }
-                Section(remote ? String(localized: "Сервер") : String(localized: "Локальная история")) {
-                    if let failure { Text(failure).foregroundStyle(.red) }
-                    if let page {
-                        if page.hits.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
-                        ForEach(page.hits, id: \.event) { hit in
-                            Button { show(hit) } label: {
-                                HStack(spacing: 12) {
-                                    RemotePortrait(session: session, room: hit.room, user: hit.sender, name: hit.sender, size: 44)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: rooms.first { $0.id == hit.room }?.title ?? hit.room).font(.headline)
-                                    Text(verbatim: hit.sender).font(.caption).foregroundStyle(.secondary)
-                                    Text(verbatim: hit.preview).lineLimit(3)
-                                    Text(Date(timeIntervalSince1970: Double(hit.timestamp) / 1000), style: .date)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }.buttonStyle(.plain).disabled(loading)
-                        }
-                        if page.more {
-                            Button(remote ? String(localized: "Ещё с сервера") : String(localized: "Показать ещё")) {
-                                find(server: remote, more: true)
-                            }.disabled(loading)
-                        }
-                    }
-                    if loading { ProgressView() }
-                }
-            }
-            .navigationTitle("Поиск везде").groupedScreen()
-            .toolbar { Button("Готово") { dismiss() } }
+            VStack(spacing: 0) {
+                ProfileBar(title: "Поиск везде") { Color.clear }
+                DirectorySearch(query: $filters.text, placeholder: "Слово или автор").padding(.horizontal, 16)
+                HistoryScope(remote: remote, available: !filters.query().text.isEmpty && rooms.contains { !$0.encrypted }) {
+                    find(server: $0)
+                }.padding(.horizontal, 16).padding(.top, 12).disabled(loading)
+                results
+            }.background(ChatStyle.surface)
             .scrollDismissesKeyboard(.immediately)
             .onChange(of: filters, initial: true) { find(server: false) }
             .onDisappear { request?.cancel(); search?.cancel() }
             .sheet(item: $context) { hit in
-                if let timeline { ArchiveView(hit: hit, timeline: timeline, remote: remote) }
+                if let timeline, let room = contextRoom {
+                    ArchiveView(hit: hit, timeline: timeline, remote: remote, session: session, room: room.id,
+                                title: room.title, allowServer: !room.encrypted)
+                }
             }
         }
+    }
+
+    private var results: some View {
+        List {
+            DisclosureGroup("Ещё") {
+                TextField("Matrix ID автора", text: $filters.author)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Toggle("Медиа и файлы", isOn: $filters.filesOnly)
+                Toggle("Дата сообщения", isOn: Binding(
+                    get: { filters.day != nil }, set: { filters.day = $0 ? Date() : nil }
+                ))
+                if let day = filters.day {
+                    DatePicker("Дата", selection: Binding(get: { day }, set: { filters.day = $0 }),
+                               displayedComponents: .date)
+                }
+            }
+            let query = filters.query()
+            if !query.text.isEmpty && query.author.isEmpty && !filters.filesOnly && filters.day == nil {
+                let matches = rooms.filter { roomTitleMatches(title: $0.title, query: query.text) }
+                if !matches.isEmpty {
+                    Section("Чаты") {
+                        ForEach(matches, id: \.id) { room in
+                            Button { open(room) } label: {
+                                HStack {
+                                    ChatAvatar(room: room, session: session, online: true, revision: nil, size: 40)
+                                    Text(verbatim: room.title).font(.headline)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            Section(remote ? String(localized: "Сервер") : String(localized: "Локальная история")) {
+                if let failure { Text(failure).foregroundStyle(.red) }
+                if let page {
+                    if page.hits.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
+                    ForEach(page.hits, id: \.event) { hit in
+                        Button { show(hit) } label: {
+                            HStack(spacing: 12) {
+                                RemotePortrait(session: session, room: hit.room, user: hit.sender, name: hit.sender, size: 44)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(verbatim: rooms.first { $0.id == hit.room }?.title ?? hit.room)
+                                            .font(.callout.weight(.semibold)).lineLimit(2)
+                                        Spacer(minLength: 4)
+                                        if hit.timestamp > 0 {
+                                            ChatStamp.label(Date(timeIntervalSince1970: Double(hit.timestamp) / 1000), now: Date())
+                                                .font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Text(verbatim: hit.sender).font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: hit.preview).font(.subheadline).lineLimit(2)
+                                }
+                            }
+                        }.buttonStyle(.plain).disabled(loading)
+                    }
+                    if page.more {
+                        Button(remote ? String(localized: "Ещё с сервера") : String(localized: "Показать ещё")) {
+                            find(server: remote, more: true)
+                        }.disabled(loading)
+                    }
+                }
+                if loading { ProgressView() }
+            }
+        }
+        .groupedScreen().contentMargins(.top, 13, for: .scrollContent)
     }
 
     private func find(server: Bool, more: Bool = false) {
@@ -161,6 +190,8 @@ struct HistorySearchView: View {
     }
 
     private func show(_ hit: SearchHit) {
+        guard let room = rooms.first(where: { $0.id == hit.room }) else { return }
+        contextRoom = room
         let reader = Timeline(session: session, room: hit.room)
         timeline = reader
         if let cached = page?.contexts[hit.event] { context = cached; return }

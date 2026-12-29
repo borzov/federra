@@ -1702,7 +1702,7 @@ struct Conversation: View {
             }
         })
         .sheet(item: $archive) { hit in
-            if let timeline { ArchiveView(hit: hit, timeline: timeline) }
+            if let timeline { ArchiveView(hit: hit, timeline: timeline, session: session, room: room.id, title: room.title, people: people, allowServer: !room.encrypted) }
         }
         .sheet(item: $discussion) { target in
             DiscussionView(session: session, room: room.id, online: online, target: target, revision: revision,
