@@ -87,7 +87,7 @@ impl Messenger {
                 {
                     return;
                 }
-                view.local_echo(&room, txn, echo, None);
+                view.local_echo(&room, txn.clone(), echo.clone(), None);
                 if revision == view.draft_revision
                     && element_native::submission_matches(
                         &sent,
@@ -97,6 +97,10 @@ impl Messenger {
                     )
                     && snapshot == view.format_html(&view.draft, cx)
                 {
+                    let source = view.motion.pill.get();
+                    if source.size.width > px(0.) && view.scroll.is_following_tail() {
+                        view.motion.outgoing = Some(motion::Outgoing::new(txn, echo, source));
+                    }
                     view.formatting.forget(&view.draft);
                     view.reply = None;
                     view.draft
@@ -451,6 +455,7 @@ impl Messenger {
             .border_t_1()
             .border_color(tone(0xe6ecf2));
         let Some((edit_id, input)) = &self.editing else {
+            let pill = self.motion.pill.clone();
             return row
                 .capture_action(cx.listener(|v, _: &component::input::MoveUp, w, cx| {
                     if v.panel == Panel::Chats
@@ -474,6 +479,16 @@ impl Messenger {
                 .child(
                     div()
                         .id("composer-pill")
+                        .relative()
+                        .child(
+                            canvas(move |bounds, _, _| pill.set(bounds), |_, _, _, _| ())
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .when_some(self.motion.outgoing.as_ref(), |d, send| {
+                            let extra = (send.source.size.height - px(32.)).max(px(0.));
+                            d.min_h(px(32.) + extra * (1. - send.rise))
+                        })
                         .track_focus(&self.draft.read(cx).focus_handle(cx))
                         .flex_1()
                         .min_w_0()
@@ -515,61 +530,64 @@ impl Messenger {
                             ),
                         ),
                 )
-                .child(
-                    {
-                        let mic = self.draft.read(cx).value().trim().is_empty();
-                        let (id, label) = if mic {
-                            ("record", tr::record_voice_message())
-                        } else {
-                            ("send", tr::send())
-                        };
-                        let send = self.motion.send;
-                        let icon = |data: &'static [u8], opacity: f32, offset: f32| {
-                            let size = 17.25 * (0.75 + 0.25 * opacity);
-                            let inset = (17.25 - size) / 2.;
-                            svg()
-                                .data(data)
-                                .absolute()
-                                .top(px(inset))
-                                .left(px(inset + offset))
-                                .size(px(size))
-                                .opacity(opacity)
-                                .text_color(rgb(0xffffff))
-                        };
-                        Button::new(id)
-                            .compact()
-                            .with_size(px(23.))
-                            .size(px(32.))
-                            .p_0()
-                            .rounded_full()
-                            .disabled(self.busy)
-                            .accessibility_label(label)
-                            .tooltip(label)
-                            .child(
-                                div()
-                                    .relative()
-                                    .size(px(17.25))
-                                    .when(send < 1., |d| {
-                                        d.child(icon(
-                                            include_bytes!("icons/mic.svg"),
-                                            1. - send,
-                                            0.,
-                                        ))
-                                    })
-                                    .when(send > 0., |d| {
-                                        d.child(icon(
-                                            include_bytes!("icons/send-horizontal.svg"),
-                                            send,
-                                            1.,
-                                        ))
-                                    }),
-                            )
-                            .on_click(cx.listener(move |v, _, w, cx| {
+                .child({
+                    let mic = self.draft.read(cx).value().trim().is_empty();
+                    let (id, label) = if mic {
+                        ("record", tr::record_voice_message())
+                    } else {
+                        ("send", tr::send())
+                    };
+                    let send = self.motion.send;
+                    let icon = |data: &'static [u8], opacity: f32, sending: bool| {
+                        let size = 17.25 * (0.75 + 0.25 * opacity);
+                        let inset = (32. - size) / 2.;
+                        svg()
+                            .data(data)
+                            .absolute()
+                            .top(px(inset))
+                            .left(px(inset + if sending { 1. } else { 0. }))
+                            .size(px(size))
+                            .opacity(opacity)
+                            .text_color(if !sending {
+                                tone(0x536980)
+                            } else {
+                                rgb(0xffffff)
+                            })
+                    };
+                    Button::new(id)
+                        .ghost()
+                        .compact()
+                        .with_size(px(23.))
+                        .size(px(32.))
+                        .p_0()
+                        .rounded_full()
+                        .disabled(self.busy)
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(32.))
+                                .rounded_full()
+                                .bg(tone(0xe6ecf2).blend(tone(0x0064ce).alpha(send)))
+                                .hover(|d| d.bg(tone(0xe4e9ef).blend(tone(0x0057ad).alpha(send))))
+                                .when(send < 1., |d| {
+                                    d.child(icon(include_bytes!("icons/mic.svg"), 1. - send, false))
+                                })
+                                .when(send > 0., |d| {
+                                    d.child(icon(
+                                        include_bytes!("icons/send-horizontal.svg"),
+                                        send,
+                                        true,
+                                    ))
+                                }),
+                        )
+                        .on_click(cx.listener(
+                            move |v, _, w, cx| {
                                 if mic { v.record(w, cx) } else { v.send(w, cx) }
-                            }))
-                    }
-                    .primary(),
-                )
+                            },
+                        ))
+                })
                 .into_any_element();
         };
         let original = self
@@ -830,63 +848,93 @@ impl Messenger {
             .id("outbox")
             .max_h(px(144.))
             .overflow_y_scroll()
-            .bg(tone(0xeff6ff))
             .children(pending.enumerate().map(|(i, item)| {
                 let cancel = item.id.clone();
                 let retry = cancel.clone();
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .p_2()
-                    .when(!item.failed, |d| {
-                        d.child(
+                let mut row = div().flex().gap_2().items_center().px(px(10.)).pt(px(5.));
+                if item.failed || item.thread_root.is_some() {
+                    let label = if item.failed {
+                        tr::not_sent()
+                    } else {
+                        tr::queued()
+                    };
+                    let thread = if item.thread_root.is_some() {
+                        tr::thread()
+                    } else {
+                        ""
+                    };
+                    row = row
+                        .bg(tone(0xeff6ff))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(item.reason.clone(), |d, reason| {
+                                    d.child(
+                                        div().text_sm().text_color(tone(0xa93324)).child(reason),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(format!("{label} · {thread}{}", item.body)),
+                                ),
+                        )
+                        .when(item.failed, |row| {
+                            row.child(
+                                Button::new(("retry-send", i))
+                                    .compact()
+                                    .label(tr::retry())
+                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                        v.change_pending(retry.clone(), QueueAction::Retry, w, cx)
+                                    })),
+                            )
+                        });
+                } else {
+                    let inline = !item.body.contains('\n');
+                    let (bg, fg) = self.appearance.bubble_colors(true);
+                    let clock = self
+                        .message_status(appearance::dark_fill(bg), inline)
+                        .when(inline, |d| d.min_w(px(54.)))
+                        .child(
                             svg()
                                 .data(include_bytes!("icons/clock.svg"))
                                 .size(px(16.))
-                                .text_color(tone(0x146fc8)),
+                                .text_color(fg),
+                        );
+                    let text = div().line_clamp(5).child(item.body.clone());
+                    let bubble = self
+                        .bubble(true, false, false, true)
+                        .when_some(
+                            self.motion.outgoing.as_ref().filter(|s| s.id == item.id),
+                            |d, send| send.destination(d),
                         )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when_some(item.reason.clone(), |d, reason| {
-                                d.child(div().text_sm().text_color(tone(0xa93324)).child(reason))
-                            })
-                            .child(div().truncate().child(format!(
-                                "{} · {}{}",
-                                if item.failed {
-                                    crate::tr::not_sent()
-                                } else {
-                                    crate::tr::queued()
-                                },
-                                if item.thread_root.is_some() {
-                                    crate::tr::thread()
-                                } else {
-                                    ""
-                                },
-                                item.body
-                            ))),
-                    )
-                    .when(item.failed, |row| {
-                        row.child(
-                            Button::new(("retry-send", i))
-                                .compact()
-                                .label(crate::tr::retry())
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.change_pending(retry.clone(), QueueAction::Retry, w, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new(("cancel-send", i))
-                            .compact()
-                            .label(crate::tr::cancel_action())
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.change_pending(cancel.clone(), QueueAction::Cancel, w, cx)
-                            })),
-                    )
+                        .id(("pending-bubble", i))
+                        .test_support()
+                        .aria_label(format!("{} · {}", tr::queued(), item.body))
+                        .child(if inline {
+                            Self::inline_text(text, clock)
+                        } else {
+                            div().child(text).child(clock)
+                        });
+                    row = row.flex_row_reverse().child(bubble);
+                }
+                let send = self.motion.outgoing.as_ref().filter(|s| s.id == item.id);
+                let button = Button::new(("cancel-send", i))
+                    .compact()
+                    .label(crate::tr::cancel_action())
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.change_pending(cancel.clone(), QueueAction::Cancel, w, cx)
+                    }));
+                row.child(
+                    div()
+                        .when_some(send, |d, send| {
+                            d.opacity(send.landed())
+                                .hover(|d| d.opacity(1.))
+                                .in_focus(|d| d.opacity(1.))
+                        })
+                        .child(button),
+                )
             }))
     }
 

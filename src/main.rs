@@ -698,6 +698,7 @@ impl Messenger {
         base::TextSelection::clear(w, cx);
         self.panel = Panel::Chats;
         self.room_settings = None;
+        self.motion = Default::default();
         self.manager = Default::default();
         self.devices = Default::default();
         self.deletion = None;
@@ -1118,15 +1119,16 @@ impl Messenger {
         let saved = self.positions.get(&chat.id).cloned();
         self.watch_drafts(&session, window, cx);
         self.switch_draft(&chat.id, window, cx);
+        let same_room = self
+            .current
+            .as_ref()
+            .is_some_and(|previous| previous.id == chat.id);
         let timeline = Timeline::new(session, chat.id.clone());
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.clear_popups();
-        self.people = Default::default();
-        self.first_unread = None;
         self.read_target = None;
         self.auto_read = None;
-        self.pins = Default::default();
         self.editing = None;
         self.close_search();
         self.show_alerts = false;
@@ -1139,13 +1141,19 @@ impl Messenger {
         self.current = Some(chat);
         self.timeline = Some(timeline);
         self.clear_selection_state();
-        self.posts.clear();
-        self.pending.clear();
-        self.older = false;
+        if !same_room {
+            self.motion = Default::default();
+            self.people = Default::default();
+            self.first_unread = None;
+            self.pins = Default::default();
+            self.posts.clear();
+            self.pending.clear();
+            self.older = false;
+            self.scroll = scroll::new();
+        }
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;
-        self.scroll = scroll::new();
         self.error = None;
         if let Some(hit) = hit {
             self.return_to = Some(

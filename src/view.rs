@@ -331,6 +331,13 @@ impl Messenger {
             format!("hover-room-{}", chat.id),
             div().id(format!("room-{}", chat.id)),
         );
+        let selected = mode.scalar(
+            w,
+            format!("selected-room-{}", chat.id),
+            f32::from(active),
+            160,
+            cx,
+        );
         let (old, t) = mode.sample(w, format!("badge-{}", chat.id), chat.unread, 110, cx);
         let count = if chat.unread == 0 { old } else { chat.unread };
         let row = row.when(!chat.invited && !chat.space, |d| {
@@ -358,9 +365,10 @@ impl Messenger {
             .line_height(line)
             .cursor_pointer()
             .bg(if active {
-                tone(0x1976d2)
+                // Keep white labels legible from the first selected frame.
+                tone(0x1976d2).blend(rgb(0x101e38).alpha(0.36 * (1. - selected)))
             } else {
-                tone(0xffffff).blend(tone(0xeef5fa).alpha(hover))
+                tone(0xffffff).blend(tone(0xeef5fa).alpha((hover * 0.75).max(selected)))
             })
             .text_color(if active {
                 rgb(0xffffff)
@@ -1594,7 +1602,7 @@ impl Messenger {
             .on_click(cx.listener(move |v, _, w, cx| v.jump_to_event(target.clone(), w, cx)))
     }
 
-    fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
+    pub(super) fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
         let (bg, text) = self.appearance.bubble_colors(mine);
         self.appearance
             .message_style(div())
@@ -1687,7 +1695,7 @@ impl Messenger {
                 rgb(0x1568a5)
             })
     }
-    fn message_status(&self, outgoing: bool, inline: bool) -> Div {
+    pub(super) fn message_status(&self, outgoing: bool, inline: bool) -> Div {
         let size = self.appearance.message_caption();
         div()
             .flex()
@@ -2056,7 +2064,7 @@ impl Messenger {
             });
         Some(div().relative().children(popup).child(trigger))
     }
-    fn inline_text(text: impl IntoElement, status: Div) -> Div {
+    pub(super) fn inline_text(text: impl IntoElement, status: Div) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -2269,6 +2277,10 @@ impl Messenger {
             })
             .child(
                 self.bubble(post.mine, selected, found, !continues_next)
+                    .when_some(
+                        self.motion.outgoing.as_ref().filter(|s| s.id == post.id),
+                        |d, send| send.destination(d),
+                    )
                     .when(continues_next && post.mine, |d| d.rounded_br(px(9.)))
                     .when(continues_next && !post.mine, |d| d.rounded_bl(px(9.)))
                     .id(("bubble", i))
@@ -2819,6 +2831,33 @@ impl Messenger {
                     .map(|d| {
                         if self.archive.is_some() {
                             d.child(self.archive_view(cx))
+                        } else if self.loading_history && self.posts.is_empty() {
+                            d.child(
+                                div()
+                                    .id("history-placeholder")
+                                    .test_support()
+                                    .aria_label(tr::loading_history())
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_end()
+                                    .gap_2()
+                                    .p_3()
+                                    .children([0.44, 0.32, 0.57].into_iter().enumerate().map(
+                                        |(i, width)| {
+                                            div()
+                                                .h(px(30.))
+                                                .w(relative(width))
+                                                .rounded(px(15.))
+                                                .when(i == 1, |d| d.self_end())
+                                                .bg(self
+                                                    .appearance
+                                                    .bubble_colors(i == 1)
+                                                    .0
+                                                    .alpha(0.55))
+                                        },
+                                    )),
+                            )
                         } else {
                             d.child(self.timeline_list(viewport, cx))
                         }
@@ -2834,7 +2873,14 @@ impl Messenger {
                 d.child(self.composer_emoji_picker(cx))
             })
             .when(!self.pending.is_empty(), |d| {
-                d.child(self.motion.outbox.wrap(self.pending_messages(cx)))
+                // Share the timeline’s bottom inset so an acknowledgement keeps the same baseline.
+                d.child(
+                    self.motion
+                        .outbox
+                        .wrap(self.pending_messages(cx))
+                        .relative()
+                        .top(px(-12.)),
+                )
             })
             .when_some(
                 self.reply.as_ref().filter(|_| self.editing.is_none()),
@@ -2897,6 +2943,30 @@ impl Messenger {
                 } else {
                     d.child(self.editor(cx))
                 }
+            })
+            .when_some(self.motion.outgoing.as_ref(), |d, send| {
+                let target = send.target.get();
+                let from = send.source.size;
+                let (to, lift) = if target.size.width > px(0.) {
+                    (
+                        target.size,
+                        (send.source.bottom() - target.bottom()).max(px(0.)),
+                    )
+                } else {
+                    (from, px(0.))
+                };
+                d.child(
+                    self.bubble(true, false, false, false)
+                        .absolute()
+                        .pl(px(17. - 6. * send.narrow))
+                        .right(px(52. - 42. * send.narrow))
+                        .bottom(px(8.) + lift * send.rise)
+                        .w(from.width + (to.width - from.width) * send.narrow)
+                        .h(from.height + (to.height - from.height) * send.rise)
+                        .max_w_full()
+                        .overflow_hidden()
+                        .child(send.text.clone()),
+                )
             })
             .when(self.read_target.is_some(), |d| {
                 d.child(self.read_options(cx))

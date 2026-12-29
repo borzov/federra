@@ -700,6 +700,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cancel_button_renders_while_the_message_is_in_flight() {
+        struct Outbox(Entity<Messenger>);
+        impl Render for Outbox {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0
+                    .update(cx, |v, cx| v.pending_messages(cx).into_any_element())
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            Outbox(cx.new(|cx| {
+                let mut v = Messenger::new(w, cx);
+                let room = crate::view::tests::room();
+                v.current = Some(room.clone());
+                v.local_echo(&room.id, "a".into(), "One".into(), None);
+                v.motion.outgoing = Some(crate::motion::Outgoing::new(
+                    "a".into(),
+                    "One".into(),
+                    Default::default(),
+                ));
+                v
+            }))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.hover(("cancel-send", 0usize), cx);
+            w.render_frame(cx);
+            assert!(w.try_find(("cancel-send", 0usize)).is_some());
+        });
+    }
+
+    #[test]
+    fn queued_text_uses_a_right_aligned_bubble_until_delivery_or_failure() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.appearance.motion = crate::motion::Mode::Off;
+            let room = crate::view::tests::room();
+            v.current = Some(room.clone());
+            v.local_echo(&room.id, "a".into(), "One".into(), None);
+            v.local_echo(&room.id, "b".into(), "One\nSecond line\nThree".into(), None);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let one = w.find(("pending-bubble", 0usize)).bounds();
+            let three = w.find(("pending-bubble", 1usize)).bounds();
+            assert!(three.size.height > one.size.height);
+            assert_eq!(three.right(), w.find("timeline").bounds().right() - px(10.));
+            assert!(w.try_find(("cancel-send", 1usize)).is_some());
+            view.update(cx, |v, cx| {
+                v.pending[1].failed = true;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(("retry-send", 1usize)).is_some());
+            assert!(w.try_find(("cancel-send", 1usize)).is_some());
+            view.update(cx, |v, cx| {
+                let mut next = page(0..2, false);
+                next.posts[1].mine = true;
+                next.posts[1].body.clone_from(&v.pending[1].body);
+                v.show(next);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find(("bubble", 1usize)).bounds(), three);
+            assert!(w.try_find(("pending-bubble", 1usize)).is_none());
+        });
+    }
+
+    #[test]
+    fn opening_a_room_never_leaves_an_empty_loading_frame() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.loading_history = true;
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let bounds = w.find("timeline").bounds();
+            assert!(w.try_find("history-placeholder").is_some());
+            view.update(cx, |v, cx| {
+                v.show(page(0..1, false));
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(bounds, w.find("timeline").bounds());
+            assert!(w.try_find("history-placeholder").is_none());
+            assert!(w.try_find(("bubble", 0usize)).is_some());
+        });
+    }
+
+    #[test]
     fn confirming_a_queued_message_does_not_move_history_twice() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);

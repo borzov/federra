@@ -59,8 +59,20 @@ impl Timeline {
 
     /// Keep a reader's place when arrivals push it outside the current page.
     pub fn load_anchored(&self, older: bool, anchor: Option<String>) -> Result<History, ChatError> {
+        self.load_with_transactions(older, anchor)
+            .map(|(page, _)| page)
+    }
+}
+
+impl Timeline {
+    /// Match local echoes to events without comparing potentially identical message text.
+    pub fn load_with_transactions(
+        &self,
+        older: bool,
+        anchor: Option<String>,
+    ) -> Result<(History, std::collections::HashMap<String, String>), ChatError> {
         let limit = self.limit.load(Ordering::Relaxed);
-        let mut delivered = std::collections::HashSet::new();
+        let mut delivered = std::collections::HashMap::new();
         let mut page = self.session.runtime.block_on(read(
             &self.session.client,
             &self.room,
@@ -77,11 +89,12 @@ impl Timeline {
             )
         });
         page.pending = pending?;
-        page.pending.retain(|item| !delivered.contains(&item.id));
+        page.pending
+            .retain(|item| !delivered.contains_key(&item.id));
         if older {
             self.limit.fetch_max(page.posts.len(), Ordering::Relaxed);
         }
-        Ok(page)
+        Ok((page, delivered))
     }
 }
 
@@ -91,7 +104,7 @@ pub(super) async fn read(
     limit: usize,
     older: bool,
     anchor: Option<&str>,
-    delivered: &mut std::collections::HashSet<String>,
+    delivered: &mut std::collections::HashMap<String, String>,
 ) -> Result<History, ChatError> {
     let me = client.user_id().ok_or(ChatError::Login)?;
     let id = RoomId::parse(id).map_err(|_| ChatError::MissingRoom)?;
@@ -128,7 +141,7 @@ async fn snapshot(
     mut limit: usize,
     anchor: Option<&str>,
     extra: usize,
-    delivered: &mut std::collections::HashSet<String>,
+    delivered: &mut std::collections::HashMap<String, String>,
 ) -> Result<(History, usize), ChatError> {
     // Look up only IDs first. A missing anchor must not materialize the whole room.
     let mut keep: usize = 0;
@@ -198,7 +211,7 @@ async fn snapshot(
             if item.mine
                 && let Some(id) = transaction
             {
-                delivered.insert(id);
+                delivered.insert(id, item.id.clone());
             }
             posts.push(item);
             None
@@ -344,7 +357,7 @@ pub struct ExportedRoom {
 impl Session {
     /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
     pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {
-        let mut delivered = std::collections::HashSet::new();
+        let mut delivered = std::collections::HashMap::new();
         let page = self.runtime.block_on(read(
             &self.client,
             &id,

@@ -33,6 +33,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- On desktop, watch outgoing text move from the composer into a message bubble. The microphone gives way to a blue send button as you type. Chat selection and settings transitions are smoother, and reselecting the open chat keeps its history visible.
 - On iOS, edit your display name directly in your profile, review room roles separately from Matrix permissions, and expand messages in history. The attachment sheet now shows the system photo library and preserves selection order for review.
 - Show times for today's chats, weekdays for recent conversations and dates for older chats. Align day labels in shared media with the gallery grid.
 

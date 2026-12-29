@@ -788,7 +788,7 @@ fn large_local_account() {
 #[test]
 fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
     let runtime = shared_runtime().unwrap();
-    let (client, id, remaining) = runtime.block_on(async {
+    let (client, id, sent, remaining) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         client.send_queue().set_enabled(false).await;
@@ -808,7 +808,7 @@ fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
         }}})).mount().await;
         client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
         assert_eq!(outbox::pending(&room).await.unwrap().len(),2);
-        (client,id,ids.pop().unwrap())
+        (client,id,ids.remove(0),ids.pop().unwrap())
     });
     let dir = tempfile::tempdir().unwrap();
     let entry =
@@ -820,7 +820,11 @@ fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
         feed: Default::default(),
         drafts: Default::default(),
     });
-    let page = Timeline::new(session, id).load(false).unwrap();
+    let (page, delivered) = Timeline::new(session, id)
+        .load_with_transactions(false, None)
+        .unwrap();
+    assert_eq!(delivered.get(&sent).map(String::as_str), Some("$echo0"));
+    assert!(!delivered.contains_key(&remaining));
     assert_eq!(page.posts.len(), 2);
     assert_eq!(page.pending.len(), 1);
     assert_eq!(page.pending[0].id, remaining);

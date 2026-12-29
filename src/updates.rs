@@ -374,7 +374,7 @@ impl Messenger {
             .as_ref()
             .map(|t| (t.room.clone(), t.root.clone()));
         let task = cx.background_spawn(async move {
-            let history = timeline.load_anchored(false, anchor);
+            let history = timeline.load_with_transactions(false, anchor);
             let replies = discussion.map(|(room, root)| {
                 let posts = session.thread_history(room, root.clone());
                 (root, posts)
@@ -411,7 +411,12 @@ impl Messenger {
                     }
                 }
                 match history {
-                    Ok(page) => {
+                    Ok((page, delivered)) => {
+                        if let Some(send) = &mut view.motion.outgoing
+                            && let Some(event) = delivered.get(&send.id)
+                        {
+                            send.id = event.clone();
+                        }
                         view.show(page);
                         view.maybe_fetch_pinned(cx);
                         if let Some((id, offset)) = saved {
