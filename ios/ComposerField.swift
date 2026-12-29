@@ -54,6 +54,7 @@ struct MentionRoom {
 
 struct ComposerField: View {
     var mentions: MentionRoom?
+    var covered: Binding<Bool>?
     @State private var mentionSource: String?
     @Binding var draft: Draft
     @Binding var focused: Bool
@@ -103,6 +104,7 @@ struct ComposerField: View {
         .tint(.secondary)
         .background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 23))
         .overlay { RoundedRectangle(cornerRadius: 23).stroke(Color.secondary.opacity(0.18), lineWidth: 0.7) }
+        .onChange(of: mentionSource != nil || emoji || link) { _, presented in covered?.wrappedValue = presented }
         .onChange(of: draft.text) { _, value in
             if focused, mentionQuery(text: value) == "" { showPeople() }
         }

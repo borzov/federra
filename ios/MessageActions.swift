@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum MessageAction: Hashable {
-    case reply, thread, forward, copy, details, pin, unpin, select, react, moderate, mention, edit, delete
+    case reply, thread, forward, copy, details, pin, unpin, select, react, moderate, mention, edit, delete, save
 
     static func primary(for post: Post, canPin: Bool) -> [Self] {
         var result: [Self] = [.reply]
@@ -15,6 +15,7 @@ enum MessageAction: Hashable {
 
     static func additional(for post: Post) -> [Self] {
         var result: [Self] = [.select, .react]
+        if post.filename != nil && !post.undecrypted { result.append(.save) }
         if !post.mine { result += [.moderate, .mention] }
         if post.editable { result.append(.edit) }
         if post.mine { result.append(.delete) }
@@ -44,6 +45,7 @@ enum MessageAction: Hashable {
         case .mention: ("Упомянуть", "at")
         case .edit: ("Изменить", "pencil")
         case .delete: ("Удалить…", "trash")
+        case .save: ("Сохранить", "arrow.down.doc")
         }
     }
 }

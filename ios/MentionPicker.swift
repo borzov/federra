@@ -47,7 +47,8 @@ struct MentionPicker: View {
         .task(id: query) {
             results = nil
             failed = false
-            let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let input = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let term = input.hasPrefix("@") ? String(input.dropFirst().prefix { $0 != ":" }) : input
             do {
                 if !term.isEmpty { try await Task.sleep(for: .milliseconds(150)) }
                 let matches = try await Task.detached { [session, room] in

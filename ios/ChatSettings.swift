@@ -56,7 +56,7 @@ enum MessageSize: Int, CaseIterable {
     var font: Font {
         switch self {
         case .small: .callout
-        case .standard: .callout
+        case .standard: .body
         case .large: .title3
         }
     }

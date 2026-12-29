@@ -1430,6 +1430,7 @@ struct Conversation: View {
     @State private var reactionInformed = false
     @State private var confirmDelete = false
     @State private var failure: String?
+    @State private var composerCovered = false
     @State private var chatWidth: CGFloat = 320
     @Environment(\.colorScheme) private var scheme
     @State private var nearHead = false
@@ -1440,7 +1441,7 @@ struct Conversation: View {
     @State private var pendingRefresh = false
 
     private var activity: ChatActivity {
-        let covered = actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
+        let covered = composerCovered || actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
             || inspecting != nil || reactionTarget != nil || !selection.isEmpty || showTrust
             || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed
         return ChatActivity(active: foreground && activeRoom?.id == room.id && phase == .active, locked: lock.locked, online: online,
@@ -1860,7 +1861,7 @@ struct Conversation: View {
                     await load(older: false)
                 }.disabled(sending)
             }
-            ComposerField(mentions: MentionRoom(session: session, room: room.id, online: online), draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
+            ComposerField(mentions: MentionRoom(session: session, room: room.id, online: online), covered: $composerCovered, draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
                 .id(editing)
             if editing == nil && draft.text.isEmpty {
                 VoiceButton(session: session, room: room) { await load(older: false) }
@@ -2010,12 +2011,12 @@ struct Conversation: View {
         }
         .contentShape(shape)
         .accessibilityActions {
-            Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }.disabled(editing != nil)
+            Button("Ответить", systemImage: "arrowshape.turn.up.left") { reply(to: post) }.disabled(!canReply)
             Button("Реакция") { reactionTarget = post.id }.disabled(sending)
             Button("Ещё") { showActions(post.id) }
         }
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.38).onEnded { _ in showActions(post.id) })
-        .modifier(SwipeReply(enabled: editing == nil) { reply(to: post) })
+        .modifier(SwipeReply(enabled: canReply) { reply(to: post) })
         .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : min(520, (chatWidth - 20) * 0.81), alignment: post.mine ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: post.mine ? .trailing : .leading)
     }
@@ -2055,11 +2056,18 @@ struct Conversation: View {
         case .delete:
             pendingDelete = [id]
             confirmDelete = true
+        case .save:
+            if let name = post.filename { download(id, name: name) }
         case .copy: UIPasteboard.general.string = post.body
         }
     }
 
+    private var canReply: Bool {
+        MessageAction.reply.enabled(sending: sending, editing: editing != nil) && selection.isEmpty
+    }
+
     private func reply(to post: Post) {
+        guard canReply else { return }
         if let root = post.threadRoot {
             discussion = DiscussionSelection(id: root, reply: post.id)
         } else {

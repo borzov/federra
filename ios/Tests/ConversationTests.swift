@@ -42,7 +42,14 @@ final class ConversationTests: XCTestCase {
         item.spans = [TextSpan(text: item.body, bold: false, italic: false, code: false, strike: false,
                               underline: false, link: nil, spoiler: true, quote: false, pre: false)]
         XCTAssertFalse(item.protectedPreview.contains(item.body))
+        item.filename = "lake.jpg"
+        XCTAssertTrue(MessageAction.additional(for: item).contains(.save))
         item.undecrypted = true
+        XCTAssertFalse(MessageAction.additional(for: item).contains(.save))
+        item.filename = nil
+        XCTAssertFalse(MessageAction.reply.enabled(sending: true, editing: false))
+        XCTAssertFalse(MessageAction.reply.enabled(sending: false, editing: true))
+        XCTAssertNotEqual(MessageSize.standard.font, MessageSize.small.font)
         item.forwardable = false
         item.threadRoot = "thread"
         XCTAssertEqual(MessageAction.primary(for: item, canPin: false), [.reply, .details])

@@ -69,8 +69,14 @@ struct ChatProfile: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     @State private var rights: GroupPermissions?
-    @State private var mediaCount: Int?
-    private var peer: String? { room.direct && people?.joined == 2 ? people?.directPeer : nil }
+    @State private var loadedPeople: RoomPeople?
+    private var members: RoomPeople? { people ?? loadedPeople }
+    private var resolvingContact: Bool { room.direct && members == nil }
+    private var profileTitle: LocalizedStringKey {
+        if resolvingContact { return "Информация о чате" }
+        return peer == nil ? "О группе" : "Контакт"
+    }
+    private var peer: String? { room.direct && members?.joined == 2 ? members?.directPeer : nil }
     private var hasWarning: Bool { trust?.shield == .identityChanged || trust?.shield == .pinChanged }
     private var securityDetail: String? {
         if !room.encrypted { return String(localized: "Чат без сквозного шифрования") }
@@ -92,12 +98,12 @@ struct ChatProfile: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ProfileBar(title: peer == nil ? "О группе" : "Контакт") {
-                    if let rights, peer == nil, rights.avatar || rights.topic || rights.name {
+                ProfileBar(title: profileTitle) {
+                    if let rights, !resolvingContact, peer == nil, rights.avatar || rights.topic || rights.name {
                         NavigationLink {
                             Form {
                                 GroupDetails(session: session, room: room, rights: rights, denied: { self.rights = nil })
-                            }.navigationTitle("Редактировать группу").navigationBarTitleDisplayMode(.inline)
+                            }.navigationTitle("Редактировать группу").groupedScreen()
                         } label: {
                             Label("Редактировать группу", systemImage: "pencil").labelStyle(.iconOnly)
                                 .font(.title3).frame(width: 44, height: 44).background(ChatStyle.paper, in: Circle())
@@ -128,11 +134,10 @@ struct ChatProfile: View {
                                            color: .orange, detail: securityDetail, warning: hasWarning || !room.encrypted)
                             }
                         }
-                        if peer == nil { roomControls }
+                        if peer == nil && !resolvingContact { roomControls }
                         InsetCard {
                             Button { gallery = true } label: {
-                                ProfileRow(title: "Медиа и файлы", symbol: "photo.on.rectangle", color: .purple,
-                                           value: mediaCount.map { $0 == 50 ? "50+" : String($0) })
+                                ProfileRow(title: "Медиа и файлы", symbol: "photo.on.rectangle", color: .purple)
                             }.disabled(timeline == nil)
                             if !recent.isEmpty {
                                 HStack(spacing: 2) {
@@ -170,9 +175,13 @@ struct ChatProfile: View {
             .task {
                 let source = timeline ?? Timeline(session: session, room: room.id)
                 timeline = source
+                if people == nil {
+                    let page = try? await Task.detached { try source.loadAnchored(older: false, anchor: nil) }.value
+                    guard !Task.isCancelled else { return }
+                    loadedPeople = page?.people
+                }
                 let photos = try? await Task.detached { try source.galleryPage(before: nil, filter: .visual) }.value
                 guard !Task.isCancelled else { return }
-                mediaCount = photos?.count
                 recent = Array((photos ?? []).prefix(3))
             }
             .task(id: online) { await checkTrust() }
@@ -198,7 +207,7 @@ struct ChatProfile: View {
             if let peer {
                 let status = online ? session.syncFeed().contactActivity(users: [peer])[peer] : nil
                 ContactStatus(activity: status).font(.subheadline).foregroundStyle(.secondary)
-            } else if let people, people.joined > 0 {
+            } else if let people = members, people.joined > 0 {
                 RoomCounts(people: people, online: online).font(.subheadline)
             }
         }.padding(.vertical, 4)
@@ -211,7 +220,7 @@ struct ChatProfile: View {
         let unavailable = !online || calls.recording || calls.starting || calls.info != nil
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: columns), spacing: 7) {
             if peer != nil {
-                Button { dismiss() } label: { ShortcutLabel(title: "Сообщение", symbol: "bubble.left") }
+                Button { openChat(room.id) } label: { ShortcutLabel(title: "Сообщение", symbol: "bubble.left") }
             }
             if room.allowsCalls {
                 if peer != nil {
@@ -242,11 +251,11 @@ struct ChatProfile: View {
         InsetCard {
             Button { destination = OrganizationSelection(action: .members(id: room.id)) } label: {
                 ProfileRow(title: "Участники и роли", symbol: "person.2", color: .teal,
-                           value: people.map { String($0.joined) })
+                           value: members.map { String($0.joined) })
             }
             Divider().padding(.leading, 14)
             NavigationLink {
-                RoomSettingsView(session: session, room: room, rooms: rooms, openChat: openChat)
+                RoomSettingsView(session: session, room: room, rooms: rooms, openChat: openChat, rights: $rights)
             } label: { ProfileRow(title: "Настройки комнаты", symbol: "gearshape", color: .gray) }
         }
     }
@@ -267,7 +276,7 @@ struct ChatProfile: View {
                 Text(verbatim: room.id).font(.caption).textSelection(.enabled)
                 MatrixLinkButton(id: room.id)
             }
-        }.navigationTitle("Шифрование").navigationBarTitleDisplayMode(.inline).task { await checkTrust() }
+        }.navigationTitle("Шифрование").groupedScreen().task { await checkTrust() }
     }
 
     private func call(video: Bool) {
@@ -312,7 +321,7 @@ private struct RoomSettingsView: View {
     let openChat: (String) -> Void
     @State private var members = false
     @State private var options: RoomOptions?
-    @State private var rights: GroupPermissions?
+    @Binding var rights: GroupPermissions?
     @State private var busy = false
     @State private var failure: String?
     @State private var address = ""
@@ -331,7 +340,7 @@ private struct RoomSettingsView: View {
                     if let rights, rights.avatar || rights.topic || rights.name {
                         NavigationLink {
                             Form { GroupDetails(session: session, room: room, rights: rights, denied: resetAccess) }
-                                .navigationTitle("Редактировать группу").navigationBarTitleDisplayMode(.inline)
+                                .navigationTitle("Редактировать группу").groupedScreen()
                         } label: {
                             HStack {
                                 ChatAvatar(room: room, session: session, online: true, revision: session.avatarRevision(roomId: room.id))
@@ -344,11 +353,13 @@ private struct RoomSettingsView: View {
                     }
                     NavigationLink {
                         rulePage("Доступ") { access(options) }
-                    } label: { Label("Доступ", systemImage: "key") }
+                    } label: { SettingsLabel(title: "Доступ", icon: "key", color: .green) }
                     NavigationLink {
                         rulePage("Адреса") { addresses(options) }
-                    } label: { Label("Адреса", systemImage: "at") }
-                    Button("Участники и роли", systemImage: "person.2") { members = true }
+                    } label: { SettingsLabel(title: "Адреса", icon: "at", color: .blue) }
+                    Button { members = true } label: {
+                        SettingsLabel(title: "Участники и роли", icon: "person.2", color: .teal)
+                    }.buttonStyle(.plain)
                 }
                 Section("Сквозное шифрование") {
                     if options.encrypted {
@@ -360,7 +371,7 @@ private struct RoomSettingsView: View {
                 }
             }
         }
-        .navigationTitle("Настройки комнаты").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Настройки комнаты").groupedScreen()
         .sheet(isPresented: $members) {
             OrganizationView(session: session, start: .members(id: room.id), openChat: openChat)
         }
@@ -378,7 +389,7 @@ private struct RoomSettingsView: View {
             if let failure { Text(failure).foregroundStyle(.red) }
             content()
         }
-        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(title).groupedScreen()
         .disabled(busy).overlay { if busy { ProgressView() } }
         .alert("Подтвердить", isPresented: $confirming, presenting: pending) { change in
             Button("Подтвердить") { apply(change) }
