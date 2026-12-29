@@ -32,7 +32,7 @@ mod receipts;
 pub use reactions::{Reaction, emoji_choices, reaction_choices};
 pub use receipts::ReadVisibility;
 mod files;
-pub use files::{PreparedFile, check_attachment_batch};
+pub use files::{PreparedFile, check_attachment_batch, save_download};
 mod audio;
 pub use audio::{decode_opus, encode_wav, opus_to_wav};
 mod media;
@@ -438,6 +438,12 @@ pub enum ChatError {
     Forward,
     #[error("{}", crate::tr::could_not_open_the_file_or_save())]
     Attachment,
+    #[error("{}", crate::tr::could_not_save_file())]
+    SaveFile,
+    #[error("{}", crate::tr::could_not_download_file())]
+    Download,
+    #[error("{} (HTTP {status})", crate::tr::could_not_download_file())]
+    DownloadHttp { status: u16 },
     #[error("{}", crate::tr::attachment_exceeds_25_mib())]
     AttachmentSize,
     #[error("{}", crate::tr::server_upload_limit(limit))]

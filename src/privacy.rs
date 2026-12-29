@@ -21,7 +21,7 @@ pub(super) struct Privacy {
     until: Option<Instant>,
     failures: u8,
     away_since: Option<Instant>,
-    generation: u64,
+    pub(super) generation: u64,
 }
 
 use element_native::screen_lock::{self, Attempt, Options};

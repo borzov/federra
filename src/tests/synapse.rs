@@ -46,7 +46,8 @@ fn device(
 fn wait(session: &Session) {
     let feed = session.sync_feed();
     session.runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        // A quiet /sync can take 30s while a large offline attachment is being encrypted.
+        tokio::time::timeout(Duration::from_secs(45), async {
             // Outbox changes can publish the current offline state before /sync reconnects.
             loop {
                 match feed.next().await {
@@ -319,7 +320,7 @@ fn synapse_encrypted_round_trip() {
             .any(|p| p.id == msg.id && p.body == "Привет")
     );
     wait(&alice);
-    let max_upload = 26 * 1024 * 1024;
+    let max_upload = 64 * 1024 * 1024;
     assert_eq!(alice.upload_limit(), Some(max_upload));
     let oversized = dir.path().join("oversized.bin");
     std::fs::File::create(&oversized)
@@ -336,8 +337,8 @@ fn synapse_encrypted_round_trip() {
     let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
-    let batch = ["first.bin", "second.txt"];
-    let large = vec![b'A'; max_upload as usize];
+    let batch = ["Federra-0.1.10-39-x64.exe", "second.txt"];
+    let large = vec![b'A'; 63_769_042];
     let content = |name| {
         if name == batch[0] {
             large.as_slice()
@@ -402,7 +403,9 @@ fn synapse_encrypted_round_trip() {
         let caption = format!("Batch {name}");
         let post = receive(&bob, &id, &caption);
         assert_eq!(post.filename.as_deref(), Some(name));
-        assert!(bob.download_file(id.clone(), post.id).unwrap() == content(name));
+        let bytes = bob.download_file(id.clone(), post.id).unwrap();
+        let saved = crate::save_download(&dir.path().join(name), &bytes).unwrap();
+        assert!(std::fs::read(saved).unwrap() == content(name));
         assert_eq!(
             bob.history(id.clone())
                 .unwrap()

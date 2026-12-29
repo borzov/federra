@@ -203,14 +203,20 @@ impl Messenger {
         }
         let room = chat.id.clone();
         let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            self.error = Some(ChatError::SaveFile);
+            cx.notify();
             return;
         };
+        let epoch = self.account_epoch;
         let picker = cx.prompt_for_new_path(&dir, Some(name));
         cx.spawn_in(w, async move |this, cx| {
             let path = picker.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                if v.account_epoch != epoch
+                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
                     || v.connection == Some(Connection::Expired)
+                    || v.privacy.locked
+                    || v.current.as_ref().map(|c| &c.id) != Some(&room)
                 {
                     return;
                 }
@@ -218,7 +224,7 @@ impl Messenger {
                     Ok(Ok(Some(path))) => path,
                     Ok(Ok(None)) => return,
                     _ => {
-                        v.error = Some(ChatError::Attachment);
+                        v.error = Some(ChatError::SaveFile);
                         cx.notify();
                         return;
                     }
@@ -231,18 +237,23 @@ impl Messenger {
                 v.run(
                     w,
                     cx,
-                    move || {
-                        let bytes = request.download(session, room, event, false)?;
-                        let mut file =
-                            std::fs::File::create_new(&path).map_err(|_| ChatError::Attachment)?;
-                        if file.write_all(&bytes).is_err() {
-                            drop(file);
-                            let _ = std::fs::remove_file(path);
-                            return Err(ChatError::Attachment);
+                    move || request.download(session, room, event, false),
+                    move |v, bytes, w, cx| {
+                        if v.privacy.locked {
+                            return;
                         }
-                        Ok(path)
+                        let generation = v.privacy.generation;
+                        v.run(
+                            w,
+                            cx,
+                            move || element_native::save_download(&path, &bytes),
+                            move |v, path, _, cx| {
+                                if !v.privacy.locked && v.privacy.generation == generation {
+                                    cx.reveal_path(&path);
+                                }
+                            },
+                        );
                     },
-                    |_, path, _, cx| cx.reveal_path(&path),
                 );
             });
         })

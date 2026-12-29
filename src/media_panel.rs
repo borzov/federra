@@ -306,7 +306,7 @@ impl Messenger {
                 let data = request
                     .download(s.clone(), room.id, event, false)
                     .map_err(|error| match error {
-                        ChatError::Attachment if kind == MediaKind::Voice => {
+                        ChatError::Attachment | ChatError::Download if kind == MediaKind::Voice => {
                             ChatError::VoiceDownload
                         }
                         other => other,

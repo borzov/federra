@@ -11,6 +11,43 @@ use std::{
 pub(super) const SPOOL_THRESHOLD: usize = 1024 * 1024;
 pub(super) const LIMIT: usize = 25 * 1024 * 1024;
 
+pub fn save_download(path: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, ChatError> {
+    use std::io::{ErrorKind, Write};
+    // Never truncate a file that appeared while the attachment was downloading.
+    let mut target = path.to_owned();
+    for n in 1..=1000 {
+        match std::fs::File::create_new(&target) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                    eprintln!("Attachment write: {:?}", error.kind());
+                    drop(file);
+                    let _ = std::fs::remove_file(target);
+                    return Err(ChatError::SaveFile);
+                }
+                return Ok(target);
+            }
+            Err(error)
+                if error.kind() == ErrorKind::AlreadyExists
+                    && !target.is_symlink()
+                    && target.is_file() =>
+            {
+                let mut name = path.file_stem().ok_or(ChatError::SaveFile)?.to_owned();
+                name.push(format!(" ({n})"));
+                if let Some(ext) = path.extension() {
+                    name.push(".");
+                    name.push(ext);
+                }
+                target = path.with_file_name(name);
+            }
+            Err(error) => {
+                eprintln!("Attachment create: {:?}", error.kind());
+                return Err(ChatError::SaveFile);
+            }
+        }
+    }
+    Err(ChatError::SaveFile)
+}
+
 pub(super) fn filename(message: &MessageType) -> Option<String> {
     let name = match message {
         MessageType::File(m) => m.filename(),
@@ -384,6 +421,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_keep_existing_files_and_return_the_actual_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Federra-0.1.10-39-x64.exe");
+        let first = save_download(&path, b"original").unwrap();
+        assert_eq!(first, path);
+        let copy = save_download(&path, b"second").unwrap();
+        assert_eq!(copy, dir.path().join("Federra-0.1.10-39-x64 (1).exe"));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"second");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert!(save_download(&path.join("invalid"), b"data").is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(save_download(&link, b"data").is_err());
+            assert_eq!(std::fs::read(path).unwrap(), b"original");
+        }
+    }
+
     #[test]
     fn filenames_cannot_escape_an_export_directory() {
         assert_eq!(suggested_name("../..\\note:\u{202e}.txt"), "note.txt");

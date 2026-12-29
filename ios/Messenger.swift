@@ -1920,6 +1920,7 @@ struct Conversation: View {
                 exporting = true
                 failure = nil
             } catch ChatError.Cancelled { failure = nil }
+            catch let error as ChatError { failure = errorMessage(error: error) }
             catch { failure = String(localized: "Не удалось скачать файл.") }
         }
     }

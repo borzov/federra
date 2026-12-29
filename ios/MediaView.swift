@@ -566,7 +566,8 @@ struct MediaPreview: View {
             } catch ChatError.Cancelled {} catch {
                 guard request === transfer else { return }
                 if playback.owner == voiceID { playback.stop() }
-                notice = String(localized: "Не удалось открыть вложение.")
+                notice = (error as? ChatError).map { errorMessage(error: $0) }
+                    ?? String(localized: "Не удалось открыть вложение.")
             }
         }
     }

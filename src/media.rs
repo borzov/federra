@@ -262,7 +262,10 @@ enum RequestKind {
 
 fn size_error(kind: RequestKind) -> ChatError {
     match kind {
-        RequestKind::File(_) => ChatError::Attachment,
+        RequestKind::File(_) => {
+            eprintln!("Attachment exceeds declared size");
+            ChatError::Attachment
+        }
         _ => ChatError::AttachmentSize,
     }
 }
@@ -324,26 +327,46 @@ async fn bounded(
     path.push(server.as_str()).push(id);
     drop(path);
     url.set_query(query);
-    let mut request = client.http_client().raw().get(url);
-    if !matches!(kind, RequestKind::File(_)) {
-        request = request.timeout(Duration::from_secs(if kind == RequestKind::Preview {
-            90
-        } else {
-            8
-        }));
-    }
-    if auth {
-        request = request.bearer_auth(client.access_token().ok_or(ChatError::Login)?);
-    }
     // Large transfers may take longer than 90 seconds. Time out stalled reads separately.
     let idle = Duration::from_secs(90);
-    let mut response = tokio::time::timeout(idle, request.send())
-        .await
-        .map_err(|_| ChatError::Network)?
-        .map_err(|_| ChatError::Network)?;
-    if response.status().as_u16() != 200 {
-        return Err(ChatError::Attachment);
-    }
+    let mut retried = false;
+    let mut response = loop {
+        let mut request = client.http_client().raw().get(url.clone());
+        if !matches!(kind, RequestKind::File(_)) {
+            request = request.timeout(Duration::from_secs(if kind == RequestKind::Preview {
+                90
+            } else {
+                8
+            }));
+        }
+        let token = client.access_token();
+        if auth {
+            request = request.bearer_auth(token.as_ref().ok_or(ChatError::Login)?);
+        }
+        let response = tokio::time::timeout(idle, request.send())
+            .await
+            .map_err(|_| ChatError::Network)?
+            .map_err(|_| ChatError::Network)?;
+        let status = response.status().as_u16();
+        if status == 200 {
+            break response;
+        }
+        // Raw streaming requests bypass the SDK's normal refresh-and-retry path.
+        if status == 401
+            && auth
+            && !retried
+            && matches!(kind, RequestKind::File(_))
+            && (client.access_token() != token
+                || (client
+                    .session_tokens()
+                    .is_some_and(|t| t.refresh_token.is_some())
+                    && client.refresh_access_token().await.is_ok()))
+        {
+            retried = true;
+            continue;
+        }
+        return Err(ChatError::DownloadHttp { status });
+    };
     if response.content_length().is_some_and(|s| s > limit) {
         return Err(size_error(kind));
     }
@@ -364,9 +387,13 @@ async fn bounded(
     if let MediaSource::Encrypted(file) = source {
         let mut reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut data, (*file).into())
             .map_err(|_| ChatError::Attachment)?;
-        reader
-            .read_to_end(&mut bytes)
-            .map_err(|_| ChatError::Attachment)?;
+        reader.read_to_end(&mut bytes).map_err(|error| {
+            eprintln!(
+                "Attachment decryption or integrity check: {:?}",
+                error.kind()
+            );
+            ChatError::Attachment
+        })?;
     } else {
         data.read_to_end(&mut bytes)
             .map_err(|_| ChatError::Storage)?;
@@ -405,13 +432,16 @@ impl Transfer {
         preview: bool,
     ) -> Result<Vec<u8>, ChatError> {
         let room = session.joined(&id)?;
-        let target = EventId::parse(event_id).map_err(|_| ChatError::Attachment)?;
+        let target = EventId::parse(event_id).map_err(|_| ChatError::Download)?;
         session.runtime.block_on(async {
             tokio::select! {
                 biased;
                 _=self.0.notified()=>Err(ChatError::Cancelled),
                 result=fetch(session,&room,&target,if preview {Download::Preview} else {Download::Original})=>result,
             }
+        }).map_err(|error| match error {
+            ChatError::Attachment => ChatError::Download,
+            other => other,
         })
     }
 }
@@ -711,6 +741,134 @@ mod limits {
                 "{:?}",
                 result.err()
             );
+        });
+    }
+
+    #[test]
+    fn corrupted_encrypted_download_does_not_return_partial_plaintext() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            let client = server.client_builder().build().await;
+            let mut input = Cursor::new(b"fixture");
+            let mut encryptor = matrix_sdk_crypto::AttachmentEncryptor::new(&mut input);
+            let mut data = vec![];
+            encryptor.read_to_end(&mut data).unwrap();
+            let mut file = serde_json::to_value(encryptor.finish()).unwrap();
+            file["url"] = "mxc://example.org/file".into();
+            data[0] ^= 1;
+            server
+                .mock_authed_media_download()
+                .ok_bytes(data)
+                .expect(1)
+                .mount()
+                .await;
+            let source = MediaSource::Encrypted(serde_json::from_value(file).unwrap());
+            assert!(matches!(
+                bounded(&client, source, RequestKind::File(None)).await,
+                Err(ChatError::Attachment)
+            ));
+        });
+    }
+
+    #[test]
+    fn download_retries_once_with_a_renewed_token() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            server
+                .mock_login()
+                .ok_with(
+                    matrix_sdk::test_utils::mocks::LoginResponseTemplate200::with_default_fields()
+                        .refresh_token("first"),
+                )
+                .mount()
+                .await;
+            let client = backup::client_builder()
+                .homeserver_url(server.uri())
+                .build()
+                .await
+                .unwrap();
+            client
+                .matrix_auth()
+                .login_username("tester", "fixture")
+                .request_refresh_token()
+                .send()
+                .await
+                .unwrap();
+            server
+                .mock_authed_media_download()
+                .error_unknown_token(false)
+                .mock_once()
+                .mount()
+                .await;
+            server
+                .mock_refresh(None::<&str>)
+                .ok_json(serde_json::json!({
+                    "access_token":"second-access","refresh_token":"second"
+                }))
+                .expect(1)
+                .mount()
+                .await;
+            server
+                .mock_authed_media_download()
+                .expect_access_token("second-access")
+                .ok_bytes(vec![42])
+                .expect(1)
+                .mount()
+                .await;
+            let data = bounded(
+                &client,
+                MediaSource::Plain("mxc://example.org/file".into()),
+                RequestKind::File(Some(1)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(data, [42]);
+        });
+    }
+
+    #[test]
+    fn download_reports_http_status_without_disclosing_server_data() {
+        use matrix_sdk::test_utils::{mocks::MatrixMockServer, wiremock::ResponseTemplate};
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            let client = server.client_builder().build().await;
+            for code in [302, 401, 403, 404, 429, 503] {
+                let _mock = server
+                    .mock_authed_media_download()
+                    .respond_with(ResponseTemplate::new(code).set_body_string("private"))
+                    .expect(1)
+                    .mount_as_scoped()
+                    .await;
+                let error = bounded(
+                    &client,
+                    MediaSource::Plain("mxc://example.org/file".into()),
+                    RequestKind::File(None),
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, ChatError::DownloadHttp {status} if status == code));
+                assert!(!error.to_string().contains("private"));
+            }
         });
     }
 
