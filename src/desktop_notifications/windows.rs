@@ -57,7 +57,7 @@ pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_, args| {
             let args = args.ok()?.cast::<ToastActivatedEventArgs>()?;
-            let id = args.Arguments()?.to_string();
+            let id = args.Arguments()?.to_string_lossy();
             let request = if id.is_empty() {
                 Request::Open(Target {
                     room: n.room.clone(),
@@ -71,7 +71,7 @@ pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core
                             .Lookup(h!("body"))?
                             .cast::<IPropertyValue>()?
                             .GetString()?
-                            .to_string(),
+                            .to_string_lossy(),
                     )
                 } else {
                     None

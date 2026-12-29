@@ -74,8 +74,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-future = { version = "0.3", optional = true }
-windows = { version = "0.62", features = ["ApplicationModel_DataTransfer", "Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "UI_Notifications", "Foundation_Collections", "Data_Xml_Dom"], optional = true }
+windows-future = { version = "0.101", optional = true }
+windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "UI_Notifications", "Foundation_Collections", "Data_Xml_Dom"], optional = true }
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]
