@@ -37,7 +37,7 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 To report a vulnerability privately, follow the [security policy](SECURITY.md).
 
-Federra is a native Matrix client without Electron, Chromium, a JavaScript runtime or embedded third-party widgets. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
+Federra renders chats natively. Optional calls load Element Call in the desktop browser or in a nonpersistent WKWebView on iOS. That web client runs JavaScript and receives call data and encryption keys after confirmation. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
 - **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
 - **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
@@ -125,19 +125,24 @@ cargo test --locked --features desktop-tests --all-targets
 cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
 ```
 
+On macOS, also run `cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings`, `bash scripts/test-package-macos.sh` and `python3 -B -m unittest discover -s tests`. The App Store tests substitute a local CLI and never modify the listing.
+
 With Docker running, run `bash scripts/test-synapse.sh` for encrypted messaging, reconnection, device verification and history recovery. Then run `bash scripts/test-federation.sh` for communication between two isolated homeservers. The second test reuses the Synapse image downloaded by the first.
 
 Run `bash scripts/test-matrixrtc.sh` to check transport discovery, group permissions, the widget bridge and hangup on an isolated Synapse. This test uses a placeholder media service and needs no camera or microphone.
 
-Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
+Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. When macOS presents the frame, the capture includes the native window and shadow. If the window is hidden or capture fails, Federra saves the rendered content directly. macOS may request Screen Recording permission.
 
 ```sh
-cargo run --locked --features desktop-tests --bin federra -- --screenshots
-sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,search,appearance}.png
+for lang in ru en; do
+    ELEMENT_LANGUAGE="$lang" cargo run --locked --features desktop-tests --bin federra -- --screenshots
+    sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,search,appearance}.png
+    cp docs/screenshots/{chat,selection,search,appearance}.png "media/screenshots/macos/$lang/"
+done
 swift scripts/compose-appstore-screenshots.swift
 ```
 
-The second command converts the PNGs to sRGB for the web. Review each image at full resolution before committing.
+The loop keeps English captures in the README and uses each locale’s captures for its own store listing. Review each image at full resolution before committing.
 
 For implementation details, see the [migration notes](MIGRATION.md) and [roadmap](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
 

@@ -41,6 +41,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Save a numbered copy of desktop attachments when the destination exists. Report download and save failures separately and retry after token renewal.
+- Preserve newer edits during a send and surface failed draft writes and deletions with an option to retry before switching profiles.
+- Keep iOS account activation off the main actor and clear thread loading warnings after a successful refresh.
+
 - Show saved accounts on the iOS sign-in screen and release the previous session when switching accounts after opening a chat.
 - Pressing `Enter` in the `@mention` autocomplete inserts the selected mention without sending the message.
 - Multiline pinned messages stay compact on a single line in the pinned bar without overlapping the timeline or getting stuck expanded.
