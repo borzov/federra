@@ -18,6 +18,7 @@ struct VerificationCode: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .background(.white)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
         .privacySensitive()
         .accessibilityLabel("QR-код проверки устройства")
     }
@@ -40,7 +41,8 @@ struct VerificationScanner: View {
                     invalid = !accepted
                     return accepted
                 } failed: { unavailable = true }
-                .frame(height: 270)
+                .frame(height: 270).clipShape(RoundedRectangle(cornerRadius: 18))
+                .overlay { Image(systemName: "viewfinder").font(.system(size: 180, weight: .ultraLight)).foregroundStyle(.white).accessibilityHidden(true).allowsHitTesting(false) }
             } else {
                 ProgressView()
             }

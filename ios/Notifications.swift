@@ -363,6 +363,7 @@ struct NoticeControls: View {
                 Text("Без текста").tag(Delivery.hidden)
                 Text("С текстом в приложении").tag(Delivery.preview)
             }
+            .pickerStyle(.inline)
             if !notifications.hasGateway {
                 Text("Только при открытом приложении. Шлюз фоновых уведомлений не настроен.").font(.footnote)
             }

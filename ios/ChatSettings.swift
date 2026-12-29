@@ -64,7 +64,34 @@ enum MessageSize: Int, CaseIterable {
     }
 }
 
+struct SettingsLabel: View {
+    let title: LocalizedStringKey
+    let icon: String
+    let color: Color
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(.white)
+                .frame(width: 30, height: 30).background(color.gradient, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+}
+
+struct SecurityMark: View {
+    let symbol: String
+    var color: Color = .blue
+    var body: some View {
+        Image(systemName: symbol).font(.system(size: 36, weight: .medium))
+            .foregroundStyle(color).frame(width: 76, height: 76)
+            .background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
+            .frame(maxWidth: .infinity).listRowBackground(Color.clear)
+    }
+}
+
 struct AppearanceSettings: View {
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("chat.theme") private var theme = ChatTheme.system
     @AppStorage("chat.wallpaper") private var wallpaper = Wallpaper.sky
     @AppStorage("chat.text") private var size = MessageSize.standard
@@ -73,11 +100,19 @@ struct AppearanceSettings: View {
 
     var body: some View {
         Form {
+            VStack(spacing: 6) {
+                Text("Сообщение").padding(10)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Label("Отправлено", systemImage: "checkmark").padding(10)
+                    .background(outgoingBubble(scheme), in: RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }.font(size.font).listRowBackground(wallpaper.backdrop)
             Picker("Тема", selection: $theme) {
                 Text("Как в системе").tag(ChatTheme.system)
                 Text("Светлая").tag(ChatTheme.light)
                 Text("Тёмная").tag(ChatTheme.dark)
-            }
+            }.pickerStyle(.segmented)
             Picker("Обои чата", selection: $wallpaper) {
                 Text("Голубой").tag(Wallpaper.sky)
                 Text("Мятный").tag(Wallpaper.mint)
@@ -89,9 +124,6 @@ struct AppearanceSettings: View {
                         Text(verbatim: String(size.rawValue)).tag(size)
                     }
                 }.pickerStyle(.segmented)
-                Text("Сообщение").font(size.font).padding(10)
-                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14))
-                    .listRowBackground(wallpaper.color)
             }
             Toggle("Показывать отметки о прочтении", isOn: $readers)
             Toggle("Показывать, кто печатает", isOn: $showTyping)
@@ -112,7 +144,7 @@ struct PrivacySettings: View {
                 Toggle("Отправлять публичные отметки о прочтении", isOn: $privacy.publicReceipts)
             } footer: { Text("Когда конец чата виден полсекунды, Federra отмечает чат прочитанным. По умолчанию отметку видите только вы.") }
             .disabled(!privacy.available)
-            Button("Заблокированные пользователи") { blocked = true }
+            Button("Заблокированные пользователи", systemImage: "nosign") { blocked = true }
                 .sheet(isPresented: $blocked) {
                     OrganizationView(session: session, start: .blockedUsers) { _ in }
                 }
@@ -120,19 +152,49 @@ struct PrivacySettings: View {
     }
 }
 
+extension CacheUsage {
+    var total: UInt64 { images + video + audio + files }
+    var segments: [(label: String, bytes: UInt64, color: Color)] {
+        let values: [(String, UInt64, Color)] = [
+            (String(localized: "Фото"), images, .blue), (String(localized: "Видео"), video, .purple),
+            (String(localized: "Аудио"), audio, .orange), (String(localized: "Файлы"), files, .teal)
+        ]
+        return values.filter { $0.1 > 0 }
+    }
+}
+
 struct StorageSettings: View {
     let session: Session
-    @State private var size: UInt64?
+    @State private var usage: CacheUsage?
     @State private var busy = false
     @State private var status: String?
     @State private var confirm = false
 
     var body: some View {
         Form {
-            LabeledContent("Медиа из истории на устройстве") {
-                if let size { Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file)) }
-                else if busy { ProgressView() }
-            }
+            if let usage {
+                Section("Медиа из истории на устройстве") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text(Int64(clamping: usage.total).formatted(.byteCount(style: .file))).font(.title.bold())
+                        if usage.total > 0 {
+                            GeometryReader { geometry in
+                                HStack(spacing: 0) {
+                                    ForEach(usage.segments, id: \.label) { item in
+                                        item.color.frame(width: geometry.size.width * CGFloat(item.bytes) / CGFloat(usage.total))
+                                    }
+                                }
+                            }.frame(height: 14).clipShape(Capsule()).accessibilityHidden(true)
+                        }
+                        ForEach(usage.segments, id: \.label) { item in
+                            LabeledContent {
+                                Text(Int64(clamping: item.bytes).formatted(.byteCount(style: .file)))
+                            } label: {
+                                Label { Text(item.label) } icon: { Circle().fill(item.color).frame(width: 10, height: 10) }
+                            }
+                        }
+                    }.padding(.vertical, 8)
+                }
+            } else if busy { ProgressView() }
             if let status { Text(status) }
             Button("Обновить") { measure(clear: false) }
             Button("Очистить кэш", role: .destructive) { confirm = true }
@@ -149,7 +211,7 @@ struct StorageSettings: View {
         guard !busy else { return }
         busy = true
         status = nil
-        size = nil
+        usage = nil
         Task {
             defer { busy = false }
             if clear {
@@ -158,8 +220,8 @@ struct StorageSettings: View {
                     status = String(localized: "Кэш вложений очищен")
                 } catch { status = String(localized: "Не удалось очистить кэш") }
             }
-            size = try? await Task.detached { [session] in try session.mediaCacheSize() }.value
-            if size == nil { status = String(localized: "Список недоступен") }
+            usage = try? await Task.detached { [session] in try session.cacheUsage() }.value
+            if usage == nil { status = String(localized: "Список недоступен") }
         }
     }
 }

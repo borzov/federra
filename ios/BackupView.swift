@@ -14,11 +14,13 @@ struct BackupView: View {
 
     var body: some View {
         Form {
+            SecurityMark(symbol: draft != nil ? "key.fill" : restoring ? "icloud.and.arrow.down" : "icloud.and.arrow.up")
             if let draft, !busy {
                 Section("Сохраните ключ") {
                     Text("Запишите ключ целиком и храните отдельно от устройства. Не отправляйте его в чат.")
                     if phase == .active {
-                        Text(verbatim: draft.key()).font(.body.monospaced())
+                        Text(verbatim: draft.key()).font(.body.monospaced()).padding(10)
+                            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
                             .privacySensitive()
                         Button("Скопировать ключ (очистится через 60 с)", systemImage: "doc.on.doc") {
                             UIPasteboard.general.setItems(
@@ -49,7 +51,7 @@ struct BackupView: View {
                     Button(restoring ? String(localized: "Восстановить") : String(localized: "Восстановить или продолжить")) { run(.restore(key)) }.disabled(key.isEmpty)
                 }
                 Section {
-                    NavigationLink("Файл ключей E2EE") { KeyFileView(session: session) }
+                    NavigationLink { KeyFileView(session: session) } label: { Label("Файл ключей E2EE", systemImage: "doc.badge.gearshape") }
                 }
             }
             if busy { ProgressView(String(localized: "Обмен с сервером…")) }
@@ -122,6 +124,7 @@ private struct KeyFileView: View {
 
     var body: some View {
         Form {
+            SecurityMark(symbol: "doc.badge.gearshape")
             Section {
                 Picker("Файл ключей E2EE", selection: $export) {
                     Text("Экспорт").tag(true)

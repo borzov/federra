@@ -268,22 +268,26 @@ struct Inbox: View {
                                     }
                                 }
                                 Section {
-                                    NavigationLink { AppearanceSettings() } label: { Label("Оформление", systemImage: "paintbrush") }
+                                    NavigationLink { AppearanceSettings() } label: { SettingsLabel(title: "Оформление", icon: "paintbrush", color: .indigo) }
                                     NavigationLink {
                                         Form {
                                             NoticeControls(notifications: notifications)
-                                            KeywordSettings(session: session)
+                                            NavigationLink {
+                                                Form { KeywordSettings(session: session) }.navigationTitle("Ключевые слова")
+                                            } label: { SettingsLabel(title: "Ключевые слова", icon: "number", color: .orange) }
                                         }.navigationTitle("Уведомления")
-                                    } label: { Label("Уведомления", systemImage: "bell") }
+                                    } label: { SettingsLabel(title: "Уведомления", icon: "bell", color: .red) }
                                     NavigationLink { StorageSettings(session: session) } label: {
-                                        Label("Данные и хранилище", systemImage: "internaldrive")
+                                        SettingsLabel(title: "Данные и хранилище", icon: "internaldrive", color: .teal)
                                     }
+                                }.disabled(busy)
+                                Section {
                                     NavigationLink { PrivacySettings(session: session, privacy: privacy) } label: {
-                                        Label("Конфиденциальность", systemImage: "lock")
+                                        SettingsLabel(title: "Конфиденциальность", icon: "lock", color: .blue)
                                     }
-                                    NavigationLink { DevicesView(session: session) } label: { Label("Устройства", systemImage: "desktopcomputer") }
+                                    NavigationLink { DevicesView(session: session) } label: { SettingsLabel(title: "Устройства", icon: "desktopcomputer", color: .purple) }
                                     NavigationLink { BackupView(session: session) } label: {
-                                        Label("Резервная копия ключей", systemImage: "key")
+                                        SettingsLabel(title: "Резервная копия ключей", icon: "key", color: .orange)
                                     }
                                 }.disabled(busy)
                                 Section {

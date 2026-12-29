@@ -109,6 +109,14 @@ fn resized_image(data: &[u8], edge: u32) -> Result<Thumbnail, ChatError> {
 }
 
 #[derive(uniffi::Record)]
+pub struct CacheUsage {
+    pub images: u64,
+    pub video: u64,
+    pub audio: u64,
+    pub files: u64,
+}
+
+#[derive(uniffi::Record)]
 pub struct ProfilePhoto {
     pub name: Option<String>,
     pub photo: Option<Vec<u8>>,
@@ -237,6 +245,21 @@ impl Session {
             .block_on(self.client.media_metrics())
             .map(|metrics| metrics.total.size)
             .map_err(|_| ChatError::Storage)
+    }
+
+    pub fn cache_usage(&self) -> Result<CacheUsage, ChatError> {
+        use matrix_sdk::MediaType;
+        let metrics = self
+            .runtime
+            .block_on(self.client.media_metrics())
+            .map_err(|_| ChatError::Storage)?;
+        let size = |kind| metrics.by_type.get(&kind).map_or(0, |usage| usage.size);
+        Ok(CacheUsage {
+            images: size(MediaType::Image),
+            video: size(MediaType::Video),
+            audio: size(MediaType::Audio),
+            files: size(MediaType::File),
+        })
     }
 
     pub fn clear_media_cache(&self) -> Result<(), ChatError> {

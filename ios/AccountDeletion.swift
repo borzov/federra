@@ -11,15 +11,18 @@ struct AccountDeletion: View {
 
     var body: some View {
         Form {
-            Text(verbatim: session.deviceLabel())
+            SecurityMark(symbol: "person.crop.circle.badge.minus", color: .red)
+            Text(verbatim: session.deviceLabel()).font(.headline).textSelection(.enabled)
             Text("Аккаунт Matrix будет отключён навсегда, все сеансы завершатся, а локальные ключи этой сессии будут удалены. Мы попросим сервер стереть ваши данные. У других людей могут остаться копии сообщений и файлов.")
             if challenge != nil {
                 SecureField("Пароль Matrix", text: $password).textContentType(.password)
             }
             if let failure { Text(failure).foregroundStyle(.red) }
             Button("Отмена", role: .cancel) { dismiss() }
-            Button("Удалить навсегда", role: .destructive, action: deleteAccount)
-                .disabled(challenge != nil && password.isEmpty)
+            Section {
+                Button("Удалить навсегда", role: .destructive, action: deleteAccount)
+                    .disabled(challenge != nil && password.isEmpty)
+            }
         }
         .navigationTitle("Удалить аккаунт")
         .disabled(busy)

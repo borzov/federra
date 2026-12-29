@@ -19,12 +19,17 @@ struct DevicesView: View {
                 Button {
                     selected = device
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: device.name).foregroundStyle(.primary)
+                    HStack(spacing: 12) {
+                        Image(systemName: device.current ? "iphone" : "desktopcomputer")
+                            .font(.title2).frame(width: 46, height: 46)
+                            .background(.blue.opacity(0.12), in: Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: device.name).font(.headline).foregroundStyle(.primary)
                         if device.verified { Text("Проверено").font(.caption) }
                         else { Text("Не проверено").font(.caption).foregroundStyle(.orange) }
                         if device.current { Text("Это устройство").font(.caption) }
-                        Text(verbatim: device.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(verbatim: device.id).lineLimit(1).truncationMode(.middle).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
                         if let time = device.lastSeen {
                             Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
                                 .font(.caption).foregroundStyle(.secondary)
@@ -74,6 +79,7 @@ private struct DeviceDetails: View {
 
     var body: some View {
         Form {
+            SecurityMark(symbol: device.current ? "iphone" : "desktopcomputer")
             Section(device.current ? String(localized: "Это устройство") : String(localized: "Другая сессия")) {
                 Text(verbatim: device.name)
                 LabeledContent("ID", value: device.id)
@@ -183,6 +189,7 @@ struct VerificationScreen: View {
 
     var body: some View {
         Form {
+            SecurityMark(symbol: isQR ? "qrcode" : "checkmark.shield")
             if case .device(let device, _) = target {
                 Section("Устройство") {
                     Text(verbatim: device.name)
@@ -221,6 +228,8 @@ struct VerificationScreen: View {
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
                             ForEach(symbols.indices, id: \.self) { i in
                                 Text(verbatim: symbols[i]).font(.largeTitle)
+                                    .frame(maxWidth: .infinity, minHeight: 58)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
                             }
                         }.environment(\.layoutDirection, .leftToRight)
                         Button("Все совпадают") { respond(.match) }

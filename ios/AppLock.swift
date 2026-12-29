@@ -188,14 +188,14 @@ private struct LockScreen: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.tint).accessibilityHidden(true)
+            Raven(size: 98)
             Text(verbatim: "Federra").font(.title.bold())
             if active && lock.locked {
                 if lock.checking {
                     ProgressView()
                 } else {
                     if let error = lock.error { Text(error).multilineTextAlignment(.center) }
-                    Button("Разблокировать") { lock.authenticate() }.buttonStyle(.borderedProminent)
+                    Button("Разблокировать", systemImage: "lock.open") { lock.authenticate() }.buttonStyle(.borderedProminent)
                 }
             }
         }

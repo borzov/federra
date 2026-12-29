@@ -5,6 +5,14 @@ import LocalAuthentication
 @testable import Federra
 
 final class PrivacyTests: XCTestCase {
+    func testStorageChartHandlesEmptyCacheAndKeepsMediaSeparate() {
+        let empty = CacheUsage(images: 0, video: 0, audio: 0, files: 0)
+        XCTAssertTrue(empty.segments.isEmpty)
+        let usage = CacheUsage(images: 7, video: 0, audio: 2, files: 3)
+        XCTAssertEqual(usage.segments.map(\.bytes), [7, 2, 3])
+        XCTAssertEqual(usage.total, 12)
+    }
+
     func testPrivacyManifestShipsInAppBundle() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
