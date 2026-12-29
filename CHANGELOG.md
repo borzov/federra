@@ -33,6 +33,9 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- On iOS, edit your display name directly in your profile, review room roles separately from Matrix permissions, and expand messages in history. The attachment sheet now shows the system photo library and preserves selection order for review.
+- Show times for today's chats, weekdays for recent conversations and dates for older chats. Align day labels in shared media with the gallery grid.
+
 - On iOS, open a compact message action panel with a long press, find participants in a full-screen mention picker and format a draft without losing the selection.
 - See group authors, quotes and delivery times in the conversation, open a room or contact profile from its header, and browse media by day. The attachment sheet shows recent room media separately from the system photo picker.
 - Start on iOS with the Federra raven and choose sign-in or registration. Review the Matrix server before entering credentials.
@@ -48,6 +51,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Refine the Chat Info inspector alignment and quick actions, Thread panel header and composer, Mention Picker avatars without debounce flicker, Photo Lightbox macOS chrome and Quick Look (`Space`) dismiss, voice playback stability, Forward and Poll sheets, Global Search filter indicators, Settings appearance live-sync, and smooth mid-flight hover transitions.
 
 ### Fixed
+
+- Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.
 
 - Keep long iOS chat titles clear of toolbar controls and fetch earlier messages as the conversation scrolls or when the first page is too short.
 - Show available Matrix profile photos and names in the iOS account picker and conversations. Request media previews automatically and show contact activity only when available.
