@@ -1,8 +1,9 @@
-// Test-only legacy MatrixRTC key transport. The SDK owns Olm and device trust.
+// Test-only MatrixRTC key transport. The SDK owns Olm and device trust.
 use matrix_sdk::{
     Room,
     deserialized_responses::{ProcessedToDeviceEvent, VerificationLevel, VerificationState},
 };
+use matrix_sdk_crypto::RoomIdentityProvider;
 use ruma::{
     OwnedDeviceId, OwnedUserId,
     serde::{Base64, Raw},
@@ -11,17 +12,34 @@ use serde_json::{Value, json};
 use std::sync::mpsc::SyncSender;
 use zeroize::Zeroizing;
 
+const STABLE: &str = "m.rtc.encryption_key";
 const LEGACY: &str = "io.element.call.encryption_keys";
 pub(crate) type Key = Zeroizing<[u8; 16]>;
 
-fn decode(event: &Value, room: &str, user: &str, device: &str) -> Option<(u8, Key)> {
+fn decode(
+    event: &Value,
+    room: &str,
+    user: &str,
+    device: &str,
+    generation: Option<&str>,
+) -> Option<(u8, Key)> {
     let c = &event["content"];
     let member = &c["member"];
+    if event["sender"] != user || c["room_id"] != room || member["claimed_device_id"] != device {
+        return None;
+    }
+    if let Some(id) = generation {
+        if event["type"] != STABLE
+            || id.is_empty()
+            || c["member_id"] != id
+            || c.get("keys").is_some()
+        {
+            return None;
+        }
+        return material(&c["media_key"]);
+    }
     let identity = format!("{user}:{device}");
     if event["type"] != LEGACY
-        || event["sender"] != user
-        || c["room_id"] != room
-        || member["claimed_device_id"] != device
         || c["session"]["application"] != "m.call"
         || c["session"]["scope"] != "m.room"
         || c["session"]["call_id"] != ""
@@ -41,20 +59,90 @@ fn decode(event: &Value, room: &str, user: &str, device: &str) -> Option<(u8, Ke
     {
         return None;
     }
-    let index = u8::try_from(c["keys"]["index"].as_u64()?).ok()?;
-    let bytes: Base64 = Base64::parse(c["keys"]["key"].as_str()?).ok()?;
+    material(&c["keys"])
+}
+
+fn material(key: &Value) -> Option<(u8, Key)> {
+    let index = u8::try_from(key["index"].as_u64()?).ok()?;
+    let bytes: Base64 = Base64::parse(key["key"].as_str()?).ok()?;
     Some((index, Zeroizing::new(bytes.as_bytes().try_into().ok()?)))
 }
 
+pub(super) fn trusted(info: &matrix_sdk::deserialized_responses::EncryptionInfo) -> bool {
+    matches!(
+        info.verification_state,
+        VerificationState::Verified
+            | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
+    )
+}
+
+#[derive(Clone)]
+struct Binding {
+    local: String,
+    remote: String,
+}
+
 pub(crate) struct Inbox {
-    pub room: Room,
-    pub user: OwnedUserId,
-    pub device: OwnedDeviceId,
-    pub keys: SyncSender<(u8, Key)>,
+    generation: Option<Binding>,
+    recent: std::collections::VecDeque<u8>,
+    room: Room,
+    user: OwnedUserId,
+    device: OwnedDeviceId,
+    // Queued notifications never own keys. Dropping the inbox erases pending bytes.
+    keys: SyncSender<u8>,
+    pending: std::collections::BTreeMap<u8, Key>,
 }
 
 impl Inbox {
-    pub(crate) fn receive(&self, event: &ProcessedToDeviceEvent) {
+    pub(crate) fn open(
+        room: Room,
+        user: OwnedUserId,
+        device: OwnedDeviceId,
+        format: super::Format,
+    ) -> Option<(Self, std::sync::mpsc::Receiver<u8>)> {
+        let generation = match format {
+            super::Format::Legacy => None,
+            super::Format::Sticky => Some(Binding {
+                local: super::sticky::active(
+                    &room,
+                    room.own_user_id(),
+                    room.client().device_id()?,
+                )?,
+                remote: super::sticky::active(&room, &user, &device)?,
+            }),
+        };
+        let (keys, rx) = std::sync::mpsc::sync_channel(8);
+        Some((
+            Self {
+                generation,
+                room,
+                user,
+                device,
+                keys,
+                recent: Default::default(),
+                pending: Default::default(),
+            },
+            rx,
+        ))
+    }
+
+    fn active(&self) -> bool {
+        match &self.generation {
+            Some(id) => {
+                super::sticky::active(&self.room, &self.user, &self.device).as_ref()
+                    == Some(&id.remote)
+                    && self.room.client().device_id().is_some_and(|device| {
+                        super::sticky::active(&self.room, self.room.own_user_id(), device).as_ref()
+                            == Some(&id.local)
+                    })
+            }
+            None => self
+                .room
+                .is_device_in_active_room_call(&self.user, &self.device),
+        }
+    }
+
+    pub(crate) fn receive(&mut self, event: &ProcessedToDeviceEvent) {
         let ProcessedToDeviceEvent::Decrypted {
             raw,
             encryption_info: info,
@@ -64,58 +152,108 @@ impl Inbox {
         };
         if info.sender != self.user
             || info.sender_device.as_ref() != Some(&self.device)
-            || !matches!(
-                info.verification_state,
-                VerificationState::Verified
-                    | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
-            )
-            || !self
-                .room
-                .is_device_in_active_room_call(&self.user, &self.device)
+            || !trusted(info)
+            || !self.active()
         {
             return;
         }
         if let Ok(event) = raw.deserialize_as::<Value>()
-            && let Some(key) = decode(
+            && let Some((index, key)) = decode(
                 &event,
                 self.room.room_id().as_str(),
                 self.user.as_str(),
                 self.device.as_str(),
+                self.generation.as_ref().map(|id| id.remote.as_str()),
             )
+            && !self.recent.contains(&index)
+            && self.pending.len() < 8
+            && self.keys.try_send(index).is_ok()
         {
-            let _ = self.keys.try_send(key);
+            if self.recent.len() == 32 {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(index);
+            self.pending.insert(index, key);
         }
     }
 }
 
 impl crate::Session {
+    pub(crate) fn take_media_key(&self, attempt: &str, index: u8) -> Option<Key> {
+        let feed = self.sync_feed();
+        let mut line = feed.line();
+        if !line.live(attempt) {
+            return None;
+        }
+        let inbox = line.native_inbox.as_mut()?;
+        let key = inbox.pending.remove(&index)?;
+        inbox.active().then_some(key)
+    }
+
     pub(crate) async fn send_media_key(
         &self,
+        attempt: &str,
         room: &Room,
         user: &ruma::UserId,
         device: &ruma::DeviceId,
         index: u8,
         key: &Key,
     ) -> Option<()> {
+        let current = || {
+            let feed = self.sync_feed();
+            let line = feed.line();
+            let inbox = line.native_inbox.as_ref()?;
+            (line.live(attempt)
+                && inbox.room.room_id() == room.room_id()
+                && inbox.user == user
+                && inbox.device == device
+                && inbox.active())
+            .then(|| inbox.generation.clone())
+        };
+        let generation = current()?;
         self.check_call_room(room).await?;
         let own = self.client.device_id()?;
-        let id = format!("{}:{own}", room.own_user_id());
         let media = json!({"index":index,"key":Base64::<ruma::serde::base64::Standard>::new(key.to_vec()).encode()});
-        let body = json!({"room_id":room.room_id(),"member":{"id":id,"claimed_device_id":own},
-            "session":{"application":"m.call","scope":"m.room","call_id":""},
-            "keys":media, "media_key":media, "member_id":id});
-        let packet = json!({"messages":{user.as_str():{device.as_str():body}}});
-        if !super::super::driver::trusted_recipients(&packet, room, true).await
-            || !room.is_device_in_active_room_call(room.own_user_id(), own)
-        {
-            return None;
-        }
+        let (kind, body) = if let Some(binding) = generation {
+            let identity = room
+                .user_identity(user)
+                .await
+                .map(|identity| room.state_of(&identity));
+            if !super::super::driver::trusted_identity(identity, true)
+                || !self
+                    .client
+                    .encryption()
+                    .get_device(user, device)
+                    .await
+                    .ok()??
+                    .is_cross_signed_by_owner()
+            {
+                return None;
+            }
+            (
+                STABLE,
+                json!({"room_id":room.room_id(),"member_id":binding.local,"member":{"claimed_device_id":own},"media_key":media}),
+            )
+        } else {
+            let id = format!("{}:{own}", room.own_user_id());
+            let body = json!({"room_id":room.room_id(),"member":{"id":id,"claimed_device_id":own},
+                "session":{"application":"m.call","scope":"m.room","call_id":""},
+                "keys":media, "media_key":media, "member_id":id});
+            let packet = json!({"messages":{user.as_str():{device.as_str():body}}});
+            if !super::super::driver::trusted_recipients(&packet, room, true).await
+                || !room.is_device_in_active_room_call(room.own_user_id(), own)
+            {
+                return None;
+            }
+            (LEGACY, body)
+        };
+        current()?;
         let recipients =
             std::collections::BTreeMap::from([(user.to_owned(), vec![device.to_owned().into()])]);
         let failures = self
             .client
             .send_encrypted_to_device(
-                &LEGACY.into(),
+                &kind.into(),
                 recipients,
                 Raw::from_json(serde_json::value::to_raw_value(&body).ok()?),
             )
@@ -132,7 +270,7 @@ fn legacy_event_is_bound_to_the_expected_device_and_room() {
         "session":{"application":"m.call","scope":"m.room","call_id":""},
         "keys":{"index":255,"key":Base64::<ruma::serde::base64::Standard>::new(vec![42;16]).encode()}
     }});
-    let parse = |e: &Value| decode(e, "!test:lab", "@peer:lab", "B");
+    let parse = |e: &Value| decode(e, "!test:lab", "@peer:lab", "B", None);
     let (index, key) = parse(&event).unwrap();
     assert_eq!(index, 255);
     assert!(key.as_slice() == [42; 16]);
@@ -159,4 +297,28 @@ fn legacy_event_is_bound_to_the_expected_device_and_room() {
     event["content"]["media_key"]["index"] = json!(255);
     event["content"]["member_id"] = json!("@peer:lab:C");
     assert!(parse(&event).is_none());
+}
+
+#[test]
+fn sticky_key_requires_exact_membership_and_device() {
+    let event = json!({"type":STABLE,"sender":"@peer:lab","content":{
+        "room_id":"!test:lab","member_id":"join-b","member":{"claimed_device_id":"B"},
+        "media_key":{"index":0,"key":Base64::<ruma::serde::base64::Standard>::new(vec![7;16]).encode()}
+    }});
+    let parse = |e: &Value, id: &str| decode(e, "!test:lab", "@peer:lab", "B", Some(id));
+    assert!(parse(&event, "join-b").is_some());
+    assert!(parse(&event, "join-a").is_none());
+    assert!(decode(&event, "!test:lab", "@peer:lab", "B", None).is_none());
+    for (path, value) in [
+        ("/type", json!(LEGACY)),
+        ("/sender", json!("@other:lab")),
+        ("/content/room_id", json!("!old:lab")),
+        ("/content/member/claimed_device_id", json!("C")),
+        ("/content/media_key/index", json!(256)),
+        ("/content/media_key/key", json!("AA")),
+    ] {
+        let mut bad = event.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(parse(&bad, "join-b").is_none());
+    }
 }

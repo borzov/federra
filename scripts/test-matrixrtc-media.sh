@@ -3,7 +3,10 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-if [[ ${1:-} == --native-membership ]]; then
+if [[ ${1:-} == --native-sticky ]]; then
+    [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} ]] || exit 2
+    users=(native peer)
+elif [[ ${1:-} == --native-membership ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     users=(native peer third)
 elif [[ ${1:-} == --native-audio ]]; then
@@ -59,7 +62,7 @@ tls_private_key_path: /data/key.pem
 listeners:
   - {port: 8448, type: http, tls: true, resources: [{names: [federation]}]}
   - {port: 8008, type: http, resources: [{names: [client, federation]}]}
-experimental_features: {msc3266_enabled: true, msc4143_enabled: true, msc4222_enabled: true}
+experimental_features: {msc4354_enabled: true, msc3266_enabled: true, msc4143_enabled: true, msc4222_enabled: true}
 max_event_delay_duration: 24h
 rc_message: {per_second: 5, burst_count: 100}
 rc_delayed_event_mgmt: {per_second: 5, burst_count: 50}
@@ -112,6 +115,9 @@ run_media_test() {
 }
 if [[ ${1:-} == --native-membership ]]; then
     run_media_test matrix_rtc_native_membership
+    exit 0
+elif [[ ${1:-} == --native-sticky ]]; then
+    run_media_test matrix_rtc_native_sticky
     exit 0
 elif [[ ${1:-} == --native-audio ]]; then
     run_media_test matrix_rtc_native_audio

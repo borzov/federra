@@ -1,6 +1,13 @@
 //! MatrixRTC control path under test. Media and UI remain gated on interoperability.
 mod auth;
 pub(crate) mod keys;
+pub(crate) mod sticky;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Format {
+    Legacy,
+    Sticky,
+}
 
 use super::{CallPhase, MEMBERS, line::now};
 use crate::Session;
@@ -149,7 +156,7 @@ impl Session {
         video: bool,
         answering: Option<String>,
     ) -> Result<String, AuthError> {
-        self.prepare_native_call(room_id, video, answering)
+        self.prepare_native_call(room_id, video, answering, Format::Legacy)
             .map(|(id, _)| id)
     }
 
@@ -158,6 +165,7 @@ impl Session {
         room_id: String,
         video: bool,
         answering: Option<String>,
+        format: Format,
     ) -> Result<(String, Grant), AuthError> {
         let room = self.joined(&room_id).map_err(|_| AuthError::Forbidden)?;
         let feed = self.sync_feed();
@@ -176,22 +184,39 @@ impl Session {
                 .await
                 .map_err(|_| AuthError::Transport)?
                 .unwrap_or_default();
-            let existing = current_service(&room).await?;
+            let subscription = if format == Format::Sticky {
+                Some(sticky::subscribe(&room).await?)
+            } else {
+                None
+            };
+            let existing = if subscription.is_some() {
+                let mut members = sticky::members(&room);
+                let first = members.next().map(|m| m.3);
+                if members.any(|m| Some(&m.3) != first.as_ref()) {
+                    return Err(AuthError::Transport);
+                }
+                first
+            } else {
+                current_service(&room).await?
+            };
             if answering.is_some() && existing.is_none() {
                 return Err(AuthError::Transport);
             }
             let service = select_service(&transports, existing.as_ref())?;
             let grant = auth::authorize(&room, &service).await?;
             let ring = existing.is_none() && room.direct_targets_length() > 0;
-            Ok((guard, service, grant, ring))
+            Ok((guard, service, grant, ring, subscription))
         };
         let result = self.runtime.block_on(async {
-            let (guard, service, grant, ring) = tokio::select! {
+            let (guard, service, grant, ring, subscription) = tokio::select! {
                 _ = &mut stop => return Err(AuthError::Forbidden),
                 result = timeout(Duration::from_secs(30),prepare) => result.unwrap_or(Err(AuthError::Transport))?,
             };
             // Finish the bounded state writes even when stop arrives during join.
-            let membership = Membership::join(room.clone(), &service, video).await?;
+            let membership=match format{
+             Format::Legacy=>Membership::join(room.clone(),&service,video).await?,
+             Format::Sticky=>sticky::join(room.clone(),&service,video,&uuid::Uuid::new_v4().to_string()).await?
+            };
             if ring && !feed.line().live(&id) {
                 membership.leave().await;
                 return Err(AuthError::Forbidden);
@@ -221,24 +246,33 @@ impl Session {
                 membership.leave().await;
                 return Err(AuthError::Forbidden);
             }
-            Ok((guard, membership, grant))
+            Ok((guard, membership, grant, subscription))
         });
-        let (guard, member, grant) = result.inspect_err(|_| {
+        let (guard, member, grant, subscription) = result.inspect_err(|_| {
             feed.line().finish(&id, CallPhase::Failed, now());
         })?;
         let attempt = id.clone();
         self.runtime.spawn(async move {
             let _guard = guard;
+            let watch = async {
+                if let Some(sync) = subscription {
+                    while sync.sync_once().await.is_ok() {}
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::pin!(watch);
             let phase = loop {
                 tokio::select! {
                     _ = &mut stop => break CallPhase::Ended,
+                    _ = &mut watch => break CallPhase::Failed,
                     _ = sleep(RENEW) => if !member.update(UpdateAction::Restart).await {
                         break CallPhase::Failed;
                     }
                 }
             };
-            member.leave().await;
             feed.line().finish(&attempt, phase, now());
+            member.leave().await;
         });
         Ok((id, grant))
     }

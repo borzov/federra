@@ -3,6 +3,8 @@ import AVFoundation
 
 // One detector per attempt. WebRTC delivers PCM on its renderer queue.
 private final class Detector: NSObject, AudioRenderer, @unchecked Sendable {
+    private let frequency: Double
+    init(frequency: Double) { self.frequency = frequency }
     private let lock = NSLock()
     private var blocks: Int32 = 0
     var count: Int32 { lock.withLock { blocks } }
@@ -15,8 +17,8 @@ private final class Detector: NSObject, AudioRenderer, @unchecked Sendable {
         let floats = buffer.floatChannelData?[0]
         let shorts = buffer.int16ChannelData?[0]
         guard floats != nil || shorts != nil else { return }
-        // Goertzel power relative to total energy rejects silence and the local 1100 Hz tone.
-        let coefficient = 2 * cos(2 * .pi * 700 / rate)
+        // Goertzel power relative to total energy rejects silence and the local tone.
+        let coefficient = 2 * cos(2 * .pi * frequency / rate)
         var a = 0.0, b = 0.0, energy = 0.0
         for i in 0..<n {
             let offset = i * stride
@@ -37,7 +39,8 @@ private final class Probe: NSObject, RoomDelegate {
     let id: UInt64
     let local: String
     let remote: String
-    let detector = Detector()
+    let detector: Detector
+    let frequency: Double
     let keys = BaseKeyProvider(options: KeyProviderOptions(
         sharedKey: false, ratchetWindowSize: 10, keyRingSize: 256,
         discardFrameWhenCryptorNotReady: true, keyDerivationAlgorithm: .hkdf, keySize: .bits128
@@ -57,6 +60,10 @@ private final class Probe: NSObject, RoomDelegate {
         self.id = id
         self.local = local
         self.remote = remote
+        // The second native fixture takes the role of Element Web.
+        let peer = local.hasPrefix("@peer:localhost:8448:")
+        frequency = peer ? 700 : 1100
+        detector = Detector(frequency: peer ? 1100 : 700)
     }
 
     nonisolated func room(_ room: Room, participant: RemoteParticipant,
@@ -152,8 +159,8 @@ private final class Probe: NSObject, RoomDelegate {
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480),
               let samples = buffer.floatChannelData?[0] else { return -6 }
         buffer.frameLength = 480
-        // Eleven full periods per block, so the loop has no phase discontinuity.
-        for i in 0..<480 { samples[i] = Float(0.25 * sin(2 * .pi * 1100 * Double(i) / 48000)) }
+        // An integral number of periods per block, so the loop has no phase discontinuity.
+        for i in 0..<480 { samples[i] = Float(0.25 * sin(2 * .pi * frequency * Double(i) / 48000)) }
         tone = Task { [weak self] in
             let clock = ContinuousClock()
             var next = clock.now

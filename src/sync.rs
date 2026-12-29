@@ -522,7 +522,7 @@ async fn listen(
                 for event in &response.to_device {
                     #[cfg(all(test, target_os = "macos"))]
                     if let Some(inbox) =
-                        &calls.lock().unwrap_or_else(|e| e.into_inner()).native_inbox
+                        &mut calls.lock().unwrap_or_else(|e| e.into_inner()).native_inbox
                     {
                         inbox.receive(event);
                     }

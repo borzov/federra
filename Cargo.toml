@@ -91,7 +91,7 @@ winreg = { version = "0.56", optional = true }
 [dev-dependencies]
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["net", "io-util"] }
-matrix-sdk = { version = "0.21", default-features = false, features = ["testing"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["testing", "unstable-msc4354"] }
 proptest = "1"
 
 [profile.dev]

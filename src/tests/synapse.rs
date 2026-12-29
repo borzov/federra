@@ -1625,15 +1625,21 @@ fn matrix_rtc_native_audio() {
         !device.as_str().is_empty() && device.as_str().chars().all(|x| x.is_ascii_alphanumeric())
     );
     let start = |session: &Session, probe: &mut audio::Probe, answer| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(8);
-        session.sync_feed().line().native_inbox = Some(Inbox {
-            room: session.joined(&id).unwrap(),
-            user: user.clone(),
-            device: device.clone(),
-            keys: tx,
-        });
+        let (inbox, rx) = Inbox::open(
+            session.joined(&id).unwrap(),
+            user.clone(),
+            device.clone(),
+            crate::calls::native::Format::Legacy,
+        )
+        .unwrap();
+        session.sync_feed().line().native_inbox = Some(inbox);
         let (attempt, grant) = session
-            .prepare_native_call(id.clone(), true, answer)
+            .prepare_native_call(
+                id.clone(),
+                true,
+                answer,
+                crate::calls::native::Format::Legacy,
+            )
             .unwrap();
         probe.connect(
             &grant.url,
@@ -1667,7 +1673,7 @@ fn matrix_rtc_native_audio() {
         }
         pairing::until(|| room.is_device_in_active_room_call(&user, &device));
         println!("audio member 1");
-        let (index, inbound) = rx.recv_timeout(Duration::from_secs(16)).unwrap();
+        let index = rx.recv_timeout(Duration::from_secs(16)).unwrap();
         println!("audio key 1");
         let generate = || {
             let mut key = Key::default();
@@ -1682,6 +1688,7 @@ fn matrix_rtc_native_audio() {
             println!("audio sample {count}");
             count
         };
+        let mut inbound = None;
         for local in [255, 0] {
             let key = generate();
             probe.install("local", local, &key);
@@ -1693,12 +1700,13 @@ fn matrix_rtc_native_audio() {
             if local == 255 {
                 assert_eq!(probe.command("heard"), 0);
                 assert!(room.is_device_in_active_room_call(&user, &device));
-                probe.install("remote", index, &inbound);
+                inbound = s.take_media_key(&attempt, index);
+                probe.install("remote", index, inbound.as_ref().unwrap());
             }
             let before = probe.command("heard");
             assert!(before >= 0);
             s.runtime
-                .block_on(s.send_media_key(&room, &user, &device, local, &key))
+                .block_on(s.send_media_key(&attempt, &room, &user, &device, local, &key))
                 .unwrap();
             println!("audio sent 1");
             assert!((0..6).any(|_| sample() >= 10));
@@ -1714,8 +1722,8 @@ fn matrix_rtc_native_audio() {
             let mut listener = audio::Probe::new();
             let (extra, other_keys) = start(&other, &mut listener, None);
             pairing::until(active);
-            let (slot, bytes) = other_keys.recv_timeout(Duration::from_secs(10)).unwrap();
-            listener.install("remote", slot, &bytes);
+            let slot = other_keys.recv_timeout(Duration::from_secs(10)).unwrap();
+            listener.install("remote", slot, &other.take_media_key(&extra, slot).unwrap());
             std::thread::sleep(Duration::from_secs(3));
             assert!(listener.command("heard") > 10);
             // Keep only the test receiver connected with its old key to verify exclusion.
@@ -1723,22 +1731,31 @@ fn matrix_rtc_native_audio() {
             pairing::until(|| !active());
             assert!(
                 s.runtime
-                    .block_on(s.send_media_key(&room, room.own_user_id(), second, 1, &generate()))
+                    .block_on(s.send_media_key(
+                        &attempt,
+                        &room,
+                        room.own_user_id(),
+                        second,
+                        1,
+                        &generate()
+                    ))
                     .is_none()
             );
-            let (next, replacement) = rx.recv_timeout(Duration::from_secs(12)).unwrap();
+            let next = rx.recv_timeout(Duration::from_secs(12)).unwrap();
             assert_ne!(index, next);
-            assert!(inbound.as_slice() != replacement.as_slice());
+
             std::thread::sleep(Duration::from_secs(3));
             let excluded = listener.command("heard");
             assert!(excluded > 0);
             let held = probe.command("heard");
             std::thread::sleep(Duration::from_millis(900));
             assert_eq!(probe.command("heard"), held);
+            let replacement = s.take_media_key(&attempt, next).unwrap();
+            assert!(inbound.unwrap().as_slice() != replacement.as_slice());
             probe.install("remote", next, &replacement);
             // Element can issue distinct updates on entry and on departure.
-            while let Ok((slot, bytes)) = rx.recv_timeout(Duration::from_millis(500)) {
-                probe.install("remote", slot, &bytes);
+            while let Ok(slot) = rx.recv_timeout(Duration::from_millis(500)) {
+                probe.install("remote", slot, &s.take_media_key(&attempt, slot).unwrap());
             }
             assert!(sample() >= 10);
             pairing::until(|| probe.command("heard") > held + 10);
@@ -1763,4 +1780,155 @@ fn matrix_rtc_native_audio() {
     }
     probe.quit();
     assert!(web.wait().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-native.sh --sticky"]
+fn matrix_rtc_native_sticky() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = device(18708, "native", dir.path(), "fixture", None);
+    wait(&owner);
+    use crate::calls::native::{
+        Format,
+        keys::{Inbox, Key},
+        sticky,
+    };
+    let peer = device(18708, "peer", &dir.path().join("peer"), "fixture", None);
+    wait(&peer);
+    let id = owner
+        .start_chat("@peer:localhost:8448".into(), None)
+        .unwrap();
+    pairing::until(|| {
+        peer.cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == id && c.invited)
+    });
+    peer.respond_to_invite(id.clone(), true).unwrap();
+    let sides = [&owner, &peer];
+    let rooms = sides.map(|s| s.joined(&id).unwrap());
+    let user = |i: usize| sides[i].client.user_id().unwrap();
+    let device = |i: usize| sides[i].client.device_id().unwrap();
+    let active = |i: usize, j: usize| sticky::active(&rooms[i], user(j), device(j));
+    for i in 0..2 {
+        pairing::until(|| {
+            sides[i]
+                .runtime
+                .block_on(sides[i].check_call_room(&rooms[i]))
+                .is_some()
+                && sides[i]
+                    .runtime
+                    .block_on(rooms[i].get_member(user(1 - i)))
+                    .unwrap()
+                    .is_some_and(|m| {
+                        *m.membership() == ruma::events::room::member::MembershipState::Join
+                    })
+        });
+    }
+    let mut old = None;
+    for caller in 0..2 {
+        let callee = 1 - caller;
+        let (a, first) = sides[caller]
+            .prepare_native_call(id.clone(), false, None, Format::Sticky)
+            .unwrap();
+        pairing::until(|| {
+            sides[callee]
+                .call_info()
+                .is_some_and(|c| c.room == id && c.phase == CallPhase::Incoming)
+        });
+        let answer = sides[callee].call_info().unwrap().id;
+        let (b, second) = sides[callee]
+            .prepare_native_call(id.clone(), false, Some(answer), Format::Sticky)
+            .unwrap();
+        let attempts = if caller == 0 { [a, b] } else { [b, a] };
+        let grants = if caller == 0 {
+            [first, second]
+        } else {
+            [second, first]
+        };
+        let mut probes = [audio::Probe::new(), audio::Probe::new()];
+        let rx = [0, 1].map(|i| {
+            let j = 1 - i;
+            pairing::until(|| active(i, i).is_some() && active(i, j).is_some());
+            assert!(!rooms[i].has_active_room_call());
+            let (inbox, rx) = Inbox::open(
+                rooms[i].clone(),
+                user(j).to_owned(),
+                device(j).to_owned(),
+                Format::Sticky,
+            )
+            .unwrap();
+            sides[i].sync_feed().line().native_inbox = Some(inbox);
+            let identity = |n| format!("{}:{}", user(n), device(n));
+            probes[i].connect(&grants[i].url, &grants[i].jwt, &identity(i), &identity(j));
+            rx
+        });
+        drop(grants);
+        assert_ne!(old, active(0, 0));
+        old = active(0, 0);
+        let send = |i: usize, attempt: &str, key: &Key| {
+            sides[i].runtime.block_on(sides[i].send_media_key(
+                attempt,
+                &rooms[i],
+                user(1 - i),
+                device(1 - i),
+                0,
+                key,
+            ))
+        };
+        for i in 0..2 {
+            let mut key = Key::default();
+            getrandom::fill(key.as_mut()).unwrap();
+            probes[i].install("local", 0, &key);
+            assert_eq!(probes[i].command("publish"), 0);
+            assert!(send(i, "stale", &key).is_none());
+            send(i, &attempts[i], &key).unwrap();
+            send(i, &attempts[i], &key).unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        for i in 0..2 {
+            assert_eq!(probes[i].command("heard"), 0);
+            let index = rx[i].recv_timeout(Duration::from_secs(8)).unwrap();
+            assert!(rx[i].try_recv().is_err());
+            assert!(sides[i].take_media_key("stale", index).is_none());
+            let key = sides[i].take_media_key(&attempts[i], index).unwrap();
+            assert!(sides[i].take_media_key(&attempts[i], index).is_none());
+            probes[i].install("remote", index, &key);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        for probe in &mut probes {
+            assert!(probe.command("heard") > 10);
+        }
+        // Hold a delivery across hangup. Neither side may consume it afterwards.
+        for i in 0..2 {
+            let mut pending = Key::default();
+            getrandom::fill(pending.as_mut()).unwrap();
+            sides[i]
+                .runtime
+                .block_on(sides[i].send_media_key(
+                    &attempts[i],
+                    &rooms[i],
+                    user(1 - i),
+                    device(1 - i),
+                    1,
+                    &pending,
+                ))
+                .unwrap();
+        }
+        for inbox in &rx {
+            assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        }
+        for mut probe in probes {
+            assert_eq!(probe.command("stop"), 0);
+            probe.quit();
+        }
+        sides[caller].end_call(attempts[caller].clone());
+        pairing::until(|| active(callee, caller).is_none());
+        assert!(send(callee, &attempts[callee], &Key::default()).is_none());
+        for i in 0..2 {
+            assert!(sides[i].take_media_key(&attempts[i], 1).is_none());
+        }
+        sides[callee].end_call(attempts[callee].clone());
+    }
 }

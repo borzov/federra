@@ -160,7 +160,7 @@ struct Call {
     strict: bool,
 }
 
-fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
+pub(super) fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
     match identity {
         Some(IdentityState::PinViolation | IdentityState::VerificationViolation) => false,
         None => !strict,
