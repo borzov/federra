@@ -6,8 +6,7 @@ private final class PreviewAccount: Session, @unchecked Sendable {
     override func typingUsers(roomId: String) -> [String] { [] }
     override func blockedUserIds() -> [String] { [] }
     override func avatarRevision(roomId: String) -> UInt64 { 0 }
-    override func roomAvatar(id: String) throws -> Data { throw ChatError.Attachment }
-    override func memberAvatar(room: String, user: String) throws -> Data { throw ChatError.Attachment }
+    override func portrait(room: String, user: String?, request: Transfer) throws -> Data { throw ChatError.Attachment }
 }
 
 private final class PreviewHistory: Timeline, @unchecked Sendable {

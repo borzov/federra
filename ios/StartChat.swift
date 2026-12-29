@@ -50,9 +50,12 @@ struct StartChat: View {
     let session: Session
     let invitation: Chat?
     let rooms: [Chat]
+    let online: Bool
+    let revision: Int
     let completed: (String?, String?, [Chat]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var group = false
+    @State private var joining = false
     @State private var address = ""
     @State private var title = ""
     @State private var contacts: [InviteContact] = []
@@ -76,11 +79,6 @@ struct StartChat: View {
                     Button("Принять") { start() }
                     Button("Отклонить", role: .destructive) { start(accept: false) }
                 } else {
-                    Picker("Тип чата", selection: $group) {
-                        Text("Открыть").tag(false)
-                        Text("Создать группу").tag(true)
-                    }.pickerStyle(.segmented)
-                    .onChange(of: group) { address = ""; failure = nil }
                     if group {
                         TextField("Название группы", text: $title)
                     }
@@ -91,22 +89,39 @@ struct StartChat: View {
                         if group || !address.isEmpty { Text(group ? String(localized: "Укажите Matrix ID через запятую. Группа будет закрытой, с шифрованием.") :
                              String(localized: "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат.")) }
                     }
-                    if group || !address.isEmpty {
-                    Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
-                        if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
-                        else { start() }
+                    if group || joining || !address.isEmpty {
+                        Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
+                            if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
+                            else { start() }
+                        }.disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                        .disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !group && !joining {
+                        Section {
+                            Button("Создать группу", systemImage: "person.2") { group = true; address = ""; failure = nil }
+                            Button("Вступить в комнату", systemImage: "link") { joining = true; failure = nil }
+                        }
                     }
                 }
                 if let failure { Text(failure).foregroundStyle(.red) }
-                if invitation == nil { suggestions }
+                if invitation == nil && !joining { suggestions }
             }
             .disabled(busy)
             .overlay { if busy { ProgressView() } }
             .navigationBarTitleDisplayMode(.inline)
-            .navigationTitle(invitation == nil ? String(localized: "Новый чат") : String(localized: "Приглашение"))
-            .toolbar { Button("Отмена") { dismiss() }.disabled(busy) }
+            .navigationTitle(screenTitle)
+            .toolbar {
+                if group || joining {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Назад", systemImage: "chevron.left") {
+                            group = false
+                            joining = false
+                            address = ""
+                            failure = nil
+                        }.disabled(busy)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Отмена") { dismiss() }.disabled(busy) }
+            }
             .interactiveDismissDisabled(busy)
             .alert("Вступить в комнату", isPresented: $confirmJoin) {
                 Button("Подтвердить") { start() }
@@ -114,16 +129,27 @@ struct StartChat: View {
             } message: {
                 Text("Вступить в \(address)? Другие участники увидят ваш Matrix ID.")
             }
+            .onChange(of: revision) { updateActivity() }
+            .onChange(of: online) { updateActivity() }
             .task {
                 guard invitation == nil else { return }
                 do {
-                    let list = try await Task.detached { [session] in try session.chatContacts() }.value
-                    activity = session.syncFeed().contactActivity(users: list.map(\.id))
-                    contacts = ChatPicker.byActivity(list, activity)
+                    contacts = try await Task.detached { [session] in try session.chatContacts() }.value
+                    updateActivity()
                 }
                 catch { failure = String(localized: "Не удалось прочитать список чатов") }
             }
         }
+    }
+
+    private var screenTitle: String {
+        if group { return String(localized: "Создать группу") }
+        if joining { return String(localized: "Вступить в комнату") }
+        return invitation == nil ? String(localized: "Новый чат") : String(localized: "Приглашение")
+    }
+
+    private func updateActivity() {
+        activity = online ? session.syncFeed().contactActivity(users: contacts.map(\.id)) : [:]
     }
 
     @ViewBuilder private var suggestions: some View {
@@ -143,7 +169,7 @@ struct StartChat: View {
                     TextField("Найти участника", text: $memberSearch)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
-                ForEach(people.prefix(50), id: \.id) { contact in
+                ForEach(ChatPicker.byActivity(people, activity).prefix(50), id: \.id) { contact in
                     let selected = picker.selected.contains { $0.id == contact.id }
                     Button {
                         if group { picker.toggle(contact); memberSearch = "" }

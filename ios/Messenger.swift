@@ -367,7 +367,7 @@ struct Inbox: View {
                 }
                 .sheet(isPresented: $showStart) {
                     if let session {
-                        StartChat(session: session, invitation: invitation, rooms: rooms) { target, event, chats in
+                        StartChat(session: session, invitation: invitation, rooms: rooms, online: connection == .online, revision: revision) { target, event, chats in
                             guard self.session === session else { return }
                             showStart = false
                             rooms = chats
@@ -449,7 +449,7 @@ struct Inbox: View {
         }
         .task(id: connection == .online && organization == nil && phase == .active && !lock.locked ? session.map(ObjectIdentifier.init) : nil) {
             guard let session, connection == .online, organization == nil, phase == .active, !lock.locked else { return }
-            let photo = try? await Task.detached(priority: .utility) { try session.myProfile() }.value
+            let photo = await loadPortrait { try session.myProfile(request: $0) }
             if !Task.isCancelled, self.session === session, let photo { profiles[session.accountSlot()] = photo }
         }
         .task { if !checked { await restore() } }
@@ -651,7 +651,7 @@ struct Inbox: View {
                         Section {
                             TextField("@user:example.org", text: $account)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
-                            DisclosureGroup("Изменить сервер") {
+                            DisclosureGroup(server.isEmpty ? String(localized: "Изменить сервер") : server) {
                                 TextField("Сервер Matrix (необязательно)", text: $server)
                                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             }
@@ -668,7 +668,7 @@ struct Inbox: View {
                     if target != nil || returnSlot == nil {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("Назад", systemImage: "chevron.left") {
-                                if target == nil { started = false; registering = false }
+                                if target == nil { started = false; registering = false; server = ""; account = "" }
                                 password = ""
                                 registrationToken = ""
                                 termsAccepted = false

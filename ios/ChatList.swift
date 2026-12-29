@@ -161,14 +161,21 @@ struct RemotePortrait: View {
                 guard !invited else { return }
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled else { return }
-                let image = await Task.detached(priority: .utility) { [session, room, user] () -> UIImage? in
-                    let data = try? user.map { try session.memberAvatar(room: room, user: $0) }
-                        ?? session.roomAvatar(id: room)
-                    return data.flatMap { UIImage(data: $0)?.preparingForDisplay() }
-                }.value
+                let image = await loadPortrait { [session, room, user] request -> UIImage in
+                    let data = try session.portrait(room: room, user: user, request: request)
+                    guard let image = UIImage(data: data)?.preparingForDisplay() else { throw ChatError.Attachment }
+                    return image
+                }
                 if !Task.isCancelled { photo = image }
             }
     }
+}
+
+func loadPortrait<T>(_ work: @escaping @Sendable (Transfer) throws -> T) async -> T? {
+    let request = Transfer()
+    return await withTaskCancellationHandler {
+        try? await Task.detached(priority: .utility) { try work(request) }.value
+    } onCancel: { request.cancel() }
 }
 
 extension ProfilePhoto {

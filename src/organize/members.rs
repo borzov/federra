@@ -117,7 +117,12 @@ impl Session {
         members.retain(|m| {
             m.name().to_lowercase().contains(&q) || m.user_id().as_str().to_lowercase().contains(&q)
         });
-        members.sort_by_key(|m| m.name().to_lowercase());
+        members.sort_by_cached_key(|m| {
+            (
+                std::cmp::Reverse(role_rank(pl.for_user(m.user_id()))),
+                m.name().to_lowercase(),
+            )
+        });
         if members.is_empty() {
             page.row(crate::tr::no_search_matches(), Info);
         }
@@ -142,11 +147,7 @@ impl Session {
             .member = Some(MemberBadge {
                 name: crate::security::sanitize_display_text(m.name()),
                 role: role_name(pl.for_user(m.user_id())).into(),
-                rank: match pl.for_user(m.user_id()) {
-                    UserPowerLevel::Infinite => i64::MAX,
-                    UserPowerLevel::Int(n) => n.into(),
-                    _ => i64::MIN,
-                },
+                rank: role_rank(pl.for_user(m.user_id())),
                 state: (*m.membership() != MembershipState::Join)
                     .then(|| membership(m.membership()).to_owned()),
             });
@@ -200,6 +201,14 @@ fn membership(state: &MembershipState) -> &'static str {
         _ => crate::tr::left(),
     }
 }
+fn role_rank(level: UserPowerLevel) -> i64 {
+    match level {
+        UserPowerLevel::Infinite => i64::MAX,
+        UserPowerLevel::Int(n) if matches!(i64::from(n), 50 | 100) => n.into(),
+        _ => 0,
+    }
+}
+
 fn role_name(level: UserPowerLevel) -> &'static str {
     match level {
         UserPowerLevel::Infinite => crate::tr::creator(),
@@ -217,6 +226,14 @@ fn role(level: UserPowerLevel) -> String {
         UserPowerLevel::Int(n) => format!("{} · {n}", role_name(level)),
         _ => role_name(level).into(),
     }
+}
+
+#[test]
+fn custom_levels_do_not_raise_the_member_section() {
+    let rank = |n: i32| role_rank(UserPowerLevel::Int(n.into()));
+    assert_eq!(rank(75), rank(0));
+    assert!(rank(50) > rank(75));
+    assert!(rank(100) > rank(50));
 }
 
 #[test]

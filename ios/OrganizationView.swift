@@ -70,7 +70,7 @@ struct OrganizationView: View {
                         Portrait(name: photo?.name ?? session.deviceLabel(), photo: photo?.image, size: 86)
                             .frame(maxWidth: .infinity).listRowBackground(Color.clear)
                             .task(id: pages.count) {
-                                photo = try? await Task.detached { [session] in try session.myProfile() }.value
+                                photo = await loadPortrait { [session] in try session.myProfile(request: $0) }
                             }
                     }
                     let roles = MemberBadge.orderedRoles(page.rows.compactMap(\.member))

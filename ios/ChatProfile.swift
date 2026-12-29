@@ -34,6 +34,7 @@ struct ChatProfile: View {
     @State private var searching = false
     @State private var recent = [Post]()
     @State private var trust: RoomTrust?
+    @State private var checkingTrust = false
     @State private var gallery = false
 
     private func shortcut(_ text: LocalizedStringKey, _ icon: String) -> some View {
@@ -76,7 +77,8 @@ struct ChatProfile: View {
                     }
                     NavigationLink {
                         Form {
-                            if let trust {
+                            if checkingTrust { ProgressView() }
+                            else if let trust {
                                 Text(verbatim: trust.detail)
                                 ForEach(trust.unsignedUsers, id: \.self) { user in
                                     NavigationLink {
@@ -88,12 +90,14 @@ struct ChatProfile: View {
                                 Text(verbatim: room.id).font(.caption).textSelection(.enabled)
                                 MatrixLinkButton(id: room.id)
                             }
-                        }.navigationTitle("Безопасность чата")
+                        }.navigationTitle("Безопасность чата").task { await checkTrust() }
                     } label: {
                         Label {
                             VStack(alignment: .leading) {
                                 Text(room.encrypted ? String(localized: "Зашифрованный чат") : String(localized: "Чат без сквозного шифрования"))
-                                if trust?.shield == .incomplete || trust?.shield == .unverifiedDevices {
+                                if let trust, trust.shield == .identityChanged || trust.shield == .pinChanged {
+                                    Text(verbatim: trust.detail).font(.caption).foregroundStyle(.red)
+                                } else if trust?.shield == .incomplete || trust?.shield == .unverifiedDevices {
                                     Text("Проверены не все устройства").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -139,8 +143,8 @@ struct ChatProfile: View {
                 let photos = try? await Task.detached { try source.galleryPage(before: nil, filter: .visual) }.value
                 guard !Task.isCancelled else { return }
                 recent = Array((photos ?? []).prefix(3))
-                trust = try? await Task.detached { [session, room] in try session.roomTrust(roomId: room.id) }.value
             }
+            .task(id: online) { await checkTrust() }
             .sheet(isPresented: $gallery) {
                 if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
             }
@@ -151,6 +155,13 @@ struct ChatProfile: View {
                 OrganizationView(session: session, start: item.action, openChat: openChat)
             }
         }
+    }
+
+    private func checkTrust() async {
+        guard !checkingTrust else { return }
+        checkingTrust = true
+        defer { checkingTrust = false }
+        trust = try? await Task.detached { [session, room] in try session.roomTrust(roomId: room.id) }.value
     }
 
     private func setAlerts(_ mode: Alerts) {
@@ -214,10 +225,10 @@ private struct RoomSettingsView: View {
                         }
                     }
                     NavigationLink {
-                        Form { access(options) }.navigationTitle("Доступ").disabled(busy)
+                        rulePage("Доступ") { access(options) }
                     } label: { Label("Доступ", systemImage: "key") }
                     NavigationLink {
-                        Form { addresses(options) }.navigationTitle("Адреса").disabled(busy)
+                        rulePage("Адреса") { addresses(options) }
                     } label: { Label("Адреса", systemImage: "at") }
                     Button("Участники и роли", systemImage: "person.2") { members = true }
                 }
@@ -238,6 +249,19 @@ private struct RoomSettingsView: View {
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
         .onAppear { if options == nil { apply(nil) } }
+        .alert("Подтвердить", isPresented: $confirming, presenting: pending) { change in
+            Button("Подтвердить") { apply(change) }
+            Button("Отмена", role: .cancel) { pending = nil }
+        } message: { _ in Text(verbatim: warning) }
+    }
+
+    private func rulePage<Contents: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Contents) -> some View {
+        Form {
+            if let failure { Text(failure).foregroundStyle(.red) }
+            content()
+        }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .disabled(busy).overlay { if busy { ProgressView() } }
         .alert("Подтвердить", isPresented: $confirming, presenting: pending) { change in
             Button("Подтвердить") { apply(change) }
             Button("Отмена", role: .cancel) { pending = nil }

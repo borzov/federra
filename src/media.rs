@@ -124,8 +124,10 @@ pub struct ProfilePhoto {
 
 #[uniffi::export]
 impl Session {
-    pub fn my_profile(&self) -> Result<ProfilePhoto, ChatError> {
-        let (name, photo) = self.profile_thumbnail()?;
+    pub fn my_profile(&self, request: Arc<Transfer>) -> Result<ProfilePhoto, ChatError> {
+        let (name, photo) = self
+            .runtime
+            .block_on(request.until_cancelled(self.profile_image()))?;
         Ok(ProfilePhoto {
             name: name
                 .map(|s| crate::security::sanitize_display_text(&s))
@@ -134,8 +136,14 @@ impl Session {
         })
     }
 
-    pub fn member_avatar(&self, room: &str, user: &str) -> Result<Vec<u8>, ChatError> {
-        self.member_thumbnail(room, user)
+    pub fn portrait(
+        &self,
+        room: &str,
+        user: Option<String>,
+        request: Arc<Transfer>,
+    ) -> Result<Vec<u8>, ChatError> {
+        self.runtime
+            .block_on(request.until_cancelled(self.avatar_image(Some(room), user.as_deref())))
     }
 
     pub fn room_avatar(&self, id: &str) -> Result<Vec<u8>, ChatError> {
@@ -476,6 +484,17 @@ impl Transfer {
     }
 }
 impl Transfer {
+    async fn until_cancelled<T>(
+        &self,
+        work: impl Future<Output = Result<T, ChatError>>,
+    ) -> Result<T, ChatError> {
+        tokio::select! {
+            biased;
+            _ = self.0.notified() => Err(ChatError::Cancelled),
+            result = work => result,
+        }
+    }
+
     pub(super) fn fetch(
         &self,
         session: &Session,
@@ -506,13 +525,7 @@ impl Transfer {
         let target = EventId::parse(event_id).map_err(|_| ChatError::Download)?;
         session
             .runtime
-            .block_on(async {
-                tokio::select! {
-                    biased;
-                    _=self.0.notified()=>Err(ChatError::Cancelled),
-                    result=fetch(session,&room,&target,mode)=>result,
-                }
-            })
+            .block_on(self.until_cancelled(fetch(session, &room, &target, mode)))
             .map_err(|error| match error {
                 ChatError::Attachment => ChatError::Download,
                 other => other,
@@ -565,21 +578,23 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
 
 impl Session {
     pub fn profile_thumbnail(&self) -> Result<(Option<String>, Option<Vec<u8>>), ChatError> {
+        self.runtime.block_on(self.profile_image())
+    }
+
+    async fn profile_image(&self) -> Result<(Option<String>, Option<Vec<u8>>), ChatError> {
         use ruma::api::client::profile::{AvatarUrl, DisplayName};
-        self.runtime.block_on(async {
-            let profile = self
-                .client
-                .account()
-                .fetch_user_profile()
-                .await
-                .map_err(|_| ChatError::Network)?;
-            let name = profile.get_static::<DisplayName>().ok().flatten();
-            let photo = match profile.get_static::<AvatarUrl>().ok().flatten() {
-                Some(uri) => avatar_data(&self.client, uri).await.ok(),
-                None => None,
-            };
-            Ok((name, photo))
-        })
+        let profile = self
+            .client
+            .account()
+            .fetch_user_profile()
+            .await
+            .map_err(|_| ChatError::Network)?;
+        let name = profile.get_static::<DisplayName>().ok().flatten();
+        let photo = match profile.get_static::<AvatarUrl>().ok().flatten() {
+            Some(uri) => avatar_data(&self.client, uri).await.ok(),
+            None => None,
+        };
+        Ok((name, photo))
     }
 
     /// None selects the signed-in user's profile. Room photos require membership.
@@ -592,53 +607,59 @@ impl Session {
     }
 
     fn load_avatar(&self, id: Option<&str>, member: Option<&str>) -> Result<Vec<u8>, ChatError> {
-        self.runtime.block_on(async {
-            let uri = match id {
-                None => self
-                    .client
-                    .account()
-                    .get_avatar_url()
-                    .await
-                    .map_err(|_| ChatError::Network)?,
-                Some(id) => {
-                    let room = self.joined(id)?;
-                    if let Some(user) = member {
-                        let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
-                        room.get_member_no_sync(&user)
+        self.runtime.block_on(self.avatar_image(id, member))
+    }
+
+    async fn avatar_image(
+        &self,
+        id: Option<&str>,
+        member: Option<&str>,
+    ) -> Result<Vec<u8>, ChatError> {
+        let uri = match id {
+            None => self
+                .client
+                .account()
+                .get_avatar_url()
+                .await
+                .map_err(|_| ChatError::Network)?,
+            Some(id) => {
+                let room = self.joined(id)?;
+                if let Some(user) = member {
+                    let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
+                    room.get_member_no_sync(&user)
+                        .await
+                        .map_err(|_| ChatError::Storage)?
+                        .and_then(|m| m.avatar_url().map(ToOwned::to_owned))
+                } else if let Some(uri) = room.avatar_url() {
+                    Some(uri)
+                } else {
+                    let targets = room.direct_targets();
+                    if targets.len() != 1 {
+                        return Err(ChatError::Attachment);
+                    }
+                    let user = targets
+                        .iter()
+                        .next()
+                        .and_then(|t| t.as_user_id())
+                        .ok_or(ChatError::Attachment)?;
+                    match room
+                        .get_member_no_sync(user)
+                        .await
+                        .map_err(|_| ChatError::Storage)?
+                    {
+                        Some(member) => member.avatar_url().map(ToOwned::to_owned),
+                        None => room
+                            .heroes()
                             .await
-                            .map_err(|_| ChatError::Storage)?
-                            .and_then(|m| m.avatar_url().map(ToOwned::to_owned))
-                    } else if let Some(uri) = room.avatar_url() {
-                        Some(uri)
-                    } else {
-                        let targets = room.direct_targets();
-                        if targets.len() != 1 {
-                            return Err(ChatError::Attachment);
-                        }
-                        let user = targets
-                            .iter()
-                            .next()
-                            .and_then(|t| t.as_user_id())
-                            .ok_or(ChatError::Attachment)?;
-                        match room
-                            .get_member_no_sync(user)
-                            .await
-                            .map_err(|_| ChatError::Storage)?
-                        {
-                            Some(member) => member.avatar_url().map(ToOwned::to_owned),
-                            None => room
-                                .heroes()
-                                .await
-                                .into_iter()
-                                .find(|h| h.user_id == user)
-                                .and_then(|h| h.avatar_url),
-                        }
+                            .into_iter()
+                            .find(|h| h.user_id == user)
+                            .and_then(|h| h.avatar_url),
                     }
                 }
             }
-            .ok_or(ChatError::Attachment)?;
-            avatar_data(&self.client, uri).await
-        })
+        }
+        .ok_or(ChatError::Attachment)?;
+        avatar_data(&self.client, uri).await
     }
 
     pub fn inline_thumbnail(&self, id: &str, event: &str) -> Result<Vec<u8>, ChatError> {

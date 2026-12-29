@@ -628,7 +628,13 @@ fn synapse_encrypted_round_trip() {
         .unwrap();
     let (name, thumbnail) = alice.profile_thumbnail().unwrap();
     assert_eq!(name.as_deref(), Some("Alice Smith"));
-    let profile = alice.my_profile().unwrap();
+    let cancelled = Transfer::new();
+    cancelled.cancel();
+    assert!(matches!(
+        alice.my_profile(cancelled),
+        Err(ChatError::Cancelled)
+    ));
+    let profile = alice.my_profile(Transfer::new()).unwrap();
     assert_eq!(profile.name, name);
     assert!(profile.photo.is_some());
     let thumbnail = image::load_from_memory(&thumbnail.unwrap()).unwrap();
