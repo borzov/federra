@@ -111,7 +111,11 @@ impl Session {
 impl Session {
     fn local_contacts(&self, target: Option<&str>) -> Result<Vec<InviteContact>, ChatError> {
         let me = self.client.user_id().ok_or(ChatError::Login)?;
-        let mut chats = self.cached_chats()?;
+        // A block-list sync can invalidate the preview snapshot during this one-shot lookup.
+        let mut chats = match self.cached_chats() {
+            Err(ChatError::Cancelled) => self.cached_chats()?,
+            result => result?,
+        };
         chats.retain(|c| !c.invited && !c.space && Some(c.id.as_str()) != target);
         chats.sort_by_key(|c| (!c.direct, std::cmp::Reverse(c.latest)));
         self.runtime.block_on(async {
