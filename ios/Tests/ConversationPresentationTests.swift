@@ -285,7 +285,7 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("DM", preview(chat, history))
         let photo = try session.portrait(room: "group", user: "a", request: Transfer())
         try await capture("Accounts", AccountPicker(session: session, photos: ["0": ProfilePhoto(name: "Анна Лебедева", photo: photo)], choose: { _ in }))
-        try await capture("Attach", AttachmentOptions(session: session, room: chat.id, timeline: history, photos: { _ in },
+        try await capture("Attach", AttachmentOptions(canBrowseRoom: true, selected: { _ in }, photos: { _ in },
                                                       file: {}, poll: {}, location: {}, gallery: {}, paste: { _ in }, next: .constant(nil)))
         try await capture("Details", MessageDetails(session: session, room: chat.id, post: item, revision: 0, people: page.people, rooms: [chat]))
         try await capture("Pinned", NavigationStack { RoomPins(session: session, timeline: history, room: chat.id) })

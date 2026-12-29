@@ -34,9 +34,8 @@ private struct PickedSticker: Transferable {
 }
 
 struct AttachmentOptions: View {
-    let session: Session
-    let room: String
-    let timeline: Timeline?
+    let canBrowseRoom: Bool
+    let selected: ([PhotosPickerItem]) -> Void
     let photos: (Bool) -> Void
     let file: () -> Void
     let poll: () -> Void
@@ -45,7 +44,7 @@ struct AttachmentOptions: View {
     let paste: ([NSItemProvider]) -> Void
     @Binding var next: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
-    @State private var recent: [Post] = []
+    @State private var picked: [PhotosPickerItem] = []
 
     private func choose(_ action: @escaping () -> Void) {
         next = action
@@ -55,31 +54,39 @@ struct AttachmentOptions: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                if !recent.isEmpty {
-                    Text("Медиа и файлы").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
-                        ForEach(recent) { post in
-                            MediaPreview(session: session, room: room, post: post, tile: true)
+                PhotosPicker(selection: $picked, maxSelectionCount: 10, selectionBehavior: .continuousAndOrdered,
+                             matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible) {
+                    Label("Фото или видео", systemImage: "photo")
+                }
+                .photosPickerStyle(.inline)
+                .photosPickerAccessoryVisibility(.hidden)
+                .photosPickerDisabledCapabilities([.search, .collectionNavigation, .selectionActions])
+                .frame(height: 264)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                if picked.isEmpty {
+                    InsetCard {
+                        option("Фото или видео", "photo.on.rectangle") { photos(false) }
+                        option("Файл", "doc", file)
+                        option("Опрос", "chart.bar", poll)
+                        option("Геопозиция", "mappin", location)
+                    }
+                    InsetCard {
+                        option("Стикер из фото", "face.smiling") { photos(true) }
+                        if canBrowseRoom { option("Медиа и файлы", "photo.stack", gallery) }
+                    }
+                    PasteButton(supportedContentTypes: [.data]) { providers in choose { paste(providers) } }
+                } else {
+                    Button {
+                        choose { [picked] in selected(picked) }
+                    } label: {
+                        HStack {
+                            Text("Продолжить")
+                            Text(verbatim: "· \(picked.count)")
                         }
-                    }.clipShape(RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(PrimaryActionStyle())
                 }
-                InsetCard {
-                    option("Фото или видео", "photo") { photos(false) }
-                    option("Файл", "doc", file)
-                    option("Опрос", "chart.bar", poll)
-                    option("Геопозиция", "mappin", location)
-                    option("Стикер из фото", "face.smiling") { photos(true) }
-                    if timeline != nil { option("Медиа и файлы", "photo.stack", gallery) }
-                }
-                PasteButton(supportedContentTypes: [.data]) { providers in choose { paste(providers) } }
-            }.padding(.horizontal, 16).padding(.top, 24)
+            }.padding(.horizontal, 15).padding(.top, 26)
         }.background(ChatStyle.surface)
-        .task {
-            guard let timeline else { return }
-            let items = try? await Task.detached { try timeline.galleryPage(before: nil, filter: .visual) }.value
-            if !Task.isCancelled { recent = Array((items ?? []).prefix(6)) }
-        }
     }
 
     private func option(_ title: LocalizedStringKey, _ icon: String, _ action: @escaping () -> Void) -> some View {
@@ -126,7 +133,7 @@ struct MediaMenu: View {
             next = nil
             action?()
         }) {
-            AttachmentOptions(session: session, room: room.id, timeline: timeline,
+            AttachmentOptions(canBrowseRoom: timeline != nil, selected: { sticker = false; selection = $0 },
                               photos: { sticker = $0; showPhotos = true }, file: { importing = true },
                               poll: { showPoll = true }, location: { showLocation = true },
                               gallery: { showGallery = true }, paste: { providers in
