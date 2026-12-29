@@ -1277,6 +1277,12 @@ struct Conversation: View {
                             searching: searching, covered: covered)
     }
 
+    private var noticeTarget: NoticeRoute? {
+        guard activity.canNavigate, let target = notifications.target, target.room == room.id,
+              let settings = notifications.settings, target.matches(settings) else { return nil }
+        return target
+    }
+
     private var readTargetID: String? {
         guard privacy.available, let chat = rooms.first(where: { $0.id == room.id }),
               visibleBottom == visibleTail, visibleTail != lastRead else { return nil }
@@ -1395,10 +1401,8 @@ struct Conversation: View {
                     seekingUnread = false
                 }
             }
-            .task(id: NoticeLookup(target: notifications.target, revision: revision)) {
-                guard let target = notifications.target, target.room == room.id,
-                      let event = target.event, let settings = notifications.settings,
-                      target.matches(settings) else { return }
+            .task(id: NoticeLookup(target: noticeTarget, revision: revision)) {
+                guard let target = noticeTarget, let event = target.event else { return }
                 if posts.contains(where: { $0.id == event }) {
                     found = event
                     reader.scrollTo(event, anchor: .center)
@@ -1407,8 +1411,7 @@ struct Conversation: View {
                 }
                 let context = Timeline(session: session, room: room.id)
                 let hit = try? await Task.detached { try context.archiveEvent(event: event) }.value
-                guard !Task.isCancelled, notifications.target == target,
-                      let current = notifications.settings, target.matches(current) else { return }
+                guard !Task.isCancelled, noticeTarget == target else { return }
                 if let hit {
                     if timeline == nil { timeline = context }
                     found = hit.target

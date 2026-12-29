@@ -226,3 +226,31 @@ extension PrivacyTests {
         XCTAssertEqual((stored?.values.first as? [Data])?.map(\.count), [32])
     }
 }
+
+extension PrivacyTests {
+    func testNotificationIdentifiersRejectControlCharacters() {
+        let info = ["room_id": "!room:localhost", "event_id": "$event", "element_device": "profile"]
+        for key in info.keys {
+            var invalid = info
+            invalid[key]?.append("\0extra")
+            XCTAssertNil(NoticeRoute.response(invalid, identifier: "read"), key)
+        }
+    }
+
+    @MainActor
+    func testDuplicateResponseCannotDismissNewPreviewOrReplacePendingRoute() {
+        let key = "federra.notificationResponses"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        let notifications = Notifications()
+        let old = NoticeRoute(room: "!room:localhost", tag: UUID().uuidString, event: "$old")
+        notifications.receive(old)
+        let pending = NoticeRoute(room: old.room, tag: "other", event: "$pending")
+        notifications.route = pending
+        let preview = Notice(event: "$new", room: old.room, title: "Studio", body: "New")
+        notifications.preview = preview
+        notifications.receive(old)
+        XCTAssertEqual(notifications.preview, preview)
+        XCTAssertEqual(notifications.route, pending)
+    }
+}

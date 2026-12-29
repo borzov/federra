@@ -284,7 +284,8 @@ struct ChatActivity {
     var searching: Bool
     var covered: Bool
 
-    var canPublish: Bool { active && online && !locked && !searching && !covered }
+    var canNavigate: Bool { active && !locked && !searching && !covered }
+    var canPublish: Bool { canNavigate && online }
 
     func readTarget(posts: [Post], firstUnread: String?, unread: UInt64, marked: Bool,
                     latest: String?, visible: String?) -> String? {

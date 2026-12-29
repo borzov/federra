@@ -241,8 +241,10 @@ extension ConversationTests {
             activity[keyPath: flag].toggle()
             XCTAssertNil(target())
             XCTAssertFalse(activity.canPublish)
+            XCTAssertEqual(activity.canNavigate, flag == \ChatActivity.online)
             activity[keyPath: flag].toggle()
         }
+        XCTAssertTrue(activity.canNavigate)
         XCTAssertTrue(activity.canPublish)
     }
 }

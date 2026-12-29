@@ -20,10 +20,11 @@ struct NoticeRoute: Equatable {
     }
 
     static func response(_ info: [AnyHashable: Any], identifier: String, reply: String? = nil) -> Self? {
+        let invalid = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
         guard let room = info["room_id"] as? String, room.first == "!", room.count > 1,
               let event = info["event_id"] as? String, event.first == "$", event.count > 1,
               let tag = info["element_device"] as? String, !tag.isEmpty,
-              ![room, event, tag].contains(where: { $0.contains(where: \.isWhitespace) }) else { return nil }
+              [room, event, tag].allSatisfy({ $0.rangeOfCharacter(from: invalid) == nil }) else { return nil }
         var route = Self(room: room, tag: tag, event: event)
         switch identifier {
         case UNNotificationDefaultActionIdentifier: break
@@ -215,7 +216,10 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
             } else {
                 await activate(session)
             }
-        } catch { status = String(localized: "Настройки не изменены. Проверьте подключение и повторите.") }
+        } catch {
+            guard client === session else { return }
+            status = String(localized: "Настройки не изменены. Проверьте подключение и повторите.")
+        }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
@@ -330,8 +334,8 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     }
 
     func receive(_ notice: NoticeRoute) {
-        preview = nil
         guard history.insert(notice) else { return }
+        preview = nil
         route = notice
     }
 
