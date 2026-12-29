@@ -4,8 +4,12 @@ import XCTest
 
 private final class PreviewFeed: SyncFeed, @unchecked Sendable {
     override func contactActivity(users: [String]) -> [String: ContactActivity] {
-        guard let first = users.first else { return [:] }
-        return [first: ContactActivity(online: true, lastActive: nil)]
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        var activity: [String: ContactActivity] = [:]
+        for (i, user) in users.prefix(7).enumerated() {
+            activity[user] = ContactActivity(online: i == 0, lastActive: i == 0 ? nil : now - UInt64(i * i * 720_000))
+        }
+        return activity
     }
 }
 
@@ -40,25 +44,58 @@ private final class PreviewAccount: Session, @unchecked Sendable {
     }
 }
 
+private final class PreviewTransfer: Transfer, @unchecked Sendable {
+    override func cancel() {}
+    override func previewTile(session: Session, id: String, eventId: String) throws -> Data {
+        let key = eventId.hasPrefix("lake") ? eventId : id.contains("direct") ? "lake13" : "lake10"
+        return try Data(contentsOf: XCTUnwrap(Bundle(for: Self.self).url(forResource: key, withExtension: "jpg")))
+    }
+}
+
 private final class PreviewHistory: Timeline, @unchecked Sendable {
     let earlier = XCTestExpectation(description: "Load another page when the conversation does not fill the screen")
     var direct = false
-    override func galleryPage(before: String?, filter: GalleryFilter?) throws -> [Post] { [] }
+    override func galleryPage(before: String?, filter: GalleryFilter?) throws -> [Post] {
+        guard filter == .visual else { return [] }
+        let page = try loadAnchored(older: false, anchor: nil)
+        return [10, 13, 15].map { index in
+            var photo = page.posts[0]
+            photo.id = "lake\(index)"
+            photo.media = .photo
+            photo.filename = "\(index).jpg"
+            return photo
+        }
+    }
+
     override func loadAnchored(older: Bool, anchor: String?) throws -> History {
         if older { earlier.fulfill() }
-        let posts: [Post] = ((older ? 0 : 10)...12).map { index in
-            let timestamp = UInt64(1_790_000_000_000 + index * 60_000)
-            let sender = direct || index % 3 == 0 ? "a" : "b"
-            let text = ["Отлично, договорились!", "Как насчёт субботы? Предлагаю встретиться в 11 у входа.", "Подходит!"][index % 3]
+        let lines: [(String, String, Int)] = direct ? [
+            ("a", "Я в субботу собираюсь за город. Ты как?", 20), ("me", "Хочу с вами! Куда едем?", 22),
+            ("a", "Решили выбраться к озеру и немного пройтись.", 25), ("a", "Вот что нашла", 26),
+            ("me", "Как там красиво. Это далеко?", 29), ("a", "Около часа на машине. Могу тебя забрать.", 34),
+            ("me", "Договорились, спасибо!", 35), ("a", "Тогда до завтра 👋", 39)
+        ] : [
+            ("b", "У кого осталась карта тропы?", 12), ("@user2:example.org", "Скинула в закреплённые, там же координаты домика.", 13),
+            ("me", "Спасибо! В этот раз пойдём вдоль берега.", 15), ("a", "Ребята, во сколько выходим завтра?", 24),
+            ("b", "Предлагаю в восемь. Хочется успеть до жары.", 26), ("a", "Здесь устроим привал 🌿", 31),
+            ("me", "Я за! Возьму с собой кофе ☕️", 35), ("@user2:example.org", "Давайте в восемь у причала?", 38),
+            ("a", "Отлично, я буду там!", 41)
+        ]
+        let morning = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 + (direct ? 8 : 9) * 3600
+        let posts: [Post] = lines.indices.suffix(older ? lines.count : 3).map { index in
+            let (sender, text, minute) = lines[index]
+            let photo = index == (direct ? 3 : 5)
+            let reactions = photo && !direct ? [Reaction(key: "❤️", count: 3, mine: false)] : []
             return Post(protection: .plain, undecrypted: false, id: String(index), sender: sender,
-                 body: text,
-                 mine: index % 3 == 2, seen: false, readers: [], readerCount: 0, pinned: false, edited: false, reactions: [],
-                 editable: false, forwardable: false, media: nil, durationMs: nil, coordinates: nil,
-                 filename: nil, fileSize: nil, timestamp: timestamp,
-                 replyTo: index == 12 ? "10" : nil, threadRoot: nil, threadReplies: 0, threadUnread: 0,
-                 mentionsMe: false, spans: [], poll: nil)
+                 body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, pinned: false,
+                 edited: false, reactions: reactions, editable: false, forwardable: true, media: photo ? .photo : nil,
+                 durationMs: nil, coordinates: nil, filename: photo ? "lake.jpg" : nil, fileSize: nil,
+                 timestamp: UInt64(morning + Double(minute * 60)) * 1000,
+                 replyTo: index == lines.count - 2 ? (direct ? "5" : "4") : nil, threadRoot: nil, threadReplies: 0,
+                 threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
         }
-        let people = RoomPeople(readers: [], names: ["a": "Анна", "b": "Игорь"], joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
+        let people = RoomPeople(readers: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
+                                joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
                                 trust: RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
         return History(people: people, posts: posts, firstUnread: nil, pending: [], hasOlder: !older, canPin: false,
                        pinCount: 0, pinnedIds: [], pinnedPosts: [], pinnedRemote: [])
@@ -80,7 +117,8 @@ final class ConversationPresentationTests: XCTestCase {
         defer { window.isHidden = true }
         func capture(_ name: String, _ view: some View) async throws {
             let root = view.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock())
-                .environmentObject(VoicePlayback()).environment(\.locale, Locale(identifier: "ru_RU"))
+                .environmentObject(VoicePlayback())
+                .environment(\.mediaTransfer) { PreviewTransfer(noHandle: .init()) }.environment(\.locale, Locale(identifier: "ru_RU"))
             window.rootViewController = UIHostingController(rootView: root)
             window.overrideUserInterfaceStyle = .light
             window.isHidden = false
@@ -103,6 +141,7 @@ final class ConversationPresentationTests: XCTestCase {
                         preview: nil, latestEvent: nil, latest: 0)
         try await capture("Room", ChatProfile(session: session, room: chat, rooms: [chat], online: true,
                                               people: page.people, openChat: { _ in }, timeline: history))
+        try await capture("Media", MediaGallery(session: session, room: chat.id, timeline: history))
         try await capture("Mention", MentionPicker(session: session, room: chat.id, online: true,
                                                    source: "@", text: .constant("@")))
         var item = try XCTUnwrap(page.posts.first)
@@ -119,10 +158,13 @@ final class ConversationPresentationTests: XCTestCase {
             MessageActions(post: item, author: "Лиза Ветрова", canPin: true, sending: false, editing: false,
                            informed: false, close: {}, choose: { _ in }, react: { _ in })
         })
+        try await capture("Group", preview(chat, PreviewHistory(noHandle: .init())))
         history.direct = true
         chat.direct = true
         chat.id = "!direct:example.org"
         chat.title = "Анна Лебедева"
+        try await capture("Contact", ChatProfile(session: session, room: chat, rooms: [chat], online: true,
+                                                 people: nil, openChat: { _ in }, timeline: history))
         try await capture("DM", preview(chat, history))
         try await capture("Style", NavigationStack { AppearanceSettings() })
     }
@@ -143,6 +185,7 @@ final class ConversationPresentationTests: XCTestCase {
         let root = NavigationStack {
             conversation.toolbar { ToolbarItem(placement: .topBarLeading) { Image(systemName: "chevron.left") } }
         }.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock()).environmentObject(VoicePlayback())
+                .environment(\.mediaTransfer) { PreviewTransfer(noHandle: .init()) }
         let controller = UIHostingController(rootView: root)
         window.rootViewController = controller
         window.isHidden = false
@@ -153,7 +196,7 @@ final class ConversationPresentationTests: XCTestCase {
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
         let attachment = XCTAttachment(image: screenshot)
-        attachment.name = "Group"
+        attachment.name = "Long"
         attachment.lifetime = .keepAlways
         add(attachment)
 

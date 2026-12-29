@@ -482,7 +482,12 @@ private struct VoiceControls: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var mediaTransfer: () -> Transfer = { Transfer() }
+}
+
 struct MediaPreview: View {
+    @Environment(\.mediaTransfer) private var makeTransfer
     @EnvironmentObject private var playback: VoicePlayback
     @Environment(\.scenePhase) private var phase
     @State private var voiceID = UUID()
@@ -568,7 +573,7 @@ struct MediaPreview: View {
     }
 
     private func download(small: Bool) {
-        let transfer = Transfer()
+        let transfer = makeTransfer()
         request = transfer
         if post.media == .voice { playback.reserve(voiceID) }
         notice = nil
