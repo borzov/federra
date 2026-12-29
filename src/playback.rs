@@ -167,13 +167,13 @@ fn output<T: SizedSample + FromSample<f32>>(
     clip: Clip,
     state: Arc<Progress>,
 ) -> Result<Stream, ChatError> {
-    let ratio = clip.rate as f64 / config.sample_rate().0 as f64;
+    let ratio = clip.rate as f64 / config.sample_rate() as f64;
     let channels = config.channels() as usize;
     let mut pos = 0.;
     let errors = state.clone();
     device
         .build_output_stream(
-            &config.config(),
+            config.config(),
             move |out: &mut [T], _| {
                 if let Some(target) = state.seek.swap(0, Relaxed).checked_sub(1) {
                     pos = target as f64;
@@ -217,7 +217,7 @@ impl Messenger {
         let config = device
             .default_output_config()
             .map_err(|_| ChatError::VoiceOutput)?;
-        if config.channels() == 0 || config.sample_rate().0 == 0 {
+        if config.channels() == 0 || config.sample_rate() == 0 {
             return Err(ChatError::VoiceOutput);
         }
         let length = clip.samples.len();

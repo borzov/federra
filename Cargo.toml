@@ -53,7 +53,7 @@ jiff = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 open = { version = "5", optional = true }
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "mkv"], optional = true }
-cpal = { version = "0.16", optional = true }
+cpal = { version = "0.18", optional = true }
 ogg = "0.9.2"
 opus-decoder = "0.1.1"
 hound = "3.5"
