@@ -15,24 +15,28 @@ struct DevicesView: View {
                     Button("Повторить") { Task { await refresh() } }
                 }
             }
-            ForEach(devices, id: \.id) { device in
-                Button {
-                    selected = device
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: device.current ? "iphone" : "desktopcomputer")
-                            .font(.title2).frame(width: 46, height: 46)
-                            .background(.blue.opacity(0.12), in: Circle())
-                        VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: device.name).font(.headline).foregroundStyle(.primary)
-                        if device.verified { Text("Проверено").font(.caption) }
-                        else { Text("Не проверено").font(.caption).foregroundStyle(.orange) }
-                        if device.current { Text("Это устройство").font(.caption) }
-                        Text(verbatim: device.id).lineLimit(1).truncationMode(.middle).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                        if let time = device.lastSeen {
-                            Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
-                                .font(.caption).foregroundStyle(.secondary)
+            ForEach([true, false], id: \.self) { current in
+                let group = devices.filter { $0.current == current }
+                if !group.isEmpty {
+                    Section(current ? String(localized: "Это устройство") : String(localized: "Другая сессия")) {
+                        ForEach(group, id: \.id) { device in
+                            Button { selected = device } label: {
+                                HStack(spacing: 12) {
+                                    RowIcon(symbol: current ? "iphone" : "desktopcomputer", color: device.verified ? .blue : .orange)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(verbatim: device.name.isEmpty ? device.id : device.name).font(.callout.weight(.semibold))
+                                        HStack {
+                                            if device.verified { Text("Проверено") }
+                                            else { Text("Не проверено").foregroundStyle(.orange) }
+                                            if let time = device.lastSeen {
+                                                Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
+                                            }
+                                        }.font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -41,6 +45,7 @@ struct DevicesView: View {
                 Text("Других сессий нет").foregroundStyle(.secondary)
             }
         }
+        .groupedScreen()
         .navigationTitle("Устройства")
         .navigationDestination(item: $selected) { device in
             DeviceDetails(session: session, device: device) {
@@ -119,6 +124,7 @@ private struct DeviceDetails: View {
         }
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
+        .groupedScreen()
         .navigationTitle("Сведения об устройстве")
         .navigationDestination(item: $checking) { mode in
             VerificationScreen(session: session, target: .device(device, mode))
@@ -251,6 +257,7 @@ struct VerificationScreen: View {
                 dismiss()
             }
         }
+        .groupedScreen()
         .navigationTitle(isQR ? String(localized: "Проверка по QR-коду") : String(localized: "Проверка по эмодзи"))
         .task {
             do {

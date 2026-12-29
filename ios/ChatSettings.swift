@@ -39,7 +39,14 @@ func outgoingBubble(_ scheme: ColorScheme) -> Color {
     scheme == .dark ? Color(red: 0.09, green: 0.31, blue: 0.28) : Color(red: 0.82, green: 0.96, blue: 0.87)
 }
 
-enum Wallpaper: String {
+enum Wallpaper: String, CaseIterable {
+    var title: LocalizedStringKey {
+        switch self {
+        case .sky: "Голубой"
+        case .mint: "Мятный"
+        case .gray: "Серый"
+        }
+    }
     var backdrop: ChatBackdrop { ChatBackdrop(wallpaper: self) }
     case sky, mint, gray
     var color: Color {
@@ -104,17 +111,12 @@ struct AppearanceSettings: View {
                 Label("Отправлено", systemImage: "checkmark").padding(10)
                     .background(outgoingBubble(scheme), in: RoundedRectangle(cornerRadius: 14))
                     .frame(maxWidth: .infinity, alignment: .trailing)
-            }.font(size.font).listRowBackground(wallpaper.backdrop)
+            }.font(size.font).padding(.vertical, 12).listRowBackground(wallpaper.backdrop)
             Picker("Тема", selection: $theme) {
                 Text("Как в системе").tag(ChatTheme.system)
                 Text("Светлая").tag(ChatTheme.light)
                 Text("Тёмная").tag(ChatTheme.dark)
             }.pickerStyle(.segmented)
-            Picker("Обои чата", selection: $wallpaper) {
-                Text("Голубой").tag(Wallpaper.sky)
-                Text("Мятный").tag(Wallpaper.mint)
-                Text("Серый").tag(Wallpaper.gray)
-            }
             Section("Размер текста сообщений") {
                 Picker("Размер текста сообщений", selection: $size) {
                     ForEach(MessageSize.allCases, id: \.self) { size in
@@ -122,9 +124,29 @@ struct AppearanceSettings: View {
                     }
                 }.pickerStyle(.segmented)
             }
-            Toggle("Показывать отметки о прочтении", isOn: $readers)
-            Toggle("Показывать, кто печатает", isOn: $showTyping)
-        }.navigationTitle("Оформление")
+            Toggle(isOn: $readers) {
+                SettingsLabel(title: "Показывать отметки о прочтении", icon: "checkmark.circle", color: .blue)
+            }
+            Toggle(isOn: $showTyping) {
+                SettingsLabel(title: "Показывать, кто печатает", icon: "ellipsis", color: .blue)
+            }
+            Section("Обои чата") {
+                HStack(spacing: 2) {
+                    ForEach(Wallpaper.allCases, id: \.self) { item in
+                        Button { wallpaper = item } label: {
+                            item.backdrop.frame(height: 118)
+                                .overlay {
+                                    if wallpaper == item {
+                                        Image(systemName: "checkmark.circle.fill").font(.title2)
+                                            .symbolRenderingMode(.palette).foregroundStyle(.white, Color.accentColor)
+                                    }
+                                }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(Text(item.title))
+                            .accessibilityAddTraits(item == wallpaper ? .isSelected : [])
+                    }
+                }.listRowInsets(EdgeInsets())
+            }
+        }.navigationTitle("Оформление").groupedScreen()
     }
 }
 
@@ -137,15 +159,29 @@ struct PrivacySettings: View {
         Form {
             LockControls()
             Section {
-                Toggle("Отправлять статус «печатает…»", isOn: $privacy.sendTyping)
-                Toggle("Отправлять публичные отметки о прочтении", isOn: $privacy.publicReceipts)
+                Toggle(isOn: $privacy.publicReceipts) {
+                    SettingsLabel(title: "Отправлять публичные отметки о прочтении", icon: "checkmark", color: .blue)
+                }
+                Toggle(isOn: $privacy.sendTyping) {
+                    SettingsLabel(title: "Отправлять статус «печатает…»", icon: "ellipsis", color: .blue)
+                }
             } footer: { Text("Когда конец чата виден полсекунды, Federra отмечает чат прочитанным. По умолчанию отметку видите только вы.") }
             .disabled(!privacy.available)
-            Button("Заблокированные пользователи", systemImage: "nosign") { blocked = true }
+            Button { blocked = true } label: {
+                SettingsLabel(title: "Заблокированные пользователи", icon: "nosign", color: .blue)
+            }.buttonStyle(.plain)
                 .sheet(isPresented: $blocked) {
                     OrganizationView(session: session, start: .blockedUsers) { _ in }
                 }
-        }.navigationTitle("Конфиденциальность")
+            Section {
+                NavigationLink { DevicesView(session: session) } label: {
+                    SettingsLabel(title: "Устройства", icon: "checkmark.shield", color: .blue)
+                }
+                NavigationLink { KeyFileView(session: session) } label: {
+                    SettingsLabel(title: "Файл ключей E2EE", icon: "key", color: .blue)
+                }
+            }
+        }.navigationTitle("Конфиденциальность").groupedScreen()
     }
 }
 
@@ -218,7 +254,7 @@ struct StorageSettings: View {
             Button("Обновить") { measure(clear: false) }
             Button("Очистить кэш", role: .destructive) { confirm = true }
         }
-        .navigationTitle("Данные и хранилище")
+        .navigationTitle("Данные и хранилище").groupedScreen()
         .disabled(busy)
         .onAppear { measure(clear: false) }
         .confirmationDialog("Очистить кэш", isPresented: $confirm, titleVisibility: .visible) {

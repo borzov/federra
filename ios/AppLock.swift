@@ -85,10 +85,12 @@ struct LockControls: View {
 
     var body: some View {
         Section {
-            Toggle("Блокировка приложения", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { enabled },
                 set: { lock.authenticate(setting: $0) }
-            )).disabled(lock.checking)
+            )) {
+                SettingsLabel(title: "Блокировка приложения", icon: "lock", color: .blue)
+            }.disabled(lock.checking)
             if let error = lock.error { Text(error).foregroundStyle(.red) }
         } footer: {
             Text("При запуске и после ухода в фон потребуется Face ID, Touch ID или код-пароль устройства.")

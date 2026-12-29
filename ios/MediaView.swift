@@ -33,10 +33,70 @@ private struct PickedSticker: Transferable {
     }
 }
 
+struct AttachmentOptions: View {
+    let session: Session
+    let room: String
+    let timeline: Timeline?
+    let photos: (Bool) -> Void
+    let file: () -> Void
+    let poll: () -> Void
+    let location: () -> Void
+    let gallery: () -> Void
+    let paste: ([NSItemProvider]) -> Void
+    @Binding var next: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var recent: [Post] = []
+
+    private func choose(_ action: @escaping () -> Void) {
+        next = action
+        dismiss()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                if !recent.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
+                        ForEach(recent) { post in
+                            MediaPreview(session: session, room: room, post: post, tile: true)
+                        }
+                    }.clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                InsetCard {
+                    option("Фото или видео", "photo") { photos(false) }
+                    option("Файл", "doc", file)
+                    option("Опрос", "chart.bar", poll)
+                    option("Геопозиция", "mappin", location)
+                    option("Стикер из фото", "face.smiling") { photos(true) }
+                    if timeline != nil { option("Медиа и файлы", "photo.stack", gallery) }
+                }
+                PasteButton(supportedContentTypes: [.data]) { providers in choose { paste(providers) } }
+            }.padding(.horizontal, 16).padding(.top, 24)
+        }.background(ChatStyle.surface)
+        .task {
+            guard let timeline else { return }
+            let items = try? await Task.detached { try timeline.galleryPage(before: nil, filter: .visual) }.value
+            if !Task.isCancelled { recent = Array((items ?? []).prefix(6)) }
+        }
+    }
+
+    private func option(_ title: LocalizedStringKey, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button { choose(action) } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).frame(width: 22).foregroundStyle(.secondary)
+                Text(title).font(.callout)
+            }.padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).overlay(alignment: .bottom) { Divider().padding(.leading, 14) }
+    }
+}
+
 struct MediaMenu: View {
     let session: Session
     let room: Chat
     let timeline: Timeline?
+    @State private var attachments = false
+    @State private var next: (() -> Void)?
     @State private var importing = false
     @State private var batch: UploadBatch?
     @Binding var sending: Bool
@@ -50,18 +110,22 @@ struct MediaMenu: View {
     @State private var selection = [PhotosPickerItem]()
 
     var body: some View {
-        Menu {
-            Button("Фото или видео", systemImage: "photo") { sticker = false; showPhotos = true }
-            Button("Файл", systemImage: "doc") { importing = true }
-            PasteButton(supportedContentTypes: [.data]) { providers in
-                prepare { try await UploadBatch.prepare(providers, load: Self.pastedFile) }
-            }
-            Button("Стикер из фото", systemImage: "face.smiling") { sticker = true; showPhotos = true }
-            Button("Геопозиция", systemImage: "mappin") { showLocation = true }
-            Button("Опрос", systemImage: "chart.bar") { showPoll = true }
-            Divider()
-            Button("Медиа и файлы", systemImage: "photo.stack") { showGallery = true }
-        } label: { Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44) }
+        Button { attachments = true } label: {
+            Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
+        }
+        .sheet(isPresented: $attachments, onDismiss: {
+            let action = next
+            next = nil
+            action?()
+        }) {
+            AttachmentOptions(session: session, room: room.id, timeline: timeline,
+                              photos: { sticker = $0; showPhotos = true }, file: { importing = true },
+                              poll: { showPoll = true }, location: { showLocation = true },
+                              gallery: { showGallery = true }, paste: { providers in
+                                  prepare { try await UploadBatch.prepare(providers, load: Self.pastedFile) }
+                              }, next: $next)
+                .presentationDetents([.fraction(0.62), .large]).presentationDragIndicator(.visible)
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             prepare {
                 try await UploadBatch.prepare(result.get()) { url in
@@ -211,10 +275,9 @@ private struct LocationComposer: View {
                 Button(String(localized: "Отправить в «\(title)»")) {
                     send(location.point)
                     dismiss()
-                }.disabled(location.waiting || location.point.isEmpty)
+                }.primaryRow().disabled(location.waiting || location.point.isEmpty)
             }
-            .navigationTitle("Геопозиция")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Геопозиция").groupedScreen()
             .toolbar { Button("Отмена") { dismiss() } }
         }
     }
@@ -241,7 +304,7 @@ struct VoiceButton: View {
             VoiceRecorder(session: session, room: room, reload: reload)
                 .onAppear { calls.recording = true }
                 .onDisappear { calls.recording = false }
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.height(245), .medium, .large]).presentationDragIndicator(.visible)
         }
     }
 }
@@ -343,32 +406,42 @@ private struct VoiceRecorder: View {
     let reload: () async -> Void
 
     var body: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "waveform.circle.fill").font(.system(size: 58)).foregroundStyle(.blue)
-                .accessibilityHidden(true)
-            Text(verbatim: room.title).font(.headline).lineLimit(1)
-            if let notice = recording.notice { Text(notice) }
-            else if let clip = recording.clip {
-                if playback.owner == owner, let player = playback.player {
-                    VoiceControls(player: player)
+        ScrollView {
+            VStack(spacing: 10) {
+                Text(verbatim: room.title).font(.headline).lineLimit(1)
+                if recording.notice == nil {
+                    HStack(spacing: 3) {
+                        ForEach(0..<36, id: \.self) { index in
+                            let i = recording.peaks.count - 36 + index
+                            let amplitude = i < 0 ? 0 : CGFloat(recording.peaks[i])
+                            Capsule().fill(Color.accentColor).frame(maxWidth: 6).frame(height: 3 + amplitude * 27)
+                        }
+                    }.frame(height: 30).accessibilityHidden(true)
+                }
+                if let notice = recording.notice { Text(notice) }
+                else if let clip = recording.clip {
+                    if playback.owner == owner, let player = playback.player {
+                        VoiceControls(player: player)
+                    } else {
+                        Button("Прослушать", systemImage: "play.fill") { play(clip) }
+                    }
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                    if sending { ProgressView() }
+                    else {
+                        Button("Отправить голосовое", systemImage: "arrow.up", action: { send(clip) })
+                            .buttonStyle(.borderedProminent)
+                    }
                 } else {
-                    Button("Прослушать", systemImage: "play.fill") { play(clip) }
+                    Text(String(format: "%d:%02d / 5:00", Int(recording.elapsed) / 60, Int(recording.elapsed) % 60))
+                        .monospacedDigit().font(.title)
+                    Button("Остановить и прослушать", systemImage: "stop.circle.fill") { recording.stop() }
+                        .buttonStyle(.borderedProminent).disabled(recording.elapsed == 0)
                 }
-                if let failure { Text(failure).foregroundStyle(.red) }
-                if sending { ProgressView() }
-                else {
-                    Button("Отправить голосовое", systemImage: "arrow.up", action: { send(clip) })
-                        .buttonStyle(.borderedProminent)
-                }
-            } else {
-                Text(String(format: "%d:%02d / 5:00", Int(recording.elapsed) / 60, Int(recording.elapsed) % 60))
-                    .monospacedDigit().font(.title)
-                Button("Остановить и прослушать", systemImage: "stop.circle.fill") { recording.stop() }
-                    .buttonStyle(.borderedProminent).disabled(recording.elapsed == 0)
-            }
-            Button("Отмена", role: .cancel) { dismiss() }
+                Button("Отмена", role: .cancel) { dismiss() }.frame(minHeight: 44)
+            }.padding(.top, 18)
         }
-        .padding()
+        .scrollBounceBehavior(.basedOnSize)
+        .padding(.horizontal)
         .disabled(sending)
         .interactiveDismissDisabled(sending)
         .task { await recording.start() }
@@ -483,11 +556,11 @@ private struct VoiceControls: View {
 }
 
 extension EnvironmentValues {
-    @Entry var mediaTransfer: () -> Transfer = { Transfer() }
+    @Entry var mediaTransfer: Transfer?
 }
 
 struct MediaPreview: View {
-    @Environment(\.mediaTransfer) private var makeTransfer
+    @Environment(\.mediaTransfer) private var mediaTransfer
     @EnvironmentObject private var playback: VoicePlayback
     @Environment(\.scenePhase) private var phase
     @State private var voiceID = UUID()
@@ -573,7 +646,7 @@ struct MediaPreview: View {
     }
 
     private func download(small: Bool) {
-        let transfer = makeTransfer()
+        let transfer = mediaTransfer ?? Transfer()
         request = transfer
         if post.media == .voice { playback.reserve(voiceID) }
         notice = nil

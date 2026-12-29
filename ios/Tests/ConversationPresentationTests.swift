@@ -38,6 +38,25 @@ private final class PreviewAccount: Session, @unchecked Sendable {
         }
         return Management(title: "Участники", rows: rows)
     }
+    override func deviceLabel() -> String { "@anna:example.org" }
+    override func devices() throws -> [DeviceInfo] {
+        [DeviceInfo(id: "TEST1", name: "iPhone 17 Pro Max", current: true, verified: true, lastSeen: nil, ip: nil),
+         DeviceInfo(id: "TEST2", name: "MacBook Pro", current: false, verified: false, lastSeen: nil, ip: nil)]
+    }
+    override func accountSlot() -> String { "0" }
+    override func accountProfiles() throws -> [AccountSummary] {
+        [AccountSummary(slot: "0", user: "@anna:example.org", device: "TEST1", name: "anna", unread: 0, muted: false, expired: false)]
+    }
+    override func cacheUsage() throws -> CacheUsage {
+        CacheUsage(images: 184_000_000, video: 57_000_000, audio: 38_000_000, files: 26_000_000)
+    }
+    override func inspectEvent(roomId: String, eventId: String) throws -> EventInspection {
+        EventInspection(eventId: eventId, roomId: roomId, versions: [], sourceJson: "{}")
+    }
+    override func fetchPinnedPosts(id: String) throws -> PinnedPosts {
+        let page = try PreviewHistory(noHandle: .init()).loadAnchored(older: false, anchor: nil)
+        return PinnedPosts(posts: page.posts, incomplete: false)
+    }
     override func typingUsers(roomId: String) -> [String] { [] }
     override func blockedUserIds() -> [String] { [] }
     override func avatarRevision(roomId: String) -> UInt64 { 0 }
@@ -130,7 +149,7 @@ final class ConversationPresentationTests: XCTestCase {
         func capture(_ name: String, _ view: some View) async throws {
             let root = view.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock())
                 .environmentObject(VoicePlayback())
-                .environment(\.mediaTransfer) { PreviewTransfer(noHandle: .init()) }.environment(\.locale, Locale(identifier: "ru_RU"))
+                .environment(\.mediaTransfer, PreviewTransfer(noHandle: .init())).environment(\.locale, Locale(identifier: "ru_RU"))
             window.rootViewController = UIHostingController(rootView: root)
             window.overrideUserInterfaceStyle = .light
             window.isHidden = false
@@ -182,6 +201,19 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Contact", ChatProfile(session: session, room: chat, rooms: [chat], online: true,
                                                  people: nil, openChat: { _ in }, timeline: history))
         try await capture("DM", preview(chat, history))
+        let photo = try session.portrait(room: "group", user: "a", request: Transfer())
+        try await capture("Accounts", AccountPicker(session: session, photos: ["0": ProfilePhoto(name: "Анна Лебедева", photo: photo)], choose: { _ in }))
+        try await capture("Attach", AttachmentOptions(session: session, room: chat.id, timeline: history, photos: { _ in },
+                                                      file: {}, poll: {}, location: {}, gallery: {}, paste: { _ in }, next: .constant(nil)))
+        try await capture("Details", MessageDetails(session: session, room: chat.id, post: item, revision: 0, people: page.people, rooms: [chat]))
+        try await capture("Pinned", NavigationStack { RoomPins(session: session, timeline: history, room: chat.id) })
+        try await capture("Devices", NavigationStack { DevicesView(session: session) })
+        try await capture("Backup", NavigationStack { BackupView(session: session) })
+        try await capture("Restore", NavigationStack { BackupView(session: session, restoring: true) })
+        try await capture("Keys", NavigationStack { KeyFileView(session: session) })
+        try await capture("Privacy", NavigationStack { PrivacySettings(session: session, privacy: ChatPrivacy(tag: nil)) })
+        try await capture("Storage", NavigationStack { StorageSettings(session: session) })
+        try await capture("Delete", NavigationStack { AccountDeletion(session: session, busy: .constant(false), completed: { _ in }) })
         try await capture("Style", NavigationStack { AppearanceSettings() })
     }
 
@@ -201,7 +233,7 @@ final class ConversationPresentationTests: XCTestCase {
         let root = NavigationStack {
             conversation.toolbar { ToolbarItem(placement: .topBarLeading) { Image(systemName: "chevron.left") } }
         }.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock()).environmentObject(VoicePlayback())
-                .environment(\.mediaTransfer) { PreviewTransfer(noHandle: .init()) }
+                .environment(\.mediaTransfer, PreviewTransfer(noHandle: .init()))
         let controller = UIHostingController(rootView: root)
         window.rootViewController = controller
         window.isHidden = false

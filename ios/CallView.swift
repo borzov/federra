@@ -209,7 +209,9 @@ struct CallOverlay: ViewModifier {
             }.font(.title2).padding(.bottom, 30)
         }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(.white)
-            .background(LinearGradient(colors: [.indigo, .black], startPoint: .topLeading, endPoint: .bottom).ignoresSafeArea())
+            .background(LinearGradient(colors: [Color(red: 0.29, green: 0.39, blue: 0.45),
+                                               Color(red: 0.08, green: 0.14, blue: 0.2)],
+                                       startPoint: .top, endPoint: .bottom).ignoresSafeArea())
             .accessibilityAddTraits(.isModal)
     }
 
@@ -233,7 +235,7 @@ struct CallOverlay: ViewModifier {
             VStack(alignment: .leading) {
                 Text(verbatim: rooms.first(where: { $0.id == call.room })?.title ?? "Element Call")
                     .lineLimit(1).font(.headline)
-                Text(verbatim: call.status).font(.subheadline).monospacedDigit()
+                Text(verbatim: call.status).font(.footnote).foregroundStyle(.secondary).monospacedDigit().lineLimit(2)
             }.accessibilityElement(children: .combine)
             Spacer()
             if calls.launch != nil && !share.active {

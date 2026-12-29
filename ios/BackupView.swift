@@ -33,7 +33,7 @@ struct BackupView: View {
                         }
                     }
                     Button(failure == nil ? String(localized: "Ключ сохранён. Создать копию") : String(localized: "Повторить настройку")) { run(.enable(draft)) }
-                        .disabled(phase != .active)
+                        .primaryRow().disabled(phase != .active)
                     Button("Назад", role: .cancel) { self.draft = nil; failure = nil }
                 }
             } else if !busy {
@@ -50,7 +50,9 @@ struct BackupView: View {
                 }
                 Section {
                     SecureField("Ключ восстановления", text: $key)
-                    Button(restoring ? String(localized: "Восстановить") : String(localized: "Восстановить или продолжить")) { run(.restore(key)) }.disabled(key.isEmpty)
+                    Button(restoring ? String(localized: "Восстановить") : String(localized: "Восстановить или продолжить")) {
+                        run(.restore(key))
+                    }.primaryRow().disabled(key.isEmpty)
                 }
                 Section {
                     NavigationLink { KeyFileView(session: session) } label: { SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue) }
@@ -61,6 +63,7 @@ struct BackupView: View {
             if let status { Text(status) }
         }
         .navigationTitle(restoring ? String(localized: "Восстановить историю") : String(localized: "Резервная копия"))
+        .groupedScreen()
         .navigationBarBackButtonHidden(busy)
         .interactiveDismissDisabled(busy)
         .disabled(busy)
@@ -151,7 +154,7 @@ struct KeyFileView: View {
             if let message { Text(message) }
         }
         .navigationTitle("Файл ключей E2EE")
-        .navigationBarTitleDisplayMode(.inline)
+        .groupedScreen()
         .disabled(operation != nil)
         .navigationBarBackButtonHidden(operation != nil)
         .interactiveDismissDisabled(operation != nil)
