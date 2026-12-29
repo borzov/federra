@@ -1,5 +1,4 @@
 // Only synthetic devices and fresh browser contexts. Never print launch URLs or event contents.
-const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -111,19 +110,29 @@ async function main() {
 if (require.main === module) main().catch(error => { console.error(error.name, error.stack?.match(/matrixrtc-media.cjs:\d+/)?.[0]); process.exitCode = 1; });
 
 function launch() {
+    const { chromium } = require("playwright-core");
     return chromium.launch({ executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: [
         "--allow-loopback-in-peer-connection", "--use-fake-device-for-media-stream",
         "--use-fake-ui-for-media-stream", "--disable-background-timer-throttling"
     ]});
 }
 
-function assertMedia(before, after, count, videos = count) {
-    for (const kind of ["audio", "video"]) {
-        assert.equal(Object.entries(after.tracks).filter(([id, [type, n, energy]]) =>
-            type === kind && n > before.tracks[id]?.[1] &&
-            (type !== "audio" || energy > before.tracks[id][2])
-        ).length, kind === "video" ? videos : count);
+function mediaDeltas(before, after) {
+    const deltas = { audio: [], video: [] };
+    for (const [id, [kind, count, energy]] of Object.entries(after.tracks)) {
+        const previous = before.tracks[id];
+        if (kind !== previous?.[0] || !(count > previous[1])) continue;
+        if (kind === "audio" && !(energy > previous[2])) continue;
+        deltas[kind].push(count - previous[1]);
     }
+    return deltas;
 }
 
-module.exports = { assertMedia, newPage, open, reader, launch, wait };
+function assertMedia(before, after, count, videos = count) {
+    const deltas = mediaDeltas(before, after);
+    assert.equal(deltas.audio.length, count);
+    assert.equal(deltas.video.length, videos);
+    return deltas;
+}
+
+module.exports = { assertMedia, mediaDeltas, newPage, open, reader, launch, wait };

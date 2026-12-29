@@ -1404,6 +1404,9 @@ fn matrix_rtc_element_web() {
     assert_eq!(output.next().unwrap().unwrap(), "ready");
     let launch = session.start_call(id.clone(), true, None).unwrap();
     writeln!(input, "{}", serde_json::json!(launch.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "stopped");
+    assert_eq!(session.call_info().unwrap().phase, CallPhase::Active);
+    writeln!(input, "true").unwrap();
     assert_eq!(output.next().unwrap().unwrap(), "leave");
     session.end_call(launch.id);
 

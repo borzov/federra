@@ -56,9 +56,11 @@ async function main() {
         const outgoing = await open(browser, await read(), 0, syntheticScreen);
         await join.click();
         const first = await elementCall(page, 1);
-        await verify([outgoing, first]);
+        await verify("outgoing", [outgoing, first]);
         await share(outgoing, first);
         await share(first, outgoing);
+        await stopVideo(outgoing, first);
+        assert.equal(await read(), true);
         await leave(first);
 
         await video.click();
@@ -66,13 +68,13 @@ async function main() {
         const caller = await elementCall(page, 1);
         process.stdout.write("dial\n");
         const incoming = await open(browser, await read(), 0);
-        await verify([incoming, caller]);
+        await verify("incoming", [incoming, caller]);
         await leave(caller);
 
         await enter(page, await read());
         const group = await Promise.all((await read()).map((url, i) => open(browser, url, i)));
         await join.click();
-        await verify([...group, await elementCall(page, 2)]);
+        await verify("group", [...group, await elementCall(page, 2)]);
     } finally {
         server.kill();
         await browser.close();
@@ -101,13 +103,33 @@ async function ready(read, videos) {
     assert.fail("Timed out waiting for remote media");
 }
 
-async function verify(clients) {
+async function verify(scenario, clients) {
     await Promise.all(clients.map(read => ready(read, clients.length - 1)));
     const sample = () => Promise.all(clients.map(read => read()));
     const before = await sample();
     await wait(4000);
     const after = await sample();
-    after.forEach((result, i) => assertMedia(before[i], result, clients.length - 1));
+    after.forEach((result, i) => {
+        const deltas = assertMedia(before[i], result, clients.length - 1);
+        console.error(scenario, "receiver", i, JSON.stringify(deltas));
+    });
+}
+
+// Keep the camera track and call alive, but detach the source from the sender.
+async function stopVideo(sender, receiver) {
+    await sender.frame.evaluate(async () => {
+        const video = pc.flatMap(c => c.getSenders()).filter(s => s.track?.kind === "video" && s.track.readyState === "live");
+        if (video.length !== 1) throw new Error("Expected one live camera");
+        await video[0].replaceTrack(null);
+    });
+    await wait(1800);
+    const before = await receiver();
+    await wait(3000);
+    const after = await receiver();
+    assertMedia(before, after, 1, 0);
+    assert.throws(() => assertMedia(before, after, 1), assert.AssertionError);
+    console.error("stopped receiver 1 video 0");
+    process.stdout.write("stopped\n");
 }
 
 async function leave(peer) {
