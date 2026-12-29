@@ -22,7 +22,7 @@ impl Recording {
         let config = device
             .default_input_config()
             .map_err(|_| ChatError::Microphone)?;
-        let rate = config.sample_rate().0;
+        let rate = config.sample_rate();
         if rate == 0 || rate > 192000 || config.channels() == 0 {
             return Err(ChatError::Microphone);
         }
@@ -84,11 +84,11 @@ where
     i16: FromSample<T>,
 {
     let channels = config.channels() as usize;
-    let limit = (config.sample_rate().0 as usize * 300).min(12_000_000);
+    let limit = (config.sample_rate() as usize * 300).min(12_000_000);
     let errors = samples.clone();
     device
         .build_input_stream(
-            &config.config(),
+            config.config(),
             move |data: &[T], _| {
                 if let Ok(mut guard) = samples.lock()
                     && let Some(buf) = guard.as_mut()
