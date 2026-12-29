@@ -1516,7 +1516,7 @@ struct Conversation: View {
                         let layout = MessageLayout(previous: index > 0 ? snapshot[index - 1] : nil, post: post, unread: unread)
                         VStack(spacing: 4) {
                             if layout.showDate {
-                                Text(layout.date, format: .dateTime.day().month(.wide))
+                                DayLabel(date: layout.date)
                                     .font(.caption.weight(.semibold)).foregroundStyle(.white)
                                     .padding(.horizontal, 12).padding(.vertical, 4)
                                     .background(Color(red: 0.25, green: 0.35, blue: 0.43).opacity(0.65), in: Capsule()).padding(.vertical, 6)

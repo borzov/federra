@@ -84,6 +84,16 @@ struct ChatTabs: View {
     }
 
     private func tab(_ value: ChatListFilter.Tab, _ title: Text) -> some View {
+        FilterTab(selected: $selected, value: value, title: title)
+    }
+}
+
+struct FilterTab<Value: Hashable>: View {
+    @Binding var selected: Value
+    let value: Value
+    let title: Text
+
+    var body: some View {
         let active = selected == value
         return Button { selected = value } label: {
             title.font(.subheadline.weight(.semibold)).lineLimit(1)

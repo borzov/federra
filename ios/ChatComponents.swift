@@ -15,6 +15,18 @@ enum ChatStyle {
     }
 }
 
+struct DayLabel: View {
+    let date: Date
+
+    var body: some View {
+        if Calendar.current.isDateInToday(date) { Text("Сегодня") }
+        else if Calendar.current.isDateInYesterday(date) { Text("Вчера") }
+        else if Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year) {
+            Text(date, format: .dateTime.day().month(.wide))
+        } else { Text(date, style: .date) }
+    }
+}
+
 struct ChatBackdrop: View {
     let wallpaper: Wallpaper
     @Environment(\.colorScheme) private var scheme
@@ -99,6 +111,7 @@ struct PersonRow: View {
     let name: String
     var activity: ContactActivity?
     var state: String?
+    var role: String?
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -118,7 +131,10 @@ struct PersonRow: View {
     }
 
     private var status: some View {
-        ContactStatus(activity: activity).font(.footnote).foregroundStyle(.secondary)
+        Group {
+            if let role { Text(verbatim: role).multilineTextAlignment(.trailing) }
+            else { ContactStatus(activity: activity) }
+        }.font(.footnote).foregroundStyle(.secondary)
     }
 }
 

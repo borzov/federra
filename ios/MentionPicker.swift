@@ -39,6 +39,9 @@ struct MentionPicker: View {
                         }
                     }
                     .padding(.horizontal, 14).background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 19))
+                    if results.count == 100 {
+                        Text("Показаны первые 100 участников. Уточните поиск.").font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else { ProgressView() }
             }.scrollDismissesKeyboard(.interactively).padding(.horizontal, 16)
         }

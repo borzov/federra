@@ -535,13 +535,13 @@ struct MediaPreview: View {
                     if request == nil && image == nil { download(small: true) }
                 }
             }
-            if let ms = post.durationMs {
+            if let ms = post.durationMs, !tile {
                 Text(String(format: "%@ · %llu:%02llu", post.media == .voice ? String(localized: "Голосовое") : String(localized: "Длительность"),
                             ms / 60000, ms / 1000 % 60)).font(.caption).monospacedDigit()
             }
             if playback.owner == voiceID, let player = playback.player {
                 VoiceControls(player: player)
-            } else if let request, openTile == nil {
+            } else if let request, openTile == nil, !tile {
                 Button("Отменить загрузку") {
                     request.cancel()
                     self.request = nil
@@ -614,61 +614,74 @@ struct MediaGallery: View {
     let session: Session
     let room: String
     let timeline: Timeline
-    @Environment(\.dismiss) private var dismiss
     @State private var items: [Post] = []
     @State private var loading = false
     @State private var status = ""
     @State private var viewer: String?
+    @State private var query = ""
     @State private var filter = GalleryFilter.visual
     @State private var more = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Медиа и файлы", selection: $filter) {
-                    Text("Медиа").tag(GalleryFilter.visual)
-                    Text("Файлы").tag(GalleryFilter.documents)
-                    Text("Аудио").tag(GalleryFilter.audio)
-                    Text("Ссылки").tag(GalleryFilter.links)
-                }.pickerStyle(.segmented).padding(.horizontal).disabled(loading)
+                ProfileBar(title: "Медиа и файлы") {
+                    NavigationLink { StorageSettings(session: session) } label: {
+                        Label("Данные и хранилище", systemImage: "internaldrive")
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44).background(ChatStyle.paper, in: Circle())
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        FilterTab(selected: $filter, value: .visual, title: Text("Медиа"))
+                        FilterTab(selected: $filter, value: .documents, title: Text("Файлы"))
+                        FilterTab(selected: $filter, value: .audio, title: Text("Аудио"))
+                        FilterTab(selected: $filter, value: .links, title: Text("Ссылки"))
+                    }.padding(.horizontal, 16)
+                }.disabled(loading)
+                Divider()
+                if filter != .visual {
+                    DirectorySearch(query: $query, placeholder: "Поиск").padding(.horizontal).padding(.top, 12)
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        let days = Dictionary(grouping: items) { galleryDay($0.timestamp) }
+                        let matches = items.filter { post in
+                            filter == .visual || query.isEmpty || (post.filename ?? post.body).localizedCaseInsensitiveContains(query)
+                                || post.sender.localizedCaseInsensitiveContains(query)
+                        }
+                        let days = Dictionary(grouping: matches) { galleryDay($0.timestamp) }
                         ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                            Text(day, style: .date).font(.headline).padding(.top, 10)
-                            let columns = Array(repeating: GridItem(.flexible(), spacing: 5, alignment: .top),
+                            DayLabel(date: day).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                                .padding(.top, 10).padding(.horizontal, 28)
+                            let columns = Array(repeating: GridItem(.flexible(), spacing: 2, alignment: .top),
                                                 count: filter == .visual ? 2 : 1)
-                            LazyVGrid(columns: columns, spacing: 5) {
+                            LazyVGrid(columns: columns, spacing: 2) {
                                 ForEach(days[day] ?? [], id: \.id) { post in
                                     if filter == .visual {
                                         MediaPreview(session: session, room: room, post: post, tile: true, openTile: { viewer = post.id })
                                     } else {
-                                        entry(post)
+                                        entry(post).padding(.horizontal, 14).background(ChatStyle.paper)
                                     }
                                 }
                             }
+                            .clipShape(RoundedRectangle(cornerRadius: filter == .visual ? 0 : 19))
+                            .padding(.horizontal, filter == .visual ? 0 : 16)
                         }
                         if loading { ProgressView().frame(maxWidth: .infinity) }
                         else if !status.isEmpty {
                             Text(status)
                             Button("Повторить") { Task { await load(before: items.last?.id) } }
-                        } else if items.isEmpty {
-                            ContentUnavailableView("Ничего не найдено", systemImage: "photo.on.rectangle")
-                        } else if more {
-                            Button("Показать более ранние") { Task { await load(before: items.last?.id) } }
+                        } else {
+                            if matches.isEmpty { ContentUnavailableView("Ничего не найдено", systemImage: "photo.on.rectangle") }
+                            if more {
+                                Button("Показать более ранние") { Task { await load(before: items.last?.id) } }
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
                         }
-                    }.padding(.horizontal)
-                }.id(filter)
-            }
-            .navigationTitle("Медиа и файлы").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    NavigationLink { StorageSettings(session: session) } label: {
-                        Label("Данные и хранилище", systemImage: "internaldrive")
                     }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
+                }.id(filter).scrollDismissesKeyboard(.interactively)
             }
+            .background(ChatStyle.surface).toolbar(.hidden, for: .navigationBar)
         }
         .fullScreenCover(isPresented: Binding(get: { viewer != nil }, set: { if !$0 { viewer = nil } })) {
             if let viewer {
@@ -677,6 +690,7 @@ struct MediaGallery: View {
             }
         }
         .task(id: filter) {
+            query = ""
             items = []
             await load(before: nil)
         }

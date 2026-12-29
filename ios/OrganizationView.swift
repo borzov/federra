@@ -44,6 +44,7 @@ struct OrganizationView: View {
     @Environment(\.openURL) private var openURL
     @State private var pages: [(action: Manage, page: Management)] = []
     @State private var photo: ProfilePhoto?
+    @State private var memberSearch = ""
     @State private var pending: Choice?
     @State private var text = ""
     @State private var busy = false
@@ -74,10 +75,20 @@ struct OrganizationView: View {
                                 photo = await loadPortrait { [session] in try session.myProfile(request: $0) }
                             }
                     }
-                    let roles = MemberBadge.orderedRoles(page.rows.compactMap(\.member))
+                    let contacts = page.rows.filter { choice in
+                        guard let member = choice.member, case .member(_, let id) = choice.action else { return false }
+                        return memberSearch.isEmpty || member.name.localizedCaseInsensitiveContains(memberSearch)
+                            || id.localizedCaseInsensitiveContains(memberSearch)
+                    }
+                    if page.rows.contains(where: { $0.member != nil }) {
+                        DirectorySearch(query: $memberSearch, placeholder: "Найти участника")
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        if contacts.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
+                    }
+                    let roles = MemberBadge.orderedRoles(contacts.compactMap(\.member))
                     rows(page.rows.filter { $0.member == nil })
                     ForEach(roles, id: \.self) { role in
-                        let members = page.rows.filter { $0.member?.role == role }
+                        let members = contacts.filter { $0.member?.role == role }
                         Section {
                             rows(members)
                         } header: { Text(verbatim: "\(role) · \(members.count)") }
@@ -90,7 +101,7 @@ struct OrganizationView: View {
             }
             .id(pages.count)
             .navigationTitle(pages.last?.page.title ?? String(localized: "Организация"))
-            .navigationBarTitleDisplayMode(.inline)
+            .groupedScreen()
             .toolbar {
                 if pending != nil || pages.count > 1 {
                     ToolbarItem(placement: .topBarLeading) {
@@ -131,15 +142,20 @@ struct OrganizationView: View {
                 } label: {
                     HStack(spacing: 12) {
                         if let member = choice.member, case .member(let room, let user) = choice.action {
-                            PersonRow(session: session, room: room, id: user, name: member.name, state: member.state)
+                            PersonRow(session: session, room: room, id: user, name: member.name, state: member.state,
+                                      role: member.rank > 0 ? member.role : nil)
                         } else {
-                            Image(systemName: choice.action.symbol).foregroundStyle(.tint).frame(width: 24)
+                            RowIcon(symbol: choice.action.symbol, color: .blue)
                             Text(verbatim: choice.label)
                         }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        if choice.member == nil {
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
                     }.frame(minHeight: 36).contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: choice.member == nil ? 7 : 0, leading: 14,
+                                          bottom: choice.member == nil ? 7 : 0, trailing: 14))
             }
         }
     }
