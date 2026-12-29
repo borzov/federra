@@ -37,7 +37,7 @@ final class Calls: ObservableObject {
     }
     @Published var request: Request?
     @Published private(set) var info: CallInfo?
-    @Published private(set) var launch: URL?
+    @Published private(set) var launch: CallLaunch?
     @Published private(set) var permissionDenied = false
     @Published var minimized = false
     @Published var recording = false
@@ -72,9 +72,9 @@ final class Calls: ObservableObject {
             }
             starting = false
             refresh(session)
-            guard let raw, raw.id == info?.id, let url = URL(string: raw.url), info?.phase.finished == false else { return }
+            guard let raw, raw.id == info?.id, URL(string: raw.url) != nil, info?.phase.finished == false else { return }
             minimized = false
-            launch = url
+            launch = raw
         }
     }
 
@@ -109,8 +109,8 @@ struct CallOverlay: ViewModifier {
                 }
             }
             .overlay {
-                if let session, let url = calls.launch {
-                    CallWindow(url: url, share: share, muteCamera: phase == .background || calls.minimized) {
+                if let session, let launch = calls.launch, let url = URL(string: launch.url) {
+                    CallWindow(url: url, widgetPort: Int(launch.widgetPort), share: share, muteCamera: phase == .background || calls.minimized) {
                         calls.stop(session)
                     }
                     .id(calls.info?.id)
@@ -134,7 +134,7 @@ struct CallOverlay: ViewModifier {
                     if let event = request.answer { system?.cancelAnswer(event) }
                 }
             } message: { _ in
-                Text("Element Call (call.element.io) будет обрабатывать ваш Matrix ID, данные устройства, комнаты и участников, а также ключи шифрования звонка.")
+                Text("Element Call 0.30.2 (GitHub) будет обрабатывать ваш Matrix ID, данные устройства, комнаты и участников, а также ключи шифрования звонка.")
             }
             .alert("Показать окно Federra участникам звонка? Будут видны и открытые чаты.", isPresented: $share.requested) {
                 Button("Отмена", role: .cancel) { share.stop() }
@@ -207,25 +207,27 @@ struct CallOverlay: ViewModifier {
 
 struct CallWindow: UIViewRepresentable {
     let url: URL
+    let widgetPort: Int
     let share: CallShare
     let muteCamera: Bool
     let failed: () -> Void
 
-    static func allows(_ destination: URL, main: Bool, launch: URL) -> Bool {
+    static func allows(_ destination: URL, main: Bool, launch: URL, widgetPort: Int) -> Bool {
         guard destination.user == nil, destination.password == nil else { return false }
         if main {
             return destination.scheme == "http" && destination.host == "127.0.0.1"
                 && destination.port == launch.port && launch.port != nil && destination.path == "/"
                 && destination.query == nil && destination.fragment == launch.fragment
         }
-        return destination.scheme == "https" && destination.host == "call.element.io"
-            && (destination.port == nil || destination.port == 443) && destination.path == "/room"
+        return destination.scheme == "http" && destination.host == "127.0.0.1"
+            && destination.port == widgetPort && widgetPort != launch.port && destination.path == "/room"
+            && destination.query == nil
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        share.install(config.userContentController)
+        share.install(config.userContentController, port: widgetPort)
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -259,7 +261,7 @@ struct CallWindow: UIViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let target = action.targetFrame, let url = action.request.url,
-                  CallWindow.allows(url, main: target.isMainFrame, launch: owner.url) else {
+                  CallWindow.allows(url, main: target.isMainFrame, launch: owner.url, widgetPort: owner.widgetPort) else {
                 decisionHandler(.cancel)
                 return
             }
@@ -270,7 +272,7 @@ struct CallWindow: UIViewRepresentable {
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
             func trusted(_ origin: WKSecurityOrigin) -> Bool {
-                origin.protocol == "https" && origin.host == "call.element.io" && [0, 443].contains(origin.port)
+                origin.protocol == "http" && origin.host == "127.0.0.1" && origin.port == owner.widgetPort
             }
             let allowed = !frame.isMainFrame && trusted(origin) && trusted(frame.securityOrigin)
                 && UIApplication.shared.applicationState == .active

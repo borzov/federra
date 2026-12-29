@@ -15,16 +15,17 @@ final class CallTests: XCTestCase {
 
     func testRestrictCallNavigation() throws {
         let launch = try XCTUnwrap(URL(string: "http://127.0.0.1:12345/#one"))
-        XCTAssertTrue(CallWindow.allows(launch, main: true, launch: launch))
+        XCTAssertTrue(CallWindow.allows(launch, main: true, launch: launch, widgetPort: 23456))
         for raw in ["http://127.0.0.1:54321/#one", "http://localhost:12345/#one",
                     "http://127.0.0.1:12345/#two", "https://call.element.io/room"] {
-            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: true, launch: launch))
+            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: true, launch: launch, widgetPort: 23456))
         }
-        XCTAssertTrue(CallWindow.allows(try XCTUnwrap(URL(string: "https://call.element.io/room#?a=1")),
-                                        main: false, launch: launch))
-        for raw in ["http://call.element.io/room", "https://call.element.io.example/room",
+        XCTAssertTrue(CallWindow.allows(try XCTUnwrap(URL(string: "http://127.0.0.1:23456/room#?a=1")),
+                                        main: false, launch: launch, widgetPort: 23456))
+        for raw in ["http://127.0.0.1:12345/room", "http://127.0.0.1:23457/room", "http://localhost:23456/room",
+                    "https://call.element.io/room", "https://call.element.io.example/room",
                     "https://call.element.io:8443/room", "https://call.element.io/", "https://a@call.element.io/room"] {
-            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: false, launch: launch))
+            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: false, launch: launch, widgetPort: 23456))
         }
     }
 
@@ -52,9 +53,9 @@ final class CallTests: XCTestCase {
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
         // Exercise the actual track adapter with a synthetic grant, without starting the recorder.
-        let adapter = CallShare.script
+        let adapter = CallShare.script(port: 23456)
             .replacingOccurrences(of: "window === top", with: "false")
-            .replacingOccurrences(of: "location.origin", with: "'https://call.element.io'")
+            .replacingOccurrences(of: "location.origin", with: "'http://127.0.0.1:23456'")
             .replacingOccurrences(of: "navigator.userActivation?.isActive", with: "true")
             .replacingOccurrences(of: "window.webkit.messageHandlers.callShare", with: "{postMessage: async () => true}")
         let result = try await web.callAsyncJavaScript("""

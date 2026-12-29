@@ -1,6 +1,7 @@
 //! Element Call controls media and MatrixRTC membership. The SDK owns the Matrix session.
 mod bridge;
 mod driver;
+mod element;
 mod line;
 pub use driver::CallLaunch;
 pub(super) use line::Line;
@@ -11,7 +12,6 @@ use matrix_sdk::widget::{
     WidgetSettings,
 };
 
-const ELEMENT: &str = "https://call.element.io";
 const MEMBERS: &str = "org.matrix.msc3401.call.member";
 
 pub(crate) fn trusted_invite(protection: crate::MessageProtection) -> bool {
@@ -108,6 +108,7 @@ impl CapabilitiesProvider for Permissions {
 
 fn settings(
     parent: &str,
+    element: &str,
     direct: bool,
     ongoing: bool,
     video: bool,
@@ -122,7 +123,7 @@ fn settings(
     };
     let settings = WidgetSettings::new_virtual_element_call_widget(
         VirtualElementCallWidgetProperties {
-            element_call_url: format!("{ELEMENT}/room"),
+            element_call_url: format!("{element}/room"),
             widget_id: uuid::Uuid::new_v4().to_string(),
             parent_url: Some(parent.into()),
             encryption: EncryptionSystem::PerParticipantKeys,
@@ -193,12 +194,16 @@ mod tests {
 
     #[test]
     fn encrypted_voice_does_not_start_video_or_skip_preview() {
-        let settings = settings("http://127.0.0.1:9999", true, false, false).unwrap();
+        let settings = settings(
+            "http://127.0.0.1:9999",
+            "http://127.0.0.1:9998",
+            true,
+            false,
+            false,
+        )
+        .unwrap();
         let url = settings.raw_url();
-        assert_eq!(
-            url.origin().ascii_serialization(),
-            "https://call.element.io"
-        );
+        assert_eq!(url.origin().ascii_serialization(), "http://127.0.0.1:9998");
         assert_eq!(url.path(), "/room");
         assert!(url.query().is_none());
         let hash = url.fragment().unwrap();

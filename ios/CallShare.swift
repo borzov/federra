@@ -18,9 +18,12 @@ final class CallShare: NSObject, ObservableObject, WKScriptMessageHandlerWithRep
     private var nextFrame: TimeInterval = 0
 
     // Expose only the display track requested by the trusted embedded call.
-    static let script = """
+    private var widgetPort: Int?
+
+    static func script(port: Int) -> String {
+        """
     (() => {
-      if (window === top || location.origin !== 'https://call.element.io' ||
+      if (window === top || location.origin !== 'http://127.0.0.1:\(port)' ||
           !navigator.mediaDevices || !HTMLCanvasElement.prototype.captureStream) return;
       const native = window.webkit.messageHandlers.callShare;
       navigator.mediaDevices.getDisplayMedia = async () => {
@@ -53,18 +56,20 @@ final class CallShare: NSObject, ObservableObject, WKScriptMessageHandlerWithRep
       };
     })();
     """
+    }
 
-    func install(_ user: WKUserContentController) {
+    func install(_ user: WKUserContentController, port: Int) {
+        widgetPort = port
         guard recorder.isAvailable else { return }
         user.addScriptMessageHandler(self, contentWorld: .page, name: "callShare")
-        user.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        user.addUserScript(WKUserScript(source: Self.script(port: port), injectionTime: .atDocumentStart, forMainFrameOnly: false))
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping (Any?, String?) -> Void) {
         let origin = message.frameInfo.securityOrigin
-        guard !message.frameInfo.isMainFrame, origin.protocol == "https",
-              origin.host == "call.element.io", [0, 443].contains(origin.port),
+        guard !message.frameInfo.isMainFrame, origin.protocol == "http",
+              origin.host == "127.0.0.1", origin.port == widgetPort,
               let action = message.body as? String else { replyHandler(nil, "Denied"); return }
         if action == "stop", web === message.webView {
             stop()

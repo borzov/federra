@@ -1,4 +1,4 @@
-use super::{CallPhase, ELEMENT, Line, Permissions, bridge::Bridge, line::now, settings};
+use super::{CallPhase, Line, Permissions, bridge::Bridge, element, line::now, settings};
 use crate::{ChatError, Session, TrustShield, tr};
 use axum::extract::ws::{Message, WebSocket};
 use matrix_sdk::{
@@ -21,6 +21,7 @@ use tokio::{
 pub struct CallLaunch {
     pub id: String,
     pub url: String,
+    pub widget_port: u16,
 }
 
 #[uniffi::export]
@@ -54,13 +55,14 @@ impl Session {
         let launch = CallLaunch {
             id: id.clone(),
             url: bridge.url(),
+            widget_port: call.url.port().ok_or(ChatError::Call)?,
         };
         let calls = feed.calls.clone();
         self.runtime.spawn(async move {
             let _guard = guard;
             let phase = tokio::select! {
                 _ = &mut stop => CallPhase::Ended,
-                result = timeout(Duration::from_secs(45), bridge.connect(ELEMENT.into())) => match result {
+                result = timeout(Duration::from_secs(45), bridge.connect(call.url.origin().ascii_serialization())) => match result {
                     Ok(Some(socket)) => call.run(socket, &calls, &id, stop).await,
                     _ => CallPhase::Failed,
                 }
@@ -102,8 +104,11 @@ impl Session {
             return None;
         }
         let bridge = Bridge::bind().await.ok()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
+        let origin = format!("http://{}", listener.local_addr().ok()?);
         let settings = settings(
             bridge.origin(),
+            &origin,
             room.direct_targets_length() > 0,
             ongoing,
             video,
@@ -116,9 +121,12 @@ impl Session {
         );
         let url = settings.generate_webview_url(room, props).await.ok()?;
         let device = self.client.device_id()?.to_owned();
+        let parent = bridge.origin().into();
         Some((
             bridge,
             Call {
+                parent,
+                listener,
                 room: room.clone(),
                 device,
                 settings,
@@ -131,6 +139,8 @@ impl Session {
 }
 
 struct Call {
+    listener: tokio::net::TcpListener,
+    parent: String,
     room: Room,
     device: ruma::OwnedDeviceId,
     settings: WidgetSettings,
@@ -301,9 +311,11 @@ impl Call {
         };
         let relay = channel.relay(socket, stop);
         let driver = driver.run(self.room.clone(), permissions);
-        tokio::pin!(relay, driver);
+        let assets = element::serve(self.listener, self.parent);
+        tokio::pin!(relay, driver, assets);
         loop {
             tokio::select! {
+                _ = &mut assets => return CallPhase::Failed,
                 _ = &mut driver => return CallPhase::Failed,
                 result = &mut relay => return result.unwrap_or(CallPhase::Failed),
                 _ = tick.tick() => {
@@ -349,7 +361,7 @@ impl Channel<'_> {
         } = self;
         let mut ending = false;
         let grace = Duration::from_secs(3);
-        let mut deadline = Instant::now() + Duration::from_secs(90);
+        let mut deadline = Instant::now() + Duration::from_secs(210);
         let mut delay = None;
 
         loop {

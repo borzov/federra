@@ -128,7 +128,7 @@
   "call_declined": "Chamada recusada",
   "call_ended": "Chamada encerrada",
   "call_missed": "Chamada perdida",
-  "call_privacy": "Element Call (call.element.io) processará seu ID Matrix, dados do dispositivo, da sala e dos participantes e as chaves de mídia.",
+  "call_privacy": "Element Call 0.30.2 (GitHub) processará seu ID Matrix, dados do dispositivo, da sala e dos participantes e as chaves de mídia.",
   "call_reconnecting": "Reconectando…",
   "call_unavailable": "Chamada criptografada indisponível. Verifique o navegador, a segurança da sala e o suporte do servidor ao MatrixRTC.",
   "camera_unavailable_check_permissions_in_settings_or": "Câmera indisponível. Verifique as permissões nos Ajustes ou cancele e use a verificação por emojis.",
