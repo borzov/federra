@@ -1372,3 +1372,83 @@ fn matrix_rtc_media() {
     }
     assert_eq!(passed, [true; 2]);
 }
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-media.sh and ELEMENT_WEB_DIR"]
+fn matrix_rtc_element_web() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let session = device(18708, "drew", dir.path(), "fixture", None);
+    wait(&session);
+    let id = session
+        .start_chat("@erin:localhost:8448".into(), None)
+        .unwrap();
+    let mut probe = Command::new("node")
+        .arg("scripts/matrixrtc-element.cjs")
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .env_remove("ELEMENT_TEST_PASSWORD")
+        .spawn()
+        .unwrap();
+    let mut input = probe.stdin.take().unwrap();
+    let mut output = BufReader::new(probe.stdout.take().unwrap()).lines();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!([id, std::env::var("ELEMENT_TEST_PASSWORD").unwrap()])
+    )
+    .unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "ready");
+    let launch = session.start_call(id.clone(), true, None).unwrap();
+    writeln!(input, "{}", serde_json::json!(launch.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "leave");
+    session.end_call(launch.id);
+
+    assert_eq!(output.next().unwrap().unwrap(), "dial");
+    pairing::until(|| {
+        session
+            .call_info()
+            .is_some_and(|c| c.phase == CallPhase::Incoming)
+    });
+    let incoming = session.call_info().unwrap();
+    let answer = session.start_call(id, true, Some(incoming.id)).unwrap();
+    writeln!(input, "{}", serde_json::json!(answer.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "leave");
+    session.end_call(answer.id);
+
+    let other = device(18708, "fran", &dir.path().join("fran"), "fixture", None);
+    wait(&other);
+    let group = session
+        .start_chat(
+            "@fran:localhost:8448 @erin:localhost:8448".into(),
+            Some("Lab".into()),
+        )
+        .unwrap();
+    pairing::until(|| {
+        other
+            .cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == group && c.invited)
+    });
+    other.respond_to_invite(group.clone(), true).unwrap();
+    writeln!(input, "{}", serde_json::json!(group)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "ready");
+    let calls = [session, other].map(|s| {
+        let launch = s.start_call(group.clone(), true, None).unwrap();
+        (s, launch)
+    });
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!(calls.each_ref().map(|(_, l)| &l.url))
+    )
+    .unwrap();
+    assert!(probe.wait().unwrap().success());
+    for (s, l) in calls {
+        s.end_call(l.id);
+    }
+}

@@ -3,7 +3,7 @@ const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function open(browser, url, index) {
+async function newPage(browser, init) {
     const context = await browser.newContext({ locale: "en-US", permissions: ["camera", "microphone"] });
     await context.route("**/*", route => {
         const dest = new URL(route.request().url());
@@ -17,6 +17,7 @@ async function open(browser, url, index) {
         return route.continue();
     });
     const page = await context.newPage();
+    if (init) await page.addInitScript(init);
     await page.addInitScript(() => {
         window.pc = [];
         const original = window.RTCPeerConnection;
@@ -27,10 +28,18 @@ async function open(browser, url, index) {
         addEventListener("message", ({ data }) => {
             if (data?.api !== "fromWidget" || data.action !== "send_to_device") return;
             for (const devices of Object.values(data.data.messages)) {
-                for (const content of Object.values(devices)) indices.add(content.media_key.index);
+                for (const content of Object.values(devices)) {
+                    const key = content.media_key ?? content.keys;
+                    if (key) indices.add(key.index);
+                }
             }
         });
     });
+    return page;
+}
+
+async function open(browser, url, index, init) {
+    const page = await newPage(browser, init);
     let missing = 0;
     page.on("console", message => { if (message.text().includes("MissingKey")) missing++; });
     await page.goto(url, {waitUntil: "domcontentloaded"});
@@ -38,29 +47,33 @@ async function open(browser, url, index) {
     const frame = page.frames()[1];
     await wait(4500 + 1700 * index);
     await frame.getByText(/Join call|Start call|Присоединиться|Начать звонок/i).first().click({ timeout: 15000 });
-    return async () => {
+    return reader(page, frame, index, () => missing);
+}
+
+function reader(page, frame, index, errors) {
+    const read = async () => {
         if (frame.isDetached()) return null;
         const tracks = await frame.evaluate(async () => {
             const result = {};
             for (const pc of window.pc) {
                 for (const stat of (await pc.getStats()).values()) {
-                    if (stat.type === "inbound-rtp") result[stat.id] = [stat.kind, stat.framesDecoded ?? stat.totalSamplesReceived];
+                    if (stat.type === "inbound-rtp") {
+                        result[stat.id] = [stat.kind, stat.framesDecoded ?? stat.totalSamplesReceived, stat.totalAudioEnergy];
+                    }
                 }
             }
             return result;
         });
         const keys = await page.evaluate(() => indices.size);
-        console.error(index, "MissingKey", missing, "indices", keys, Object.values(tracks));
+        console.error(index, "MissingKey", errors(), "indices", keys, Object.values(tracks));
         return { tracks, keys };
     };
+    return Object.assign(read, { frame });
 }
 
 async function main() {
     const urls = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-    const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: [
-        "--allow-loopback-in-peer-connection", "--use-fake-device-for-media-stream",
-        "--use-fake-ui-for-media-stream", "--disable-background-timer-throttling"
-    ]});
+    const browser = await launch();
     try {
         console.error(browser.version());
         await wait(4000);
@@ -83,11 +96,7 @@ async function main() {
             const after = await sample();
             if (count === 1) assert.equal(after[2], null);
             for (let i = 0; i <= count; i++) {
-                const rows = Object.entries(after[i].tracks);
-                for (const kind of ["audio", "video"]) {
-                    assert.equal(rows.filter(([id, [type, n]]) =>
-                        type === kind && n > before[i].tracks[id]?.[1]).length, count);
-                }
+                assertMedia(before[i], after[i], count);
                 if (count === 1) assert.ok(after[i].keys > initial[i].keys);
             }
             if (count === 2) {
@@ -99,4 +108,22 @@ async function main() {
         await browser.close();
     }
 }
-main().catch(error => { console.error(error.name, error.stack?.match(/matrixrtc-media.cjs:\d+/)?.[0]); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.name, error.stack?.match(/matrixrtc-media.cjs:\d+/)?.[0]); process.exitCode = 1; });
+
+function launch() {
+    return chromium.launch({ executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: [
+        "--allow-loopback-in-peer-connection", "--use-fake-device-for-media-stream",
+        "--use-fake-ui-for-media-stream", "--disable-background-timer-throttling"
+    ]});
+}
+
+function assertMedia(before, after, count, videos = count) {
+    for (const kind of ["audio", "video"]) {
+        assert.equal(Object.entries(after.tracks).filter(([id, [type, n, energy]]) =>
+            type === kind && n > before.tracks[id]?.[1] &&
+            (type !== "audio" || energy > before.tracks[id][2])
+        ).length, kind === "video" ? videos : count);
+    }
+}
+
+module.exports = { assertMedia, newPage, open, reader, launch, wait };
