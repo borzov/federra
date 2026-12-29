@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 
 APP_ID=${1:?Usage: $0 <APP_STORE_CONNECT_APP_ID> [VERSION]}
 package=$(cargo pkgid --locked)
+package=${package##*#}
 VERSION=${package##*@}
 [[ ${2:-$VERSION} == "$VERSION" ]] || { echo "Expected Cargo version $VERSION" >&2; exit 2; }
 PLATFORM=${PLATFORM:-MAC_OS}

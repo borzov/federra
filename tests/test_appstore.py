@@ -6,7 +6,8 @@ from pathlib import Path
 
 
 class AppStoreTests(unittest.TestCase):
-    version = subprocess.check_output(["cargo", "pkgid", "--locked"], text=True).strip().split("@")[-1]
+    package = subprocess.check_output(["cargo", "pkgid", "--locked"], text=True).strip()
+    version = package.split("#")[-1].split("@")[-1]
 
     def configure(self, scenario="ok", platform="MAC_OS"):
         with tempfile.TemporaryDirectory() as tmp:
