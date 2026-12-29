@@ -212,6 +212,44 @@ fn for_widget(data: &Value, room: &str) -> bool {
         || (data["data"]["encrypted"] == true && data["data"]["content"]["room_id"] == room)
 }
 
+// Element Web 1.12.24 publishes a legacy membershipID of user:device but
+// sends its local UUID in member.id. Element Call 0.30.2 matches all three
+// identifiers before installing a key. Leave modern and sticky keys intact.
+fn legacy_key(
+    packet: &Value,
+    room: &str,
+    active: impl FnOnce(&ruma::UserId, &ruma::DeviceId) -> bool,
+) -> Option<Value> {
+    let event = &packet["data"];
+    let content = &event["content"];
+    let member = &content["member"];
+    if packet["api"] != "toWidget"
+        || packet["action"] != "send_to_device"
+        || !for_widget(packet, room)
+        || event["type"] != "io.element.call.encryption_keys"
+        || content.get("member_id").is_some()
+        || content.get("media_key").is_some()
+        || !content["keys"].is_object()
+        || content["session"]["application"] != "m.call"
+        || content["session"]["scope"] != "m.room"
+        || content["session"]["call_id"] != ""
+        || uuid::Uuid::parse_str(member["id"].as_str()?)
+            .ok()?
+            .get_version_num()
+            != 4
+    {
+        return None;
+    }
+    let sender = ruma::UserId::parse(event["sender"].as_str()?).ok()?;
+    let device = member["claimed_device_id"].as_str()?;
+    if !active(&sender, device.into()) {
+        return None;
+    }
+    let mut adjusted = packet.clone();
+    adjusted["data"]["content"]["member"]["id"] = json!(format!("{sender}:{device}"));
+    Some(adjusted)
+}
+
 fn permitted(data: &Value, room: &Room, transports: &[RtcTransport], delay: Option<&str>) -> bool {
     let body = &data["data"];
     if matches!(
@@ -404,7 +442,10 @@ impl Channel<'_> {
                     if packet["action"] == "send_event" && let Some(id) = packet["response"]["delay_id"].as_str() {
                         delay = Some(id.to_owned());
                     }
-                    write(&mut socket, raw).await?;
+                    let adjusted = legacy_key(&packet, room.room_id().as_str(), |user, device| {
+                        room.is_device_in_active_room_call(user, device)
+                    });
+                    write(&mut socket, adjusted.map_or(raw, |p| p.to_string())).await?;
                 }
                 message = socket.recv() => {
                     let Some(Ok(Message::Text(raw))) = message else {return Err(())};
@@ -497,4 +538,44 @@ fn only_forward_encrypted_keys_for_this_room() {
     assert!(!for_widget(&packet, "!other:a"));
     packet["data"]["encrypted"] = json!(false);
     assert!(!for_widget(&packet, "!r:a"));
+}
+
+#[test]
+fn legacy_key_requires_encrypted_room_session_and_active_sender_device() {
+    let room = "!room:example.org";
+    let packet = json!({
+        "api":"toWidget", "action":"send_to_device",
+        "data":{"encrypted":true,"sender":"@peer:example.org","type":"io.element.call.encryption_keys",
+            "content":{"room_id":room,"member":{"id":uuid::Uuid::new_v4(),"claimed_device_id":"PHONE"},
+                "session":{"application":"m.call","scope":"m.room","call_id":""},
+                "keys":{"key":"fixture","index":1}}}
+    });
+    let active = |user: &ruma::UserId, device: &ruma::DeviceId| {
+        user.as_str() == "@peer:example.org" && device.as_str() == "PHONE"
+    };
+    let mut expected = packet.clone();
+    expected["data"]["content"]["member"]["id"] = json!("@peer:example.org:PHONE");
+    assert_eq!(legacy_key(&packet, room, active), Some(expected.clone()));
+    assert_eq!(legacy_key(&expected, room, active), None);
+    assert_eq!(legacy_key(&packet, "!other:example.org", active), None);
+    assert_eq!(legacy_key(&packet, room, |_, _| false), None);
+    for (pointer, value) in [
+        ("/api", json!("fromWidget")),
+        ("/action", json!("send_event")),
+        ("/data/type", json!("m.rtc.encryption_key")),
+        ("/data/encrypted", json!(false)),
+        ("/data/sender", json!("@other:example.org")),
+        ("/data/content/session/call_id", json!("different")),
+        ("/data/content/member/claimed_device_id", json!("OTHER")),
+        ("/data/content/member/id", json!("not-a-uuid")),
+    ] {
+        let mut other = packet.clone();
+        *other.pointer_mut(pointer).unwrap() = value;
+        assert_eq!(legacy_key(&other, room, active), None);
+    }
+    for field in ["member_id", "media_key"] {
+        let mut modern = packet.clone();
+        modern["data"]["content"][field] = json!("preserve");
+        assert_eq!(legacy_key(&modern, room, active), None);
+    }
 }
