@@ -468,47 +468,7 @@ struct Inbox: View {
             if !Task.isCancelled, self.session === session, let photo { profiles[session.accountSlot()] = photo }
         }
         .task { if !checked { await restore() } }
-        .task(id: session.map(ObjectIdentifier.init)) {
-            guard let session else { return }
-            privacy = ChatPrivacy(tag: session.deviceLabel())
-            await notifications.attach(session)
-            guard !Task.isCancelled, self.session === session else { return }
-            followNotice()
-            let feed = session.syncFeed()
-            var checkedRecovery = false
-            while let state = await feed.next() {
-                guard !Task.isCancelled, self.session === session else { break }
-                if state == .online && !checkedRecovery {
-                    checkedRecovery = true
-                    Task {
-                        let needed = try? await Task.detached { try session.needsRecovery() }.value
-                        if self.session === session && connection != .expired && needed == true {
-                            showRecovery = true
-                        }
-                    }
-                }
-                connection = state
-                pendingDevice = state == .online ? feed.pendingDevice() : nil
-                pendingContacts = state == .online ? session.pendingContacts() : []
-                if state == .expired {
-                    incoming = nil
-                    showRecovery = false
-                    notifications.reset()
-                    selected = nil
-                    invitation = nil
-                    showAccount = false
-                    showStart = false
-                    showSearch = false
-                    organization = nil
-                    confirmLogout = false
-                    failure = nil
-                }
-                if state != .expired {
-                    notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
-                    await refresh(session)
-                }
-            }
-        }
+        .task(id: session.map(ObjectIdentifier.init)) { await observeSession() }
         .overlay(alignment: .top) {
             if busy { ProgressView() }
             else if phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
@@ -527,6 +487,48 @@ struct Inbox: View {
                     try? await Task.sleep(for: .seconds(5))
                     if !Task.isCancelled { notifications.preview = nil }
                 }
+            }
+        }
+    }
+
+    private func observeSession() async {
+        guard let session else { return }
+        privacy = ChatPrivacy(tag: session.deviceLabel())
+        await notifications.attach(session)
+        guard !Task.isCancelled, self.session === session else { return }
+        followNotice()
+        let feed = session.syncFeed()
+        var checkedRecovery = false
+        while let state = await feed.next() {
+            guard !Task.isCancelled, self.session === session else { break }
+            if state == .online && !checkedRecovery {
+                checkedRecovery = true
+                Task {
+                    let needed = try? await Task.detached { try session.needsRecovery() }.value
+                    if self.session === session && connection != .expired && needed == true {
+                        showRecovery = true
+                    }
+                }
+            }
+            connection = state
+            pendingDevice = state == .online ? feed.pendingDevice() : nil
+            pendingContacts = state == .online ? session.pendingContacts() : []
+            if state == .expired {
+                incoming = nil
+                showRecovery = false
+                notifications.reset()
+                selected = nil
+                invitation = nil
+                showAccount = false
+                showStart = false
+                showSearch = false
+                organization = nil
+                confirmLogout = false
+                failure = nil
+            }
+            if state != .expired {
+                notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
+                await refresh(session)
             }
         }
     }
@@ -1813,20 +1815,7 @@ struct Conversation: View {
         .onChange(of: draft.text) { _, text in typing(canType && !text.isEmpty) }
         .onChange(of: canType) { _, enabled in if !enabled { typing(false) } }
         .onDisappear { typing(false) }
-        .task(id: readTargetID) {
-            guard let target = readTargetID else { return }
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            guard !Task.isCancelled, readTargetID == target else { return }
-            let visibility: ReadVisibility = privacy.publicReceipts ? .public : .private
-            let before = Date()
-            do {
-                try await Task.detached { [session, room] in
-                    try session.markRead(id: room.id, eventId: target, visibility: visibility)
-                }.value
-                lastRead = target
-                await notifications.clearRead(room: room.id, before: before, for: session)
-            } catch { return }
-        }
+        .task(id: readTargetID) { await markVisibleRead() }
         .task(id: revision) {
             let blocked = session.blockedUserIds()
             if blockedUsers != blocked {
@@ -1838,6 +1827,21 @@ struct Conversation: View {
             if timeline == nil { timeline = Timeline(session: session, room: room.id) }
             await load(older: false)
         }
+    }
+
+    private func markVisibleRead() async {
+        guard let target = readTargetID else { return }
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        guard !Task.isCancelled, readTargetID == target else { return }
+        let visibility: ReadVisibility = privacy.publicReceipts ? .public : .private
+        let before = Date()
+        do {
+            try await Task.detached { [session, room] in
+                try session.markRead(id: room.id, eventId: target, visibility: visibility)
+            }.value
+            lastRead = target
+            await notifications.clearRead(room: room.id, before: before, for: session)
+        } catch { return }
     }
 
     @ViewBuilder private var chatActions: some View {
