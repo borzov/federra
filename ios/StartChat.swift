@@ -76,7 +76,7 @@ struct StartChat: View {
                         Text(verbatim: invitation.title).font(.headline).frame(maxWidth: .infinity)
                         Text(verbatim: invitation.id).foregroundStyle(.secondary)
                     }
-                    Button("Принять") { start() }
+                    Button("Принять") { start() }.primaryRow()
                     Button("Отклонить", role: .destructive) { start(accept: false) }
                 } else {
                     if group {
@@ -111,7 +111,7 @@ struct StartChat: View {
             }
             .disabled(busy)
             .overlay { if busy { ProgressView() } }
-            .groupedScreen()
+            .groupedScreen().contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle(screenTitle)
             .toolbar {
                 if group || joining {

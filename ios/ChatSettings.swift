@@ -135,6 +135,7 @@ struct AppearanceSettings: View {
                     ForEach(Wallpaper.allCases, id: \.self) { item in
                         Button { wallpaper = item } label: {
                             item.backdrop.frame(height: 118)
+                                .overlay { Rectangle().stroke(Color.secondary.opacity(0.22), lineWidth: 1) }
                                 .overlay {
                                     if wallpaper == item {
                                         Image(systemName: "checkmark.circle.fill").font(.title2)

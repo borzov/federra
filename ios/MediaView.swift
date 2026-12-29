@@ -56,6 +56,8 @@ struct AttachmentOptions: View {
         ScrollView {
             VStack(spacing: 14) {
                 if !recent.isEmpty {
+                    Text("Медиа и файлы").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3), spacing: 2) {
                         ForEach(recent) { post in
                             MediaPreview(session: session, room: room, post: post, tile: true)

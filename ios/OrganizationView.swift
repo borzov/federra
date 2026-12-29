@@ -101,7 +101,7 @@ struct OrganizationView: View {
             }
             .id(pages.count)
             .navigationTitle(pages.last?.page.title ?? String(localized: "Организация"))
-            .groupedScreen()
+            .groupedScreen().contentMargins(.top, 8, for: .scrollContent)
             .toolbar {
                 if pending != nil || pages.count > 1 {
                     ToolbarItem(placement: .topBarLeading) {

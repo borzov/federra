@@ -191,7 +191,7 @@ struct RoomPins: View {
                                 Text(verbatim: post.protectedPreview).lineLimit(3).foregroundStyle(.primary)
                             }
                         }
-                    }
+                    }.buttonStyle(.plain)
                 }
             } else { ProgressView() }
         }

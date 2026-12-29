@@ -181,7 +181,25 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("New", StartChat(session: session, invitation: nil, rooms: [chat], online: true,
                                             revision: 1, completed: { _, _, _ in }))
         try await capture("Poll", PollForm(session: session, room: chat.id))
-        var item = try XCTUnwrap(page.posts.first)
+        var invitation = chat
+        invitation.invited = true
+        try await capture("Invite", StartChat(session: session, invitation: invitation, rooms: [], online: true,
+                                               revision: 1, completed: { _, _, _ in }))
+        try await capture("Global", HistorySearchView(account: ActiveAccount(), session: session, rooms: [chat],
+                                                       filters: SearchFilters(), open: { _ in }))
+        try await capture("Emoji", NavigationStack {
+            EmojiGrid(choose: { _ in }).navigationTitle("Вставить эмодзи").navigationBarTitleDisplayMode(.inline)
+        })
+        var item = try XCTUnwrap(page.posts[1])
+        try await capture("Forward", ForwardView(session: session, source: "source", batch: MessageBatch(posts: [item], selected: [item.id]),
+                                                 queued: { _ in }, rooms: [chat]))
+        try await capture("History", ArchiveView(hit: ArchiveHit(posts: page.posts, target: item.id), timeline: history))
+        var read = page.people
+        read.readers = try session.chatContacts().prefix(4).map(\.id)
+        for contact in try session.chatContacts() { read.names[contact.id] = contact.name }
+        var own = page.posts[0]
+        own.readerCount = 4
+        try await capture("Read", ReaderList(session: session, room: chat.id, post: own, people: read))
         item.body = "Давайте в восемь у причала?"
         item.forwardable = true
         func preview(_ chat: Chat, _ history: PreviewHistory) -> some View {
