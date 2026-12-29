@@ -154,18 +154,24 @@ struct PrivacySettings: View {
 
 extension CacheUsage {
     var total: UInt64 { images + video + audio + files }
-    var segments: [(label: String, bytes: UInt64, color: Color)] {
+    var segments: [(label: String, bytes: UInt64, color: Color, start: CGFloat, end: CGFloat)] {
         let values: [(String, UInt64, Color)] = [
             (String(localized: "Фото"), images, .blue), (String(localized: "Видео"), video, .purple),
             (String(localized: "Аудио"), audio, .orange), (String(localized: "Файлы"), files, .teal)
         ]
-        return values.filter { $0.1 > 0 }
+        var sum: UInt64 = 0
+        return values.filter { $0.1 > 0 }.map { label, bytes, color in
+            let start = CGFloat(sum) / CGFloat(total)
+            sum += bytes
+            return (label, bytes, color, start, CGFloat(sum) / CGFloat(total))
+        }
     }
 }
 
 struct StorageSettings: View {
     let session: Session
     @State private var usage: CacheUsage?
+    @State private var selected: String?
     @State private var busy = false
     @State private var status: String?
     @State private var confirm = false
@@ -175,22 +181,38 @@ struct StorageSettings: View {
             if let usage {
                 Section("Медиа из истории на устройстве") {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text(Int64(clamping: usage.total).formatted(.byteCount(style: .file))).font(.title.bold())
-                        if usage.total > 0 {
-                            GeometryReader { geometry in
-                                HStack(spacing: 0) {
-                                    ForEach(usage.segments, id: \.label) { item in
-                                        item.color.frame(width: geometry.size.width * CGFloat(item.bytes) / CGFloat(usage.total))
-                                    }
-                                }
-                            }.frame(height: 14).clipShape(Capsule()).accessibilityHidden(true)
-                        }
-                        ForEach(usage.segments, id: \.label) { item in
-                            LabeledContent {
-                                Text(Int64(clamping: item.bytes).formatted(.byteCount(style: .file)))
-                            } label: {
-                                Label { Text(item.label) } icon: { Circle().fill(item.color).frame(width: 10, height: 10) }
+                        let segments = usage.segments
+                        let current = segments.first { $0.label == selected }
+                        ZStack {
+                            Circle().stroke(.secondary.opacity(0.12), lineWidth: 16)
+                            ForEach(segments, id: \.label) { item in
+                                Circle().trim(from: item.start, to: item.end)
+                                    .stroke(item.color, lineWidth: selected == item.label ? 23 : 16)
+                                    .rotationEffect(.degrees(-90))
+                                    .onTapGesture { selected = selected == item.label ? nil : item.label }
+                                    .accessibilityHidden(true)
                             }
+                            Button { selected = nil } label: {
+                                VStack {
+                                    Text(Int64(clamping: current?.bytes ?? usage.total).formatted(.byteCount(style: .file)))
+                                        .font(.title2.bold()).minimumScaleFactor(0.6)
+                                    Text(current?.label ?? String(localized: "Медиа и файлы"))
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                }.multilineTextAlignment(.center).frame(width: 125)
+                            }.buttonStyle(.plain)
+                        }.frame(width: 174, height: 174).padding(.vertical, 16).frame(maxWidth: .infinity)
+                        ForEach(segments, id: \.label) { item in
+                            Button {
+                                selected = selected == item.label ? nil : item.label
+                            } label: {
+                                HStack {
+                                    Circle().fill(item.color).frame(width: 10, height: 10)
+                                    Text(item.label)
+                                    Spacer()
+                                    Text(Int64(clamping: item.bytes).formatted(.byteCount(style: .file))).foregroundStyle(.secondary)
+                                    if selected == item.label { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(selected == item.label ? .isSelected : [])
                         }
                     }.padding(.vertical, 8)
                 }
@@ -212,6 +234,7 @@ struct StorageSettings: View {
         busy = true
         status = nil
         usage = nil
+        selected = nil
         Task {
             defer { busy = false }
             if clear {

@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreLocation
+import ImageIO
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -492,13 +493,15 @@ struct MediaPreview: View {
     @State private var notice: String?
 
     var tile = false
+    var openTile: (() -> Void)?
 
     var body: some View {
         let visual = post.media == .photo || post.media == .sticker || post.media == .video
         VStack(alignment: .leading, spacing: 6) {
             if visual {
                 Button {
-                    if let request { request.cancel(); self.request = nil }
+                    if let openTile { openTile() }
+                    else if let request { request.cancel(); self.request = nil }
                     else { download(small: false) }
                 } label: {
                     RoundedRectangle(cornerRadius: 12).fill(.secondary.opacity(0.10))
@@ -518,7 +521,7 @@ struct MediaPreview: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-                .accessibilityLabel(request == nil ? String(localized: "Открыть") : String(localized: "Отменить загрузку"))
+                .accessibilityLabel(openTile != nil || request == nil ? String(localized: "Открыть") : String(localized: "Отменить загрузку"))
                 .accessibilityValue(Text(verbatim: post.filename ?? post.body))
                 .task(id: post.id) {
                     do { try await Task.sleep(for: .milliseconds(130)) } catch { return }
@@ -531,7 +534,7 @@ struct MediaPreview: View {
             }
             if playback.owner == voiceID, let player = playback.player {
                 VoiceControls(player: player)
-            } else if let request {
+            } else if let request, openTile == nil {
                 Button("Отменить загрузку") {
                     request.cancel()
                     self.request = nil
@@ -608,6 +611,7 @@ struct MediaGallery: View {
     @State private var items: [Post] = []
     @State private var loading = false
     @State private var status = ""
+    @State private var viewer: String?
     @State private var filter = GalleryFilter.visual
     @State private var more = false
 
@@ -630,7 +634,7 @@ struct MediaGallery: View {
                             LazyVGrid(columns: columns, spacing: 5) {
                                 ForEach(days[day] ?? [], id: \.id) { post in
                                     if filter == .visual {
-                                        MediaPreview(session: session, room: room, post: post, tile: true)
+                                        MediaPreview(session: session, room: room, post: post, tile: true, openTile: { viewer = post.id })
                                     } else {
                                         entry(post)
                                     }
@@ -657,6 +661,12 @@ struct MediaGallery: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { viewer != nil }, set: { if !$0 { viewer = nil } })) {
+            if let viewer {
+                let ordered = items.sorted { $0.timestamp > $1.timestamp }
+                GalleryViewer(session: session, room: room, timeline: timeline, posts: ordered, selected: viewer)
             }
         }
         .task(id: filter) {
@@ -696,5 +706,94 @@ struct MediaGallery: View {
             if before == nil { items = page }
             else { items.append(contentsOf: page) }
         } catch { status = String(localized: "Не удалось открыть галерею") }
+    }
+}
+
+private struct GalleryViewer: View {
+    let session: Session
+    let room: String
+    let timeline: Timeline
+    let posts: [Post]
+    @State var selected: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var context: ArchiveHit?
+    @State private var missing = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if let current = posts.first(where: { $0.id == selected }) {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: current.sender).font(.headline).lineLimit(1)
+                        Text(Date(timeIntervalSince1970: Double(current.timestamp) / 1000), format: .dateTime.day().month().year().hour().minute())
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Закрыть", systemImage: "xmark.circle.fill") { dismiss() }
+                        .labelStyle(.iconOnly).font(.title).frame(width: 44, height: 44)
+                }.padding(.horizontal)
+            }
+            TabView(selection: $selected) {
+                ForEach(posts, id: \.id) { post in
+                    Group {
+                        if post.id == selected {
+                            if post.media == .video {
+                                MediaPreview(session: session, room: room, post: post)
+                            } else { GalleryPhoto(session: session, room: room, post: post) }
+                        } else { Color.clear }
+                    }.tag(post.id)
+                }
+            }.tabViewStyle(.page(indexDisplayMode: .never))
+            if missing { Text("Исходное сообщение недоступно").font(.caption) }
+            Button("К исходному сообщению", systemImage: "bubble.left") {
+                let id = selected
+                Task {
+                    let result = try? await Task.detached { [timeline] in try timeline.archiveEvent(event: id) }.value
+                    guard selected == id else { return }
+                    context = result
+                    missing = result == nil
+                }
+            }.frame(minHeight: 44)
+        }
+        .onChange(of: selected) { missing = false }
+        .background(.black).preferredColorScheme(.dark).tint(.white)
+        .sheet(item: $context) { ArchiveView(hit: $0, timeline: timeline) }
+    }
+}
+
+private struct GalleryPhoto: View {
+    let session: Session
+    let room: String
+    let post: Post
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().accessibilityLabel(Text(verbatim: post.filename ?? post.body))
+            } else if failed {
+                Button("Повторить", systemImage: "arrow.clockwise") { retry += 1 }
+            } else { ProgressView() }
+        }
+        .task(id: retry) {
+            failed = false
+            let request = Transfer()
+            let decoded = await withTaskCancellationHandler {
+                await Task.detached { [session, room, post] () -> UIImage? in
+                    guard let data = try? request.download(session: session, id: room, eventId: post.id, preview: false),
+                          let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                                     kCGImageSourceThumbnailMaxPixelSize: 2048]
+                    guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                    return UIImage(cgImage: cg)
+                }.value
+            } onCancel: { request.cancel() }
+            guard !Task.isCancelled else { return }
+            image = decoded
+            failed = image == nil
+        }
     }
 }

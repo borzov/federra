@@ -11,6 +11,8 @@ final class PrivacyTests: XCTestCase {
         let usage = CacheUsage(images: 7, video: 0, audio: 2, files: 3)
         XCTAssertEqual(usage.segments.map(\.bytes), [7, 2, 3])
         XCTAssertEqual(usage.total, 12)
+        XCTAssertEqual(usage.segments.map(\.end), [7.0 / 12, 9.0 / 12, 1])
+        XCTAssertEqual(usage.segments.map(\.start), [0, 7.0 / 12, 9.0 / 12])
     }
 
     func testPrivacyManifestShipsInAppBundle() throws {
