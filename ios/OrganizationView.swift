@@ -6,13 +6,43 @@ struct OrganizationSelection: Identifiable {
     var id: Manage { action }
 }
 
+extension MemberBadge {
+    static func orderedRoles(_ members: [MemberBadge]) -> [String] {
+        var seen = Set<String>()
+        return members.sorted { $0.rank > $1.rank }.map(\.role).filter { seen.insert($0).inserted }
+    }
+}
+
+private extension Manage {
+    var symbol: String {
+        switch self {
+        case .folder, .tag: "folder"
+        case .archive: "archivebox"
+        case .spaces, .children, .createSpace: "square.grid.2x2"
+        case .member, .profile: "person.circle"
+        case .members: "person.2"
+        case .invite: "person.badge.plus"
+        case .moderate: "shield"
+        case .reportUser, .report, .reportMessage: "flag"
+        case .block, .blockedUsers: "nosign"
+        case .leave: "rectangle.portrait.and.arrow.right"
+        case .renameProfile, .rename: "pencil"
+        case .avatar, .removeAvatar: "camera"
+        case .external, .link: "link"
+        case .room, .open, .direct: "bubble.left"
+        default: "ellipsis.circle"
+        }
+    }
+}
+
 struct OrganizationView: View {
     let session: Session
     let start: Manage
     let openChat: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var pages = [Management]()
+    @State private var pages: [(action: Manage, page: Management)] = []
+    @State private var photo: ProfilePhoto?
     @State private var pending: Choice?
     @State private var text = ""
     @State private var busy = false
@@ -32,27 +62,24 @@ struct OrganizationView: View {
                         Button("Подтвердить") { run(choice.action, text) }
                             .disabled(choice.prompt != nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } header: { Text(verbatim: choice.label) }
-                } else if let page = pages.last {
-                    ForEach(Array(page.rows.enumerated()), id: \.offset) { _, choice in
-                        if case .block(let user, true) = choice.action {
-                            ContactVerificationLink(session: session, user: user)
-                        }
-                        if choice.action == .info {
-                            Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
-                            if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") {
-                                MatrixLinkButton(id: choice.label)
+                } else if let (action, page) = pages.last {
+                    if case .member(let room, let user) = action {
+                        RemotePortrait(session: session, room: room, user: user, name: page.title, size: 86)
+                            .frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                    } else if action == .profile {
+                        Portrait(name: photo?.name ?? session.deviceLabel(), photo: photo?.image, size: 86)
+                            .frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                            .task(id: pages.count) {
+                                photo = try? await Task.detached { [session] in try session.myProfile() }.value
                             }
-                        } else {
-                            Button {
-                                error = nil
-                                if choice.prompt != nil || choice.confirmation != nil {
-                                    pending = choice
-                                    text = ""
-                                } else {
-                                    run(choice.action)
-                                }
-                            } label: { Text(verbatim: choice.label) }
-                        }
+                    }
+                    let roles = MemberBadge.orderedRoles(page.rows.compactMap(\.member))
+                    rows(page.rows.filter { $0.member == nil })
+                    ForEach(roles, id: \.self) { role in
+                        let members = page.rows.filter { $0.member?.role == role }
+                        Section {
+                            rows(members)
+                        } header: { Text(verbatim: "\(role) · \(members.count)") }
                     }
                 }
                 if let error {
@@ -61,7 +88,7 @@ struct OrganizationView: View {
                 }
             }
             .id(pages.count)
-            .navigationTitle(pages.last?.title ?? String(localized: "Организация"))
+            .navigationTitle(pages.last?.page.title ?? String(localized: "Организация"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if pending != nil || pages.count > 1 {
@@ -83,6 +110,42 @@ struct OrganizationView: View {
         }
         .interactiveDismissDisabled(busy)
         .onAppear { if pages.isEmpty { run(start) } }
+    }
+
+    private func rows(_ choices: [Choice]) -> some View {
+        ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+            if case .block(let user, true) = choice.action {
+                ContactVerificationLink(session: session, user: user)
+            }
+            if choice.action == .info {
+                Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
+                if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") { MatrixLinkButton(id: choice.label) }
+            } else {
+                Button {
+                    error = nil
+                    if choice.prompt != nil || choice.confirmation != nil {
+                        pending = choice
+                        text = ""
+                    } else { run(choice.action) }
+                } label: {
+                    HStack(spacing: 12) {
+                        if let member = choice.member, case .member(let room, let user) = choice.action {
+                            RemotePortrait(session: session, room: room, user: user, name: member.name, size: 44)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: member.name).font(.headline)
+                                Text(verbatim: user).font(.caption).foregroundStyle(.secondary)
+                                if let state = member.state { Text(verbatim: state).font(.caption).foregroundStyle(.orange) }
+                            }
+                        } else {
+                            Image(systemName: choice.action.symbol).foregroundStyle(.tint).frame(width: 24)
+                            Text(verbatim: choice.label)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }.frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
     }
 
     private func run(_ action: Manage, _ input: String = "", file: URL? = nil) {
@@ -112,7 +175,7 @@ struct OrganizationView: View {
                 }.value
                 pending = nil
                 if page.rows.isEmpty { pages.removeAll() }
-                pages.append(page)
+                pages.append((action, page))
             } catch ChatError.Address {
                 self.error = String(localized: "Проверьте имя, Matrix ID или ссылку HTTPS.")
             } catch {

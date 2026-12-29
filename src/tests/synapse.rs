@@ -628,6 +628,9 @@ fn synapse_encrypted_round_trip() {
         .unwrap();
     let (name, thumbnail) = alice.profile_thumbnail().unwrap();
     assert_eq!(name.as_deref(), Some("Alice Smith"));
+    let profile = alice.my_profile().unwrap();
+    assert_eq!(profile.name, name);
+    assert!(profile.photo.is_some());
     let thumbnail = image::load_from_memory(&thumbnail.unwrap()).unwrap();
     assert!(thumbnail.width() <= 128 && thumbnail.height() <= 128);
     for _ in 0..10 {
@@ -818,6 +821,23 @@ fn synapse_encrypted_round_trip() {
     }
     let gallery = archive.gallery(None).unwrap();
     assert_eq!(gallery.len(), 7);
+    let visual = archive
+        .gallery_page(None, Some(crate::archive::GalleryFilter::Visual))
+        .unwrap();
+    assert!(visual.iter().any(|post| post.id == movie.id));
+    let documents = archive
+        .gallery_page(None, Some(crate::archive::GalleryFilter::Documents))
+        .unwrap();
+    assert!(
+        documents
+            .iter()
+            .any(|post| post.filename.as_deref() == Some("notes.txt"))
+    );
+    assert!(
+        documents
+            .iter()
+            .all(|post| matches!(post.media, Some(crate::MediaKind::Document)))
+    );
     assert_eq!(gallery[0].id, movie.id);
     assert!(archive.gallery(Some(movie.id.clone())).unwrap() == gallery[1..]);
     drop(archive);

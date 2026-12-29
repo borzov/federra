@@ -2,6 +2,16 @@ import XCTest
 @testable import Federra
 
 final class RoomProfileTests: XCTestCase {
+    func testMemberSectionsPreserveUserTextAndSortByRole() {
+        let members = [
+            MemberBadge(name: "А · 100", role: "Member", rank: 0, state: nil),
+            MemberBadge(name: "Б", role: "Admin", rank: 100, state: nil),
+            MemberBadge(name: "В", role: "Member", rank: 0, state: nil)
+        ]
+        XCTAssertEqual(MemberBadge.orderedRoles(members), ["Admin", "Member"])
+        XCTAssertEqual(members.first?.name, "А · 100")
+    }
+
     private let options = RoomOptions(server: "example.org", local: ["#main:example.org", "#new:example.org"],
                                       main: "#main:example.org", public: ["#alt:other.org"], listed: false,
                                       encrypted: false, access: "restricted", accessRules: ["invite", "restricted", "public"],

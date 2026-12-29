@@ -147,7 +147,16 @@ pub enum Moderation {
 }
 
 #[derive(Clone, uniffi::Record)]
+pub struct MemberBadge {
+    pub name: String,
+    pub role: String,
+    pub rank: i64,
+    pub state: Option<String>,
+}
+
+#[derive(Clone, uniffi::Record)]
 pub struct Choice {
+    pub member: Option<MemberBadge>,
     pub label: String,
     pub action: Manage,
     pub prompt: Option<String>,
@@ -167,6 +176,7 @@ impl Management {
     }
     fn row(&mut self, label: impl Into<String>, action: Manage) -> &mut Choice {
         self.rows.push(Choice {
+            member: None,
             label: label.into(),
             action,
             prompt: None,

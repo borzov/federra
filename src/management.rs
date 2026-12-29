@@ -67,6 +67,7 @@ impl Messenger {
             .unsigned_users
             .iter()
             .map(|user| Choice {
+                member: None,
                 label: format!("{} · {user} · {status}", self.sender_name(user)),
                 action: Manage::Member {
                     id: id.clone(),
@@ -1794,6 +1795,7 @@ mod tests {
                 Management {
                     title: "Test".into(),
                     rows: vec![Choice {
+                        member: None,
                         action: Manage::Invite { id },
                         label: "Invite".into(),
                         prompt: Some("ID".into()),
@@ -1970,6 +1972,7 @@ mod tests {
                 event: "$msg".into(),
             };
             let choice = Choice {
+                member: None,
                 label: "Delete".into(),
                 action: action.clone(),
                 prompt: None,
@@ -2198,6 +2201,7 @@ mod tests {
             ));
             v.manager.pending = Some((
                 Choice {
+                    member: None,
                     label: "Leave".into(),
                     action: Manage::Leave {
                         id: "!room:server".into(),
@@ -2238,6 +2242,7 @@ mod tests {
             ));
             v.manager.pending = Some((
                 Choice {
+                    member: None,
                     label: "Покинуть".into(),
                     action: Manage::Leave {
                         id: "!private:host".into(),

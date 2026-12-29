@@ -138,7 +138,18 @@ impl Session {
                     id: id.clone(),
                     user: m.user_id().to_string(),
                 },
-            );
+            )
+            .member = Some(MemberBadge {
+                name: crate::security::sanitize_display_text(m.name()),
+                role: role_name(pl.for_user(m.user_id())).into(),
+                rank: match pl.for_user(m.user_id()) {
+                    UserPowerLevel::Infinite => i64::MAX,
+                    UserPowerLevel::Int(n) => n.into(),
+                    _ => i64::MIN,
+                },
+                state: (*m.membership() != MembershipState::Join)
+                    .then(|| membership(m.membership()).to_owned()),
+            });
         }
         if pl.user_can_invite(me) {
             page.row(crate::tr::invite_someone(), Invite { id })
@@ -189,18 +200,22 @@ fn membership(state: &MembershipState) -> &'static str {
         _ => crate::tr::left(),
     }
 }
+fn role_name(level: UserPowerLevel) -> &'static str {
+    match level {
+        UserPowerLevel::Infinite => crate::tr::creator(),
+        UserPowerLevel::Int(n) => match i64::from(n) {
+            100 => crate::tr::administrator(),
+            50 => crate::tr::moderator(),
+            _ => crate::tr::member(),
+        },
+        _ => crate::tr::unknown_level(),
+    }
+}
+
 fn role(level: UserPowerLevel) -> String {
     match level {
-        UserPowerLevel::Infinite => crate::tr::creator().into(),
-        UserPowerLevel::Int(n) => format!(
-            "{} · {n}",
-            match i64::from(n) {
-                100 => crate::tr::administrator(),
-                50 => crate::tr::moderator(),
-                _ => crate::tr::member(),
-            }
-        ),
-        _ => crate::tr::unknown_level().into(),
+        UserPowerLevel::Int(n) => format!("{} · {n}", role_name(level)),
+        _ => role_name(level).into(),
     }
 }
 

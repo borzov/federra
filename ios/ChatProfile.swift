@@ -31,7 +31,18 @@ struct ChatProfile: View {
     let online: Bool
     let openChat: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var searching = false
+    @State private var recent = [Post]()
+    @State private var trust: RoomTrust?
     @State private var gallery = false
+
+    private func shortcut(_ text: LocalizedStringKey, _ icon: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.title3)
+            Text(text).font(.caption)
+        }.frame(maxWidth: .infinity, minHeight: 58).foregroundStyle(.tint)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
     @State private var destination: OrganizationSelection?
     @State private var archive: ArchiveHit?
     @State private var found: String?
@@ -43,36 +54,75 @@ struct ChatProfile: View {
     var body: some View {
         NavigationStack {
             List {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     ChatAvatar(room: room, session: session, online: online,
-                               revision: session.avatarRevision(roomId: room.id))
-                    Text(verbatim: room.title).font(.title2.bold())
-                    if let topic = room.topic { Text(verbatim: topic) }
-                    Label(room.encrypted ? String(localized: "Зашифрованный чат") : String(localized: "Чат без сквозного шифрования"),
-                          systemImage: room.encrypted ? "lock" : "lock.open")
-                        .font(.caption).foregroundStyle(.secondary)
+                               revision: session.avatarRevision(roomId: room.id), size: 92)
+                    Text(verbatim: room.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button { searching.toggle() } label: { shortcut("Поиск", "magnifyingglass") }
+                        Button { gallery = true } label: { shortcut("Медиа", "photo.on.rectangle") }
+                        if let link = matrixToUrl(id: room.id), let url = URL(string: link) {
+                            ShareLink(item: url) { shortcut("Ссылка…", "square.and.arrow.up") }
+                        }
+                    }.buttonStyle(.plain)
+                }.frame(maxWidth: .infinity).multilineTextAlignment(.center)
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                if searching, let timeline {
+                    MessageSearch(timeline: timeline, show: { archive = $0 }, found: $found)
                 }
-                .frame(maxWidth: .infinity).multilineTextAlignment(.center).listRowBackground(Color.clear)
-
                 Section {
-                    Text(verbatim: room.id).font(.caption).textSelection(.enabled)
-                    MatrixLinkButton(id: room.id)
-                    Button("Медиа и файлы", systemImage: "photo.on.rectangle") { gallery = true }
+                    if let topic = room.topic, !topic.isEmpty {
+                        Text(verbatim: topic).textSelection(.enabled)
+                    }
+                    NavigationLink {
+                        Form {
+                            if let trust {
+                                Text(verbatim: trust.detail)
+                                ForEach(trust.unsignedUsers, id: \.self) { user in
+                                    NavigationLink {
+                                        VerificationScreen(session: session, target: .contact(user))
+                                    } label: { Text(verbatim: user) }
+                                }
+                            } else { Text("Список недоступен") }
+                            DisclosureGroup("Адрес комнаты") {
+                                Text(verbatim: room.id).font(.caption).textSelection(.enabled)
+                                MatrixLinkButton(id: room.id)
+                            }
+                        }.navigationTitle("Безопасность чата")
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(room.encrypted ? String(localized: "Зашифрованный чат") : String(localized: "Чат без сквозного шифрования"))
+                                if trust?.shield == .incomplete || trust?.shield == .unverifiedDevices {
+                                    Text("Проверены не все устройства").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: { Image(systemName: room.encrypted ? "lock" : "lock.open") }
+                    }
                     RoomAlertsPicker(selection: Binding(get: { alerts ?? room.alerts }, set: setAlerts))
                         .disabled(saving)
                     if failed { Text("Не удалось изменить настройки чата.").foregroundStyle(.red) }
-                }
-                if let timeline {
-                    MessageSearch(timeline: timeline, show: { archive = $0 }, found: $found)
-                        .listRowInsets(EdgeInsets())
                 }
                 Section {
                     Button("Участники и роли", systemImage: "person.2") {
                         destination = OrganizationSelection(action: .members(id: room.id))
                     }
                     NavigationLink {
-                        RoomSettingsView(session: session, room: room, rooms: rooms)
+                        RoomSettingsView(session: session, room: room, rooms: rooms, openChat: openChat)
                     } label: { Label("Настройки комнаты", systemImage: "gearshape") }
+                }
+                Section {
+                    Button("Медиа и файлы", systemImage: "photo.on.rectangle") { gallery = true }
+                    if !recent.isEmpty {
+                        HStack(spacing: 4) {
+                            ForEach(recent, id: \.id) { post in
+                                MediaPreview(session: session, room: room.id, post: post, tile: true)
+                            }
+                        }.listRowInsets(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
+                    }
+                }
+                Section {
+                    MatrixLinkButton(id: room.id)
                     Button("Пространства", systemImage: "square.grid.2x2") {
                         destination = OrganizationSelection(action: .spaces)
                     }
@@ -83,7 +133,14 @@ struct ChatProfile: View {
             }
             .navigationTitle("Информация о чате").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() } }
-            .onAppear { if timeline == nil { timeline = Timeline(session: session, room: room.id) } }
+            .task {
+                let source = Timeline(session: session, room: room.id)
+                timeline = source
+                let photos = try? await Task.detached { try source.galleryPage(before: nil, filter: .visual) }.value
+                guard !Task.isCancelled else { return }
+                recent = Array((photos ?? []).prefix(3))
+                trust = try? await Task.detached { [session, room] in try session.roomTrust(roomId: room.id) }.value
+            }
             .sheet(isPresented: $gallery) {
                 if let timeline { MediaGallery(session: session, room: room.id, timeline: timeline) }
             }
@@ -123,6 +180,8 @@ private struct RoomSettingsView: View {
     let session: Session
     let room: Chat
     let rooms: [Chat]
+    let openChat: (String) -> Void
+    @State private var members = false
     @State private var options: RoomOptions?
     @State private var rights: GroupPermissions?
     @State private var busy = false
@@ -139,8 +198,28 @@ private struct RoomSettingsView: View {
                 Button("Обновить") { apply(nil) }
             }
             if let options {
-                if let rights, rights.avatar || rights.topic {
-                    GroupDetails(session: session, room: room, rights: rights, denied: resetAccess)
+                Section {
+                    if let rights, rights.avatar || rights.topic || rights.name {
+                        NavigationLink {
+                            Form { GroupDetails(session: session, room: room, rights: rights, denied: resetAccess) }
+                                .navigationTitle("Редактировать группу").navigationBarTitleDisplayMode(.inline)
+                        } label: {
+                            HStack {
+                                ChatAvatar(room: room, session: session, online: true, revision: session.avatarRevision(roomId: room.id))
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: room.title).font(.headline).lineLimit(2)
+                                    Text("Редактировать группу").font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    NavigationLink {
+                        Form { access(options) }.navigationTitle("Доступ").disabled(busy)
+                    } label: { Label("Доступ", systemImage: "key") }
+                    NavigationLink {
+                        Form { addresses(options) }.navigationTitle("Адреса").disabled(busy)
+                    } label: { Label("Адреса", systemImage: "at") }
+                    Button("Участники и роли", systemImage: "person.2") { members = true }
                 }
                 Section("Сквозное шифрование") {
                     if options.encrypted {
@@ -150,11 +229,12 @@ private struct RoomSettingsView: View {
                         Button("Включить шифрование") { request(.enableEncryption, options) }.disabled(options.history == "world_readable")
                     } else { Text("Чат без сквозного шифрования") }
                 }
-                access(options)
-                addresses(options)
             }
         }
-        .navigationTitle("Настройки комнаты")
+        .navigationTitle("Настройки комнаты").navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $members) {
+            OrganizationView(session: session, start: .members(id: room.id), openChat: openChat)
+        }
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
         .onAppear { if options == nil { apply(nil) } }
@@ -282,6 +362,7 @@ private struct GroupDetails: View {
     let room: Chat
     let rights: GroupPermissions
     let denied: () -> Void
+    @State private var title = ""
     @State private var topic = ""
     @State private var photo = false
     @State private var busy = false
@@ -289,6 +370,15 @@ private struct GroupDetails: View {
 
     var body: some View {
         Section {
+            if rights.name {
+                TextField("Название группы", text: $title, axis: .vertical)
+                    .onAppear { if title.isEmpty { title = room.title } }
+                if title != room.title {
+                    Button("Сохранить") {
+                        update { [session, room, title] in _ = try session.manage(action: .rename(id: room.id), input: title) }
+                    }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
             if rights.topic {
                 TextField("Описание группы", text: $topic, axis: .vertical)
                     .onAppear { topic = room.topic ?? "" }
