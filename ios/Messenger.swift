@@ -1238,7 +1238,8 @@ struct Conversation: View {
     @State private var forwarding: MessageBatch?
     @State private var discussion: DiscussionSelection?
     let revision: Int
-    @State private var history: History?
+    @State private var loaded: (page: History, rows: [(index: Int, id: String)])?
+    private var history: History? { loaded?.page }
     private var posts: [Post] { history?.posts ?? [] }
     private var pending: [PendingMessage] { history?.pending ?? [] }
     @Binding var organization: OrganizationSelection?
@@ -1332,7 +1333,8 @@ struct Conversation: View {
                         }.disabled(loading)
                     }
                     let snapshot = posts
-                    ForEach(Array(snapshot.enumerated()), id: \.element.id) { index, post in
+                    ForEach(loaded?.rows ?? [], id: \.id) { index, _ in
+                        let post = snapshot[index]
                         let unread = post.id == firstUnread
                         let layout = MessageLayout(previous: index > 0 ? snapshot[index - 1] : nil, post: post, unread: unread)
                         VStack(spacing: 4) {
@@ -1512,7 +1514,6 @@ struct Conversation: View {
         .sheet(item: $forwarding) { batch in
             ForwardView(session: session, source: room.id, batch: batch, queued: { selection.remove($0) }, rooms: rooms)
         }
-        .onChange(of: posts.map(\.id)) { _, ids in selection.formIntersection(ids) }
         .sheet(item: $inspecting) { post in
             MessageDetails(session: session, room: room.id, post: post, revision: revision)
         }
@@ -1900,7 +1901,9 @@ struct Conversation: View {
             if let reactionTarget, !page.posts.contains(where: { $0.id == reactionTarget }) {
                 self.reactionTarget = nil
             }
-            history = page
+            let rows = page.posts.enumerated().map { (index: $0.offset, id: $0.element.id) }
+            loaded = (page, rows)
+            if !selection.isEmpty { selection.formIntersection(rows.lazy.map(\.id)) }
             if position != visibleBottom { visibleBottom = position }
             loadFailed = false
         } catch { loadFailed = true }
