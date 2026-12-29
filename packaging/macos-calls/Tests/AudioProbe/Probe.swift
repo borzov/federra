@@ -39,6 +39,11 @@ private final class Probe: NSObject, RoomDelegate {
     let id: UInt64
     let local: String
     let remote: String
+    let share = TestShare()
+    let pattern = PatternDetector()
+    private var video: RemoteVideoTrack?
+    private var screen: RemoteTrackPublication?
+    var receivingScreen: Bool { screen != nil }
     let detector: Detector
     let frequency: Double
     let keys = BaseKeyProvider(options: KeyProviderOptions(
@@ -54,6 +59,39 @@ private final class Probe: NSObject, RoomDelegate {
     private var pending: Task<Int32, Never>?
     private var cleanup: Task<Void, Never>?
     private var connected = false
+    private var cancelOnReconnect = false
+    private var recovered = false
+    private var cancelledDuringReconnect = false
+
+    nonisolated func roomIsReconnecting(_ room: Room) {
+        Task { @MainActor [weak self] in
+            guard let self, self.cancelOnReconnect, room.connectionState == .reconnecting else { return }
+            self.cancelledDuringReconnect = true
+            await self.stop()
+        }
+    }
+
+    nonisolated func roomDidReconnect(_ room: Room) {
+        Task { @MainActor [weak self] in
+            guard let self, self.ready, Probe.current === self,
+                  room.localParticipant.identity?.stringValue == self.local else { return }
+            self.recovered = true
+        }
+    }
+
+    func reconnect(ending: Bool) async -> Int32 {
+        recovered = false
+        cancelOnReconnect = ending
+        do { try await room.debug_simulate(scenario: .fullReconnect) }
+        catch { if !cancelledDuringReconnect { return -8 } }
+        for _ in 0..<100 {
+            if ending && cancelledDuringReconnect && Probe.current == nil && room.connectionState == .disconnected { return 0 }
+            if !ending && recovered && ready && room.connectionState == .connected { return 0 }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return -8
+    }
+
     private var keyed = false
 
     init(_ id: UInt64, local: String, remote: String) {
@@ -70,8 +108,15 @@ private final class Probe: NSObject, RoomDelegate {
                           didSubscribeTrack publication: RemoteTrackPublication) {
         Task { @MainActor [weak self] in
             guard let self, self.cleanup == nil, Probe.current === self,
-                  participant.identity?.stringValue == self.remote,
-                  let audio = publication.track as? RemoteAudioTrack else { return }
+                  participant.identity?.stringValue == self.remote else { return }
+            if publication.source == .screenShareVideo, let video = publication.track as? RemoteVideoTrack {
+                self.detachScreen()
+                self.screen = publication
+                self.video = video
+                video.add(videoRenderer: self.pattern)
+                return
+            }
+            guard let audio = publication.track as? RemoteAudioTrack else { return }
             self.track?.remove(audioRenderer: self.detector)
             self.publication = publication
             self.track = audio
@@ -82,13 +127,20 @@ private final class Probe: NSObject, RoomDelegate {
     nonisolated func room(_ room: Room, participant: RemoteParticipant,
                           didUnsubscribeTrack publication: RemoteTrackPublication) {
         Task { @MainActor [weak self] in
-            guard let self, self.publication === publication else { return }
-            self.detach()
+            guard let self else { return }
+            if self.screen === publication { self.detachScreen() }
+            if self.publication === publication { self.detach() }
         }
     }
 
     nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
         Task { @MainActor [weak self] in await self?.stop() }
+    }
+
+    private func detachScreen() {
+        video?.remove(videoRenderer: pattern)
+        video = nil
+        screen = nil
     }
 
     private func detach() {
@@ -101,6 +153,8 @@ private final class Probe: NSObject, RoomDelegate {
         if let cleanup { return await cleanup.value }
         pending?.cancel()
         tone?.cancel()
+        share.cancel()
+        detachScreen()
         detach()
         let cleanup = Task { [pending, tone, room] in
             _ = await pending?.value
@@ -142,6 +196,17 @@ private final class Probe: NSObject, RoomDelegate {
             keyed = true
         }
         return 0
+    }
+
+    func setShare(_ enabled: Bool) async -> Int32 {
+        guard ready, keyed else { return -5 }
+        return await run {
+            do {
+                if enabled { try await self.share.start(self.room.localParticipant) }
+                else { try await self.share.stop(self.room.localParticipant) }
+                return 0
+            } catch { return -6 }
+        }
     }
 
     func publish() async -> Int32 {
@@ -252,5 +317,37 @@ public func rtc_stop(attempt: UInt64) -> Int32 {
         guard probe.id == attempt else { return -2 }
         await probe.stop()
         return 0
+    }
+}
+
+@_cdecl("rtc_share")
+public func rtc_share(attempt: UInt64, enabled: Int32) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt else { return -2 }
+        return await probe.setShare(enabled == 1)
+    }
+}
+
+@_cdecl("rtc_changes")
+public func rtc_changes(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt, probe.ready else { return -2 }
+        return probe.pattern.count
+    }
+}
+
+@_cdecl("rtc_reconnect")
+public func rtc_reconnect(attempt: UInt64, end: Int32) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt, probe.ready else { return -2 }
+        return await probe.reconnect(ending: end == 1)
+    }
+}
+
+@_cdecl("rtc_screen")
+public func rtc_screen(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt, probe.ready else { return -2 }
+        return probe.receivingScreen ? 1 : 0
     }
 }

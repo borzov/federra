@@ -13,6 +13,10 @@ unsafe extern "C" {
     ) -> i32;
     fn rtc_key(id: u64, local: i32, index: i32, bytes: *const u8) -> i32;
     fn rtc_publish(id: u64) -> i32;
+    fn rtc_share(id: u64, enabled: i32) -> i32;
+    fn rtc_reconnect(id: u64, end: i32) -> i32;
+    fn rtc_screen(id: u64) -> i32;
+    fn rtc_changes(id: u64) -> i32;
     fn rtc_heard(id: u64) -> i32;
     fn rtc_stop(id: u64) -> i32;
 }
@@ -55,6 +59,12 @@ fn run() -> Option<()> {
                     )
                 }
                 ["publish"] => rtc_publish(id),
+                ["share"] => rtc_share(id, 1),
+                ["unshare"] => rtc_share(id, 0),
+                ["reconnect"] => rtc_reconnect(id, 0),
+                ["cancel"] => rtc_reconnect(id, 1),
+                ["screen"] => rtc_screen(id),
+                ["changes"] => rtc_changes(id),
                 ["heard"] => rtc_heard(id),
                 ["stop"] => rtc_stop(id),
                 ["quit"] => return Some(()),

@@ -1712,6 +1712,11 @@ fn matrix_rtc_native_audio() {
             assert!((0..6).any(|_| sample() >= 10));
             assert!(probe.command("heard") > before + 10);
         }
+        assert_eq!(probe.command("reconnect"), 0);
+        let restored = probe.command("heard");
+        assert!(restored > 0);
+        assert!((0..6).any(|_| sample() >= 10));
+        assert!(probe.command("heard") > restored + 10);
         if incoming {
             // A second Matrix device enters the same call and leaves. Only the original remains.
             let other = self::device(18708, "native", &dir.path().join("other"), "fixture", None);
@@ -1877,6 +1882,7 @@ fn matrix_rtc_native_sticky() {
                 key,
             ))
         };
+        assert_eq!(probes[caller].command("share"), -5);
         for i in 0..2 {
             let mut key = Key::default();
             getrandom::fill(key.as_mut()).unwrap();
@@ -1886,7 +1892,10 @@ fn matrix_rtc_native_sticky() {
             send(i, &attempts[i], &key).unwrap();
             send(i, &attempts[i], &key).unwrap();
         }
+        assert_eq!(probes[caller].command("share"), 0);
+        pairing::until(|| probes[callee].command("screen") == 1);
         std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(probes[callee].command("changes"), 0);
         for i in 0..2 {
             assert_eq!(probes[i].command("heard"), 0);
             let index = rx[i].recv_timeout(Duration::from_secs(8)).unwrap();
@@ -1896,10 +1905,27 @@ fn matrix_rtc_native_sticky() {
             assert!(sides[i].take_media_key(&attempts[i], index).is_none());
             probes[i].install("remote", index, &key);
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(3));
         for probe in &mut probes {
             assert!(probe.command("heard") > 10);
         }
+        let changes = probes[callee].command("changes");
+        assert!(changes >= 3);
+        assert_eq!(probes[caller].command("reconnect"), 0);
+        let before = probes.each_mut().map(|p| p.command("heard"));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(probes[callee].command("changes") > changes + 2);
+        for i in 0..2 {
+            assert!(probes[i].command("heard") > before[i] + 10);
+        }
+        assert_eq!(probes[callee].command("screen"), 1);
+        assert_eq!(probes[caller].command("unshare"), 0);
+        pairing::until(|| probes[callee].command("screen") == 0);
+        let stopped = probes[callee].command("changes");
+        let audio = probes[callee].command("heard");
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(probes[callee].command("changes"), stopped);
+        assert!(probes[callee].command("heard") > audio + 10);
         // Hold a delivery across hangup. Neither side may consume it afterwards.
         for i in 0..2 {
             let mut pending = Key::default();
@@ -1919,6 +1945,8 @@ fn matrix_rtc_native_sticky() {
         for inbox in &rx {
             assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
         }
+        assert_eq!(probes[caller].command("cancel"), 0);
+        assert_eq!(probes[caller].command("heard"), -2);
         for mut probe in probes {
             assert_eq!(probe.command("stop"), 0);
             probe.quit();
