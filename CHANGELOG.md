@@ -33,6 +33,9 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- Start on iOS with the Federra raven and choose sign-in or registration. Review the Matrix server before entering credentials.
+- Open chat actions from one menu, jump from a reply to its source and browse room details, members by role, pins and access rules. Shared media uses a two-column grid grouped by day.
+- Review the active profile, appearance, storage, devices and call permissions on iOS.
 - After consent, Federra downloads Element Call 0.30.2 from GitHub and verifies it before use. On macOS and Windows, Federra rechecks the cached copy after restarting to avoid another download.
 - Reuse message indexes while scrolling on iOS and keep the current selection when new messages arrive.
 - Replace the mobile bottom tab bar in the desktop sidebar with a compact macOS profile footer, surface custom chat folders directly in the sidebar tab strip, and enforce a `420×480` minimum main window size.
@@ -44,6 +47,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Keep long iOS chat titles clear of toolbar controls and fetch earlier messages as the conversation scrolls or when the first page is too short.
+- Show available Matrix profile photos and names in the iOS account picker and conversations. Request media previews automatically and show contact activity only when available.
 - Recheck the active chat and app lock before opening a notification on iOS. A duplicate response no longer dismisses a newer preview.
 - Stop sharing the Federra window when the iOS call view closes and ignore late CallKit callbacks after cancellation or an account switch.
 - Save a numbered copy of desktop attachments when the destination exists. Report download and save failures separately and retry after token renewal.
