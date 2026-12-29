@@ -205,15 +205,45 @@ impl Timeline {
     }
 }
 
+#[derive(uniffi::Enum)]
+pub enum GalleryFilter {
+    Visual,
+    Documents,
+    Audio,
+    Links,
+}
+
 #[uniffi::export]
 impl Timeline {
     pub fn gallery(&self, before: Option<String>) -> Result<Vec<Post>, ChatError> {
+        self.gallery_page(before, None)
+    }
+
+    pub fn gallery_page(
+        &self,
+        before: Option<String>,
+        filter: Option<GalleryFilter>,
+    ) -> Result<Vec<Post>, ChatError> {
         let mut started = before.is_none();
         let mut items = Vec::new();
         self.session.runtime.block_on(self.scan(|post, _| {
             if !started {
                 started = Some(&post.id) == before.as_ref();
-            } else if post.media.is_some() {
+            } else if match filter {
+                None => post.media.is_some(),
+                Some(GalleryFilter::Visual) => matches!(
+                    post.media,
+                    Some(MediaKind::Photo | MediaKind::Sticker | MediaKind::Video)
+                ),
+                Some(GalleryFilter::Documents) => matches!(post.media, Some(MediaKind::Document)),
+                Some(GalleryFilter::Audio) => {
+                    matches!(post.media, Some(MediaKind::Voice | MediaKind::Audio))
+                }
+                Some(GalleryFilter::Links) => post
+                    .spans
+                    .iter()
+                    .any(|span| span.link.is_some() && !span.spoiler && !span.code),
+            } {
                 items.push(post);
             }
             items.len() == PAGE

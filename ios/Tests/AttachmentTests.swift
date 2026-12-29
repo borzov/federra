@@ -5,6 +5,13 @@ import XCTest
 @testable import Federra
 
 final class AttachmentTests: XCTestCase {
+    func testGalleryGroupsByLocalDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 3600)!
+        XCTAssertEqual(galleryDay(23 * 3600_000, calendar: calendar), galleryDay(25 * 3600_000, calendar: calendar))
+        XCTAssertNotEqual(galleryDay(22 * 3600_000, calendar: calendar), galleryDay(23 * 3600_000, calendar: calendar))
+    }
+
     @MainActor
     func testKeyPickerCleanupPreservesSavedCopy() throws {
         let file = KeyFilePicker.file

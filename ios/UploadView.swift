@@ -65,8 +65,13 @@ struct UploadView: View {
         NavigationStack {
             List {
                 Section {
-                    Text(verbatim: room.title).font(.headline)
-                    Text(verbatim: room.id).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        ChatAvatar(room: room, session: session, online: true, revision: nil, size: 42)
+                        VStack(alignment: .leading) {
+                            Text(verbatim: room.title).font(.headline)
+                            Text(verbatim: room.id).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if let limit {
                         Text(String(localized: "Сервер · ") + Int64(limit).formatted(.byteCount(style: .file)))
                             .foregroundStyle(batch.exceeds(limit: limit) ? Color.red : .secondary)
@@ -77,7 +82,7 @@ struct UploadView: View {
                 } header: { Text("Получатель") }
                 Section {
                     ForEach(batch.items) { item in
-                        UploadRow(item: item, limit: limit) {
+                        UploadRow(item: item, limit: limit, large: batch.items.count == 1) {
                             batch.items.removeAll { $0.id == item.id }
                             if batch.items.isEmpty { dismiss() }
                         }
@@ -133,16 +138,23 @@ struct UploadView: View {
 private struct UploadRow: View {
     @Bindable var item: UploadItem
     let limit: UInt64?
+    let large: Bool
     let remove: () -> Void
     @State private var focused = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if large, let thumbnail = item.thumbnail {
+                Image(uiImage: thumbnail).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 280)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
             HStack {
+                if !large || item.thumbnail == nil {
                 Group {
                     if let thumbnail = item.thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
                     else { Image(systemName: "doc").font(.title2).foregroundStyle(.secondary) }
                 }.frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 VStack(alignment: .leading) {
                     Text(verbatim: item.file.filename()).lineLimit(2).truncationMode(.middle)
                     Text(Int64(item.file.size()).formatted(.byteCount(style: .file))).font(.caption)

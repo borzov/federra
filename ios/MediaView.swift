@@ -203,7 +203,7 @@ private struct LocationComposer: View {
             Form {
                 Section("Широта, долгота") {
                     TextField("55.75, 37.61", text: $location.point).keyboardType(.numbersAndPunctuation)
-                    Button("Определить мою геопозицию", action: location.locate)
+                    Button("Определить мою геопозицию", systemImage: "location.fill", action: location.locate)
                     if location.waiting { ProgressView() }
                 }.disabled(location.waiting)
                 if let failure = location.failure { Text(failure) }
@@ -341,6 +341,8 @@ private struct VoiceRecorder: View {
 
     var body: some View {
         VStack(spacing: 18) {
+            Image(systemName: "waveform.circle.fill").font(.system(size: 58)).foregroundStyle(.blue)
+                .accessibilityHidden(true)
             Text(verbatim: room.title).font(.headline).lineLimit(1)
             if let notice = recording.notice { Text(notice) }
             else if let clip = recording.clip {
@@ -489,24 +491,43 @@ struct MediaPreview: View {
     @State private var request: Transfer?
     @State private var notice: String?
 
+    var tile = false
+
     var body: some View {
-        VStack(alignment: .leading) {
+        let visual = post.media == .photo || post.media == .sticker || post.media == .video
+        VStack(alignment: .leading, spacing: 6) {
+            if visual {
+                Button {
+                    if let request { request.cancel(); self.request = nil }
+                    else { download(small: false) }
+                } label: {
+                    RoundedRectangle(cornerRadius: 12).fill(.secondary.opacity(0.10))
+                        .aspectRatio(tile ? 1 : 4.0 / 3, contentMode: .fit)
+                        .frame(maxWidth: tile ? .infinity : 250)
+                        .overlay {
+                            if let image {
+                                if tile { Image(uiImage: image).resizable().scaledToFill() }
+                                else { Image(uiImage: image).resizable().scaledToFit() }
+                            } else if request != nil { ProgressView() }
+                            else { Image(systemName: "arrow.down.circle").font(.title) }
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if post.media == .video {
+                                Image(systemName: "play.fill").padding(8).background(.ultraThinMaterial, in: Circle()).padding(6)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .accessibilityLabel(request == nil ? String(localized: "Открыть") : String(localized: "Отменить загрузку"))
+                .accessibilityValue(Text(verbatim: post.filename ?? post.body))
+                .task(id: post.id) {
+                    do { try await Task.sleep(for: .milliseconds(130)) } catch { return }
+                    if request == nil && image == nil { download(small: true) }
+                }
+            }
             if let ms = post.durationMs {
                 Text(String(format: "%@ · %llu:%02llu", post.media == .voice ? String(localized: "Голосовое") : String(localized: "Длительность"),
                             ms / 60000, ms / 1000 % 60)).font(.caption).monospacedDigit()
-            }
-            if post.media == .photo || post.media == .sticker {
-                // Keep the same space while the user requests a thumbnail and after it arrives.
-                ZStack {
-                    if let image {
-                        Image(uiImage: image).resizable().scaledToFit()
-                    } else {
-                        Button("Миниатюра", systemImage: "photo") { download(small: true) }
-                            .disabled(request != nil)
-                    }
-                }
-                .frame(maxWidth: 240).frame(height: 180)
-                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
             if playback.owner == voiceID, let player = playback.player {
                 VoiceControls(player: player)
@@ -516,7 +537,7 @@ struct MediaPreview: View {
                     self.request = nil
                     if playback.owner == voiceID { playback.stop() }
                 }
-            } else {
+            } else if !visual {
                 Button(post.media == .voice || post.media == .audio ? String(localized: "Прослушать") : String(localized: "Открыть")) {
                     download(small: false)
                 }
@@ -550,7 +571,8 @@ struct MediaPreview: View {
             defer { if request === transfer { request = nil } }
             do {
                 let data = try await Task.detached { [session, room, post] in
-                    let data = try transfer.download(session: session, id: room, eventId: post.id, preview: small)
+                    if small { return try transfer.previewTile(session: session, id: room, eventId: post.id) }
+                    let data = try transfer.download(session: session, id: room, eventId: post.id, preview: false)
                     if post.media == .voice && data.starts(with: "OggS".utf8) { return try opusToWav(data: data) }
                     return data
                 }.value
@@ -565,12 +587,17 @@ struct MediaPreview: View {
                 preview = url
             } catch ChatError.Cancelled {} catch {
                 guard request === transfer else { return }
+                if small { return }
                 if playback.owner == voiceID { playback.stop() }
                 notice = (error as? ChatError).map { errorMessage(error: $0) }
                     ?? String(localized: "Не удалось открыть вложение.")
             }
         }
     }
+}
+
+func galleryDay(_ timestamp: UInt64, calendar: Calendar = .current) -> Date {
+    calendar.startOfDay(for: Date(timeIntervalSince1970: Double(timestamp) / 1000))
 }
 
 struct MediaGallery: View {
@@ -581,51 +608,93 @@ struct MediaGallery: View {
     @State private var items: [Post] = []
     @State private var loading = false
     @State private var status = ""
+    @State private var filter = GalleryFilter.visual
+    @State private var more = false
 
     var body: some View {
         NavigationStack {
-            List {
-                if loading { ProgressView() }
-                if !status.isEmpty { Text(status) }
-                if items.isEmpty && !loading { Text("В локальной истории нет вложений.") }
-                ForEach(items, id: \.id) { post in
-                    VStack(alignment: .leading) {
-                        Text(verbatim: post.filename ?? post.body).lineLimit(2)
-                        Text(verbatim: post.sender).font(.caption).foregroundStyle(.secondary)
-                        MediaPreview(session: session, room: room, post: post)
-                    }
-                }
-                if items.count == 50 {
-                    Button("Показать более ранние") { Task { await load(before: items.last?.id) } }
-                }
-                if !items.isEmpty { Button("К последним") { Task { await load(before: nil) } } }
+            VStack(spacing: 0) {
+                Picker("Медиа и файлы", selection: $filter) {
+                    Text("Медиа").tag(GalleryFilter.visual)
+                    Text("Файлы").tag(GalleryFilter.documents)
+                    Text("Аудио").tag(GalleryFilter.audio)
+                    Text("Ссылки").tag(GalleryFilter.links)
+                }.pickerStyle(.segmented).padding(.horizontal).disabled(loading)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        let days = Dictionary(grouping: items) { galleryDay($0.timestamp) }
+                        ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                            Text(day, style: .date).font(.headline).padding(.top, 10)
+                            let columns = Array(repeating: GridItem(.flexible(), spacing: 5, alignment: .top),
+                                                count: filter == .visual ? 2 : 1)
+                            LazyVGrid(columns: columns, spacing: 5) {
+                                ForEach(days[day] ?? [], id: \.id) { post in
+                                    if filter == .visual {
+                                        MediaPreview(session: session, room: room, post: post, tile: true)
+                                    } else {
+                                        entry(post)
+                                    }
+                                }
+                            }
+                        }
+                        if loading { ProgressView().frame(maxWidth: .infinity) }
+                        else if !status.isEmpty {
+                            Text(status)
+                            Button("Повторить") { Task { await load(before: items.last?.id) } }
+                        } else if items.isEmpty {
+                            ContentUnavailableView("Ничего не найдено", systemImage: "photo.on.rectangle")
+                        } else if more {
+                            Button("Показать более ранние") { Task { await load(before: items.last?.id) } }
+                        }
+                    }.padding(.horizontal)
+                }.id(filter)
             }
-            .disabled(loading)
-            .navigationTitle("Медиа и файлы")
+            .navigationTitle("Медиа и файлы").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("Очистить кэш") {
-                    Task {
-                        do {
-                            try await Task.detached { [session] in try session.clearMediaCache() }.value
-                            status = String(localized: "Кэш вложений очищен")
-                            items = []
-                            await load(before: nil)
-                        } catch { status = String(localized: "Не удалось очистить кэш") }
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink { StorageSettings(session: session) } label: {
+                        Label("Данные и хранилище", systemImage: "internaldrive")
                     }
                 }
-                Button("Готово") { dismiss() }
+                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
             }
-        }.task { await load(before: nil) }
+        }
+        .task(id: filter) {
+            items = []
+            await load(before: nil)
+        }
+    }
+
+    private func entry(_ post: Post) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: filter == .links ? "link" : filter == .audio ? "waveform" : "doc.fill")
+                .font(.title2).foregroundStyle(.blue).frame(width: 44, height: 44)
+                .background(.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 4) {
+                if filter == .links { RichText(post: post) }
+                else {
+                    Text(verbatim: post.filename ?? post.body).font(.headline).lineLimit(2).truncationMode(.middle)
+                    MediaPreview(session: session, room: room, post: post)
+                }
+                Text(verbatim: post.sender).font(.caption).foregroundStyle(.secondary)
+                Divider()
+            }
+        }.padding(.vertical, 5)
     }
 
     private func load(before: String?) async {
         guard !loading else { return }
         loading = true
+        status = ""
         defer { loading = false }
         do {
-            let page = try await Task.detached { [timeline] in try timeline.gallery(before: before) }.value
-            if page.isEmpty && before != nil { status = String(localized: "Достигнуто начало истории") }
-            else { items = page }
+            let page = try await Task.detached { [timeline, filter] in
+                try timeline.galleryPage(before: before, filter: filter)
+            }.value
+            guard !Task.isCancelled else { return }
+            more = page.count == 50 && page.last?.id != before
+            if before == nil { items = page }
+            else { items.append(contentsOf: page) }
         } catch { status = String(localized: "Не удалось открыть галерею") }
     }
 }

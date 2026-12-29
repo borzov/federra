@@ -20,7 +20,7 @@ struct PollForm: View {
         NavigationStack {
             Form {
                 Section("Вопрос") {
-                    TextField("Что хотите узнать?", text: $question, axis: .vertical)
+                    TextField("Что хотите узнать?", text: $question, axis: .vertical).font(.title3.weight(.medium))
                 }
                 Section("Варианты ответа") {
                     ForEach(answers.indices, id: \.self) { i in
@@ -29,11 +29,11 @@ struct PollForm: View {
                         if answers.count - offsets.count >= 2 { answers.remove(atOffsets: offsets) }
                     }
                     if answers.count < 20 {
-                        Button("Добавить вариант") { answers.append("") }
+                        Button("Добавить вариант", systemImage: "plus.circle.fill") { answers.append("") }
                     }
                 }
                 Toggle(String(localized: "Показать результаты только после завершения"), isOn: $hideResults)
-                Text("Один вариант ответа. Голосование не анонимное.")
+                Label("Один вариант ответа. Голосование не анонимное.", systemImage: "person.2").font(.footnote).foregroundStyle(.secondary)
                 if failed { Text("Не удалось создать опрос. Проверьте соединение и права в комнате.").foregroundStyle(.red) }
             }
             .disabled(busy)

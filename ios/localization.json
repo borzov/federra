@@ -6,6 +6,10 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "audio": "Аудио",
+    "files": "Файлы",
+    "gallery_links": "Ссылки",
+    "gallery_visual": "Медиа",
     "incomplete_device_check": "Проверены не все устройства",
     "chat_menu": "Меню чата",
     "contact_online": "В сети",

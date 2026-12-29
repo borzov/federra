@@ -433,6 +433,15 @@ impl Transfer {
     pub fn cancel(&self) {
         self.0.notify_one();
     }
+    pub fn preview_tile(
+        &self,
+        session: Arc<Session>,
+        id: String,
+        event_id: String,
+    ) -> Result<Vec<u8>, ChatError> {
+        self.fetch_mode(&session, id, event_id, Download::Inline)
+    }
+
     pub fn download(
         &self,
         session: Arc<Session>,
@@ -451,18 +460,40 @@ impl Transfer {
         event_id: String,
         preview: bool,
     ) -> Result<Vec<u8>, ChatError> {
+        self.fetch_mode(
+            session,
+            id,
+            event_id,
+            if preview {
+                Download::Preview
+            } else {
+                Download::Original
+            },
+        )
+    }
+
+    fn fetch_mode(
+        &self,
+        session: &Session,
+        id: String,
+        event_id: String,
+        mode: Download,
+    ) -> Result<Vec<u8>, ChatError> {
         let room = session.joined(&id)?;
         let target = EventId::parse(event_id).map_err(|_| ChatError::Download)?;
-        session.runtime.block_on(async {
-            tokio::select! {
-                biased;
-                _=self.0.notified()=>Err(ChatError::Cancelled),
-                result=fetch(session,&room,&target,if preview {Download::Preview} else {Download::Original})=>result,
-            }
-        }).map_err(|error| match error {
-            ChatError::Attachment => ChatError::Download,
-            other => other,
-        })
+        session
+            .runtime
+            .block_on(async {
+                tokio::select! {
+                    biased;
+                    _=self.0.notified()=>Err(ChatError::Cancelled),
+                    result=fetch(session,&room,&target,mode)=>result,
+                }
+            })
+            .map_err(|error| match error {
+                ChatError::Attachment => ChatError::Download,
+                other => other,
+            })
     }
 }
 
