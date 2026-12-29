@@ -2,6 +2,21 @@ import XCTest
 @testable import Federra
 
 final class RoomFilterTests: XCTestCase {
+    func testChatStampUsesCalendarDaysAcrossMidnightAndDST() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 9, minute: 1)))
+        func stamp(_ hours: Int) -> ChatStamp {
+            .style(for: now.addingTimeInterval(Double(hours) * 3600), now: now, calendar: calendar)
+        }
+        XCTAssertEqual(stamp(0), .time)
+        XCTAssertEqual(stamp(-1), .yesterday)
+        XCTAssertEqual(stamp(-24), .weekday)
+        XCTAssertEqual(stamp(-144), .date)
+        XCTAssertEqual(stamp(-8760), .fullDate)
+        XCTAssertEqual(stamp(24), .date)
+    }
+
     private var sampleRooms: [Chat] {
         ["A","B","C","D","E"].map { id in
             Chat(id: id, title: "Чат", unread: id == "B" ? 1 : 0, markedUnread: false, mentioned: false, invited: id == "E",

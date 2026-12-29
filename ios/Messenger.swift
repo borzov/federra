@@ -971,8 +971,9 @@ struct Inbox: View {
             if room.latest > 0 || room.unread > 0 || room.mentioned || room.markedUnread {
                 VStack(alignment: .trailing, spacing: 5) {
                     if room.latest > 0 {
-                        Text(Date(timeIntervalSince1970: Double(room.latest) / 1000), style: .time)
-                            .font(.caption2).foregroundStyle(.secondary)
+                        TimelineView(.everyMinute) { clock in
+                            ChatStamp.label(Date(timeIntervalSince1970: Double(room.latest) / 1000), now: clock.date)
+                        }.font(.caption2).foregroundStyle(.secondary).fixedSize()
                     }
                     HStack(spacing: 4) {
                         if room.mentioned && !room.invited {

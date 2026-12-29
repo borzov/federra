@@ -725,7 +725,7 @@ struct MediaGallery: View {
                     DirectorySearch(query: $query, placeholder: "Поиск").padding(.horizontal).padding(.top, 12)
                 }
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         let matches = items.filter { post in
                             filter == .visual || query.isEmpty || (post.filename ?? post.body).localizedCaseInsensitiveContains(query)
                                 || post.sender.localizedCaseInsensitiveContains(query)
@@ -733,7 +733,7 @@ struct MediaGallery: View {
                         let days = Dictionary(grouping: matches) { galleryDay($0.timestamp) }
                         ForEach(days.keys.sorted(by: >), id: \.self) { day in
                             DayLabel(date: day).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                                .padding(.top, 10).padding(.horizontal, 28)
+                                .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 8)
                             let columns = Array(repeating: GridItem(.flexible(), spacing: 2, alignment: .top),
                                                 count: filter == .visual ? 2 : 1)
                             LazyVGrid(columns: columns, spacing: 2) {

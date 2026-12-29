@@ -1,5 +1,30 @@
 import SwiftUI
 
+enum ChatStamp {
+    case time, yesterday, weekday, date, fullDate
+
+    static func style(for date: Date, now: Date, calendar: Calendar = .current) -> Self {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date),
+                                           to: calendar.startOfDay(for: now)).day ?? -1
+        switch days {
+        case 0: return .time
+        case 1: return .yesterday
+        case 2...6: return .weekday
+        default: return calendar.isDate(date, equalTo: now, toGranularity: .year) ? .date : .fullDate
+        }
+    }
+
+    @ViewBuilder static func label(_ date: Date, now: Date) -> some View {
+        switch style(for: date, now: now) {
+        case .time: Text(date, style: .time)
+        case .yesterday: Text("Вчера")
+        case .weekday: Text(date, format: .dateTime.weekday(.abbreviated))
+        case .date: Text(date, format: .dateTime.day().month(.abbreviated))
+        case .fullDate: Text(date, format: .dateTime.day().month(.twoDigits).year(.twoDigits))
+        }
+    }
+}
+
 struct AccountLocation {
     let tab: ChatListFilter.Tab
     let room: String?

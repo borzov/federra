@@ -92,6 +92,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
         let page = try loadAnchored(older: false, anchor: nil)
         return [10, 13, 15].map { index in
             var photo = page.posts[0]
+            if index == 15 { photo.timestamp -= 86_400_000 }
             photo.id = "lake\(index)"
             photo.media = .photo
             photo.filename = "\(index).jpg"
@@ -119,7 +120,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
             let (sender, text, minute) = lines[index]
             let photo = index == (direct ? 3 : 5)
             let reactions = photo && !direct ? [Reaction(key: "❤️", count: 3, mine: false)] : []
-            return Post(protection: .plain, undecrypted: false, id: String(index), sender: sender,
+            return Post(protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
                  body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, pinned: false,
                  edited: false, reactions: reactions, editable: false, forwardable: true, media: photo ? .photo : nil,
                  durationMs: nil, coordinates: nil, filename: photo ? "lake.jpg" : nil, fileSize: nil,
@@ -182,6 +183,22 @@ final class ConversationPresentationTests: XCTestCase {
         XCTAssertFalse(field.isFirstResponder)
         XCTAssertEqual(field.text, "@")
         host.dismiss(animated: false)
+    }
+
+    @MainActor
+    func testKeyBadgeFitsTimestampHeight() throws {
+        let history = try PreviewHistory(noHandle: .init()).loadAnchored(older: false, anchor: nil)
+        let session = PreviewAccount(noHandle: .init())
+        func height(_ post: Post) -> CGFloat {
+            let status = MessageStatus(session: session, room: "group", post: post, date: Date(), people: nil)
+            return UIHostingController(rootView: status).sizeThatFits(in: CGSize(width: 300, height: 100)).height
+        }
+        for var post in history.posts {
+            XCTAssertEqual(post.protection, .insecureSource)
+            let withInfo = height(post)
+            post.protection = .plain
+            XCTAssertEqual(withInfo, height(post), accuracy: 0.5)
+        }
     }
 
     @MainActor

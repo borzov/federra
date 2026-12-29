@@ -31,9 +31,10 @@ private struct KeySourceInfo: View {
 
     var body: some View {
         Button { showingDetails = true } label: {
-            Image(systemName: "info.circle").frame(minWidth: 24, minHeight: 24)
+            Image(systemName: "info.circle").font(.caption2)
+                .padding(10).contentShape(Rectangle()).padding(-10)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .accessibilityLabel(Text(verbatim: title))
         .alert(title, isPresented: $showingDetails) {
