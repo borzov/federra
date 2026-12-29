@@ -25,6 +25,8 @@ for each distributed platform build. Never replace a published tag or binary.
 
 For both macOS and iOS, select specific storefronts in App Store Connect and exclude Ukraine (`UKR`). Verify the saved availability before every submission. The list of interface languages does not control storefront availability.
 
+Before running `scripts/asc-configure-appstore.sh`, check the Cargo version and both version localizations in App Store Connect. The script changes live settings. It disables UKR first, enables the remaining storefronts by ID and checks the saved list. A failed upload or validation stops the script. Inspect any changes already applied before retrying.
+
 ## Release checklist
 
 1. Review the [roadmap](../ROADMAP.md) and outstanding issues. Before packaging, update
