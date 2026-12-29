@@ -33,6 +33,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- On iOS, open a compact message action panel with a long press, find participants in a full-screen mention picker and format a draft without losing the selection.
+- See group authors, quotes and delivery times in the conversation, open a room or contact profile from its header, and browse media by day. The attachment sheet shows recent room media separately from the system photo picker.
 - Start on iOS with the Federra raven and choose sign-in or registration. Review the Matrix server before entering credentials.
 - Open chat actions from one menu, jump from a reply to its source and browse room details, members by role, pins and access rules. Shared media uses a two-column grid grouped by day.
 - Review the active profile, appearance, storage, devices and call permissions on iOS.
