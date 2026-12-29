@@ -1,5 +1,9 @@
 import SwiftUI
 
+func showAuthor(sender: String, direct: Bool, peer: String?, joined: UInt64) -> Bool {
+    !direct || joined != 2 || sender != peer
+}
+
 enum HistoryEdge {
     static func needsPage(top: CGFloat, viewport: CGFloat) -> Bool {
         viewport > 0 && top >= -viewport / 2

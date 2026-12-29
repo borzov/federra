@@ -1364,7 +1364,7 @@ struct Conversation: View {
     private var pending: [PendingMessage] { history?.pending ?? [] }
     @Binding var organization: OrganizationSelection?
     @Binding var draft: Draft
-    @State private var timeline: Timeline?
+    @State var timeline: Timeline? = nil
     private var hasOlder: Bool { history?.hasOlder ?? false }
     @AppStorage("chat.wallpaper") private var wallpaper = Wallpaper.sky
     @State private var visibleBottom: String?
@@ -1485,7 +1485,7 @@ struct Conversation: View {
                                     Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
                                         .font(.title2).foregroundStyle(.blue)
                                 }
-                                if !post.mine && !room.direct {
+                                if needsAuthor(post) {
                                     let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
                                     if let next, MessageLayout(previous: post, post: next, unread: next.id == firstUnread).continued {
                                         Color.clear.frame(width: 32, height: 1)
@@ -1628,9 +1628,12 @@ struct Conversation: View {
                     HStack(spacing: 8) {
                         VStack(spacing: 1) {
                             Text(verbatim: title).font(.headline).lineLimit(1).truncationMode(.tail)
-                            if !room.direct, let people {
+                            if room.direct, let people, people.joined == 2, let peer = people.directPeer {
+                                Text(verbatim: peer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            } else if let people, people.joined > 0 {
                                 HStack(spacing: 4) {
-                                    Label(String(people.joined), systemImage: "person.2.fill")
+                                    Image(systemName: "person.2.fill").accessibilityHidden(true)
+                                    Text(verbatim: String(people.joined)).accessibilityLabel("Участники").accessibilityValue(String(people.joined))
                                     if let count = people.online, online {
                                         Text(verbatim: "· \(count) " + String(localized: "В сети").lowercased())
                                     }
@@ -1857,6 +1860,11 @@ struct Conversation: View {
         .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.large).disabled(sending)
     }
 
+    private func needsAuthor(_ post: Post) -> Bool {
+        !post.mine && showAuthor(sender: post.sender, direct: room.direct, peer: people?.directPeer,
+                                 joined: people?.joined ?? 0)
+    }
+
     private func messageStatus(_ post: Post, _ layout: MessageLayout) -> some View {
         MessageStatus(session: session, room: room.id, post: post, date: layout.date, people: people)
     }
@@ -1864,7 +1872,7 @@ struct Conversation: View {
     private func bubble(_ post: Post, _ layout: MessageLayout, _ reader: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             post.timelineWarning
-            if !room.direct && !post.mine && !layout.continued {
+            if needsAuthor(post) && !layout.continued {
                 Text(verbatim: people?.names[post.sender] ?? post.sender).font(.caption.bold()).foregroundStyle(.blue)
             }
             if let root = post.threadRoot {

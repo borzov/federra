@@ -14,6 +14,7 @@ pub struct RoomPeople {
     pub readers: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
+    pub direct_peer: Option<String>,
     pub online: Option<u64>,
     pub trust: crate::security::RoomTrust,
     pub send_help: Option<String>,
@@ -276,6 +277,16 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
+        let targets = room.direct_targets();
+        if people.joined == 2
+            && targets.len() == 1
+            && let Some(peer) = targets.iter().next().and_then(|target| target.as_user_id())
+            && Some(peer) != self.session.client.user_id()
+            && let Ok(Some(member)) = room.get_member_no_sync(peer).await
+            && *member.membership() == ruma::events::room::member::MembershipState::Join
+        {
+            people.direct_peer = Some(peer.to_string());
+        }
         (people.trust, people.send_help) = tokio::join!(
             crate::security::inspect_room_trust(&self.session, room),
             outbox::readiness(&self.session, room)

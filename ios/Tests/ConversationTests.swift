@@ -12,6 +12,15 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(HistoryEdge.stalled(previous: nil, next: nil, more: false))
     }
 
+    func testDirectFlagDoesNotHideThirdPartySenders() {
+        XCTAssertFalse(showAuthor(sender: "b", direct: true, peer: "b", joined: 2))
+        XCTAssertTrue(showAuthor(sender: "b", direct: true, peer: "b", joined: 3))
+        XCTAssertTrue(showAuthor(sender: "a", direct: true, peer: "b", joined: 2))
+        XCTAssertTrue(showAuthor(sender: "b", direct: true, peer: nil, joined: 2))
+        XCTAssertTrue(showAuthor(sender: "b", direct: true, peer: "b", joined: 0))
+        XCTAssertTrue(showAuthor(sender: "b", direct: false, peer: "b", joined: 2))
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 3600)!
