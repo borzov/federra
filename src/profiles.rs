@@ -47,8 +47,8 @@ impl Messenger {
             session.account_slot(),
             Location {
                 room: self.current.as_ref().map(|r| r.id.clone()),
-                filter: self.filter,
-                folder: self.selected_folder.take(),
+                filter: self.sidebar.filter,
+                folder: self.sidebar.selected_folder.take(),
                 positions: std::mem::take(&mut self.positions),
             },
         );
@@ -59,8 +59,8 @@ impl Messenger {
         let Some(location) = self.locations.remove(&session.account_slot()) else {
             return;
         };
-        self.filter = location.filter;
-        self.selected_folder = location.folder;
+        self.sidebar.select(location.filter, location.folder);
+        self.validate_folder();
         self.positions = location.positions;
         if open
             && let Some(chat) = self

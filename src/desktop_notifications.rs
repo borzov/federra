@@ -546,55 +546,67 @@ impl Messenger {
                 {
                     return;
                 }
-                let hot = v
-                    .desktop
-                    .background
-                    .iter()
-                    .position(|b| Arc::ptr_eq(&b.session, &next));
-                if target.is_some() && hot.is_none() {
+                if target.is_some()
+                    && !v
+                        .desktop
+                        .background
+                        .iter()
+                        .any(|b| Arc::ptr_eq(&b.session, &next))
+                {
                     v.error = Some(ChatError::Revoked);
                     return;
                 }
-                let switched = if v.desktop.settings.delivery == Delivery::Off {
-                    next.activate_account(current.clone())
-                } else {
-                    current.switch_device(&next)
-                };
-                if let Err(e) = switched {
-                    v.error = Some(e);
-                    return;
-                }
-                let state = if let Some(i) = hot {
-                    v.desktop.background.swap_remove(i).state
-                } else {
-                    v.watch_feed(next.sync_feed(), w, cx);
-                    Connection::Offline
-                };
-                if v.desktop.settings.delivery != Delivery::Off {
-                    v.desktop.background.push(Background {
-                        session: current,
-                        settings: std::mem::take(&mut v.desktop.settings),
-                        state: v.connection.unwrap_or(Connection::Offline),
-                    });
-                }
-                v.remember_location();
-                v.clear_account(w, cx);
-                v.session = Some(next.clone());
-                v.desktop.apply_delivery(settings.delivery, settings.tag);
-                v.desktop.keywords.clear();
-                v.desktop.keywords_loaded = false;
-                v.connection = Some(state);
-                v.restore_drafts(drafts);
-                v.replace_rooms(rooms);
-                if v.desktop.pending.is_none() {
-                    v.desktop.pending = target;
-                }
-                v.restore_location(v.desktop.pending.is_none(), w, cx);
-                v.check_recovery(next, w, cx);
-                v.refresh(w, cx);
-                if open_notices {
-                    v.open_notification_settings(w, cx);
-                }
+                let park = v.desktop.settings.delivery != Delivery::Off;
+                v.run_account_change(
+                    w,
+                    cx,
+                    move || {
+                        if park {
+                            current.switch_device(&next)?;
+                        } else {
+                            next.activate_account(current.clone())?;
+                        }
+                        Ok((current, next))
+                    },
+                    move |v, (current, next), w, cx| {
+                        let hot = v
+                            .desktop
+                            .background
+                            .iter()
+                            .position(|b| Arc::ptr_eq(&b.session, &next));
+                        let state = if let Some(i) = hot {
+                            v.desktop.background.swap_remove(i).state
+                        } else {
+                            v.watch_feed(next.sync_feed(), w, cx);
+                            Connection::Offline
+                        };
+                        if park {
+                            v.desktop.background.push(Background {
+                                session: current,
+                                settings: std::mem::take(&mut v.desktop.settings),
+                                state: v.connection.unwrap_or(Connection::Offline),
+                            });
+                        }
+                        v.remember_location();
+                        v.clear_account(w, cx);
+                        v.session = Some(next.clone());
+                        v.desktop.apply_delivery(settings.delivery, settings.tag);
+                        v.desktop.keywords.clear();
+                        v.desktop.keywords_loaded = false;
+                        v.connection = Some(state);
+                        v.restore_drafts(drafts);
+                        v.replace_rooms(rooms);
+                        if v.desktop.pending.is_none() {
+                            v.desktop.pending = target;
+                        }
+                        v.restore_location(!v.privacy.locked && v.desktop.pending.is_none(), w, cx);
+                        v.check_recovery(next, w, cx);
+                        v.refresh(w, cx);
+                        if open_notices && !v.privacy.locked {
+                            v.open_notification_settings(w, cx);
+                        }
+                    },
+                );
             },
         );
     }

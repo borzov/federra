@@ -283,7 +283,7 @@ impl Messenger {
         let Some(g) = &mut self.global else { return };
         if !older {
             g.reset();
-            self.search_choice = None;
+            self.sidebar.search_choice = None;
         }
         cx.notify();
         if g.request.is_some() || self.connection == Some(Connection::Expired) {
@@ -463,7 +463,7 @@ impl Messenger {
     }
     pub(super) fn clear_sidebar_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.global = None;
-        self.search_choice = None;
+        self.sidebar.search_choice = None;
         self.search
             .update(cx, |field, cx| field.set_value("", w, cx));
         cx.notify();
@@ -477,7 +477,7 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) {
         self.clear_sidebar_search(w, cx);
-        self.filter = 0;
+        self.sidebar.select(0, None);
         self.open_at(room, hit, w, cx);
         self.focus_composer(w, cx);
     }
@@ -753,14 +753,14 @@ impl Messenger {
         let last = rows.len() - 1;
         let current = rows
             .iter()
-            .position(|row| Some(&row.key) == self.search_choice.as_ref());
+            .position(|row| Some(&row.key) == self.sidebar.search_choice.as_ref());
         let next = match (current, down) {
             (None, true) => 0,
             (None, false) => last,
             (Some(i), true) => (i + 1).min(last),
             (Some(i), false) => i.saturating_sub(1),
         };
-        self.search_choice = Some(rows[next].key.clone());
+        self.sidebar.search_choice = Some(rows[next].key.clone());
         let headings = 1 + rows[..=next]
             .windows(2)
             .filter(|pair| pair[0].tab != pair[1].tab)
@@ -772,11 +772,12 @@ impl Messenger {
         cx.notify();
     }
     pub(super) fn choose_global(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self
-            .search_rows(cx)
-            .into_iter()
-            .find(|r| self.search_choice.as_ref().is_none_or(|key| key == &r.key))
-        {
+        if let Some(row) = self.search_rows(cx).into_iter().find(|r| {
+            self.sidebar
+                .search_choice
+                .as_ref()
+                .is_none_or(|key| key == &r.key)
+        }) {
             self.open_result(row.tab, &row.key, w, cx)
         }
     }
@@ -879,7 +880,7 @@ impl Messenger {
                     .cursor_pointer()
                     .hover(|d| d.bg(tone(0xeff4f9)))
                     .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                    .when(self.search_choice.as_ref() == Some(&key), |d| {
+                    .when(self.sidebar.search_choice.as_ref() == Some(&key), |d| {
                         d.bg(tone(0xe6f2ff))
                     })
                     .flex()
@@ -1045,7 +1046,7 @@ impl Messenger {
                                     .on_click(cx.listener(move |v, _, w, cx| {
                                         if let Some(g) = &mut v.global {
                                             g.tab = tab;
-                                            v.search_choice = None;
+                                            v.sidebar.search_choice = None;
                                             g.scroll = Default::default();
                                             if g.author.take().is_some() {
                                                 v.run_global(false, w, cx);
@@ -1338,7 +1339,7 @@ mod tests {
                 });
                 v.move_global(true, cx);
                 v.choose_global(w, cx);
-                assert!(v.global.is_none() && v.search_choice.is_none());
+                assert!(v.global.is_none() && v.sidebar.search_choice.is_none());
                 assert!(v.search.read(cx).value().is_empty());
             });
         });

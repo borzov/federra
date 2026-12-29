@@ -49,7 +49,10 @@ struct Messenger: App {
 
 struct Draft: Equatable {
     var document: Document
-    var reply: String?
+    private var replyRevision = 0
+    var reply: String? {
+        didSet { if oldValue != reply { replyRevision += 1 } }
+    }
 
     init(text: String = "", reply: String? = nil, html: String? = nil) {
         document = Document(text: text, html: html)
@@ -73,13 +76,64 @@ struct Draft: Equatable {
 
     // Every edit produces a new immutable document, even when the user retypes the same text.
     static func == (lhs: Draft, rhs: Draft) -> Bool {
-        lhs.document === rhs.document && lhs.reply == rhs.reply
+        lhs.document === rhs.document && lhs.reply == rhs.reply && lhs.replyRevision == rhs.replyRevision
+    }
+}
+
+@MainActor @Observable final class DraftWrites {
+    private(set) var failed = false
+    var frozen = false
+    var pendingSends = 0
+    private var waiting = false
+    private var dirty = false
+
+    // Keep at most one flush in flight while the user continues typing.
+    func observe(_ session: Session) {
+        dirty = true
+        guard !waiting else { return }
+        waiting = true
+        Task {
+            defer { waiting = false }
+            while dirty {
+                dirty = false
+                do {
+                    try await session.waitForDrafts()
+                    failed = session.draftWriteFailed()
+                } catch { failed = true }
+            }
+        }
+    }
+}
+
+struct DraftWarning: View {
+    let session: Session
+    @Environment(DraftWrites.self) private var writes
+
+    var body: some View {
+        if writes.failed {
+            HStack {
+                Text("Не удалось сохранить черновик.").foregroundStyle(.red)
+                Button("Повторить") {
+                    do { try session.retryDrafts() }
+                    catch { return }
+                    writes.observe(session)
+                }
+            }
+        }
     }
 }
 
 // Navigation and keyboard snapshots can outlive a profile. Keep the store owner out of them.
 @Observable final class ActiveAccount {
-    var client: Session?
+    var client: Session? {
+        didSet { generation += 1 }
+    }
+    private(set) var generation = 0
+    var transition: Task<Void, Never>?
+
+    func matches(_ session: Session?, generation: Int) -> Bool {
+        client === session && self.generation == generation
+    }
 }
 
 private struct AccountContent<Content: View>: View {
@@ -109,6 +163,7 @@ struct Inbox: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.webAuthenticationSession) private var browser
     @State private var drafts: [String: Draft] = [:]
+    @State private var writes = DraftWrites()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ChatListFilter()
     @State private var locations: [String: AccountLocation] = [:]
@@ -299,14 +354,16 @@ struct Inbox: View {
                 login.safeAreaInset(edge: .bottom) { statusMessages }
             }
         }
+        .environment(writes)
+        .disabled(writes.frozen)
         .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, locked in
-            if locked { showProfiles = false; handoff = nil }
+            if locked { activeAccount.transition?.cancel(); showProfiles = false; handoff = nil }
             followNotice()
         }
         .onChange(of: phase) { _, phase in
-            if phase != .active { notifications.preview = nil }
+            if phase != .active { activeAccount.transition?.cancel(); notifications.preview = nil }
             followNotice()
         }
         .onChange(of: busy) { _, _ in followNotice() }
@@ -429,7 +486,8 @@ struct Inbox: View {
 
     private var statusMessages: some View {
         VStack {
-            if let pendingDevice, session?.syncFeed().pendingDevice() == pendingDevice {
+            if let session { DraftWarning(session: session) }
+            if !writes.frozen, let pendingDevice, session?.syncFeed().pendingDevice() == pendingDevice {
                 Text("Запрос проверки от устройства \(pendingDevice). Откройте «Настройки → Устройства».")
             }
             if connection == .offline {
@@ -541,6 +599,7 @@ struct Inbox: View {
 
     private func chats(_ session: Session) -> some View {
         let visible = filter.visibleRooms(rooms)
+        let generation = activeAccount.generation
         return VStack(spacing: 0) {
             ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
             Divider()
@@ -588,12 +647,14 @@ struct Inbox: View {
                     Conversation(notifications: notifications, privacy: privacy,
                                  foreground: !showAccount && !showRecovery && !showStart && !showSearch && incoming == nil, activeRoom: $selected,
                                  session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
-                        get: { drafts[room.id] ?? Draft() },
+                        get: { activeAccount.matches(session, generation: generation) ? drafts[room.id] ?? Draft() : Draft() },
                         set: { value in
-                            guard self.session === session else { return }
+                            guard activeAccount.matches(session, generation: generation), !writes.frozen else { return }
                             drafts[room.id] = value
-                            do { try session.saveDraftRich(id: room.id, text: value.text, reply: value.reply, html: value.document.draftHtml()) }
-                            catch { failure = String(localized: "Не удалось сохранить черновик.") }
+                            do {
+                                try session.saveDraftRich(id: room.id, text: value.text, reply: value.reply, html: value.document.draftHtml())
+                                writes.observe(session)
+                            } catch { failure = String(localized: "Не удалось сохранить черновик.") }
                         }
                     ))
                     .id(room.id)
@@ -949,9 +1010,14 @@ struct Inbox: View {
             guard let session, slot != session.accountSlot() else { return }
         }
         let previous = session
+        let generation = activeAccount.generation
         busy = true
-        Task {
-            defer { busy = false }
+        activeAccount.transition = Task {
+            defer {
+                activeAccount.transition = nil
+                writes.frozen = false
+                busy = false
+            }
             do {
                 let (next, cached, saved) = try await Task.detached {
                     let next: Session
@@ -965,23 +1031,36 @@ struct Inbox: View {
                     } else { throw ChatError.Storage }
                     return (next, try next.cachedChats(), try next.savedDrafts())
                 }.value
-                guard session === previous, notifications.route == route, connection != .expired,
+                guard !Task.isCancelled, activeAccount.matches(previous, generation: generation),
+                      notifications.route == route, connection != .expired,
                       phase == .active, !lock.locked, !startingOrRecording,
                       notifications.systemCalls?.waitingForSync != true else { return }
-                if let tag = route?.tag {
-                    try next.activateNotice(active: previous, tag: tag)
-                } else if let previous {
-                    try next.activateAccount(active: previous)
-                } else { return }
+                guard writes.pendingSends == 0 else {
+                    failure = errorMessage(error: .InUse)
+                    return
+                }
+                writes.frozen = true
+                try await Task.detached {
+                    if let tag = route?.tag {
+                        try next.activateNotice(active: previous, tag: tag)
+                    } else if let previous {
+                        try next.activateAccount(active: previous)
+                    } else { throw ChatError.Storage }
+                }.value
+                // The device index has committed. Adopt it even if navigation must wait.
+                guard activeAccount.matches(previous, generation: generation) else { return }
+                let pending = notifications.route
+                let navigate = !Task.isCancelled && phase == .active && !lock.locked && pending == route
                 clearAccount(keepRegistration: true)
                 drafts = Dictionary(uniqueKeysWithValues: saved.map { ($0.room, Draft(text: $0.text, reply: $0.reply, html: $0.html)) })
                 rooms = cached
                 session = next
-                restoreLocation(next, openRoom: route == nil)
-                profileNotices = notices
-                notifications.route = route
+                restoreLocation(next, openRoom: navigate && route == nil)
+                profileNotices = navigate && notices
+                notifications.route = pending
             } catch {
-                guard session === previous, notifications.route == route else { return }
+                guard !Task.isCancelled, activeAccount.matches(previous, generation: generation),
+                      notifications.route == route, phase == .active, !lock.locked else { return }
                 notifications.route = nil
                 if let route { retryNotice = route }
                 else { failure = errorMessage(error: error as? ChatError ?? .Storage) }
@@ -1019,17 +1098,19 @@ struct Inbox: View {
 
     private func logout(_ client: Session, pause: Bool = false) {
         guard !busy, session === client else { return }
-        if startingOrRecording || client.switchBlocked() || notifications.systemCalls?.waitingForSync == true {
+        if writes.pendingSends != 0 || startingOrRecording || client.switchBlocked() || notifications.systemCalls?.waitingForSync == true {
             failure = errorMessage(error: .InUse)
             return
         }
         busy = true
+        writes.frozen = true
         Task {
-            defer { busy = false }
+            defer { writes.frozen = false; busy = false }
             do {
                 try await Task.detached {
                     if pause { try client.pauseAccount() } else { try client.logout() }
                 }.value
+                guard session === client else { return }
                 clearAccount(keepRegistration: pause)
                 if pause { returnSlot = client.accountSlot() }
             } catch { showAccount = false; failure = String(localized: "Выход не выполнен. Повторите попытку.") }
@@ -1070,6 +1151,8 @@ struct Inbox: View {
         selected = nil
         invitation = nil
         drafts.removeAll()
+        writes.frozen = true
+        writes = DraftWrites()
         account = ""
         filter.reset()
         pendingDevice = nil
@@ -1122,6 +1205,7 @@ struct SessionHelp: View {
 }
 
 struct Conversation: View {
+    @Environment(DraftWrites.self) private var writes
     @EnvironmentObject private var calls: Calls
     @ObservedObject var notifications: Notifications
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1943,9 +2027,10 @@ struct Conversation: View {
     private func send() {
         let event = editing
         let sent = event == nil ? draft : editDraft
-        guard sent.beginSend(&sending) else { return }
-        Task {
-            defer { sending = false }
+        guard !writes.frozen, sent.beginSend(&sending) else { return }
+        writes.pendingSends += 1
+        Task { [writes] in
+            defer { writes.pendingSends -= 1; sending = false }
             do {
                 try await Task.detached { [session, room] in
                     let html = sent.document.html()

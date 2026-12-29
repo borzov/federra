@@ -404,6 +404,7 @@ impl Store {
 
 impl Session {
     pub fn switch_device(self: &Arc<Self>, target: &Session) -> Result<(), ChatError> {
+        self.flush_drafts()?;
         if !Arc::ptr_eq(&self.store.accounts, &target.store.accounts) {
             return Err(ChatError::Storage);
         }
@@ -650,6 +651,7 @@ impl Session {
     }
 
     pub fn pause_account(&self) -> Result<(), ChatError> {
+        self.flush_drafts()?;
         if self.switch_blocked() {
             return Err(ChatError::Call);
         }

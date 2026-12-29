@@ -2,6 +2,25 @@
 use super::*;
 
 impl Messenger {
+    pub(super) fn watch_drafts(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_watch.is_some() {
+            return;
+        }
+        let mut status = session.draft_status();
+        self.draft_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            while status.changed().await.is_ok() {
+                if this.update_in(cx, |_, _, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let feed = session.sync_feed();
@@ -550,6 +569,7 @@ mod tests {
                         cleared_copy.store(true, std::sync::atomic::Ordering::SeqCst);
                     },
                 );
+                assert!(v.changing_account);
                 v.connection = Some(Connection::Expired);
             });
         });
@@ -557,6 +577,7 @@ mod tests {
         cx.update(|_, cx| {
             let v = view.read(cx);
             assert!(!v.busy);
+            assert!(!v.changing_account);
             assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
         });
         cx.update(|w, cx| {

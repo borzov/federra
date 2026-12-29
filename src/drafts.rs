@@ -1,8 +1,14 @@
 //! One ordered async writer per device keeps SQLite work off the UI thread.
 use super::*;
 use matrix_sdk::{ComposerDraft, ComposerDraftType, ruma::OwnedEventId};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -15,8 +21,9 @@ pub struct SavedDraft {
 }
 
 enum Job {
-    Flush(oneshot::Sender<()>),
-    Save(Room, Option<ComposerDraft>, Option<OwnedEventId>),
+    Flush(oneshot::Sender<Result<(), ChatError>>),
+    Retry,
+    Save(Write),
     Load(
         Room,
         OwnedEventId,
@@ -40,45 +47,153 @@ impl SavedDraft {
     }
 }
 
+type Key = (ruma::OwnedRoomId, Option<OwnedEventId>);
+
+struct Write {
+    room: Room,
+    draft: Option<ComposerDraft>,
+    root: Option<OwnedEventId>,
+}
+
+impl Write {
+    fn key(&self) -> Key {
+        (self.room.room_id().to_owned(), self.root.clone())
+    }
+
+    async fn persist(&self) -> bool {
+        match &self.draft {
+            Some(draft) => self
+                .room
+                .save_composer_draft(draft.clone(), self.root.as_deref())
+                .await
+                .is_ok(),
+            None => self
+                .room
+                .clear_composer_draft(self.root.as_deref())
+                .await
+                .is_ok(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Queue(VecDeque<Job>);
+
+impl Queue {
+    fn push(&mut self, job: Job) {
+        // Never replace the snapshot observed by an intervening load or flush.
+        if let Job::Save(new) = &job {
+            for pending in self.0.iter_mut().rev() {
+                let Job::Save(old) = pending else { break };
+                if old.room.room_id() == new.room.room_id() && old.root == new.root {
+                    *pending = job;
+                    return;
+                }
+            }
+        }
+        self.0.push_back(job);
+    }
+}
+
 pub(super) struct Writer {
     runtime: tokio::runtime::Handle,
-    sender: Option<mpsc::UnboundedSender<Job>>,
+    queue: Arc<Mutex<Queue>>,
+    wake: Option<mpsc::Sender<()>>,
+    failed: watch::Receiver<bool>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    reject: Arc<AtomicBool>,
 }
 
 impl Writer {
     pub(super) fn new(runtime: tokio::runtime::Handle) -> Self {
-        let (sender, mut jobs) = mpsc::unbounded_channel::<Job>();
+        #[cfg(test)]
+        let reject = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let rejecting = reject.clone();
+        let (wake, mut wakes) = mpsc::channel(1);
+        let (status, failed) = watch::channel(false);
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let jobs = queue.clone();
         let worker = runtime.spawn(async move {
-            while let Some(job) = jobs.recv().await {
-                match job {
-                    Job::Flush(tx) => {
-                        let _ = tx.send(());
-                    }
-                    Job::Load(room, root, tx) => {
-                        let draft = room
-                            .load_composer_draft(Some(&root))
-                            .await
-                            .map_err(|_| ChatError::Storage);
-                        let _ = tx.send(draft);
-                    }
-                    Job::Save(room, draft, root) => {
-                        let result = match draft {
-                            Some(draft) => room.save_composer_draft(draft, root.as_deref()).await,
-                            None => room.clear_composer_draft(root.as_deref()).await,
-                        };
-                        if result.is_err() {
-                            eprintln!("{}", crate::tr::could_not_save_your_draft_on_this());
+            let persist = async |write: &Write| {
+                #[cfg(test)]
+                if rejecting.load(Ordering::Relaxed) {
+                    return false;
+                }
+                write.persist().await
+            };
+            let mut failures = HashMap::<Key, Write>::new();
+            while wakes.recv().await.is_some() {
+                loop {
+                    let job = jobs.lock().unwrap().0.pop_front();
+                    match job {
+                        None => break,
+                        Some(Job::Flush(tx)) => {
+                            let _ = tx.send(if failures.is_empty() {
+                                Ok(())
+                            } else {
+                                Err(ChatError::Storage)
+                            });
                         }
+                        Some(Job::Load(room, root, tx)) => {
+                            let draft = if let Some(write) =
+                                failures.get(&(room.room_id().to_owned(), Some(root.clone())))
+                            {
+                                Ok(write.draft.clone())
+                            } else {
+                                room.load_composer_draft(Some(&root))
+                                    .await
+                                    .map_err(|_| ChatError::Storage)
+                            };
+                            let _ = tx.send(draft);
+                        }
+                        Some(Job::Save(write)) => {
+                            if persist(&write).await {
+                                failures.remove(&write.key());
+                            } else {
+                                failures.insert(write.key(), write);
+                            }
+                        }
+                        Some(Job::Retry) => {
+                            for (key, write) in std::mem::take(&mut failures) {
+                                if !persist(&write).await {
+                                    failures.insert(key, write);
+                                }
+                            }
+                        }
+                    }
+                    let failed = !failures.is_empty();
+                    if *status.borrow() != failed {
+                        status.send_replace(failed);
                     }
                 }
             }
         });
         Self {
             runtime,
-            sender: Some(sender),
+            queue,
+            wake: Some(wake),
+            failed,
             worker: Some(worker),
+            #[cfg(test)]
+            reject,
         }
+    }
+
+    fn push(&self, job: Job) -> Result<(), ChatError> {
+        let mut queue = self.queue.lock().map_err(|_| ChatError::Storage)?;
+        match self.wake.as_ref().ok_or(ChatError::Storage)?.try_send(()) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(())) => queue.push(job),
+            Err(_) => return Err(ChatError::Storage),
+        }
+        Ok(())
+    }
+
+    async fn flush(&self) -> Result<(), ChatError> {
+        let (tx, rx) = oneshot::channel();
+        self.push(Job::Flush(tx))?;
+        rx.await.map_err(|_| ChatError::Storage)?
     }
 
     pub(super) fn save(
@@ -102,17 +217,13 @@ impl Writer {
                 draft_type,
                 attachments: vec![],
             });
-        self.sender
-            .as_ref()
-            .ok_or(ChatError::Storage)?
-            .send(Job::Save(room, draft, root))
-            .map_err(|_| ChatError::Storage)
+        self.push(Job::Save(Write { room, draft, root }))
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.sender.take();
+        self.wake.take();
         let Some(worker) = self.worker.take() else {
             return;
         };
@@ -132,22 +243,47 @@ impl Drop for Writer {
     }
 }
 
+impl Session {
+    pub(crate) fn flush_drafts(&self) -> Result<(), ChatError> {
+        self.runtime.block_on(self.wait_for_drafts())
+    }
+
+    pub fn draft_status(&self) -> watch::Receiver<bool> {
+        self.drafts
+            .get_or_init(|| Writer::new(self.runtime.clone()))
+            .failed
+            .clone()
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn draft_write_failed(&self) -> bool {
+        self.drafts.get().is_some_and(|w| *w.failed.borrow())
+    }
+
+    pub async fn wait_for_drafts(&self) -> Result<(), ChatError> {
+        if let Some(writer) = self.drafts.get() {
+            writer.flush().await?;
+        }
+        Ok(())
+    }
+
+    pub fn retry_drafts(&self) -> Result<(), ChatError> {
+        if let Some(writer) = self.drafts.get() {
+            writer.push(Job::Retry)?;
+        }
+        Ok(())
+    }
+}
+
 #[uniffi::export]
 impl Session {
     /// Load once at startup, before the composer accepts edits.
     pub fn saved_drafts(&self) -> Result<Vec<SavedDraft>, ChatError> {
         self.runtime.block_on(async {
             // A live background session may still have the last keystroke queued.
-            if let Some(writer) = self.drafts.get() {
-                let (tx, rx) = oneshot::channel();
-                writer
-                    .sender
-                    .as_ref()
-                    .ok_or(ChatError::Storage)?
-                    .send(Job::Flush(tx))
-                    .map_err(|_| ChatError::Storage)?;
-                rx.await.map_err(|_| ChatError::Storage)?;
-            }
+            self.wait_for_drafts().await?;
             let mut drafts = vec![];
             for room in self.client.joined_rooms() {
                 if let Some(draft) = room
@@ -187,11 +323,7 @@ impl Session {
         let (tx, rx) = oneshot::channel();
         self.drafts
             .get_or_init(|| Writer::new(self.runtime.clone()))
-            .sender
-            .as_ref()
-            .ok_or(ChatError::Storage)?
-            .send(Job::Load(self.joined(&id)?, target, tx))
-            .map_err(|_| ChatError::Storage)?;
+            .push(Job::Load(self.joined(&id)?, target, tx))?;
         Ok(self
             .runtime
             .block_on(rx)
@@ -314,4 +446,123 @@ fn async_writer_preserves_order_and_flushes_on_drop() {
         .unwrap()
         .expect("draft was not flushed on drop");
     assert_eq!(persisted.plain_text, "persisted");
+}
+
+#[test]
+fn failed_writes_and_clears_survive_other_rooms_and_retry() {
+    let runtime = shared_runtime().unwrap();
+    let (_server, client, room, other) = runtime.block_on(async {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, ruma::room_id!("!one:localhost"))
+            .await;
+        let other = server
+            .sync_joined_room(&client, ruma::room_id!("!two:localhost"))
+            .await;
+        (server, client, room, other)
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let session = Session {
+        drafts: Default::default(),
+        feed: Default::default(),
+        client,
+        runtime: runtime.clone(),
+        store: store::Store::lock(dir.path().into(), entry).unwrap(),
+    };
+    let id = room.room_id().to_string();
+    let root = "$root".to_string();
+    let status = session.draft_status();
+    let writer = session.drafts.get().unwrap();
+    writer.reject.store(true, Ordering::Relaxed);
+    session
+        .save_draft(id.clone(), "first".into(), None)
+        .unwrap();
+    session
+        .save_thread_draft(id.clone(), root.clone(), "thread".into(), None)
+        .unwrap();
+    assert!(matches!(session.saved_drafts(), Err(ChatError::Storage)));
+    assert!(*status.borrow());
+    assert!(matches!(session.pause_account(), Err(ChatError::Storage)));
+    assert_eq!(
+        session
+            .thread_draft(id.clone(), root.clone())
+            .unwrap()
+            .unwrap()
+            .text,
+        "thread"
+    );
+    writer.reject.store(false, Ordering::Relaxed);
+    session
+        .save_draft(other.room_id().to_string(), "other".into(), None)
+        .unwrap();
+    assert!(session.flush_drafts().is_err());
+    session
+        .save_draft(id.clone(), "newer".into(), None)
+        .unwrap();
+    assert!(session.flush_drafts().is_err());
+    session.retry_drafts().unwrap();
+    session.flush_drafts().unwrap();
+    assert!(!*status.borrow());
+    assert_eq!(
+        runtime
+            .block_on(room.load_composer_draft(None))
+            .unwrap()
+            .unwrap()
+            .plain_text,
+        "newer"
+    );
+
+    writer.reject.store(true, Ordering::Relaxed);
+    session
+        .save_thread_draft(id.clone(), root.clone(), String::new(), None)
+        .unwrap();
+    assert!(session.flush_drafts().is_err());
+    assert!(
+        session
+            .thread_draft(id.clone(), root.clone())
+            .unwrap()
+            .is_none()
+    );
+    writer.reject.store(false, Ordering::Relaxed);
+    session.retry_drafts().unwrap();
+    session.flush_drafts().unwrap();
+    assert!(!session.draft_write_failed());
+    assert!(session.thread_draft(id, root).unwrap().is_none());
+}
+
+#[test]
+fn coalescing_keeps_load_and_flush_boundaries() {
+    let runtime = shared_runtime().unwrap();
+    let (_server, room) = runtime.block_on(async {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, ruma::room_id!("!queue:localhost"))
+            .await;
+        (server, room)
+    });
+    let mut queue = Queue::default();
+    let save = || {
+        Job::Save(Write {
+            room: room.clone(),
+            draft: None,
+            root: None,
+        })
+    };
+    for _ in 0..1000 {
+        queue.push(save());
+    }
+    assert_eq!(queue.0.len(), 1);
+    queue.push(Job::Flush(oneshot::channel().0));
+    queue.push(save());
+    queue.push(Job::Load(
+        room.clone(),
+        ruma::event_id!("$root").to_owned(),
+        oneshot::channel().0,
+    ));
+    queue.push(save());
+    assert_eq!(queue.0.len(), 5);
 }

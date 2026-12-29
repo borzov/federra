@@ -13,7 +13,9 @@ struct DiscussionView: View {
     let sendHelp: String?
     let pending: [PendingMessage]
     @Environment(\.dismiss) private var dismiss
-    @State private var posts: [Post] = []
+    @Environment(DraftWrites.self) private var writes
+    @State private var history: [Post]? = []
+    private var posts: [Post] { history ?? [] }
     @State private var loaded = false
     @State private var refresh = 0
     @State private var marking = false
@@ -23,6 +25,7 @@ struct DiscussionView: View {
     @State private var pageFailed = false
     @State private var draft = Draft()
     @State private var sending = false
+    @State private var saveFailed = false
     @State private var failure: String?
     @State private var bottom: String?
     @State private var composing = false
@@ -71,7 +74,12 @@ struct DiscussionView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
             .interactiveDismissDisabled(sending)
-            .safeAreaInset(edge: .bottom) { composer }
+            .safeAreaInset(edge: .bottom) {
+                VStack {
+                    DraftWarning(session: session).font(.caption)
+                    composer
+                }
+            }
             .task(id: [revision, refresh]) { await load() }
         }
     }
@@ -89,6 +97,12 @@ struct DiscussionView: View {
 
     private var composer: some View {
         VStack {
+            if history == nil {
+                Text("Ветка недоступна. Проверьте исходное сообщение.").foregroundStyle(.red).font(.caption)
+            }
+            if saveFailed {
+                Text("Не удалось сохранить черновик.").foregroundStyle(.red).font(.caption)
+            }
             if let failure { Text(failure).foregroundStyle(.red).font(.caption) }
             if let unread = posts.first?.threadUnread, unread > 0, let last = posts.last {
                 if receiptFailed {
@@ -164,7 +178,7 @@ struct DiscussionView: View {
             }.value
             guard !Task.isCancelled else { return }
             let follow = initial || bottom == posts.last?.id
-            posts = items
+            history = items
             if follow { bottom = items.last?.id }
             if initial {
                 self.draft = Draft(text: draft?.text ?? "", reply: target.reply ?? draft?.reply, html: draft?.html)
@@ -173,21 +187,25 @@ struct DiscussionView: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            posts = []
-            failure = String(localized: "Ветка недоступна. Проверьте исходное сообщение.")
+            history = nil
         }
     }
 
     private func save() {
-        do { try session.saveThreadDraftRich(id: room, root: target.id, text: draft.text, reply: draft.reply, html: draft.document.draftHtml()) }
-        catch { failure = String(localized: "Не удалось сохранить черновик.") }
+        guard !writes.frozen else { return }
+        do {
+            try session.saveThreadDraftRich(id: room, root: target.id, text: draft.text, reply: draft.reply, html: draft.document.draftHtml())
+            writes.observe(session)
+            saveFailed = false
+        } catch { saveFailed = true }
     }
 
     private func send() {
         let sent = draft
-        guard sent.beginSend(&sending) else { return }
-        Task {
-            defer { sending = false }
+        guard !writes.frozen, sent.beginSend(&sending) else { return }
+        writes.pendingSends += 1
+        Task { [writes] in
+            defer { writes.pendingSends -= 1; sending = false }
             do {
                 _ = try await Task.detached { [session, room, target] in
                     try session.enqueueThreadRich(id: room, root: target.id, replyTo: sent.reply,

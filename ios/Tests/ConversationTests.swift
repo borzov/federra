@@ -49,6 +49,19 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(current, page)
     }
 
+    @MainActor
+    func testOldActivationCannotReplaceReopenedAccount() {
+        let account = ActiveAccount()
+        let first = Session(noHandle: .init())
+        account.client = first
+        let generation = account.generation
+        XCTAssertTrue(account.matches(first, generation: generation))
+        account.client = Session(noHandle: .init())
+        account.client = first
+        XCTAssertFalse(account.matches(first, generation: generation))
+        XCTAssertTrue(account.matches(first, generation: account.generation))
+    }
+
     func testBatchKeepsTimelineOrderAndOnlyDeletesOwnMessages() {
         var first = post("first", 12)
         first.mine = true
@@ -156,6 +169,8 @@ final class ConversationTests: XCTestCase {
         current.reply = "b"
         XCTAssertNotEqual(current, sent)
         current.reply = "a"
+        XCTAssertNotEqual(current, sent)
+        current = sent
         current.text = "Другой ответ"
         XCTAssertNotEqual(current, sent)
         current.text = "Ответ"

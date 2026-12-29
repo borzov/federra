@@ -4,7 +4,24 @@ use appearance::Readers;
 use component::Sizable;
 use std::rc::Rc;
 
-pub(super) struct SidebarCache {
+#[derive(Default)]
+pub(super) struct SidebarState {
+    pub(super) filter: usize,
+    pub(super) selected_folder: Option<String>,
+    pub(super) search_choice: Option<String>,
+    rooms_scroll: [UniformListScrollHandle; 5],
+    pub(super) search_scroll: UniformListScrollHandle,
+    cache: std::cell::RefCell<Option<SidebarCache>>,
+}
+
+impl SidebarState {
+    pub(super) fn select(&mut self, filter: usize, folder: Option<String>) {
+        self.filter = filter;
+        self.selected_folder = folder;
+    }
+}
+
+struct SidebarCache {
     filter: usize,
     query: String,
     indices: Rc<[usize]>,
@@ -191,15 +208,21 @@ impl Messenger {
     }
 
     pub(super) fn search_result(&self, cx: &App) -> Option<&Chat> {
-        self.filtered_chats(cx)
-            .find(|room| self.search_choice.as_ref().is_none_or(|id| id == &room.id))
+        self.filtered_chats(cx).find(|room| {
+            self.sidebar
+                .search_choice
+                .as_ref()
+                .is_none_or(|id| id == &room.id)
+        })
     }
 
     pub(super) fn room_list_scroll(&self, cx: &App) -> &UniformListScrollHandle {
-        if self.search.read(cx).value().trim().is_empty() && self.filter < self.rooms_scroll.len() {
-            &self.rooms_scroll[self.filter]
+        if self.search.read(cx).value().trim().is_empty()
+            && self.sidebar.filter < self.sidebar.rooms_scroll.len()
+        {
+            &self.sidebar.rooms_scroll[self.sidebar.filter]
         } else {
-            &self.search_scroll
+            &self.sidebar.search_scroll
         }
     }
 
@@ -225,6 +248,7 @@ impl Messenger {
         }
         let last = rooms.len() - 1;
         let current = self
+            .sidebar
             .search_choice
             .as_ref()
             .and_then(|id| rooms.iter().position(|&i| self.rooms[i].id == *id));
@@ -234,7 +258,7 @@ impl Messenger {
             (Some(i), true) => (i + 1).min(last),
             (Some(i), false) => i.saturating_sub(1),
         };
-        self.search_choice = Some(self.rooms[rooms[next]].id.clone());
+        self.sidebar.search_choice = Some(self.rooms[rooms[next]].id.clone());
         self.room_list_scroll(cx)
             .scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
@@ -242,10 +266,10 @@ impl Messenger {
 
     fn visible_rooms(&self, cx: &App) -> impl Iterator<Item = usize> {
         let query = self.search.read(cx).value();
-        let custom_folder = (self.filter >= 5)
-            .then(|| self.sidebar_folders().get(self.filter - 5).cloned())
+        let custom_folder = (self.sidebar.filter >= 5)
+            .then(|| self.sidebar_folders().get(self.sidebar.filter - 5).cloned())
             .flatten();
-        let filter = self.filter;
+        let filter = self.sidebar.filter;
         self.rooms
             .iter()
             .enumerate()
@@ -275,6 +299,7 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self
+            .sidebar
             .search_choice
             .as_ref()
             .or_else(|| self.current.as_ref().map(|c| &c.id))
@@ -1016,31 +1041,35 @@ impl Messenger {
             self.desktop.update_dock(&rooms);
         }
         self.rooms = rooms;
+        self.validate_folder();
+        self.sidebar.cache.take();
+    }
+
+    pub(super) fn validate_folder(&mut self) {
         let folders = self.sidebar_folders();
-        if let Some(folder) = &self.selected_folder {
+        if let Some(folder) = &self.sidebar.selected_folder {
             if let Some(pos) = folders.iter().position(|f| f == folder) {
-                self.filter = 5 + pos;
+                self.sidebar.filter = 5 + pos;
             } else {
-                self.selected_folder = None;
-                self.filter = 0;
+                self.sidebar.selected_folder = None;
+                self.sidebar.filter = 0;
             }
-        } else if self.filter >= 5 + folders.len() {
-            self.filter = 0;
+        } else if self.sidebar.filter >= 5 + folders.len() {
+            self.sidebar.filter = 0;
         }
-        self.sidebar_cache.take();
     }
 
     fn sidebar_indices(&self, cx: &App) -> Rc<[usize]> {
         let query = self.search.read(cx).value();
-        if let Some(cache) = self.sidebar_cache.borrow().as_ref()
-            && cache.filter == self.filter
+        if let Some(cache) = self.sidebar.cache.borrow().as_ref()
+            && cache.filter == self.sidebar.filter
             && cache.query == query.trim()
         {
             return cache.indices.clone();
         }
         let indices: Rc<[usize]> = self.visible_rooms(cx).collect();
-        self.sidebar_cache.replace(Some(SidebarCache {
-            filter: self.filter,
+        self.sidebar.cache.replace(Some(SidebarCache {
+            filter: self.sidebar.filter,
             query: query.trim().to_owned(),
             indices: indices.clone(),
         }));
@@ -1054,7 +1083,7 @@ impl Messenger {
         } else if !self.search.read(cx).value().trim().is_empty() {
             Some(tr::no_chats_found())
         } else if self.connection == Some(Connection::Online) {
-            Some(match self.filter {
+            Some(match self.sidebar.filter {
                 1 => tr::no_direct_chats_yet(),
                 2 => tr::no_groups_yet(),
                 3 => tr::all_caught_up(),
@@ -1242,20 +1271,26 @@ impl Messenger {
                     .chain(folders.iter().cloned().map(SharedString::from));
                     d.child(
                         div().id("sidebar-tabs-scroll").overflow_x_scroll().child(
-                            sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
-                                .children(tab_labels.enumerate().map(|(i, name)| {
+                            sidebar_tabs(
+                                self.appearance.motion,
+                                "filter-indicator",
+                                self.sidebar.filter,
+                            )
+                            .children(tab_labels.enumerate().map(
+                                |(i, name)| {
                                     let folder_name = (i >= 5).then(|| folders[i - 5].clone());
-                                    sidebar_tab(("filter", i), name, self.filter == i)
+                                    sidebar_tab(("filter", i), name, self.sidebar.filter == i)
                                         .test_support()
                                         .on_click(cx.listener(move |v, _, _, cx| {
-                                            v.search_choice = None;
-                                            v.filter = i;
-                                            v.selected_folder = folder_name.clone();
-                                            v.search_scroll
+                                            v.sidebar.search_choice = None;
+                                            v.sidebar.select(i, folder_name.clone());
+                                            v.sidebar
+                                                .search_scroll
                                                 .scroll_to_item_strict(0, ScrollStrategy::Top);
                                             cx.notify()
                                         }))
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .when_some(empty, |d, message| {
@@ -3142,6 +3177,14 @@ impl Render for Messenger {
             let locked = self.menu_actions(locked, cx);
             return locked;
         }
+        if self.changing_account {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tr::loading());
+        }
         if self.room_settings.is_some() {
             if window.focused(cx).is_none() {
                 self.focus.focus(window, cx);
@@ -3243,9 +3286,10 @@ impl Render for Messenger {
             .as_ref()
             .and_then(|s| s.sync_feed().pending_device());
         let notice = self.notice_banner(cx);
-        let error = self.error_banner().filter(|_| {
-            !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats
-        });
+        let show_errors =
+            !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats;
+        let error = self.error_banner().filter(|_| show_errors);
+        let draft_warning = self.draft_warning(cx).filter(|_| show_errors);
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed
@@ -3253,6 +3297,7 @@ impl Render for Messenger {
                 || compact && self.thread.is_some()
                 || notice.is_some()
                 || error.is_some()
+                || draft_warning.is_some()
                 || self.transfer.is_some()
                 || matches!(
                     self.connection,
@@ -3356,6 +3401,7 @@ impl Render for Messenger {
                 |d, text| d.child(div().p_2().bg(tone(0xffefd4)).child(text)),
             )
             .children(error)
+            .children(draft_warning)
             .when_some(self.transfer.clone(), |d, request| {
                 d.child(
                     Button::new("cancel-download")
@@ -3838,10 +3884,13 @@ pub(crate) mod tests {
             w.render_frame(cx);
             w.press("down", cx);
             w.press("down", cx);
-            assert_eq!(view.read(cx).search_choice.as_deref(), Some("!second:test"));
+            assert_eq!(
+                view.read(cx).sidebar.search_choice.as_deref(),
+                Some("!second:test")
+            );
             w.press("up", cx);
             assert_eq!(
-                view.read(cx).search_choice.as_deref(),
+                view.read(cx).sidebar.search_choice.as_deref(),
                 Some("!one:example.org")
             );
             w.press("end", cx);
@@ -3851,7 +3900,7 @@ pub(crate) mod tests {
         cx.update(|_, cx| {
             let view = scene.read(cx).0.clone();
             assert_eq!(view.read(cx).search.read(cx).value().as_ref(), "roo");
-            assert!(view.read(cx).search_choice.is_none());
+            assert!(view.read(cx).sidebar.search_choice.is_none());
             assert!(view.read(cx).current.is_none());
         });
     }
@@ -3897,7 +3946,7 @@ pub(crate) mod tests {
             let mut v = Messenger::new(w, cx);
             v.panel = crate::Panel::Account;
             v.rooms = vec![room()];
-            v.filter = 3;
+            v.sidebar.filter = 3;
             v
         });
         cx.update(|w, cx| {
@@ -3911,7 +3960,7 @@ pub(crate) mod tests {
             assert!(w.try_find("empty-chats").is_some());
             view.update(cx, |v, cx| {
                 v.connection = Some(crate::Connection::Offline);
-                v.filter = 0;
+                v.sidebar.filter = 0;
                 v.search.update(cx, |f, cx| f.set_value("missing", w, cx));
             });
             w.render_frame(cx);
@@ -3942,7 +3991,7 @@ pub(crate) mod tests {
                         .collect(),
                 );
                 for (i, expected) in ["ABE", "A", "BE", "B", "B"].iter().enumerate() {
-                    v.filter = i;
+                    v.sidebar.filter = i;
                     assert_eq!(
                         v.filtered_chats(cx)
                             .map(|r| r.id.as_str())
@@ -3951,7 +4000,7 @@ pub(crate) mod tests {
                     );
                 }
                 v.rooms[0].marked_unread = true;
-                v.filter = 3;
+                v.sidebar.filter = 3;
                 assert_eq!(
                     v.filtered_chats(cx)
                         .map(|c| c.id.as_str())
@@ -3961,15 +4010,21 @@ pub(crate) mod tests {
                 for chat in &mut v.rooms {
                     chat.folders = vec!["Работа".into()];
                 }
-                v.filter = 5;
+                v.sidebar.filter = 5;
                 assert_eq!(
                     v.filtered_chats(cx)
                         .map(|c| c.id.as_str())
                         .collect::<Vec<_>>(),
                     ["A", "B"]
                 );
+                v.sidebar.select(5, Some("Работа".into()));
+                v.rooms[0].folders.push("Дом".into());
+                v.validate_folder();
+                assert_eq!(v.sidebar.filter, 6);
                 v.clear_account(w, cx);
-                assert_eq!(v.filter, 0);
+                assert_eq!(v.sidebar.filter, 0);
+                assert!(v.sidebar.selected_folder.is_none());
+                assert!(v.sidebar.cache.borrow().is_none());
             })
         });
     }
@@ -3987,7 +4042,7 @@ pub(crate) mod tests {
                 direct.title = "Москва".into();
                 v.replace_rooms(vec![room(), direct.clone()]);
                 assert_eq!(&*v.sidebar_indices(cx), &[0, 1]);
-                v.filter = 1;
+                v.sidebar.filter = 1;
                 assert_eq!(&*v.sidebar_indices(cx), &[1]);
                 v.search.update(cx, |f, cx| f.set_value(" ROOM ", w, cx));
                 assert!(v.sidebar_indices(cx).is_empty());
@@ -4094,13 +4149,13 @@ pub(crate) mod tests {
             w.render_frame(cx);
             assert!(w.try_find("room-!9000:test").is_some());
             view.update(cx, |v, cx| {
-                v.filter = 2;
+                v.sidebar.filter = 2;
                 cx.notify();
             });
             w.render_frame(cx);
             assert!(w.try_find("room-!0:test").is_some());
             view.update(cx, |v, cx| {
-                v.filter = 0;
+                v.sidebar.filter = 0;
                 cx.notify();
             });
             w.render_frame(cx);

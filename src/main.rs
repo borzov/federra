@@ -103,17 +103,14 @@ struct Messenger {
     keyword_input: Entity<InputState>,
     global: Option<global_search::Global>,
     search_visible: bool,
-    search_choice: Option<String>,
     invitation: Option<Chat>,
     search: Entity<InputState>,
     #[cfg(feature = "desktop-tests")]
     preview: bool,
     session: Option<Arc<Session>>,
     rooms: Vec<Chat>,
-    sidebar_cache: std::cell::RefCell<Option<view::SidebarCache>>,
+    sidebar: view::SidebarState,
     rooms_only: bool,
-    rooms_scroll: [UniformListScrollHandle; 5],
-    search_scroll: UniformListScrollHandle,
     positions: HashMap<String, (String, Pixels)>,
     connection: Option<Connection>,
     revision: u64,
@@ -133,8 +130,6 @@ struct Messenger {
     recovery_deferred: bool,
     backup_status: Option<Result<bool, ChatError>>,
     backup_note: Option<&'static str>,
-    filter: usize,
-    selected_folder: Option<String>,
     show_alerts: bool,
     archive_task: Option<Task<()>>,
     query: Option<chat_header::ChatQuery>,
@@ -142,6 +137,8 @@ struct Messenger {
     return_to: Option<chat_header::ReadingPosition>,
     no_results: bool,
     drafts: HashMap<String, Draft>,
+    draft_revision: u64,
+    draft_watch: Option<Task<()>>,
     reply: Option<String>,
     selected_posts: std::collections::HashSet<String>,
     last_selected: Option<String>,
@@ -181,6 +178,7 @@ struct Messenger {
     posts: Vec<Post>,
     pending: Vec<element_native::PendingMessage>,
     busy: bool,
+    changing_account: bool,
     error: Option<ChatError>,
     scroll: ListState,
 }
@@ -206,13 +204,14 @@ impl Messenger {
         });
         cx.subscribe_in(&search, window, |v, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Blur) && *input == v.search {
-                v.search_choice = None;
+                v.sidebar.search_choice = None;
                 cx.notify();
             } else if matches!(event, InputEvent::Change) {
                 if *input == v.search {
-                    v.search_choice = None;
+                    v.sidebar.search_choice = None;
                     v.search_changed(w, cx);
-                    v.search_scroll
+                    v.sidebar
+                        .search_scroll
                         .scroll_to_item_strict(0, ScrollStrategy::Top);
                 }
                 cx.notify();
@@ -350,14 +349,9 @@ impl Messenger {
             shortcut_search: Self::shortcut_search(window, cx),
             global: None,
             search_visible: true,
-            search_choice: None,
             invitation: None,
             rooms_only: false,
-            rooms_scroll: Default::default(),
-            search_scroll: Default::default(),
             positions: HashMap::new(),
-            filter: 0,
-            selected_folder: None,
             show_alerts: false,
             archive_task: None,
             query: None,
@@ -365,6 +359,8 @@ impl Messenger {
             return_to: None,
             no_results: false,
             drafts: HashMap::new(),
+            draft_revision: 0,
+            draft_watch: None,
             reply: None,
             selected_posts: Default::default(),
             last_selected: None,
@@ -443,7 +439,7 @@ impl Messenger {
             call_timer: None,
             session: None,
             rooms: vec![],
-            sidebar_cache: Default::default(),
+            sidebar: Default::default(),
             connection: None,
             revision: 0,
             rooms_loading: None,
@@ -451,6 +447,7 @@ impl Messenger {
             posts: vec![],
             pending: vec![],
             busy: false,
+            changing_account: false,
             error: None,
             scroll: scroll::new(),
         };
@@ -732,7 +729,7 @@ impl Messenger {
         self.formatting.link = None;
         self.clear_popups();
         self.invitation = None;
-        self.search_choice = None;
+        self.sidebar.search_choice = None;
         self.show_alerts = false;
         self.first_unread = None;
         self.read_target = None;
@@ -753,6 +750,7 @@ impl Messenger {
         self.clear_transient_state(w, cx);
         self.account_epoch += 1;
         self.busy = false;
+        self.changing_account = false;
         self.transfer = None;
         self.profiles = Default::default();
         self.settings_name = None;
@@ -788,12 +786,10 @@ impl Messenger {
         self.pending.clear();
         self.rooms_only = false;
         self.positions.clear();
-        self.rooms_scroll = Default::default();
-        self.search_scroll = Default::default();
+        self.sidebar = Default::default();
+        self.draft_watch = None;
         self.drafts.clear();
         self.formatting = Default::default();
-        self.filter = 0;
-        self.selected_folder = None;
         self.reply = None;
         self.restored = true;
         self.draft
@@ -842,7 +838,7 @@ impl Messenger {
 
     fn run_guarded<T: Send + 'static>(
         &mut self,
-        allow_expired: bool,
+        changing_account: bool,
         allow_recording: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -854,6 +850,10 @@ impl Messenger {
         }
         self.clear_typing(cx);
         self.busy = true;
+        self.changing_account = changing_account;
+        if self.changing_account {
+            self.focus.focus(window, cx);
+        }
         self.error = None;
         let session = self.session.as_ref().map(Arc::downgrade);
         let epoch = self.account_epoch;
@@ -877,9 +877,11 @@ impl Messenger {
                     return;
                 }
                 view.busy = false;
+                view.changing_account = false;
                 view.transfer = None;
-                let expired_mid_flight =
-                    !allow_expired && !was_expired && view.connection == Some(Connection::Expired);
+                let expired_mid_flight = !changing_account
+                    && !was_expired
+                    && view.connection == Some(Connection::Expired);
                 if !expired_mid_flight {
                     match result {
                         Ok(value) => done(view, value, window, cx),
@@ -1085,7 +1087,7 @@ impl Messenger {
         }
         self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
-        self.search_choice = None;
+        self.sidebar.search_choice = None;
         if chat.space && !chat.invited {
             self.manage(
                 element_native::Manage::Room { id: chat.id },
@@ -1114,6 +1116,7 @@ impl Messenger {
         }
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
+        self.watch_drafts(&session, window, cx);
         self.switch_draft(&chat.id, window, cx);
         let timeline = Timeline::new(session, chat.id.clone());
         self.revealed_spoilers.clear();

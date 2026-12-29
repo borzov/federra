@@ -66,6 +66,7 @@ impl Messenger {
         }
         self.clear_typing(cx);
         let sent = body.clone();
+        let revision = self.draft_revision;
         let html = self.format_html(&self.draft, cx);
         let snapshot = html.clone();
         let echo = self.format_echo(&self.draft, cx);
@@ -87,12 +88,14 @@ impl Messenger {
                     return;
                 }
                 view.local_echo(&room, txn, echo, None);
-                if element_native::submission_matches(
-                    &sent,
-                    target,
-                    &view.draft.read(cx).value(),
-                    view.reply.clone(),
-                ) && snapshot == view.format_html(&view.draft, cx)
+                if revision == view.draft_revision
+                    && element_native::submission_matches(
+                        &sent,
+                        target,
+                        &view.draft.read(cx).value(),
+                        view.reply.clone(),
+                    )
+                    && snapshot == view.format_html(&view.draft, cx)
                 {
                     view.formatting.forget(&view.draft);
                     view.reply = None;
@@ -406,6 +409,32 @@ impl Messenger {
                 .label(crate::tr::copy())
                 .on_click(cx.listener(|v, _, w, cx| v.copy_posts(w, cx))),
         )
+    }
+
+    pub(super) fn draft_warning(&self, cx: &Context<Self>) -> Option<Div> {
+        self.session.as_ref()?.draft_write_failed().then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .bg(tone(0xffede9))
+                .text_color(tone(0xa93324))
+                .child(tr::could_not_save_your_draft_on_this())
+                .child(
+                    Button::new("retry-drafts")
+                        .compact()
+                        .label(tr::retry())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if let Some(session) = &v.session
+                                && let Err(error) = session.retry_drafts()
+                            {
+                                v.error = Some(error);
+                                cx.notify();
+                            }
+                        })),
+                )
+        })
     }
 
     pub(super) fn editor(&self, cx: &Context<Self>) -> AnyElement {
@@ -758,6 +787,7 @@ impl Messenger {
     }
 
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
+        self.draft_revision += 1;
         if let (Some(session), Some(chat)) = (&self.session, &self.current)
             && let Err(error) = session.save_draft_rich(
                 chat.id.clone(),
@@ -1303,6 +1333,36 @@ impl Messenger {
 mod tests {
     use super::Messenger;
     use gpui_kit::Point;
+    #[test]
+    fn retyping_the_submitted_text_changes_the_snapshot() {
+        use gpui_kit::test::TestWindowExt;
+        let mut app = gpui_kit::TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.draft.update(cx, |field, cx| field.focus(w, cx));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.input("A", cx);
+        });
+        let sent = cx.update(|_, cx| view.read(cx).draft_revision);
+        for text in ["B", "A"] {
+            cx.update(|w, cx| {
+                let input = view.read(cx).draft.clone();
+                input.update(cx, |field, cx| field.set_selected_range(0..1, cx));
+                w.input(text, cx);
+            });
+        }
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "A");
+            assert_ne!(view.read(cx).draft_revision, sent);
+        });
+    }
+
     #[test]
     fn message_command_rechecks_the_active_account_and_target() {
         use gpui_kit::TestAppContext;

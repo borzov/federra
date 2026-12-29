@@ -6,6 +6,7 @@ pub(super) struct Discussion {
     pub(super) posts: Vec<Post>,
     pub input: Entity<TextareaState>,
     reply: Option<String>,
+    revision: u64,
     list: ListState,
     has_older: bool,
     loading: bool,
@@ -88,6 +89,7 @@ impl Messenger {
                     posts: Vec::new(),
                     input,
                     reply,
+                    revision: 0,
                     list: scroll::new(),
                     has_older: true,
                     loading: false,
@@ -133,6 +135,9 @@ impl Messenger {
     }
 
     pub(super) fn save_discussion(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.thread {
+            t.revision += 1;
+        }
         if let (Some(t), Some(s)) = (&self.thread, &self.session)
             && let Err(e) = s.save_thread_draft_rich(
                 t.room.clone(),
@@ -152,6 +157,7 @@ impl Messenger {
             return;
         };
         let (id, root, reply) = (t.room.clone(), t.root.clone(), t.reply.clone());
+        let revision = t.revision;
         let sent = t.input.read(cx).value();
         let text = sent.to_string();
         let input = t.input.clone();
@@ -170,7 +176,7 @@ impl Messenger {
                 {
                     let room = t.room.clone();
                     let root = t.root.clone();
-                    if unchanged && input.read(cx).value() == sent {
+                    if revision == t.revision && unchanged && input.read(cx).value() == sent {
                         v.formatting.forget(&input);
                         t.reply = None;
                         input.update(cx, |f, cx| f.set_value("", w, cx));
