@@ -39,8 +39,8 @@ Keep local release branches until the published files have been verified.
   desktop builds and tests on Windows and macOS, Clippy and macOS packaging.
 - For iOS, shared Rust or localization changes, run the [simulator tests](README.md#ios-simulator).
   CI prepares the Swift bindings and runs the Federra scheme on an iPhone simulator.
-- Matrix integration tests run on Mondays, on PRs from `release/` and `ci/` branches, and on manual dispatch.
-  Run both Docker scripts locally for changes to sync, encryption or federation.
+- Matrix integration tests run on Mondays, on pull requests, and on manual dispatch.
+  Run the Synapse, federation and MatrixRTC scripts locally for changes to sync, encryption, federation or calls.
 
 Pin Actions to full commit hashes and keep the release version in a comment.
 Review the repository allowlist before adding another action. Dependabot checks

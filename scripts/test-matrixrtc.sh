@@ -25,4 +25,6 @@ curl -fsS "http://127.0.0.1:$ELEMENT_TEST_PORT/health" >/dev/null
 ELEMENT_TEST_PASSWORD=$(openssl rand -hex 24)
 printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$container" sh -c 'read -r pass; register_new_matrix_user -c /data/homeserver.yaml -u caller -p "$pass" --no-admin http://127.0.0.1:8008'
 export ELEMENT_TEST_PASSWORD ELEMENT_TEST_PORT
-cargo test --locked --lib -- --ignored --exact tests::synapse::matrix_rtc
+output=$(cargo test --locked --lib -- --ignored --exact tests::synapse::matrix_rtc --format terse) || { printf "%s\n" "$output"; exit 1; }
+printf '%s\n' "$output"
+grep -q '^test result: ok. 1 passed;' <<< "$output"

@@ -8,10 +8,6 @@ permissions:
   contents: read
 jobs:
   synapse:
-    if: >-
-      github.event_name != 'pull_request' ||
-      startsWith(github.head_ref, 'release/') ||
-      startsWith(github.head_ref, 'ci/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -22,3 +18,4 @@ jobs:
       # The first script pulls the pinned image used offline by the second.
       - run: bash scripts/test-synapse.sh
       - run: bash scripts/test-federation.sh
+      - run: bash scripts/test-matrixrtc.sh
