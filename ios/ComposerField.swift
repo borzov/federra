@@ -68,6 +68,7 @@ struct ComposerField: View {
     let placeholder: String
     @State private var selection: ComposerSelection?
     @State private var formatting = false
+    @State private var formatFocused = false
     @State private var mentionAfterFormatting = false
     @State private var emoji = false
     @State private var link = false
@@ -76,7 +77,7 @@ struct ComposerField: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 0) {
             ComposerEditor(document: $draft.document, selection: $selection,
-                           focused: formatting ? .constant(false) : $focused, placeholder: placeholder)
+                           focused: $focused, placeholder: placeholder)
                 .frame(minHeight: 44)
                 .overlay(alignment: .leading) {
                     if draft.text.isEmpty {
@@ -87,7 +88,7 @@ struct ComposerField: View {
             Button { focused = false; formatting = true } label: {
                 Image(systemName: "textformat").frame(width: 44, height: 44)
             }.accessibilityLabel("Форматирование")
-            Button { emoji = true } label: {
+            Button { focused = false; emoji = true } label: {
                 Image(systemName: "face.smiling").font(.title3).frame(width: 44, height: 44)
             }.accessibilityLabel("Вставить эмодзи")
         }
@@ -96,7 +97,7 @@ struct ComposerField: View {
         .overlay { RoundedRectangle(cornerRadius: 23).stroke(Color.secondary.opacity(0.18), lineWidth: 0.7) }
         .onChange(of: mentionSource != nil || formatting || mentionAfterFormatting || emoji || link) { _, presented in covered?.wrappedValue = presented }
         .onChange(of: draft.text) { _, value in
-            if focused, !formatting, mentionQuery(text: value) == "" { showPeople() }
+            if focused, !formatting, !emoji, mentionSource == nil, mentionQuery(text: value) == "" { showPeople() }
         }
         .fullScreenCover(isPresented: Binding(get: { mentionSource != nil }, set: { if !$0 { mentionSource = nil } }),
                          onDismiss: { focused = true }) {
@@ -111,7 +112,7 @@ struct ComposerField: View {
                 showPeople()
             } else { focused = true }
         }) { formatPanel }
-        .sheet(isPresented: $emoji) {
+        .sheet(isPresented: $emoji, onDismiss: { focused = true }) {
             NavigationStack {
                 EmojiGrid { key in
                     let range = draft.insert(key, at: selection?.range(in: draft.document))
@@ -132,7 +133,7 @@ struct ComposerField: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Сообщение").font(.footnote).foregroundStyle(.secondary)
                             ComposerEditor(document: $draft.document, selection: $selection,
-                                           focused: $focused, placeholder: placeholder)
+                                           focused: $formatFocused, placeholder: placeholder)
                                 .frame(minHeight: 44)
                         }.padding(14)
                     }
@@ -190,7 +191,7 @@ struct ComposerField: View {
         draft.document = draft.document.formatted(start: UInt64(range.location), end: UInt64(NSMaxRange(range)),
                                                   action: action, url: url)
         selection = action == .bullet || action == .ordered ? nil : ComposerSelection(document: draft.document, range: range)
-        focused = true
+        formatFocused = true
     }
 }
 
@@ -228,7 +229,13 @@ private struct ComposerEditor: UIViewRepresentable {
         coordinator.parent = self
         view.isEditable = context.environment.isEnabled
         if focused != view.isFirstResponder {
-            if focused { view.becomeFirstResponder() } else { view.resignFirstResponder() }
+            // Resigning during a SwiftUI update re-enters the hosting view's responder graph.
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                guard let view, view.window != nil, let coordinator,
+                      coordinator.parent.focused != view.isFirstResponder else { return }
+                if coordinator.parent.focused { view.becomeFirstResponder() }
+                else { view.resignFirstResponder() }
+            }
         }
         guard view.markedTextRange == nil else { return }
         let font = UIFont.preferredFont(forTextStyle: .body)

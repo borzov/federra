@@ -9,6 +9,7 @@ struct MentionPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [MentionOption]?
+    @State private var status: [String: ContactActivity] = [:]
     @State private var failed = false
 
     static func inserting(_ id: String, into text: String) -> String {
@@ -24,7 +25,6 @@ struct MentionPicker: View {
                 if failed { Text("Список недоступен").foregroundStyle(.secondary) }
                 else if let results {
                     if results.isEmpty { ContentUnavailableView("Ничего не найдено", systemImage: "person") }
-                    let status = online ? session.syncFeed().contactActivity(users: results.map(\.id)) : [:]
                     LazyVStack(spacing: 0) {
                         ForEach(results, id: \.id) { member in
                             if member.id != results.first?.id { Divider().padding(.leading, 48) }
@@ -59,6 +59,13 @@ struct MentionPicker: View {
                 }.value
                 guard !Task.isCancelled else { return }
                 results = matches
+                status = [:]
+                if online {
+                    let activity = await Task.detached { [session] in
+                        session.syncFeed().contactActivity(users: matches.map(\.id))
+                    }.value
+                    if !Task.isCancelled { status = activity }
+                }
             } catch { if !Task.isCancelled { failed = true } }
         }
     }

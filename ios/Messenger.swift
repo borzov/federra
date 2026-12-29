@@ -185,6 +185,7 @@ struct Inbox: View {
     @ObservedObject var notifications: Notifications
     @Environment(\.webAuthenticationSession) private var browser
     @State private var drafts: [String: Draft] = [:]
+    @State private var emptyDraft = Draft()
     @State private var writes = DraftWrites()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter = ChatListFilter()
@@ -801,7 +802,7 @@ struct Inbox: View {
                     Conversation(notifications: notifications, privacy: privacy,
                                  foreground: !showAccount && !showRecovery && !showStart && !showSearch && incoming == nil, activeRoom: $selected,
                                  session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
-                        get: { activeAccount.matches(session, generation: generation) ? drafts[room.id] ?? Draft() : Draft() },
+                        get: { activeAccount.matches(session, generation: generation) ? drafts[room.id] ?? emptyDraft : emptyDraft },
                         set: { value in
                             guard activeAccount.matches(session, generation: generation), !writes.frozen else { return }
                             drafts[room.id] = value

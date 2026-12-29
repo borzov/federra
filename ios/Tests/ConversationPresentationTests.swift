@@ -144,6 +144,47 @@ final class ConversationPresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testMentionFromActiveEditorReleasesKeyboard() async throws {
+        struct Field: View {
+            @State var draft = Draft()
+            @State var focused = false
+            let session: Session
+
+            var body: some View {
+                ComposerField(mentions: MentionRoom(session: session, room: "group", online: true),
+                              draft: $draft, focused: $focused, placeholder: "Message")
+            }
+        }
+        func editor(in view: UIView) -> UITextView? {
+            if let field = view as? UITextView { return field }
+            for child in view.subviews {
+                if let field = editor(in: child) { return field }
+            }
+            return nil
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: Field(session: PreviewAccount(noHandle: .init())))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previous?.makeKey() }
+        window.layoutIfNeeded()
+        let field = try XCTUnwrap(editor(in: host.view))
+        XCTAssertTrue(field.becomeFirstResponder())
+        field.insertText("@")
+        for _ in 0..<40 {
+            if host.presentedViewController != nil && !field.isFirstResponder { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertNotNil(host.presentedViewController)
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertEqual(field.text, "@")
+        host.dismiss(animated: false)
+    }
+
+    @MainActor
     func testReviewScreens() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
