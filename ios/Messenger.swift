@@ -1,7 +1,28 @@
 import AuthenticationServices
 import UniformTypeIdentifiers
-import SwiftUI
 import Security
+import SwiftUI
+
+struct Raven: View {
+    let size: CGFloat
+    var body: some View {
+        Image("Raven").resizable().scaledToFit().frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+            .shadow(color: .black.opacity(0.09), radius: 10, y: 6).accessibilityHidden(true)
+    }
+}
+
+private struct EntryButton: ButtonStyle {
+    var secondary = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).padding(.horizontal).padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 55)
+            .foregroundStyle(secondary ? .black : .white)
+            .background(secondary ? Color.white.opacity(0.45) : .black, in: Capsule())
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+    }
+}
 
 // Older credentials keep their accessibility when only the password is updated.
 // Migrate attributes in place before Rust opens the index or any parked device.
@@ -200,6 +221,7 @@ struct Inbox: View {
     @State private var server = ""
     @State private var target: LoginTarget?
     @State private var password = ""
+    @State private var started = false
     @State private var registering = false
     @State private var termsAccepted = false
     @State private var registrationToken = ""
@@ -497,6 +519,43 @@ struct Inbox: View {
         }.font(.callout).padding(.horizontal)
     }
 
+    private var welcome: some View {
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(spacing: 12) {
+                    Raven(size: 144)
+                        .background {
+                            ForEach([200, 258], id: \.self) { size in
+                                RoundedRectangle(cornerRadius: 78, style: .continuous)
+                                    .stroke(.white.opacity(0.4), lineWidth: 1.5)
+                                    .frame(width: CGFloat(size), height: CGFloat(size))
+                                    .rotationEffect(.degrees(size == 200 ? 22 : -17))
+                            }
+                        }
+                        .padding(.top, 96).padding(.bottom, 52)
+                    Text(verbatim: "Federra").font(.system(size: 52, weight: .heavy)).tracking(-2)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Ваши люди, ваши разговоры. На любом сервере Matrix.")
+                        .font(.title3).multilineTextAlignment(.center).frame(maxWidth: 300)
+                    Spacer(minLength: 36)
+                    Button("Войти") { registering = false; started = true }
+                        .buttonStyle(EntryButton())
+                    Button("Создать аккаунт…") { registering = true; started = true }
+                        .buttonStyle(EntryButton(secondary: true))
+                    Label("Сквозное шифрование", systemImage: "lock")
+                        .font(.footnote).padding(.vertical, 12)
+                }
+                .foregroundStyle(.black)
+                .frame(maxWidth: 460, minHeight: bounds.size.height)
+                .padding(.horizontal, 26).frame(maxWidth: .infinity)
+            }
+        }
+        .background(LinearGradient(colors: [
+            Color(red: 1, green: 0.89, blue: 0.34), Color(red: 1, green: 0.8, blue: 0.03),
+            Color(red: 1, green: 0.86, blue: 0.19)
+        ], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
+    }
+
     private var login: some View {
         NavigationStack {
             if let session, connection == .expired {
@@ -512,8 +571,12 @@ struct Inbox: View {
                             Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
                         }
                 }
+            } else if !started && returnSlot == nil && target == nil {
+                welcome.disabled(busy)
             } else {
                 Form {
+                    Raven(size: target == nil ? 88 : 56)
+                        .frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     if let target {
                         Section {
                             Text(verbatim: target.account())
@@ -569,22 +632,38 @@ struct Inbox: View {
                         Section {
                             TextField("@user:example.org", text: $account)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
-                            TextField("Сервер Matrix (необязательно)", text: $server)
-                                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            DisclosureGroup("Изменить сервер") {
+                                TextField("Сервер Matrix (необязательно)", text: $server)
+                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
                         } footer: {
                             Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
                         }
-                        Button("Продолжить", action: checkServer).disabled(account.isEmpty)
+                        Button("Продолжить", action: checkServer)
+                            .buttonStyle(EntryButton()).disabled(account.isEmpty)
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                     }
                 }
                 .disabled(busy)
                 .toolbar {
-                    if let returnSlot {
+                    if target != nil || returnSlot == nil {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Назад", systemImage: "chevron.left") {
+                                if target == nil { started = false; registering = false }
+                                password = ""
+                                registrationToken = ""
+                                termsAccepted = false
+                                target = nil
+                                failure = nil
+                            }.disabled(busy)
+                        }
+                    } else if let returnSlot {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Отмена") { Task { await restore(slot: returnSlot) } }.disabled(busy)
                         }
                     }
                 }
+                .navigationBarTitleDisplayMode(.inline)
                 .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
             }
         }
@@ -732,7 +811,12 @@ struct Inbox: View {
         Task {
             defer { busy = false }
             do {
-                target = try await Task.detached { try discoverLogin(account: user, server: address) }.value
+                let discovered = try await Task.detached { try discoverLogin(account: user, server: address) }.value
+                if registering && !discovered.passwordAvailable() {
+                    registering = false
+                    failure = errorMessage(error: .PasswordUnsupported)
+                }
+                target = discovered
             } catch let error as ChatError {
                 failure = errorMessage(error: error)
             } catch { failure = errorMessage(error: .Discovery) }
@@ -1139,6 +1223,7 @@ struct Inbox: View {
         registrationToken = ""
         target = nil
         server = ""
+        started = false
         registering = false
         showStart = false
         confirmLogout = false

@@ -1,6 +1,10 @@
 import XCTest
 
 final class LocalizationTests: XCTestCase {
+    func testWelcomeHasInAppRavenArtwork() {
+        XCTAssertNotNil(Bundle.main.url(forResource: "Raven", withExtension: "png"))
+    }
+
     func testNativeResources() throws {
         let languages = Set(["en", "ru", "de", "fr", "es", "pt-BR", "it", "pl", "nl", "ja", "zh-Hans"])
         XCTAssertEqual(Set(Bundle.main.localizations).subtracting(["Base"]), languages)
