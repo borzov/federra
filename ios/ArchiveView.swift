@@ -68,7 +68,7 @@ struct MessageSearch: View {
         VStack {
             HStack {
                 TextField("Поиск по истории чата", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain).padding(9).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 11))
                     .onChange(of: query) { request?.cancel(); searching = false; found = nil; status = nil }
                     .onSubmit { find(older: true) }
                 if searching { ProgressView() }
@@ -113,8 +113,20 @@ struct MessageDetails: View {
     var body: some View {
         NavigationStack {
             List {
-                if let event {
+                Section {
+                    HStack {
+                        RemotePortrait(session: session, room: room, user: post.sender, name: post.sender, size: 44)
+                        VStack(alignment: .leading) {
+                            Text(verbatim: post.sender).font(.headline)
+                            Text(Date(timeIntervalSince1970: Double(post.timestamp) / 1000),
+                                 format: .dateTime.day().month().year().hour().minute().second())
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
                     post.protectionNotice
+                    RichText(post: post)
+                }
+                if let event {
                     if !event.versions.isEmpty {
                         Section("История правок") {
                             ForEach(event.versions, id: \.eventId) { version in

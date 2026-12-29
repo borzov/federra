@@ -6,6 +6,8 @@
     "use_face_id_to_unlock_federra_on": "NSFaceIDUsageDescription"
   },
   "strings": {
+    "room_call": "Звонок",
+    "room_sound": "Звук",
     "call_camera": "Камера",
     "call_mic": "Микрофон",
     "photos": "Фото",

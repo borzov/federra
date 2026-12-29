@@ -349,7 +349,7 @@ struct Inbox: View {
                         if case .room(let id) = item.action,
                            let room = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
                             ChatProfile(session: session, room: room, rooms: rooms, online: connection == .online,
-                                        openChat: openManagedChat)
+                                        people: item.people, openChat: openManagedChat)
                         } else {
                             OrganizationView(session: session, start: item.action, openChat: openManagedChat)
                         }
@@ -594,8 +594,11 @@ struct Inbox: View {
                 welcome.disabled(busy)
             } else {
                 Form {
-                    Raven(size: target == nil ? 88 : 56)
-                        .frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                    VStack(spacing: 20) {
+                        Raven(size: target == nil ? 86 : 56)
+                        Text(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
+                            .font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     if let target {
                         Section {
                             Text(verbatim: target.account())
@@ -610,7 +613,8 @@ struct Inbox: View {
                             Section("Проверьте адрес сервера и задайте новый пароль") {
                                 SecureField("Новый пароль", text: $password).textContentType(.newPassword)
                                 SecureField("Код приглашения, если нужен", text: $registrationToken)
-                                Button("Создать аккаунт и войти") { signIn(sso: false) }.disabled(password.isEmpty || !termsAccepted)
+                                Button("Создать аккаунт и войти") { signIn(sso: false) }
+                                    .buttonStyle(EntryButton()).disabled(password.isEmpty || !termsAccepted)
                             }
                             Button("Назад ко входу") {
                                 password = ""
@@ -625,7 +629,8 @@ struct Inbox: View {
                             if target.passwordAvailable() {
                                 Section {
                                     SecureField("Пароль", text: $password).textContentType(.password)
-                                    Button("Войти") { signIn(sso: false) }.disabled(password.isEmpty || !termsAccepted)
+                                    Button("Войти") { signIn(sso: false) }
+                                        .buttonStyle(EntryButton()).disabled(password.isEmpty || !termsAccepted)
                                 } header: {
                                     Text("Перед вводом пароля проверьте адрес сервера.")
                                 }
@@ -651,9 +656,22 @@ struct Inbox: View {
                         Section {
                             TextField("@user:example.org", text: $account)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
-                            DisclosureGroup(server.isEmpty ? String(localized: "Изменить сервер") : server) {
-                                TextField("Сервер Matrix (необязательно)", text: $server)
-                                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            NavigationLink {
+                                Form {
+                                    Section {
+                                        TextField("Сервер Matrix (необязательно)", text: $server)
+                                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    } footer: {
+                                        Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
+                                    }
+                                }.navigationTitle("Изменить сервер").navigationBarTitleDisplayMode(.inline)
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading) {
+                                        Text("Изменить сервер")
+                                        if !server.isEmpty { Text(verbatim: server).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                } icon: { Image(systemName: "globe") }
                             }
                         } footer: {
                             Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
@@ -661,6 +679,10 @@ struct Inbox: View {
                         Button("Продолжить", action: checkServer)
                             .buttonStyle(EntryButton()).disabled(account.isEmpty)
                             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
+                            registering.toggle()
+                            failure = nil
+                        }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     }
                 }
                 .disabled(busy)
@@ -683,7 +705,7 @@ struct Inbox: View {
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
-                .navigationTitle(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
+                .navigationTitle(Text(verbatim: "Federra"))
             }
         }
     }
@@ -1623,7 +1645,7 @@ struct Conversation: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
-                    organization = OrganizationSelection(action: .room(id: room.id))
+                    organization = OrganizationSelection(action: .room(id: room.id), people: people)
                 } label: {
                     HStack(spacing: 8) {
                         VStack(spacing: 1) {
@@ -1631,13 +1653,7 @@ struct Conversation: View {
                             if room.direct, let people, people.joined == 2, let peer = people.directPeer {
                                 Text(verbatim: peer).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             } else if let people, people.joined > 0 {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "person.2.fill").accessibilityHidden(true)
-                                    Text(verbatim: String(people.joined)).accessibilityLabel("Участники").accessibilityValue(String(people.joined))
-                                    if let count = people.online, online {
-                                        Text(verbatim: "· \(count) " + String(localized: "В сети").lowercased())
-                                    }
-                                }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                RoomCounts(people: people, online: online).font(.caption)
                             }
                         }
                         ChatAvatar(room: current ?? room, session: session, online: online,

@@ -163,6 +163,40 @@ struct PinRequest: Equatable {
     }
 }
 
+struct RoomPins: View {
+    let session: Session
+    let timeline: Timeline
+    let room: String
+    @State private var pins: PinnedPosts?
+    @State private var selection: ArchiveHit?
+
+    var body: some View {
+        List {
+            if let pins {
+                if pins.incomplete { Text("Часть закреплённых сообщений недоступна").foregroundStyle(.secondary) }
+                if pins.posts.isEmpty && !pins.incomplete { ContentUnavailableView("Ничего не найдено", systemImage: "pin") }
+                ForEach(pins.posts, id: \.id) { post in
+                    Button {
+                        selection = ArchiveHit(posts: [post], target: post.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: post.sender).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: post.protectedPreview).lineLimit(3).foregroundStyle(.primary)
+                        }
+                    }
+                }
+            } else { ProgressView() }
+        }
+        .navigationTitle("Закреплено")
+        .task {
+            let result = try? await Task.detached { [session, room] in try session.fetchPinnedPosts(id: room) }.value
+            guard !Task.isCancelled else { return }
+            pins = result ?? PinnedPosts(posts: [], incomplete: true)
+        }
+        .sheet(item: $selection) { ArchiveView(hit: $0, timeline: timeline, pinned: true) }
+    }
+}
+
 struct PinnedBar: View {
     let session: Session
     let timeline: Timeline
@@ -182,8 +216,11 @@ struct PinnedBar: View {
             if let first = items.first {
                 Button { open(first) } label: {
                     HStack {
-                        Image(systemName: "pin.fill").accessibilityLabel("Закреплено")
-                        Text(verbatim: preview(first)).lineLimit(1)
+                        RoundedRectangle(cornerRadius: 2).fill(.blue).frame(width: 3, height: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Закреплено", systemImage: "pin.fill").font(.caption.bold())
+                            Text(verbatim: preview(first)).lineLimit(1).foregroundStyle(.primary)
+                        }
                         Spacer(minLength: 0)
                     }
                     .frame(minHeight: 44).contentShape(Rectangle())

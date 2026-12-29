@@ -24,18 +24,41 @@ struct RoomAlertsPicker: View {
     }
 }
 
+struct RoomCounts: View {
+    let people: RoomPeople
+    let online: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "person.2.fill").accessibilityHidden(true)
+            Text(verbatim: String(people.joined)).accessibilityLabel("Участники").accessibilityValue(String(people.joined))
+            if let count = people.online, online {
+                ViewThatFits(in: .horizontal) {
+                    Text(verbatim: "· \(count) " + String(localized: "В сети").lowercased())
+                        .fixedSize(horizontal: true, vertical: false)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
+        }.foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+
 struct ChatProfile: View {
     let session: Session
     let room: Chat
     let rooms: [Chat]
     let online: Bool
+    let people: RoomPeople?
     let openChat: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var calls: Calls
     @State private var searching = false
     @State private var recent = [Post]()
     @State private var trust: RoomTrust?
     @State private var checkingTrust = false
     @State private var gallery = false
+
+    @Environment(\.dynamicTypeSize) private var textSize
 
     private func shortcut(_ text: LocalizedStringKey, _ icon: String) -> some View {
         VStack(spacing: 6) {
@@ -59,9 +82,28 @@ struct ChatProfile: View {
                     ChatAvatar(room: room, session: session, online: online,
                                revision: session.avatarRevision(roomId: room.id), size: 92)
                     Text(verbatim: room.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
+                    if let people, people.joined > 0 {
+                        if room.direct, people.joined == 2, let peer = people.directPeer {
+                            Text(verbatim: peer).foregroundStyle(.secondary).textSelection(.enabled)
+                        } else {
+                            RoomCounts(people: people, online: online).font(.subheadline)
+                        }
+                    }
+                    let columns = textSize.isAccessibilitySize ? 1 : textSize >= .xxLarge ? 2 : (room.encrypted ? 4 : 3)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+                        if room.encrypted {
+                            Menu {
+                                Button("Аудиозвонок", systemImage: "phone") { call(video: false) }
+                                Button("Видеозвонок", systemImage: "video") { call(video: true) }
+                            } label: { shortcut("Звонок", "phone") }
+                            .disabled(!online || calls.recording || calls.starting || calls.info != nil)
+                        }
+                        Menu {
+                            RoomAlertsPicker(selection: Binding(get: { alerts ?? room.alerts }, set: setAlerts))
+                                .pickerStyle(.inline)
+                        } label: { shortcut("Звук", (alerts ?? room.alerts) == .silent ? "bell.slash" : "bell") }
+                            .disabled(saving)
                         Button { searching.toggle() } label: { shortcut("Поиск", "magnifyingglass") }
-                        Button { gallery = true } label: { shortcut("Медиа", "photo.on.rectangle") }
                         if let link = matrixToUrl(id: room.id), let url = URL(string: link) {
                             ShareLink(item: url) { shortcut("Ссылка…", "square.and.arrow.up") }
                         }
@@ -103,8 +145,6 @@ struct ChatProfile: View {
                             }
                         } icon: { Image(systemName: room.encrypted ? "lock" : "lock.open") }
                     }
-                    RoomAlertsPicker(selection: Binding(get: { alerts ?? room.alerts }, set: setAlerts))
-                        .disabled(saving)
                     if failed { Text("Не удалось изменить настройки чата.").foregroundStyle(.red) }
                 }
                 Section {
@@ -126,6 +166,11 @@ struct ChatProfile: View {
                     }
                 }
                 Section {
+                    if let timeline {
+                        NavigationLink {
+                            RoomPins(session: session, timeline: timeline, room: room.id)
+                        } label: { Label("Закреплено", systemImage: "pin") }
+                    }
                     MatrixLinkButton(id: room.id)
                     Button("Пространства", systemImage: "square.grid.2x2") {
                         destination = OrganizationSelection(action: .spaces)
@@ -155,6 +200,11 @@ struct ChatProfile: View {
                 OrganizationView(session: session, start: item.action, openChat: openChat)
             }
         }
+    }
+
+    private func call(video: Bool) {
+        dismiss()
+        calls.request = .init(room: room.id, video: video, answer: nil)
     }
 
     private func checkTrust() async {

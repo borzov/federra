@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct OrganizationSelection: Identifiable {
     let action: Manage
+    var people: RoomPeople?
     var id: Manage { action }
 }
 

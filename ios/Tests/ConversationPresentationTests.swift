@@ -49,7 +49,8 @@ final class ConversationPresentationTests: XCTestCase {
         let root = NavigationStack {
             conversation.toolbar { ToolbarItem(placement: .topBarLeading) { Image(systemName: "chevron.left") } }
         }.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock()).environmentObject(VoicePlayback())
-        window.rootViewController = UIHostingController(rootView: root)
+        let controller = UIHostingController(rootView: root)
+        window.rootViewController = controller
         window.isHidden = false
         defer { window.isHidden = true }
         await fulfillment(of: [history.earlier], timeout: 5)
@@ -58,7 +59,21 @@ final class ConversationPresentationTests: XCTestCase {
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
         let attachment = XCTAttachment(image: screenshot)
+        attachment.name = "Group"
         attachment.lifetime = .keepAlways
         add(attachment)
+
+        controller.traitOverrides.preferredContentSizeCategory = .extraExtraExtraLarge
+        window.overrideUserInterfaceStyle = .dark
+        window.frame.size.width = 320
+        window.rootViewController?.view.frame = window.bounds
+        try await Task.sleep(for: .milliseconds(350))
+        let narrow = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let second = XCTAttachment(image: narrow)
+        second.name = "Narrow"
+        second.lifetime = .keepAlways
+        add(second)
     }
 }
