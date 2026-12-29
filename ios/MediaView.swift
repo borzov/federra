@@ -99,6 +99,7 @@ struct MediaMenu: View {
     @State private var next: (() -> Void)?
     @State private var importing = false
     @State private var batch: UploadBatch?
+    @Binding var covered: Bool
     @Binding var sending: Bool
     @Binding var failure: String?
     let reload: () async -> Void
@@ -109,10 +110,15 @@ struct MediaMenu: View {
     @State private var sticker = false
     @State private var selection = [PhotosPickerItem]()
 
+    private var presenting: Bool {
+        attachments || next != nil || importing || showPhotos || batch != nil || showPoll || showLocation || showGallery
+    }
+
     var body: some View {
-        Button { attachments = true } label: {
+        Button { covered = true; attachments = true } label: {
             Label("Вложения", systemImage: "paperclip").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44)
         }
+        .onChange(of: presenting) { _, visible in covered = visible }
         .sheet(isPresented: $attachments, onDismiss: {
             let action = next
             next = nil
@@ -288,8 +294,8 @@ struct VoiceButton: View {
     @EnvironmentObject private var playback: VoicePlayback
     let session: Session
     let room: Chat
+    @Binding var showing: Bool
     let reload: () async -> Void
-    @State private var showing = false
 
     var body: some View {
         Button {

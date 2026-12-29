@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Federra
 
@@ -56,6 +57,21 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(MessageAction.additional(for: item).contains(.delete))
         XCTAssertFalse(MessageAction.mention.enabled(sending: false, editing: true))
         XCTAssertFalse(MessageAction.pin.enabled(sending: true, editing: false))
+    }
+
+    @MainActor
+    func testSelectionReturnsFromFormattingEvenWhenDocumentIsUnchanged() {
+        let draft = Draft(text: "Слово 👋")
+        let view = UITextView()
+        view.text = draft.text
+        view.selectedRange = NSRange(location: 0, length: 5)
+        let cursor = NSRange(location: draft.text.utf16.count, length: 0)
+        let choice = ComposerSelection(document: draft.document, range: cursor)
+        choice.restore(in: view, for: draft.document)
+        XCTAssertEqual(view.selectedRange, cursor)
+        view.selectedRange = NSRange(location: 0, length: 0)
+        choice.restore(in: view, for: Draft(text: draft.text).document)
+        XCTAssertEqual(view.selectedRange.location, 0)
     }
 
     func testMentionOnlyReplacesThePendingToken() {
@@ -273,6 +289,11 @@ extension ConversationTests {
             activity.readTarget(posts: posts, firstUnread: first, unread: unread,
                                 marked: marked, latest: latest, visible: visible)
         }
+        XCTAssertEqual(target(), "last")
+        activity.covered = true
+        XCTAssertNil(target())
+        XCTAssertFalse(activity.canPublish)
+        activity.covered = false
         XCTAssertEqual(target(), "last")
         XCTAssertNil(target("locked"))
         XCTAssertNil(target("outside"))

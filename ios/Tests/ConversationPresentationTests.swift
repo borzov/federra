@@ -86,6 +86,7 @@ private final class PreviewTransfer: Transfer, @unchecked Sendable {
 private final class PreviewHistory: Timeline, @unchecked Sendable {
     let earlier = XCTestExpectation(description: "Load another page when the conversation does not fill the screen")
     var direct = false
+    var failPeople = false
     override func galleryPage(before: String?, filter: GalleryFilter?) throws -> [Post] {
         guard filter == .visual else { return [] }
         let page = try loadAnchored(older: false, anchor: nil)
@@ -99,6 +100,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
     }
 
     override func loadAnchored(older: Bool, anchor: String?) throws -> History {
+        if failPeople { throw ChatError.Storage }
         if older { earlier.fulfill() }
         let lines: [(String, String, Int)] = direct ? [
             ("a", "Я в субботу собираюсь за город. Ты как?", 20), ("me", "Хочу с вами! Куда едем?", 22),
@@ -200,6 +202,10 @@ final class ConversationPresentationTests: XCTestCase {
         chat.title = "Анна Лебедева"
         try await capture("Contact", ChatProfile(session: session, room: chat, rooms: [chat], online: true,
                                                  people: nil, openChat: { _ in }, timeline: history))
+        let missing = PreviewHistory(noHandle: .init())
+        missing.failPeople = true
+        try await capture("Unavailable", ChatProfile(session: session, room: chat, rooms: [chat], online: true,
+                                                     people: nil, openChat: { _ in }, timeline: missing))
         try await capture("DM", preview(chat, history))
         let photo = try session.portrait(room: "group", user: "a", request: Transfer())
         try await capture("Accounts", AccountPicker(session: session, photos: ["0": ProfilePhoto(name: "Анна Лебедева", photo: photo)], choose: { _ in }))

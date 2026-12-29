@@ -696,15 +696,17 @@ struct Inbox: View {
                                 } icon: { RowIcon(symbol: "globe", color: .blue) }
                             }
                         }
-                        Button("Продолжить", action: checkServer)
-                            .primaryRow(branded: true).disabled(account.isEmpty)
+                        Section {
+                            Button("Продолжить", action: checkServer)
+                                .primaryRow(branded: true).disabled(account.isEmpty)
+                        }
                         Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
                             registering.toggle()
                             failure = nil
                         }.frame(maxWidth: .infinity)
                     }
                 }
-                .groupedScreen().listSectionSpacing(12)
+                .groupedScreen().listSectionSpacing(12).contentMargins(.top, 10, for: .scrollContent)
                 .disabled(busy)
                 .toolbar {
                     if target != nil || returnSlot == nil {
@@ -1431,6 +1433,10 @@ struct Conversation: View {
     @State private var confirmDelete = false
     @State private var failure: String?
     @State private var composerCovered = false
+    @State private var mediaCovered = false
+    @State private var recordingVoice = false
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.dismiss) private var dismiss
     @State private var chatWidth: CGFloat = 320
     @Environment(\.colorScheme) private var scheme
     @State private var nearHead = false
@@ -1441,7 +1447,7 @@ struct Conversation: View {
     @State private var pendingRefresh = false
 
     private var activity: ChatActivity {
-        let covered = composerCovered || actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
+        let covered = composerCovered || mediaCovered || recordingVoice || actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
             || inspecting != nil || reactionTarget != nil || !selection.isEmpty || showTrust
             || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed
         return ChatActivity(active: foreground && activeRoom?.id == room.id && phase == .active, locked: lock.locked, online: online,
@@ -1676,6 +1682,14 @@ struct Conversation: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
         .toolbar(.hidden, for: .navigationBar)
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            let rtl = direction == .rightToLeft
+            let inset = rtl ? chatWidth - drag.startLocation.x : drag.startLocation.x
+            let distance = rtl ? -drag.translation.width : drag.translation.width
+            if inset < 20, distance > max(70, abs(drag.translation.height) * 2), activity.canNavigate {
+                dismiss()
+            }
+        })
         .sheet(item: $archive) { hit in
             if let timeline { ArchiveView(hit: hit, timeline: timeline) }
         }
@@ -1856,7 +1870,7 @@ struct Conversation: View {
         let input = editing == nil ? $draft : $editDraft
         HStack(alignment: .bottom, spacing: 5) {
             if editing == nil {
-                MediaMenu(session: session, room: room, timeline: timeline,
+                MediaMenu(session: session, room: room, timeline: timeline, covered: $mediaCovered,
                           sending: $sending, failure: $failure) {
                     await load(older: false)
                 }.disabled(sending)
@@ -1864,7 +1878,7 @@ struct Conversation: View {
             ComposerField(mentions: MentionRoom(session: session, room: room.id, online: online), covered: $composerCovered, draft: input, focused: $composing, placeholder: String(localized: "Сообщение"))
                 .id(editing)
             if editing == nil && draft.text.isEmpty {
-                VoiceButton(session: session, room: room) { await load(older: false) }
+                VoiceButton(session: session, room: room, showing: $recordingVoice) { await load(older: false) }
                     .disabled(sending)
             } else {
                 Button(editing == nil ? String(localized: "Отправить") : String(localized: "Сохранить"),

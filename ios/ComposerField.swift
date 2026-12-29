@@ -44,6 +44,13 @@ struct ComposerSelection {
     func range(in current: Document) -> NSRange? {
         current === document ? range : nil
     }
+
+    @MainActor
+    func restore(in view: UITextView, for current: Document) {
+        guard let range = range(in: current), NSMaxRange(range) <= view.textStorage.length,
+              view.selectedRange != range else { return }
+        view.selectedRange = range
+    }
 }
 
 struct MentionRoom {
@@ -225,7 +232,12 @@ private struct ComposerEditor: UIViewRepresentable {
         }
         guard view.markedTextRange == nil else { return }
         let font = UIFont.preferredFont(forTextStyle: .body)
-        guard coordinator.rendered !== document || coordinator.font != font else { return }
+        if coordinator.rendered === document, coordinator.font == font {
+            coordinator.updating = true
+            selection?.restore(in: view, for: document)
+            coordinator.updating = false
+            return
+        }
         coordinator.rendered = document
         coordinator.font = font
         coordinator.updating = true
@@ -240,8 +252,8 @@ private struct ComposerEditor: UIViewRepresentable {
             location += length
         }
         view.textStorage.endEditing()
-        if let selection = selection?.range(in: document), NSMaxRange(selection) <= location {
-            view.selectedRange = selection
+        if let selection, selection.range(in: document) != nil {
+            selection.restore(in: view, for: document)
         } else {
             view.selectedRange = NSRange(location: location, length: 0)
         }

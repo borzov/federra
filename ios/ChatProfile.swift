@@ -70,6 +70,8 @@ struct ChatProfile: View {
 
     @State private var rights: GroupPermissions?
     @State private var loadedPeople: RoomPeople?
+    @State private var peopleFailed = false
+    @State private var attempt = 0
     private var members: RoomPeople? { people ?? loadedPeople }
     private var resolvingContact: Bool { room.direct && members == nil }
     private var profileTitle: LocalizedStringKey {
@@ -134,7 +136,10 @@ struct ChatProfile: View {
                                            color: .orange, detail: securityDetail, warning: hasWarning || !room.encrypted)
                             }
                         }
-                        if peer == nil && !resolvingContact { roomControls }
+                        if peopleFailed {
+                            Button("Повторить", systemImage: "arrow.clockwise") { attempt += 1 }.foregroundStyle(.tint)
+                        }
+                        if peer == nil { roomControls }
                         InsetCard {
                             Button { gallery = true } label: {
                                 ProfileRow(title: "Медиа и файлы", symbol: "photo.on.rectangle", color: .purple)
@@ -172,13 +177,15 @@ struct ChatProfile: View {
             .task(id: room.id) {
                 rights = try? await Task.detached { [session, room] in try session.groupPermissions(id: room.id) }.value
             }
-            .task {
+            .task(id: attempt) {
+                peopleFailed = false
                 let source = timeline ?? Timeline(session: session, room: room.id)
                 timeline = source
                 if people == nil {
                     let page = try? await Task.detached { try source.loadAnchored(older: false, anchor: nil) }.value
                     guard !Task.isCancelled else { return }
                     loadedPeople = page?.people
+                    peopleFailed = page == nil
                 }
                 let photos = try? await Task.detached { try source.galleryPage(before: nil, filter: .visual) }.value
                 guard !Task.isCancelled else { return }
