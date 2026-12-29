@@ -44,8 +44,9 @@ struct HistorySearchView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    TextField("Сообщения", text: $filters.text)
+                DirectorySearch(query: $filters.text, placeholder: "Сообщения")
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                DisclosureGroup("Ещё") {
                     TextField("Matrix ID автора", text: $filters.author)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     Toggle("Медиа и файлы", isOn: $filters.filesOnly)
@@ -87,12 +88,15 @@ struct HistorySearchView: View {
                         if page.hits.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
                         ForEach(page.hits, id: \.event) { hit in
                             Button { show(hit) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 12) {
+                                    RemotePortrait(session: session, room: hit.room, user: hit.sender, name: hit.sender, size: 44)
+                                    VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: rooms.first { $0.id == hit.room }?.title ?? hit.room).font(.headline)
                                     Text(verbatim: hit.sender).font(.caption).foregroundStyle(.secondary)
                                     Text(verbatim: hit.preview).lineLimit(3)
                                     Text(Date(timeIntervalSince1970: Double(hit.timestamp) / 1000), style: .date)
                                         .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }.buttonStyle(.plain).disabled(loading)
                         }
@@ -105,7 +109,7 @@ struct HistorySearchView: View {
                     if loading { ProgressView() }
                 }
             }
-            .navigationTitle("Поиск везде").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Поиск везде").groupedScreen()
             .toolbar { Button("Готово") { dismiss() } }
             .scrollDismissesKeyboard(.immediately)
             .onChange(of: filters, initial: true) { find(server: false) }

@@ -58,14 +58,14 @@ struct AccountPicker: View {
                 }
             }
             .disabled(saving)
-            .navigationTitle("Сохранённые аккаунты").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(manage ? String(localized: "Управление аккаунтами") : String(localized: "Аккаунты")).groupedScreen()
             .toolbar { ToolbarItem(placement: .cancellationAction) {
                 Button("Отмена") { if editing != nil { editing = nil } else { dismiss() } }.disabled(saving)
             } }
         }
         .interactiveDismissDisabled(saving)
         .presentationDragIndicator(.visible)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(manage || editing != nil ? [.large] : [.height(CGFloat(min(profiles.count, 4)) * 68 + 225), .large])
         .task { update { _ in } }
     }
 

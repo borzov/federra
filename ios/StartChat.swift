@@ -83,8 +83,8 @@ struct StartChat: View {
                         TextField("Название группы", text: $title)
                     }
                     Section {
-                        TextField(group ? String(localized: "Участники") : String(localized: "Matrix ID или адрес комнаты"), text: $address)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        DirectorySearch(query: $address, placeholder: group ? "Участники" : "Matrix ID или адрес комнаты")
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                     } footer: {
                         if group || !address.isEmpty { Text(group ? String(localized: "Укажите Matrix ID через запятую. Группа будет закрытой, с шифрованием.") :
                              String(localized: "Введите @имя:сервер для личного чата или #комната:сервер для вступления. Ссылка Matrix открывает уже доступный чат.")) }
@@ -93,12 +93,16 @@ struct StartChat: View {
                         Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
                             if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
                             else { start() }
-                        }.disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }.primaryRow().disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if !group && !joining {
                         Section {
-                            Button("Создать группу", systemImage: "person.2") { group = true; address = ""; failure = nil }
-                            Button("Вступить в комнату", systemImage: "link") { joining = true; failure = nil }
+                            Button { group = true; address = ""; failure = nil } label: {
+                                SettingsLabel(title: "Создать группу", icon: "person.2", color: .blue)
+                            }.buttonStyle(.plain)
+                            Button { joining = true; failure = nil } label: {
+                                SettingsLabel(title: "Вступить в комнату", icon: "link", color: .green)
+                            }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -107,7 +111,7 @@ struct StartChat: View {
             }
             .disabled(busy)
             .overlay { if busy { ProgressView() } }
-            .navigationBarTitleDisplayMode(.inline)
+            .groupedScreen()
             .navigationTitle(screenTitle)
             .toolbar {
                 if group || joining {

@@ -212,3 +212,31 @@ struct ShortcutLabel: View {
         .background(ChatStyle.paper, in: RoundedRectangle(cornerRadius: 16))
     }
 }
+
+struct PrimaryActionStyle: ButtonStyle {
+    var branded = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.callout.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 51)
+            .foregroundStyle(branded ? Color.black : .white)
+            .background(branded ? Color(red: 1, green: 0.808, blue: 0.04) : Color.accentColor,
+                        in: RoundedRectangle(cornerRadius: 16))
+            .opacity(!enabled ? 0.55 : configuration.isPressed ? 0.72 : 1)
+    }
+}
+
+extension View {
+    func groupedScreen() -> some View {
+        listSectionSpacing(17)
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .environment(\.defaultMinListRowHeight, 51)
+            .font(.callout)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
+    func primaryRow(branded: Bool = false) -> some View {
+        buttonStyle(PrimaryActionStyle(branded: branded)).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+    }
+}

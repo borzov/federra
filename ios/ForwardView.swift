@@ -40,7 +40,10 @@ struct ForwardView: View {
                 if let recipient {
                     preview(recipient)
                 } else {
-                    recipients.searchable(text: $query, prompt: String(localized: "Название или ID чата"))
+                    VStack(spacing: 0) {
+                        DirectorySearch(query: $query).padding(.horizontal)
+                        recipients.groupedScreen()
+                    }.background(ChatStyle.surface)
                 }
             }
             .navigationTitle(title)

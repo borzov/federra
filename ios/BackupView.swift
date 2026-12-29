@@ -42,7 +42,9 @@ struct BackupView: View {
                 } else {
                     Section("Ключи комнат") {
                         Text("Создайте первую зашифрованную копию ключей комнат на сервере Matrix.")
-                        Button("Создать резервную копию…") { run(.prepare) }
+                        Button { run(.prepare) } label: {
+                            SettingsLabel(title: "Создать резервную копию…", icon: "plus", color: .blue)
+                        }.buttonStyle(.plain)
                         Button("Проверить загрузку ключей") { run(.check) }
                     }
                 }
@@ -51,7 +53,7 @@ struct BackupView: View {
                     Button(restoring ? String(localized: "Восстановить") : String(localized: "Восстановить или продолжить")) { run(.restore(key)) }.disabled(key.isEmpty)
                 }
                 Section {
-                    NavigationLink { KeyFileView(session: session) } label: { Label("Файл ключей E2EE", systemImage: "doc.badge.gearshape") }
+                    NavigationLink { KeyFileView(session: session) } label: { SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue) }
                 }
             }
             if busy { ProgressView(String(localized: "Обмен с сервером…")) }
@@ -112,7 +114,7 @@ struct BackupView: View {
     }
 }
 
-private struct KeyFileView: View {
+struct KeyFileView: View {
     let session: Session
     @State private var export = true
     @State private var password = ""
@@ -142,6 +144,7 @@ private struct KeyFileView: View {
                     message = nil
                     if export { run(file: nil) } else { importing = true }
                 }
+                .primaryRow()
                 .disabled(password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           (export && !password.utf8.elementsEqual(confirmation.utf8)))
             }

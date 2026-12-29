@@ -268,7 +268,9 @@ struct Inbox: View {
                                     }
                                 }
                                 Section {
-                                    NavigationLink { AppearanceSettings() } label: { SettingsLabel(title: "Оформление", icon: "paintbrush", color: .indigo) }
+                                    Button { showProfiles = true } label: {
+                                        SettingsLabel(title: "Аккаунты", icon: "person.2", color: .blue)
+                                    }.buttonStyle(.plain)
                                     NavigationLink {
                                         Form {
                                             NoticeControls(notifications: notifications)
@@ -277,17 +279,21 @@ struct Inbox: View {
                                             } label: { SettingsLabel(title: "Ключевые слова", icon: "number", color: .orange) }
                                         }.navigationTitle("Уведомления")
                                     } label: { SettingsLabel(title: "Уведомления", icon: "bell", color: .red) }
+                                    NavigationLink { PrivacySettings(session: session, privacy: privacy) } label: {
+                                        SettingsLabel(title: "Конфиденциальность", icon: "lock", color: .teal)
+                                    }
+                                    NavigationLink { AppearanceSettings() } label: { SettingsLabel(title: "Оформление", icon: "paintbrush", color: .purple) }
                                     NavigationLink { StorageSettings(session: session) } label: {
-                                        SettingsLabel(title: "Данные и хранилище", icon: "internaldrive", color: .teal)
+                                        SettingsLabel(title: "Данные и хранилище", icon: "internaldrive", color: .orange)
                                     }
                                 }.disabled(busy)
                                 Section {
-                                    NavigationLink { PrivacySettings(session: session, privacy: privacy) } label: {
-                                        SettingsLabel(title: "Конфиденциальность", icon: "lock", color: .blue)
-                                    }
                                     NavigationLink { DevicesView(session: session) } label: { SettingsLabel(title: "Устройства", icon: "desktopcomputer", color: .purple) }
                                     NavigationLink { BackupView(session: session) } label: {
                                         SettingsLabel(title: "Резервная копия ключей", icon: "key", color: .orange)
+                                    }
+                                    NavigationLink { KeyFileView(session: session) } label: {
+                                        SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue)
                                     }
                                 }.disabled(busy)
                                 Section {
@@ -296,7 +302,6 @@ struct Inbox: View {
                                     Link("Политика конфиденциальности", destination: URL(string: "https://borzov.github.io/FederraApp/privacy.html")!)
                                     Link("Условия использования", destination: URL(string: "https://borzov.github.io/FederraApp/terms.html")!)
                                 }
-                                Button("Сменить или добавить аккаунт") { showProfiles = true }.disabled(busy)
                                 logoutButton(session)
                                 NavigationLink("Удалить аккаунт") {
                                     AccountDeletion(session: session, busy: $busy) { error in
@@ -308,9 +313,9 @@ struct Inbox: View {
                                         }
                                     }
                                 }.disabled(busy)
-                            }
+                            }.groupedScreen()
                         }
-                        .navigationTitle("Настройки")
+                        .navigationTitle("Настройки").navigationBarTitleDisplayMode(.inline)
                     }
                     .safeAreaInset(edge: .bottom) { statusMessages }
                     .background(AccountTabHold { if !busy && !lock.locked { showProfiles = true } })
@@ -594,15 +599,25 @@ struct Inbox: View {
                 welcome.disabled(busy)
             } else {
                 Form {
-                    VStack(spacing: 20) {
-                        Raven(size: target == nil ? 86 : 56)
-                        Text(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Matrix"))
-                            .font(.title.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-                    }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                    VStack(spacing: 12) {
+                        Raven(size: 86).padding(.bottom, 6)
+                        Text(registering ? String(localized: "Создание аккаунта") : String(localized: "Вход в Federra"))
+                            .font(.title.bold()).tracking(-0.7).accessibilityAddTraits(.isHeader)
+                        if let target { Text(verbatim: target.account()).font(.subheadline).foregroundStyle(.secondary) }
+                        else {
+                            Text(registering ? String(localized: "Придумайте имя и выберите сервер Matrix.") :
+                                    String(localized: "Используйте свой адрес в сети Matrix."))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.multilineTextAlignment(.center).frame(maxWidth: .infinity).listRowBackground(Color.clear)
                     if let target {
                         Section {
-                            Text(verbatim: target.account())
-                            Text(verbatim: target.server()).textSelection(.enabled)
+                            Label {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Сервер Matrix").font(.callout.weight(.medium))
+                                    Text(verbatim: target.server()).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            } icon: { RowIcon(symbol: "globe", color: .blue) }
                         }
                         Section {
                             Toggle("Я принимаю Условия использования (нулевая терпимость к неприемлемому контенту) и Политику конфиденциальности", isOn: $termsAccepted)
@@ -614,7 +629,7 @@ struct Inbox: View {
                                 SecureField("Новый пароль", text: $password).textContentType(.newPassword)
                                 SecureField("Код приглашения, если нужен", text: $registrationToken)
                                 Button("Создать аккаунт и войти") { signIn(sso: false) }
-                                    .buttonStyle(EntryButton()).disabled(password.isEmpty || !termsAccepted)
+                                    .primaryRow(branded: true).disabled(password.isEmpty || !termsAccepted)
                             }
                             Button("Назад ко входу") {
                                 password = ""
@@ -630,7 +645,7 @@ struct Inbox: View {
                                 Section {
                                     SecureField("Пароль", text: $password).textContentType(.password)
                                     Button("Войти") { signIn(sso: false) }
-                                        .buttonStyle(EntryButton()).disabled(password.isEmpty || !termsAccepted)
+                                        .primaryRow(branded: true).disabled(password.isEmpty || !termsAccepted)
                                 } header: {
                                     Text("Перед вводом пароля проверьте адрес сервера.")
                                 }
@@ -654,8 +669,13 @@ struct Inbox: View {
                     } else {
                         SavedAccounts { slot in Task { await restore(slot: slot) } }
                         Section {
-                            TextField("@user:example.org", text: $account)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: "Matrix ID").font(.footnote).foregroundStyle(.secondary)
+                                TextField("@user:example.org", text: $account)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username)
+                            }.padding(.vertical, 5)
+                        }
+                        Section {
                             NavigationLink {
                                 Form {
                                     Section {
@@ -664,27 +684,27 @@ struct Inbox: View {
                                     } footer: {
                                         Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
                                     }
-                                }.navigationTitle("Изменить сервер").navigationBarTitleDisplayMode(.inline)
+                                }.navigationTitle("Сервер Matrix").groupedScreen()
+
                             } label: {
                                 Label {
                                     VStack(alignment: .leading) {
-                                        Text("Изменить сервер")
-                                        if !server.isEmpty { Text(verbatim: server).font(.caption).foregroundStyle(.secondary) }
+                                        Text("Сервер Matrix")
+                                        let domain = server.isEmpty ? account.split(separator: ":", maxSplits: 1).dropFirst().first.map(String.init) : server
+                                        Text(verbatim: domain ?? String(localized: "Изменить сервер")).font(.footnote).foregroundStyle(.secondary)
                                     }
-                                } icon: { Image(systemName: "globe") }
+                                } icon: { RowIcon(symbol: "globe", color: .blue) }
                             }
-                        } footer: {
-                            Text("Введите Matrix ID, например @имя:сервер. Если адрес сервера не указан, Federra найдёт его автоматически. Сессия сохранится на этом устройстве.")
                         }
                         Button("Продолжить", action: checkServer)
-                            .buttonStyle(EntryButton()).disabled(account.isEmpty)
-                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                            .primaryRow(branded: true).disabled(account.isEmpty)
                         Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
                             registering.toggle()
                             failure = nil
-                        }.frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                        }.frame(maxWidth: .infinity)
                     }
                 }
+                .groupedScreen().listSectionSpacing(12)
                 .disabled(busy)
                 .toolbar {
                     if target != nil || returnSlot == nil {
@@ -705,7 +725,7 @@ struct Inbox: View {
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
-                .navigationTitle(Text(verbatim: "Federra"))
+                .navigationTitle(Text(verbatim: ""))
             }
         }
     }
@@ -722,13 +742,7 @@ struct Inbox: View {
         let generation = activeAccount.generation
         return VStack(spacing: 0) {
             HStack {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Поиск чатов", text: $filter.search).autocorrectionDisabled()
-                    if !filter.search.isEmpty {
-                        Button("Отмена", systemImage: "xmark.circle.fill") { filter.search = "" }.labelStyle(.iconOnly)
-                    }
-                }.padding(.horizontal, 10).frame(minHeight: 38).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                DirectorySearch(query: $filter.search, placeholder: "Поиск чатов")
                 Button("Поиск везде", systemImage: "text.magnifyingglass") { showSearch = true }
                     .labelStyle(.iconOnly).font(.title2).frame(width: 44, height: 44)
             }.padding(.leading).padding(.trailing, 8)
@@ -751,6 +765,8 @@ struct Inbox: View {
                     chatRow(room, session)
                 }
                 .buttonStyle(.plain)
+                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 66 }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                     if !room.invited {
                         readButton(room, session)
@@ -798,7 +814,7 @@ struct Inbox: View {
                 }
             }
             .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button { showProfiles = true } label: {
                         let profile = profiles[session.accountSlot()]
                         HStack(spacing: 4) {
@@ -929,7 +945,7 @@ struct Inbox: View {
             }
             VStack(alignment: .leading) {
                 HStack {
-                    Text(room.title).font(.headline).lineLimit(large ? nil : 1)
+                    Text(room.title).font(.callout.weight(.semibold)).lineLimit(large ? nil : 1)
                     if room.alerts == .silent && !room.invited && !room.space {
                         Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
                             .accessibilityLabel("Уведомления отключены")
@@ -947,7 +963,7 @@ struct Inbox: View {
                     } else if let topic = room.preview ?? room.topic {
                         Text(verbatim: topic).foregroundStyle(.secondary)
                     }
-                }.lineLimit(large ? 3 : 1)
+                }.font(.subheadline).lineLimit(large ? 3 : 1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if room.latest > 0 || room.unread > 0 || room.mentioned || room.markedUnread {
                 VStack(alignment: .trailing, spacing: 5) {
