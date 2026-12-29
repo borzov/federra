@@ -1,0 +1,62 @@
+# CallMedia
+
+Модуль для macOS 13 и новее. Для LiveKit 2.21.0 нужен Swift 6.2 или новее.
+Из каталога пакета можно собрать библиотеку и проверить ABI без комнаты, устройств и токенов.
+
+```sh
+swift test --disable-automatic-resolution
+bin="$(swift build --show-bin-path)"
+clang -Iinclude Tests/smoke.c -L"$bin" -lCallMedia -Wl,-rpath,"$bin" -o "$bin/c-smoke"
+rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "$bin/rust-smoke"
+"$bin/c-smoke" && "$bin/rust-smoke"
+```
+
+Единственная функция C ABI — `int32_t federra_calls_self_test(void)`.
+Ноль означает успех, 1 означает ошибку параметров, 2 означает самопроизвольную смену
+индекса, 3 означает ошибку выбора индекса или разделения ключей. Проверка использует
+только синтетические байты и настоящий BaseKeyProvider.
+
+## Контракт Swift
+
+Создайте `MediaSession(events:)` на MainActor. Сессия допускает одну попытку за раз.
+Первый аргумент каждой команды и события — UInt64. Для каждого подключения увеличивайте
+номер, в том числе после неудачи. События не содержат ключей и токенов.
+
+1. `try await connect(id, url: url, token: token)` принимает адрес и краткоживущий
+   токен SFU. После connecting приходит connected или failed. При неожиданном
+   отключении сессия освобождает комнату и сообщает failed.
+2. `try install(id, key: bytes, participant: identity, index: index)` принимает
+   16 байт и UInt8. Передавайте проверенные Rust идентификаторы SFU и ключи.
+   Событие installed подтверждает вызов провайдера. Локальная identity берётся
+   из комнаты после подключения.
+3. `try activate(id, index: index)` выбирает только установленный локальный индекс
+   и сообщает activated. При ротации повторите установку и активацию отдельно.
+4. `try await set(id, track: .microphone, enabled: true)` или `.camera` сообщает
+   changed после успеха. Включение требует активации. Меняйте одну дорожку за раз.
+5. `await disconnect(id)` завершает попытку и сообщает ended. Повторный и
+   устаревший отбой безопасны. Дождитесь терминального события перед новым вызовом.
+
+Для каждой комнаты создаётся новый провайдер. При завершении сессия освобождает
+ссылки на него. Гарантии обнуления памяти стороннего SDK нет. Доверие к источнику
+ключей, совместимость с Element, передача медиа и упаковка приложения требуют
+отдельных проверок.
+
+## Зависимости
+
+Package.resolved фиксирует версии и Git-ревизии. SHA-256 архивов проверяет
+SwiftPM по манифестам закреплённых пакетов.
+
+- livekit/client-sdk-swift 2.21.0 — Apache-2.0, см. LICENSE и NOTICE.
+  В CLiveKitProto включён nanopb 0.4.9.2 под zlib, см. LICENSE-nanopb.txt.
+  В Broadcast/NOTICE упомянут react-native-webrtc под MIT.
+- livekit/livekit-ffi-xcframework 0.13.4 — Apache-2.0.
+  [RustLiveKitFFI.xcframework.zip](https://github.com/livekit/livekit-ffi-xcframework/releases/download/0.13.4/RustLiveKitFFI.xcframework.zip)
+  имеет SHA-256 `8ce8b56643a331f102ec7dc9430c88e98b02dae05ab31eb6e0e01242632ddb3b`.
+- livekit/webrtc-xcframework 150.7871.10 — MIT для пакета, BSD-3-Clause для WebRTC
+  внутри XCFramework (см. LiveKitWebRTC.xcframework/LICENSE). По README пакета
+  сборка основана на webrtc-sdk/webrtc и webrtc-sdk/webrtc-build.
+  [LiveKitWebRTC.xcframework.zip](https://github.com/livekit/webrtc-xcframework/releases/download/150.7871.10/LiveKitWebRTC.xcframework.zip)
+  имеет SHA-256 `8a521ec9ce843b143310c92260077717d3ddb4df82c21f3d99da92c455b7dd60`.
+
+Перед распространением проверьте также лицензии компонентов внутри готовых
+бинарников и включите необходимые тексты и уведомления.

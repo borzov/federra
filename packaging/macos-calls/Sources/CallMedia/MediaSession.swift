@@ -1,0 +1,204 @@
+import Foundation
+import LiveKit
+
+public enum MediaTrack: Equatable, Sendable { case microphone, camera }
+
+public enum MediaEvent: Equatable, Sendable {
+    case connecting(UInt64), connected(UInt64), failed(UInt64), ended(UInt64)
+    case installed(UInt64, String, UInt8), activated(UInt64, UInt8)
+    case changed(UInt64, MediaTrack, Bool)
+}
+
+public enum MediaError: Error {
+    case invalidAttempt, unavailable, invalidKey, connectionFailed, trackFailed
+}
+
+@MainActor
+protocol MediaRoom: AnyObject {
+    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> String
+    func install(_ key: Data, participant: String, index: UInt8)
+    func activate(_ index: UInt8)
+    func set(_ track: MediaTrack, enabled: Bool) async throws
+    func disconnect() async
+}
+
+@MainActor
+public final class MediaSession {
+    private let makeRoom: () -> MediaRoom
+    private let emit: (MediaEvent) -> Void
+    private var last: UInt64?
+    private var room: MediaRoom?
+    private var local: String?
+    private var installed = Set<UInt8>()
+    private var active = false
+    private var closing = false
+    private var changing = false
+
+    public convenience init(events: @escaping (MediaEvent) -> Void) {
+        self.init(makeRoom: { LiveRoom() }, events: events)
+    }
+
+    init(makeRoom: @escaping () -> MediaRoom, events: @escaping (MediaEvent) -> Void) {
+        self.makeRoom = makeRoom
+        emit = events
+    }
+
+    deinit {
+        if let room { Task { @MainActor in await room.disconnect() } }
+    }
+
+    /// Use a strictly increasing attempt number and a short-lived SFU credential.
+    public func connect(_ id: UInt64, url: String, token: String) async throws {
+        guard room == nil, !closing, last.map({ id > $0 }) ?? true else {
+            throw MediaError.invalidAttempt
+        }
+        last = id
+        let next = makeRoom()
+        room = next
+        emit(.connecting(id))
+        do {
+            let identity = try await next.connect(url: url, token: token) { [weak self] in
+                Task { @MainActor in await self?.finish(id, failed: true) }
+            }
+            try Task.checkCancellation()
+            guard room === next, !identity.isEmpty else { throw MediaError.unavailable }
+            local = identity
+            emit(.connected(id))
+        } catch {
+            await finish(id, failed: true)
+            throw MediaError.connectionFailed
+        }
+    }
+
+    private func connected(_ id: UInt64) throws -> MediaRoom {
+        guard id == last, let room, local != nil else { throw MediaError.unavailable }
+        return room
+    }
+
+    public func install(_ id: UInt64, key: Data, participant: String, index: UInt8) throws {
+        let room = try connected(id)
+        guard key.count == 16, !participant.isEmpty else { throw MediaError.invalidKey }
+        room.install(key, participant: participant, index: index)
+        if participant == local { installed.insert(index) }
+        emit(.installed(id, participant, index))
+    }
+
+    public func activate(_ id: UInt64, index: UInt8) throws {
+        let room = try connected(id)
+        guard installed.contains(index) else { throw MediaError.invalidKey }
+        room.activate(index)
+        active = true
+        emit(.activated(id, index))
+    }
+
+    public func set(_ id: UInt64, track: MediaTrack, enabled: Bool) async throws {
+        let current = try connected(id)
+        guard !changing, !enabled || active else { throw MediaError.unavailable }
+        changing = true
+        defer { if last == id { changing = false } }
+        do { try await current.set(track, enabled: enabled) }
+        catch { throw MediaError.trackFailed }
+        guard room === current, last == id else { throw MediaError.unavailable }
+        emit(.changed(id, track, enabled))
+    }
+
+    public func disconnect(_ id: UInt64) async {
+        await finish(id, failed: false)
+    }
+
+    private func finish(_ id: UInt64, failed: Bool) async {
+        guard id == last, let previous = room else { return }
+        closing = true
+        room = nil
+        local = nil
+        installed.removeAll()
+        active = false
+        changing = false
+        await previous.disconnect()
+        closing = false
+        emit(failed ? .failed(id) : .ended(id))
+    }
+}
+
+private func makeProvider() -> BaseKeyProvider {
+    BaseKeyProvider(options: KeyProviderOptions(
+        sharedKey: false, ratchetWindowSize: 10, keyRingSize: 256,
+        discardFrameWhenCryptorNotReady: true, keyDerivationAlgorithm: .hkdf, keySize: .bits128
+    ))
+}
+
+@MainActor
+private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
+    private let provider = makeProvider()
+    private lazy var room = Room(delegate: self, roomOptions: RoomOptions(
+        encryptionOptions: EncryptionOptions(keyProvider: provider)
+    ))
+    private var closed: (() -> Void)?
+    private var operation: Task<Void, Error>?
+
+    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> String {
+        self.closed = closed
+        try await perform { [room] in try await room.connect(url: url, token: token) }
+        return room.localParticipant.identity?.stringValue ?? ""
+    }
+
+    // Drain pending publication or connection before releasing the room.
+    private func perform(_ work: @escaping @MainActor () async throws -> Void) async throws {
+        let task = Task {
+            try Task.checkCancellation()
+            try await work()
+        }
+        operation = task
+        defer { operation = nil }
+        try await withTaskCancellationHandler(operation: { try await task.value },
+                                              onCancel: { task.cancel() })
+    }
+
+    nonisolated func room(_ room: Room, didDisconnectWithError error: LiveKitError?) {
+        Task { @MainActor [weak self] in self?.closed?() }
+    }
+
+    func install(_ key: Data, participant: String, index: UInt8) {
+        provider.setKey(keyData: key, participantId: participant, index: Int32(index))
+    }
+
+    func activate(_ index: UInt8) {
+        provider.setCurrentKeyIndex(Int32(index))
+    }
+
+    func set(_ track: MediaTrack, enabled: Bool) async throws {
+        try await perform { [room] in
+            switch track {
+            case .camera: try await room.localParticipant.setCamera(enabled: enabled)
+            case .microphone: try await room.localParticipant.setMicrophone(enabled: enabled)
+            }
+        }
+    }
+
+    func disconnect() async {
+        closed = nil
+        operation?.cancel()
+        _ = await operation?.result
+        await room.disconnect()
+    }
+}
+
+@_cdecl("federra_calls_self_test")
+public func federra_calls_self_test() -> Int32 {
+    let provider = makeProvider()
+    let options = provider.options
+    guard !options.sharedKey, options.ratchetWindowSize == 10, options.keyRingSize == 256,
+          options.discardFrameWhenCryptorNotReady, options.keyDerivationAlgorithm == .hkdf,
+          options.keySize == .bits128 else { return 1 }
+    let local = Data(repeating: 1, count: 16)
+    let remote = Data(repeating: 2, count: 16)
+    provider.setKey(keyData: local, participantId: "local", index: 255)
+    guard provider.getCurrentKeyIndex() == 0 else { return 2 }
+    provider.setCurrentKeyIndex(255)
+    provider.setKey(keyData: remote, participantId: "remote", index: 255)
+    provider.setKey(keyData: remote, participantId: "remote", index: 3)
+    guard provider.getCurrentKeyIndex() == 255,
+          provider.exportKey(participantId: "local", index: 255) == local,
+          provider.exportKey(participantId: "remote", index: 255) == remote else { return 3 }
+    return 0
+}
