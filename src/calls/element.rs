@@ -7,7 +7,12 @@ use axum::{
     response::IntoResponse,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, io::Read, time::Duration};
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::OnceCell};
 
 const URL: &str = "https://github.com/element-hq/element-call/releases/download/v0.30.2/element-call-embedded-0.30.2.tar.gz";
@@ -45,10 +50,68 @@ fn verified(data: &[u8]) -> Option<Assets> {
     files.contains_key("/index.html").then_some(files)
 }
 
-async fn download() -> Option<Assets> {
+fn cache_path() -> Option<PathBuf> {
+    if cfg!(test) || !cfg!(any(target_os = "macos", target_os = "windows")) {
+        return None;
+    }
+    Some(
+        dirs::cache_dir()?
+            .join("ElementNative")
+            .join("ElementCall")
+            .join(format!("{SHA256}.tar.gz")),
+    )
+}
+
+fn cached(path: &Path) -> Option<Assets> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() != SIZE as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(SIZE);
+    file.take(SIZE as u64 + 1).read_to_end(&mut bytes).ok()?;
+    verified(&bytes)
+}
+
+fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+async fn load(
+    path: Option<PathBuf>,
+    fetch: impl Future<Output = Option<Vec<u8>>>,
+) -> Option<Assets> {
+    if let Some(cache) = path.clone()
+        && let Ok(Some(files)) = tokio::task::spawn_blocking(move || cached(&cache)).await
+    {
+        return Some(files);
+    }
+    let bytes = fetch.await?;
+    tokio::task::spawn_blocking(move || {
+        let files = verified(&bytes)?;
+        if let Some(path) = path {
+            // A read-only cache must not prevent a verified call.
+            let _ = save(&path, &bytes);
+        }
+        Some(files)
+    })
+    .await
+    .ok()?
+}
+
+async fn download() -> Option<Vec<u8>> {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("ELEMENT_CALL_ARCHIVE") {
-        return verified(&std::fs::read(path).ok()?);
+        return std::fs::read(path).ok();
     }
     let mut response = reqwest::Client::builder()
         .https_only(true)
@@ -68,9 +131,7 @@ async fn download() -> Option<Assets> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || verified(&bytes))
-        .await
-        .ok()?
+    Some(bytes)
 }
 
 pub(super) async fn serve(listener: TcpListener, parent: String) {
@@ -100,7 +161,7 @@ pub(super) async fn serve(listener: TcpListener, parent: String) {
                 _ => return Err(StatusCode::NOT_FOUND),
             };
             let files = ASSETS
-                .get_or_try_init(|| async { download().await.ok_or(()) })
+                .get_or_try_init(|| async { load(cache_path(), download()).await.ok_or(()) })
                 .await
                 .map_err(|_| {
                     let _ = failed.try_send(());
@@ -138,7 +199,9 @@ fn reject_wrong_archive_before_decompression() {
 #[tokio::test]
 #[ignore = "downloads official embedded release unless ELEMENT_CALL_ARCHIVE is set"]
 async fn check_element_release() {
-    let files = download().await.expect("could not verify Element Call");
+    let files = load(cache_path(), download())
+        .await
+        .expect("could not verify Element Call");
     let js = std::str::from_utf8(&files["/assets/index-Ns455TPR.js"]).unwrap();
     for marker in [
         "io.element.join",
@@ -148,4 +211,57 @@ async fn check_element_release() {
     ] {
         assert!(js.contains(marker), "{marker}");
     }
+}
+
+#[tokio::test]
+async fn incomplete_or_modified_archive_is_never_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("widget.tar.gz");
+    for bytes in [vec![0; 17], vec![0; SIZE]] {
+        assert!(
+            load(Some(path.clone()), async { Some(bytes) })
+                .await
+                .is_none()
+        );
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires official embedded release archive"]
+async fn cache_survives_restart_and_rechecks_bytes() {
+    use std::fs;
+    let verified = fs::read(std::env::var_os("ELEMENT_CALL_ARCHIVE").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("widget.tar.gz");
+    let fetch = || async { Some(verified.clone()) };
+    assert!(load(Some(path.clone()), fetch()).await.is_some());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(
+        load(Some(path.clone()), async {
+            panic!("cache hit fetched again")
+        })
+        .await
+        .is_some()
+    );
+
+    let mut modified = verified.clone();
+    modified[SIZE - 1] ^= 1;
+    for invalid in [&modified[..], &verified[..SIZE - 1]] {
+        fs::write(&path, invalid).unwrap();
+        assert!(load(Some(path.clone()), async { None }).await.is_none());
+        assert!(load(Some(path.clone()), fetch()).await.is_some());
+        assert_eq!(fs::read(&path).unwrap(), verified);
+    }
+    let other = dir.path().join("other-version.tar.gz");
+    assert!(load(Some(other), async { None }).await.is_none());
+    assert!(load(Some(path.join("unwritable")), fetch()).await.is_some());
+    assert!(load(None, fetch()).await.is_some());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let blocked = dir.path().join("directory");
+    fs::create_dir(&blocked).unwrap();
+    assert!(load(Some(blocked.clone()), fetch()).await.is_some());
+    assert!(blocked.is_dir());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
