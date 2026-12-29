@@ -3,6 +3,10 @@ import SwiftUI
 import WebKit
 
 extension CallPhase {
+    func showInvitation(active: Bool, locked: Bool) -> Bool {
+        self == .incoming && active && !locked
+    }
+
     var finished: Bool {
         switch self {
         case .ended, .missed, .failed, .declined, .untrusted: true
@@ -104,12 +108,14 @@ struct CallOverlay: ViewModifier {
     func body(content: Content) -> some View {
         content.environmentObject(calls)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let session, let info = calls.info, !lock.locked {
+                if let session, let info = calls.info, !lock.locked, info.phase != .incoming, calls.launch == nil || calls.minimized {
                     controls(session, info)
                 }
             }
             .overlay {
-                if let session, let launch = calls.launch, let url = URL(string: launch.url) {
+                if let session, let info = calls.info, info.phase.showInvitation(active: phase == .active, locked: lock.locked) {
+                    invitation(session, info)
+                } else if let session, let launch = calls.launch, let url = URL(string: launch.url), !lock.locked {
                     CallWindow(url: url, widgetPort: Int(launch.widgetPort), share: share, muteCamera: phase == .background || calls.minimized) {
                         calls.stop(session)
                     }
@@ -170,6 +176,49 @@ struct CallOverlay: ViewModifier {
             }
     }
 
+    private func invitation(_ session: Session, _ call: CallInfo) -> some View {
+        VStack(spacing: 16) {
+            Spacer()
+            if let room = rooms.first(where: { $0.id == call.room }) {
+                ChatAvatar(room: room, session: session, online: true, revision: nil, size: 122)
+                Text(verbatim: room.title).font(.title.bold()).lineLimit(3).multilineTextAlignment(.center)
+            } else { Raven(size: 106) }
+            Label(call.status, systemImage: call.video ? "video.fill" : "phone.fill").font(.headline)
+            Spacer()
+            HStack {
+                Spacer()
+                Button {
+                    session.endCall(id: call.id)
+                    calls.refresh(session)
+                } label: {
+                    VStack {
+                        Image(systemName: "phone.down.fill").frame(width: 68, height: 68).background(.red, in: Circle())
+                        Text("Отклонить").font(.callout)
+                    }
+                }
+                Spacer()
+                Button {
+                    calls.request = .init(room: call.room, video: call.video, answer: call.id)
+                } label: {
+                    VStack {
+                        Image(systemName: call.video ? "video.fill" : "phone.fill").frame(width: 68, height: 68).background(.green, in: Circle())
+                        Text("Принять").font(.callout)
+                    }
+                }.disabled(calls.recording || calls.starting)
+                Spacer()
+            }.font(.title2).padding(.bottom, 30)
+        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(.white)
+            .background(LinearGradient(colors: [.indigo, .black], startPoint: .topLeading, endPoint: .bottom).ignoresSafeArea())
+            .accessibilityAddTraits(.isModal)
+    }
+
+    private func permission(_ label: LocalizedStringKey, _ type: AVMediaType) -> some View {
+        let status = AVCaptureDevice.authorizationStatus(for: type)
+        let icon = status == .authorized ? "checkmark.circle" : status == .notDetermined ? "questionmark.circle" : "xmark.circle"
+        return Label(label, systemImage: icon)
+    }
+
     private func controls(_ session: Session, _ call: CallInfo) -> some View {
         HStack {
             if calls.launch != nil {
@@ -178,36 +227,38 @@ struct CallOverlay: ViewModifier {
                         .frame(width: 44, height: 44)
                 }.accessibilityLabel(calls.minimized ? Text("Открыть") : Text("Свернуть"))
             }
+            if call.phase != .failed, let room = rooms.first(where: { $0.id == call.room }) {
+                ChatAvatar(room: room, session: session, online: true, revision: nil, size: 36)
+            }
             VStack(alignment: .leading) {
                 Text(verbatim: rooms.first(where: { $0.id == call.room })?.title ?? "Element Call")
                     .lineLimit(1).font(.headline)
                 Text(verbatim: call.status).font(.subheadline).monospacedDigit()
             }.accessibilityElement(children: .combine)
             Spacer()
-            if calls.launch != nil && calls.permissionDenied && !share.active {
-                Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
-                    Image(systemName: "gearshape").frame(width: 44, height: 44)
+            if calls.launch != nil && !share.active {
+                Menu {
+                    permission("Микрофон", .audio)
+                    permission("Камера", .video)
+                    Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
+                } label: {
+                    Image(systemName: calls.permissionDenied ? "exclamationmark.triangle" : "gearshape")
+                        .frame(width: 44, height: 44)
                 }.accessibilityLabel("Язык и разрешения")
             }
             if share.active {
                 Button("Остановить показ", systemImage: "stop.circle.fill") { share.stop() }
-                    .foregroundStyle(.red).frame(minHeight: 44)
-            }
-            if call.phase == .incoming {
-                Button {
-                    calls.request = .init(room: call.room, video: call.video, answer: call.id)
-                } label: {
-                    Image(systemName: call.video ? "video.fill" : "phone.fill")
-                        .foregroundStyle(.white).frame(width: 44, height: 44).background(.green, in: Circle())
-                }.accessibilityLabel("Принять").disabled(calls.recording || calls.starting)
+                    .labelStyle(.iconOnly).font(.title).foregroundStyle(.red).frame(width: 44, height: 44)
             }
             if !call.phase.finished {
                 Button { session.endCall(id: call.id); calls.refresh(session) } label: {
                     Image(systemName: "phone.down.fill")
                         .foregroundStyle(.white).frame(width: 44, height: 44).background(.red, in: Circle())
-                }.accessibilityLabel(call.phase == .incoming ? Text("Отклонить") : Text("Завершить звонок"))
+                }.accessibilityLabel("Завершить звонок")
             }
-        }.padding(.horizontal).padding(.vertical, 6).background(.regularMaterial)
+        }.padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.regularMaterial)
+            .overlay(alignment: .bottom) { if share.active { Rectangle().fill(.red).frame(height: 3) } }
     }
 }
 

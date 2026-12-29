@@ -3,6 +3,13 @@ import WebKit
 @testable import Federra
 
 final class CallTests: XCTestCase {
+    func testIncomingScreenRequiresAnUnlockedActiveApp() {
+        XCTAssertTrue(CallPhase.incoming.showInvitation(active: true, locked: false))
+        XCTAssertFalse(CallPhase.incoming.showInvitation(active: false, locked: false))
+        XCTAssertFalse(CallPhase.incoming.showInvitation(active: true, locked: true))
+        XCTAssertFalse(CallPhase.active.showInvitation(active: true, locked: false))
+    }
+
     func testDelayedAccountSwitchCannotEndAnotherCall() {
         let pending = CallHandoff(owner: "A", call: "first", route: nil, slot: "B", notices: false)
         var current = CallInfo(id: "first", room: "!room:test", phase: .active, video: false, seconds: 1)
