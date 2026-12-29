@@ -233,7 +233,7 @@ struct Inbox: View {
     @State private var busy = false
     @State private var failure: String?
 
-    var body: some View {
+    private var inboxContent: some View {
         VStack(spacing: 0) {
             if session != nil, connection != .expired {
                 if let first = pendingContacts.first {
@@ -405,6 +405,10 @@ struct Inbox: View {
                 login.safeAreaInset(edge: .bottom) { statusMessages }
             }
         }
+    }
+
+    private var inboxWithAlerts: some View {
+        inboxContent
         .environment(writes)
         .disabled(writes.frozen)
         .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
@@ -450,6 +454,10 @@ struct Inbox: View {
             Button("Повторить") { notifications.route = route }
             Button("Отмена", role: .cancel) {}
         }
+    }
+
+    var body: some View {
+        inboxWithAlerts
         .sheet(isPresented: $showRecovery) {
             if let session {
                 NavigationStack {
@@ -1507,7 +1515,7 @@ struct Conversation: View {
         }
     }
 
-    var body: some View {
+    @ViewBuilder private var messageList: some View {
         let current = rooms.first { $0.id == room.id }
         let badge = current?.unread ?? 0
         let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
@@ -1693,6 +1701,10 @@ struct Conversation: View {
             .background(wallpaper.backdrop)
             .overlay(alignment: .bottomTrailing) { jumpButtons(jump) }
         }
+    }
+
+    private var chatWithDialogs: some View {
+        messageList
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chatWidth = $0 }
         .toolbar(.hidden, for: .navigationBar)
         .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
@@ -1765,6 +1777,10 @@ struct Conversation: View {
             Button("Удалить для всех", role: .destructive) { deleteMessages(ids) }
             Button("Отмена", role: .cancel) {}
         }
+    }
+
+    private var chatContent: some View {
+        chatWithDialogs
         .safeAreaInset(edge: .bottom) {
             VStack {
                 if let transfer {
@@ -1809,6 +1825,10 @@ struct Conversation: View {
                 .id(post.id).transition(.opacity)
             }
         }
+    }
+
+    var body: some View {
+        chatContent
         .onChange(of: actionPost?.id) { _, id in if id == nil { actionID = nil } }
         .onChange(of: lock.locked) { if lock.locked { actionID = nil } }
         .onChange(of: phase) { if phase != .active { actionID = nil } }
