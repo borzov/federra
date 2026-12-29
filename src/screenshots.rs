@@ -232,29 +232,89 @@ pub(super) fn run() {
                                 cx.notify();
                             })
                             .unwrap();
-                            cx.background_spawn(async {
-                                std::thread::sleep(std::time::Duration::from_millis(650))
-                            })
-                            .await;
-                            let target = this
-                                .update_in(cx, |v, w, _| {
-                                    assert!(v.panel == Panel::Chats);
-                                    if name == "appearance" {
-                                        v.settings_window
-                                            .expect("Expected a separate settings window")
-                                    } else {
-                                        w.window_handle()
+                            let start = std::time::Instant::now();
+                            let target = loop {
+                                let target = this
+                                    .update_in(cx, |v, w, _| {
+                                        if name == "appearance" {
+                                            v.settings_window
+                                        } else {
+                                            Some(w.window_handle())
+                                        }
+                                    })
+                                    .unwrap();
+                                if let Some(handle) = target {
+                                    handle
+                                        .update(cx, |_, w, cx| {
+                                            cx.activate(true);
+                                            w.activate_window();
+                                            w.render_frame(cx);
+                                        })
+                                        .unwrap();
+                                    let ready = this
+                                        .update_in(cx, |v, w, cx| {
+                                            if v.panel != Panel::Chats {
+                                                return false;
+                                            }
+                                            match name {
+                                                "appearance" => v.settings_window.is_some(),
+                                                "selection" => {
+                                                    appearance::dark()
+                                                        && v.selected_posts.len() == 2
+                                                }
+                                                "search" => {
+                                                    !appearance::dark()
+                                                        && v.global.is_some()
+                                                        && v.search.read(cx).value().as_ref()
+                                                            == "Al"
+                                                        && w.try_find(("search-row", 1usize))
+                                                            .is_some()
+                                                }
+                                                _ => v.current.is_some() && !appearance::dark(),
+                                            }
+                                        })
+                                        .unwrap();
+                                    if ready {
+                                        break handle;
                                     }
-                                })
-                                .unwrap();
+                                }
+                                assert!(
+                                    start.elapsed().as_secs() < 5,
+                                    "Window not ready for {name}"
+                                );
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(100))
+                                    .await;
+                            };
+                            // render_frame draws the scene but does not present it to macOS.
+                            #[cfg(target_os = "macos")]
+                            let presented = {
+                                let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+                                let done = ready.clone();
+                                target
+                                    .update(cx, |_, w, _| {
+                                        w.on_next_frame(move |w, _| {
+                                            w.on_next_frame(move |_, _| done.set(true));
+                                            w.refresh();
+                                        });
+                                        w.refresh();
+                                    })
+                                    .unwrap();
+                                for _ in 0..20 {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(50))
+                                        .await;
+                                    if ready.get() {
+                                        break;
+                                    }
+                                }
+                                ready.get()
+                            };
                             target
-                                .update(cx, |_, w, cx| {
-                                    cx.activate(true);
-                                    w.activate_window();
+                                .update(cx, |_, w, _| {
                                     let path = format!("docs/screenshots/{name}.png");
-                                    w.render_frame(cx);
                                     #[cfg(target_os = "macos")]
-                                    if !capture_window(&path, &w.window_title()) {
+                                    if !presented || !capture_window(&path, &w.window_title()) {
                                         w.render_to_image().unwrap().save(&path).unwrap();
                                     }
                                     #[cfg(not(target_os = "macos"))]
