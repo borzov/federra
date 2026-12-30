@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+import LiveKit
 @testable import CallMedia
 
 @MainActor
@@ -74,6 +75,39 @@ final class CallWindowTests: XCTestCase {
             call.receive(.ended(1))
             XCTAssertEqual(commands, [.set(.microphone, true), .set(.camera, true)])
         }
+    }
+
+    func testVideoLayoutAndLateFramesAfterClose() async {
+        _ = NSApplication.shared
+        let call = CallWindow(attempt: 1, title: "Conversation", labels: .test) { _, _ in }
+        let local = await LocalVideoTrack.createBufferTrack(source: .camera)
+        let remote = await LocalVideoTrack.createBufferTrack(source: .camera)
+        call.show(1)
+        let compact = call.window.frame.size
+        call.video(remote: nil, local: local)
+        call.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(call.window.frame.width, compact.width)
+        await Task.yield()
+        XCTAssertFalse(call.preview.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(call.peer.isHidden)
+        call.video(remote: remote, local: local)
+        call.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(call.peer.track === remote)
+        XCTAssertTrue(call.preview.track === local)
+        XCTAssertTrue(call.peer.frame.contains(call.preview.frame))
+        XCTAssertGreaterThan(call.peer.frame.width, call.preview.frame.width)
+        await Task.yield()
+        XCTAssertFalse(call.peer.isHiddenOrHasHiddenAncestor)
+        call.video(remote: remote, local: nil)
+        XCTAssertNil(call.preview.track)
+        call.video(remote: nil, local: nil)
+        XCTAssertEqual(call.window.frame.size, compact)
+        call.video(remote: remote, local: local)
+        call.window.performClose(nil)
+        call.video(remote: remote, local: local)
+        XCTAssertNil(call.peer.track)
+        XCTAssertNil(call.preview.track)
+        XCTAssertFalse(call.window.isVisible)
     }
 
     func testRemoteEndDoesNotSendHangup() async {

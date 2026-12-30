@@ -63,8 +63,8 @@ pub(super) fn run() {
                     .id;
                 s.respond_to_invite(room.clone(), true).unwrap();
             }
-            "dial" | "answer" | "abort" | "denied" => {
-                if command == "answer" {
+            "dial" | "dial-video" | "answer" | "answer-audio" | "abort" | "denied" => {
+                if command.starts_with("answer") {
                     until(|| {
                         s.call_info()
                             .is_some_and(|c| c.phase == CallPhase::Incoming)
@@ -93,10 +93,11 @@ pub(super) fn run() {
                     println!("lab ok");
                     continue;
                 }
-                click!(if command == "answer" {
-                    "accept-call"
-                } else {
-                    "voice-call"
+                click!(match command.as_str() {
+                    "answer" => "accept-call",
+                    "answer-audio" => "accept-audio",
+                    "dial-video" => "video-call",
+                    _ => "voice-call",
                 });
                 assert!(s.switch_blocked());
                 cx.update(|_, cx| view.update(cx, |v, _| assert!(!v.can_record())));
@@ -147,6 +148,48 @@ pub(super) fn run() {
                 let id = call().id;
                 click!("call-mic");
                 until(|| s.call_microphone(&id) == Some(enabled));
+            }
+            "camera" => {
+                let before = call().video;
+                assert_eq!(window(3), 0);
+                until(|| call().video != before);
+            }
+            "remote-only" => {
+                let initial = window(4);
+                until(|| window(4) >= initial + 10 && window(7) == 3 && !call().video);
+            }
+            "video" => {
+                let (frames, changes, heard) = (window(4), window(5), window(6));
+                until(|| {
+                    window(4) >= frames + 10
+                        && window(5) >= changes + 3
+                        && window(6) > heard + 15
+                        && window(7) == 1
+                });
+                println!(
+                    "media {} {} {}",
+                    window(4) - frames,
+                    window(5) - changes,
+                    window(6) - heard
+                );
+                continue;
+            }
+            "audio" => {
+                let heard = window(6);
+                until(|| window(6) >= heard + 20);
+            }
+            "silence" => {
+                std::thread::sleep(Duration::from_millis(900));
+                let heard = window(6);
+                assert!(heard >= 20);
+                std::thread::sleep(Duration::from_millis(900));
+                assert_eq!(window(6), heard);
+            }
+            "no-video" => {
+                until(|| window(7) == 0);
+                let frames = window(4);
+                std::thread::sleep(Duration::from_millis(450));
+                assert_eq!(window(4), frames);
             }
             "cancel-switch" => {
                 let id = call().id;

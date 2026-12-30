@@ -91,6 +91,13 @@ fi
 # Embed exactly the SwiftPM configuration linked by Cargo.
 calls=packaging/macos-calls
 products=$(swift build --package-path "$calls" --configuration "$profile" --disable-automatic-resolution --show-bin-path)
+if [[ $profile = release ]]; then
+    xcrun nm "$products/libCallMedia.dylib" | awk '
+        /_federra_call_command$/ { bridge = 1 }
+        /TestSignals|WindowLab|_federra_lab_/ { fixture = 1 }
+        END { exit (!bridge || fixture) }
+    ' || { echo "Unexpected CallMedia symbols" >&2; exit 1; }
+fi
 frameworks="$app/Contents/Frameworks"
 mkdir "$frameworks"
 for item in LiveKitWebRTC.framework RustLiveKitFFI.framework libCallMedia.dylib; do

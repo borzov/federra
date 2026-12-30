@@ -4,7 +4,7 @@
 Из каталога пакета можно собрать библиотеку и проверить ABI без комнаты, устройств и токенов.
 
 ```sh
-swift test --disable-automatic-resolution
+swift test --traits CallLab --disable-automatic-resolution
 bin="$(swift build --show-bin-path)"
 clang -Iinclude Tests/smoke.c -L"$bin" -lCallMedia -Wl,-rpath,"$bin" -o "$bin/c-smoke"
 rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "$bin/rust-smoke"
@@ -16,6 +16,9 @@ rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "
 Для macOS с функцией Cargo `desktop` пакет `federra-macos-calls` собирает
 `CallMedia` через SwiftPM. Скрипт упаковки помещает библиотеку и оба
 фреймворка в `Contents/Frameworks` и подписывает их до подписи приложения.
+Для отладки Cargo включает `CallLab`, чтобы два тестовых клиента могли
+обмениваться синтетическими сигналами. При ручных тестах используйте тот же
+флаг SwiftPM. Упаковка проверяет отсутствие тестовых символов в Release.
 
 Команда `federra_call_command` из [CallMedia.h](include/CallMedia.h)
 копирует данные до возврата в Rust. События возвращаются через функцию
@@ -48,7 +51,7 @@ rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "
 3. `try activate(id, index: index)` выбирает только установленный локальный индекс
    и сообщает activated. При ротации повторите установку и активацию отдельно.
 4. `try await set(id, track: .microphone, enabled: true)` или `.camera` сообщает
-   changed после успеха. Включение требует активации. Меняйте одну дорожку за раз.
+   changed после успеха. Включение требует активации. Пока macOS запрашивает доступ к камере, микрофон можно отключить.
 5. `await disconnect(id)` завершает попытку и сообщает ended. Повторный и
    устаревший отбой безопасны. Дождитесь терминального события перед новым вызовом.
 

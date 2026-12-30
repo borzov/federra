@@ -6,6 +6,7 @@ final class DesktopCall {
         let url, participant, room, title: String
         let connecting, microphone, camera, share, end, reconnecting: String
         let video: Bool
+        let devices, output, system: String
     }
 
     static var current: DesktopCall?
@@ -35,9 +36,11 @@ final class DesktopCall {
         case .connecting(id):
             session.present(id, title: config.title, labels: .init(
                 connecting: config.connecting, microphone: config.microphone,
-                camera: config.camera, share: config.share, end: config.end))
+                camera: config.camera, share: config.share, end: config.end,
+                devices: config.devices, output: config.output, system: config.system))
         case .connected(id): notify(1)
         case .changed(id, .microphone, let enabled): notify(enabled ? 3 : 2)
+        case .changed(id, .camera, let enabled): notify(enabled ? 10 : 11)
         case .endRequested(id): stopped = true; notify(4)
         case .failed(id): stopped = true; notify(5)
         case .trackFailed(id, .camera): notify(6)

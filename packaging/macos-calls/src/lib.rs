@@ -28,6 +28,7 @@ pub enum Event {
     Hangup,
     Failed,
     CameraDenied,
+    Camera(bool),
     MicrophoneDenied,
     Reconnecting,
     Restored,
@@ -46,6 +47,7 @@ extern "C" fn notify(id: u64, code: i32) {
         7 => Event::Reconnecting,
         8 => Event::Restored,
         9 => Event::MicrophoneDenied,
+        10 | 11 => Event::Camera(code == 10),
         _ => Event::Failed,
     };
     if let Ok(active) = ACTIVE.lock()

@@ -1,5 +1,6 @@
 """Drive two local macOS clients. Never print child output or login credentials."""
 import os
+import re
 import select
 import subprocess
 import sys
@@ -8,7 +9,11 @@ import time
 
 
 def expect(client, operation, reply=b"lab ok"):
-    if not select.select([client.stdout], [], [], 50)[0] or client.stdout.readline().strip() != reply:
+    line = client.stdout.readline().strip() if select.select([client.stdout], [], [], 50)[0] else b""
+    if operation == "video" and re.fullmatch(rb"media [0-9]{1,6} [0-9]{1,6} [0-9]{1,6}", line):
+        print("Decoded frames, pattern changes, tone blocks", *line.decode().split()[1:], flush=True)
+        return
+    if line != reply:
         raise SystemExit(f"Window lab failed during {operation}")
     print("Window lab passed", operation, flush=True)
 
@@ -44,15 +49,32 @@ def main():
                 send(caller, "dial")
                 send(callee, "answer")
                 for client in (caller, callee):
-                    for action in ("active", "restore", "mute", "unmute"):
-                        send(client, action)
+                    send(client, "active")
+                    send(client, "no-video")
+                    send(client, "audio")
+                    send(client, "restore")
+                for sender, receiver in ((caller, callee), (callee, caller)):
+                    send(sender, "mute")
+                    send(receiver, "silence")
+                    send(sender, "unmute")
+                    send(receiver, "audio")
+                    send(sender, "camera")
+                for client in (caller, callee):
+                    send(client, "video")
+                for sender, receiver in ((caller, callee), (callee, caller)):
+                    send(sender, "camera")
+                    send(receiver, "no-video")
+                    send(receiver, "audio")
                 send(caller, "close" if caller == first else "end")
                 send(caller, "ended")
                 send(callee, "ended")
-            send(first, "dial")
-            send(second, "answer")
+            send(first, "dial-video")
+            send(second, "answer-audio")
             send(first, "active")
             send(second, "active")
+            send(second, "remote-only")
+            send(first, "no-video")
+            send(first, "audio")
             send(first, "cancel-switch")
             for client, action in [(first, "lock"), (second, "logout")]:
                 client.stdin.write(action.encode() + b"\n")

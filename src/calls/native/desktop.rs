@@ -127,6 +127,7 @@ impl Desktop {
         let local = format!("{}:{own}", room.own_user_id());
         let config = serde_json::json!({
             "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
+            "devices":tr::devices(),"output":tr::call_audio_output(),"system":tr::default(),
             "connecting":tr::call_connecting(),"reconnecting":tr::call_reconnecting(),
             "microphone":tr::call_mic(),"camera":tr::call_camera(),"share":tr::native_call_share(),"end":tr::end_call()
         });
@@ -158,7 +159,11 @@ impl Desktop {
                 Some(Event::MicrophoneDenied) => {
                     return Err(tr::allow_microphone_access_in_settings());
                 }
-                Some(Event::CameraDenied) => line.problem = Some(tr::native_call_camera()),
+                Some(Event::Camera(enabled)) => line.report_camera(&self.id, enabled),
+                Some(Event::CameraDenied) => {
+                    line.report_camera(&self.id, false);
+                    line.problem = Some(tr::native_call_camera());
+                }
                 Some(Event::Reconnecting) => {
                     line.transition(&self.id, CallPhase::Reconnecting, now())
                 }

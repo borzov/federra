@@ -10,7 +10,7 @@ final class BridgeTests: XCTestCase {
         var events = [Int32]()
         let bridge = DesktopCall(id: 41, room: room) { events.append($0) }
         let config = try JSONDecoder().decode(DesktopCall.Config.self, from: Data("""
-        {"url":"wss://localhost","participant":"local","room":"room","title":"Test","connecting":"Connecting","microphone":"Mic","camera":"Camera","share":"Share","end":"End","video":false,"reconnecting":"Reconnecting"}
+        {"url":"wss://localhost","participant":"local","room":"room","title":"Test","connecting":"Connecting","microphone":"Mic","camera":"Camera","share":"Share","end":"End","devices":"Devices","output":"Output","system":"Default","video":false,"reconnecting":"Reconnecting"}
         """.utf8))
         try await bridge.start(config, token: "fixture")
         let window = try XCTUnwrap(bridge.session.window)
@@ -22,6 +22,19 @@ final class BridgeTests: XCTestCase {
         try await bridge.publish()
         XCTAssertEqual(room.operations, ["local:0", "remote:0", "active:0", "track"])
         XCTAssertTrue(window.microphone.isEnabled)
+        room.fail = true
+        window.camera.performClick(nil)
+        for _ in 0..<100 where events.last != 6 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, 6)
+        XCTAssertTrue(window.window.isVisible)
+        XCTAssertTrue(window.microphone.isEnabled)
+        room.fail = false
+        window.camera.performClick(nil)
+        for _ in 0..<100 where events.last != 10 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, 10)
+        window.camera.performClick(nil)
+        for _ in 0..<100 where events.last != 11 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, 11)
         window.window.performClose(nil)
         XCTAssertThrowsError(try bridge.key(participant: "local", index: 1, material: Data(count: 32)))
         XCTAssertEqual(events.last, 4)

@@ -214,11 +214,28 @@ impl Messenger {
                 )
             })
             .when(incoming, |d| {
+                #[cfg(target_os = "macos")]
+                let d = d.when(call.video, |d| {
+                    let audio = call.clone();
+                    d.child(
+                        Button::new("accept-audio")
+                            .compact()
+                            .label(tr::voice_call())
+                            .disabled(self.busy || self.inline_recording())
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.offer_call(false, Some(audio.clone()), w, cx)
+                            })),
+                    )
+                });
                 d.child(
                     Button::new("accept-call")
                         .compact()
                         .primary()
-                        .label(tr::accept())
+                        .label(if cfg!(target_os = "macos") && call.video {
+                            tr::video_call()
+                        } else {
+                            tr::accept()
+                        })
                         .disabled(self.busy || self.inline_recording())
                         .on_click(cx.listener(move |v, _, w, cx| {
                             v.offer_call(call.video, Some(call.clone()), w, cx)

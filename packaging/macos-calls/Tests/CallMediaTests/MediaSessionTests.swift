@@ -26,6 +26,10 @@ final class FakeRoom: MediaRoom {
         if fail { throw CancellationError() }
         operations.append("track")
     }
+    func switchCamera(_ id: String) async throws {
+        guard id == "usb" else { throw MediaError.trackFailed }
+        operations.append(id)
+    }
     func disconnect() async {
         operations.append("close")
         disconnected?.fulfill()
@@ -173,7 +177,8 @@ final class MediaSessionTests: XCTestCase {
         XCTAssertEqual(events.last, .changed(3, .microphone, true))
         room.fail = true
         call.camera.performClick(nil)
-        for _ in 0..<100 where !call.microphone.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(call.microphone.isEnabled)
+        for _ in 0..<100 where !call.camera.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(events.last, .trackFailed(3, .camera))
         XCTAssertTrue(call.microphone.isEnabled)
         call.window.performClose(nil)

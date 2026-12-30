@@ -130,6 +130,7 @@
   "native_call_camera": "Kamera nicht verfügbar. Zugriff in den Einstellungen prüfen.",
   "native_call_multiple": "Nur ein Gerät der Gegenseite wird unterstützt.",
   "native_call_video_usage": "Kamera für Videoanrufe verwenden.",
+  "call_audio_output": "Audioausgabe",
   "call_camera": "Kamera",
   "call_mic": "Mikrofon",
   "chat_menu": "Chatmenü",

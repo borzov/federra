@@ -30,6 +30,7 @@ cat >bin/xcrun <<'EOF'
 #!/bin/bash
 case $1 in
     swiftc) touch "${!#}" ;;
+    nm) echo 'T _federra_call_command'; echo "${EXTRA_SYMBOL:-}" ;;
     vtool)
         if [[ $3 == */FederraVideo ]]; then
             echo "minos ${VIDEO_MINOS:-13.0}"
@@ -63,6 +64,11 @@ if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
     exit 1
 fi
 export BUILD_NUMBER=29
+if EXTRA_SYMBOL=TestSignals bash scripts/package-macos.sh --signed-local >signals.log 2>&1; then
+    echo 'Accepted test signals in a release library' >&2
+    exit 1
+fi
+[[ $(cat signals.log) == *"Unexpected CallMedia symbols"* ]]
 if VIDEO_MINOS=14.0 ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution >minimum.log 2>&1; then
     echo 'Accepted a video helper requiring macOS 14' >&2
     exit 1

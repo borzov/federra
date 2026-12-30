@@ -1,11 +1,17 @@
 import AppKit
+import AVFoundation
+import LiveKit
 
 @MainActor
 package final class CallWindow: NSObject, NSWindowDelegate {
     package struct Labels {
-        let connecting, microphone, camera, share, end: String
+        let connecting, microphone, camera, share, end, devices, output, system: String
 
-        package init(connecting: String, microphone: String, camera: String, share: String, end: String) {
+        package init(connecting: String, microphone: String, camera: String, share: String, end: String,
+                     devices: String = "Devices", output: String = "Speaker", system: String = "System default") {
+            self.devices = devices
+            self.output = output
+            self.system = system
             self.connecting = connecting
             self.microphone = microphone
             self.camera = camera
@@ -19,6 +25,9 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     }
 
     package let window: NSWindow
+    private let stage = NSView(frame: NSRect(x: 0, y: 0, width: 608, height: 342))
+    let peer = VideoView(), preview = VideoView()
+    let devices: Devices
     let microphone = NSButton(), camera = NSButton(), share = NSButton()
     let status = NSTextField(labelWithString: "")
     let duration = NSTextField(labelWithString: "")
@@ -28,10 +37,13 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     private var timer: Task<Void, Never>?
     private var closed = false
     private var active = false
-    private var pending: MediaTrack?
+    private var pending = Set<MediaTrack>()
     private var audioOn = false, videoOn = false
 
-    package init(attempt: UInt64, title: String, labels: Labels, send: @escaping (UInt64, Action) -> Void) {
+    package init(attempt: UInt64, title: String, labels: Labels,
+                 selectCamera: @escaping (AVCaptureDevice) -> Void = { _ in },
+                 send: @escaping (UInt64, Action) -> Void) {
+        devices = Devices(labels, selectCamera: selectCamera)
         self.attempt = attempt
         self.send = send
         window = NSWindow(contentRect: NSMakeRect(0, 0, 448, 290), styleMask: [.titled, .closable, .miniaturizable],
@@ -73,9 +85,23 @@ package final class CallWindow: NSObject, NSWindowDelegate {
             button.keyEquivalentModifierMask = [.command, .shift]
         }
         status.textColor = .secondaryLabelColor
-        let controls = NSStackView(views: [microphone, camera, share, end])
+        stage.wantsLayer = true
+        stage.layer?.backgroundColor = NSColor.black.cgColor
+        stage.layer?.cornerRadius = 12
+        stage.layer?.masksToBounds = true
+        stage.widthAnchor.constraint(equalToConstant: 608).isActive = true
+        stage.heightAnchor.constraint(equalToConstant: 342).isActive = true
+        stage.isHidden = true
+        for view in [peer, preview] {
+            view.layoutMode = .fit
+            view.isHidden = true
+            stage.addSubview(view)
+        }
+        preview.setAccessibilityLabel(labels.camera)
+        peer.setAccessibilityLabel(title)
+        let controls = NSStackView(views: [microphone, camera, share, devices.button, end])
         controls.spacing = 12
-        let stack = NSStackView(views: [name, participants, status, duration, controls])
+        let stack = NSStackView(views: [name, participants, stage, status, duration, controls])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
@@ -88,6 +114,33 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     }
 
     deinit { timer?.cancel() }
+
+    func video(remote: VideoTrack?, local: LocalVideoTrack?) {
+        guard !closed else { return }
+        let visible = remote != nil || local != nil
+        if stage.isHidden == visible {
+            stage.isHidden = !visible
+            let size = visible ? NSSize(width: 640, height: 600) : NSSize(width: 448, height: 290)
+            var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+            frame.origin = NSPoint(x: window.frame.midX - frame.width / 2, y: window.frame.midY - frame.height / 2)
+            window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true)
+        }
+        peer.frame = stage.bounds
+        preview.frame = remote == nil ? stage.bounds : NSRect(x: 448, y: 12, width: 148, height: 84)
+        if peer.track !== remote { peer.track = remote }
+        if preview.track !== local { preview.track = local }
+        peer.isHidden = remote == nil
+        preview.isHidden = local == nil
+        devices.updateCamera(local?.capturer as? CameraCapturer)
+    }
+
+    private func clearMedia() {
+        peer.track = nil
+        preview.track = nil
+        devices.stop()
+        timer?.cancel()
+        closed = true
+    }
 
     package func show(_ id: UInt64) {
         guard id == attempt, !closed else { return }
@@ -114,33 +167,39 @@ package final class CallWindow: NSObject, NSWindowDelegate {
                     self?.duration.stringValue = String(format: "%02lld:%02lld", elapsed / 60, elapsed % 60)
                 }
             }
-        case .trackFailed(attempt, let track) where pending == track:
-            pending = nil
+        case .trackFailed(attempt, let track):
+            pending.remove(track)
         case .changed(attempt, let track, let enabled):
             let button = track == .microphone ? microphone : camera
             if track == .microphone { audioOn = enabled } else { videoOn = enabled }
             let icon = track == .microphone ? "mic" : "video"
             button.image = NSImage(systemSymbolName: icon + (enabled ? ".fill" : ".slash.fill"), accessibilityDescription: nil)
             button.setAccessibilityValue(enabled)
-            if pending == track { pending = nil }
+            pending.remove(track)
         case .ended(attempt), .failed(attempt):
-            closed = true
-            timer?.cancel()
+            clearMedia()
             window.close()
             return
         default: return
         }
-        microphone.isEnabled = active && pending == nil
-        camera.isEnabled = active && pending == nil
+        updateControls()
+    }
+
+    func busy(_ track: MediaTrack, _ value: Bool) {
+        if value { pending.insert(track) } else { pending.remove(track) }
+        updateControls()
+    }
+
+    private func updateControls() {
+        microphone.isEnabled = active && !pending.contains(.microphone)
+        camera.isEnabled = active && pending.isEmpty
     }
 
     @objc private func pressed(_ sender: NSButton) {
         guard !closed, sender.isEnabled else { return }
         if sender === microphone || sender === camera {
             let track: MediaTrack = sender === microphone ? .microphone : .camera
-            pending = track
-            microphone.isEnabled = false
-            camera.isEnabled = false
+            busy(track, true)
             send(attempt, .set(track, track == .microphone ? !audioOn : !videoOn))
         } else {
             window.performClose(nil)
@@ -149,8 +208,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
 
     package func windowWillClose(_ notification: Notification) {
         guard !closed else { return }
-        closed = true
-        timer?.cancel()
+        clearMedia()
         send(attempt, .end)
     }
 }

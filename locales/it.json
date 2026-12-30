@@ -130,6 +130,7 @@
   "native_call_camera": "Fotocamera non disponibile. Controlla i permessi nelle impostazioni.",
   "native_call_multiple": "È supportato un solo dispositivo remoto per chiamata.",
   "native_call_video_usage": "Usa la fotocamera nelle videochiamate.",
+  "call_audio_output": "Uscita audio",
   "call_camera": "Fotocamera",
   "call_mic": "Microfono",
   "chat_menu": "Menu chat",

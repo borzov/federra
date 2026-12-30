@@ -111,6 +111,17 @@ impl Line {
         }
     }
 
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) fn report_camera(&mut self, id: &str, enabled: bool) {
+        if let Some(call) = &mut self.current
+            && call.id == id
+            && !call.phase.terminal()
+        {
+            call.video = enabled;
+            self.problem = None;
+        }
+    }
+
     pub(super) fn microphone(&self, id: &str) -> Option<bool> {
         self.live(id).then_some(self.microphone).flatten()
     }
@@ -466,6 +477,13 @@ mod tests {
         line.control(&first, Control::Focus);
         assert!(controls.try_recv().is_err());
         assert_eq!(line.microphone(&next), None);
+        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        {
+            line.report_camera(&first, false);
+            assert!(line.info(4).unwrap().video);
+            line.report_camera(&next, false);
+            assert!(!line.info(5).unwrap().video);
+        }
     }
 
     #[test]

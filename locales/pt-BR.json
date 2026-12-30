@@ -130,6 +130,7 @@
   "native_call_camera": "Câmera indisponível. Confira o acesso nos ajustes.",
   "native_call_multiple": "A chamada aceita apenas um dispositivo remoto.",
   "native_call_video_usage": "Usar a câmera em chamadas de vídeo.",
+  "call_audio_output": "Saída de áudio",
   "call_camera": "Câmera",
   "call_mic": "Microfone",
   "chat_menu": "Menu da conversa",
