@@ -64,11 +64,13 @@ if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
     exit 1
 fi
 export BUILD_NUMBER=29
-if EXTRA_SYMBOL=TestSignals bash scripts/package-macos.sh --signed-local >signals.log 2>&1; then
-    echo 'Accepted test signals in a release library' >&2
-    exit 1
-fi
-[[ $(cat signals.log) == *"Unexpected CallMedia symbols"* ]]
+for symbol in TestSignals WindowLab _federra_lab_window; do
+    if EXTRA_SYMBOL="$symbol" bash scripts/package-macos.sh --signed-local >signals.log 2>&1; then
+        echo "Accepted $symbol in a release library" >&2
+        exit 1
+    fi
+    [[ $(cat signals.log) == *"Unexpected CallMedia symbols"* ]]
+done
 if VIDEO_MINOS=14.0 ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution >minimum.log 2>&1; then
     echo 'Accepted a video helper requiring macOS 14' >&2
     exit 1

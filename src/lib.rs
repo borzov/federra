@@ -78,11 +78,11 @@ mod synapse_fixture;
 #[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
 #[doc(hidden)]
 pub fn call_lab_session(
-    peer: bool,
+    user: &str,
     dir: &std::path::Path,
     password: &str,
 ) -> (Arc<Session>, String) {
-    let user = if peer { "peer" } else { "native" };
+    assert!(matches!(user, "native" | "peer" | "third"));
     let s = synapse_fixture::device_with_password(18708, user, dir, "fixture", None, password);
     synapse_fixture::wait(&s);
     let room = s

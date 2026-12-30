@@ -129,7 +129,6 @@
   "native_call_transport": "Deze server of dit gesprek ondersteunt Matrix 2.0 niet.",
   "native_call_media": "Kan geen versleutelde mediaverbinding maken.",
   "native_call_camera": "Camera niet beschikbaar. Controleer de toegang in Instellingen.",
-  "native_call_multiple": "Er wordt één extern apparaat per gesprek ondersteund.",
   "native_call_video_usage": "Gebruik de camera in videogesprekken.",
   "call_audio_output": "Audio-uitvoer",
   "call_camera": "Camera",

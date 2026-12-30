@@ -129,7 +129,6 @@
   "native_call_transport": "Il server o la chiamata non supporta Matrix 2.0.",
   "native_call_media": "Impossibile stabilire una connessione multimediale cifrata.",
   "native_call_camera": "Fotocamera non disponibile. Controlla i permessi nelle impostazioni.",
-  "native_call_multiple": "È supportato un solo dispositivo remoto per chiamata.",
   "native_call_video_usage": "Usa la fotocamera nelle videochiamate.",
   "call_audio_output": "Uscita audio",
   "call_camera": "Fotocamera",

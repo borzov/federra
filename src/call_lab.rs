@@ -1,4 +1,4 @@
-//! Two local clients with a GPUI test window and a real AppKit call window.
+//! Local clients with a GPUI test window and a real AppKit call window.
 use super::*;
 use element_native::CallPhase;
 use federra_macos_calls::lab::window;
@@ -21,7 +21,7 @@ pub(super) fn run() {
     let mut password = zeroize::Zeroizing::new(String::new());
     io::stdin().read_line(&mut password).unwrap();
     let (s, mut room) = element_native::call_lab_session(
-        std::env::args().nth(2).as_deref() == Some("peer"),
+        &std::env::args().nth(2).unwrap(),
         dir.path(),
         password.trim_end(),
     );
@@ -51,6 +51,14 @@ pub(super) fn run() {
     for line in io::stdin().lock().lines() {
         let command = line.unwrap();
         match command.as_str() {
+            "group" => {
+                room = s
+                    .start_chat(
+                        "@peer:localhost:8448 @third:localhost:8448".into(),
+                        Some("Lab".into()),
+                    )
+                    .unwrap()
+            }
             "create" => room = s.start_chat("@peer:localhost:8448".into(), None).unwrap(),
             "join" => {
                 until(|| s.cached_chats().unwrap().iter().any(|c| c.invited));
@@ -62,8 +70,14 @@ pub(super) fn run() {
                     .unwrap()
                     .id;
                 s.respond_to_invite(room.clone(), true).unwrap();
+                until(|| {
+                    s.cached_chats()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c.id == room && !c.invited && c.encrypted)
+                });
             }
-            "dial" | "dial-video" | "answer" | "answer-audio" | "abort" | "denied" => {
+            "dial" | "dial-video" | "answer" | "answer-audio" | "abort" | "denied" | "openid" => {
                 if command.starts_with("answer") {
                     until(|| {
                         s.call_info()
@@ -99,6 +113,14 @@ pub(super) fn run() {
                     "dial-video" => "video-call",
                     _ => "voice-call",
                 });
+                if command == "openid" {
+                    until(|| call().phase == CallPhase::Failed);
+                    assert_eq!(s.call_problem(&call().id), Some(tr::native_call_auth()));
+                    assert_eq!(window(0), 0);
+                    assert_eq!(window(18), 0);
+                    println!("lab ok");
+                    continue;
+                }
                 assert!(s.switch_blocked());
                 cx.update(|_, cx| view.update(cx, |v, _| assert!(!v.can_record())));
                 if command == "abort" {
@@ -215,6 +237,48 @@ pub(super) fn run() {
             "remote-only" => {
                 let initial = window(4);
                 until(|| window(4) >= initial + 10 && window(7) == 3 && !call().video);
+            }
+            "reconnect" | "end-reconnecting" => {
+                let end = command == "end-reconnecting";
+                assert_eq!(window(if end { 27 } else { 26 }), 0);
+                if end {
+                    until(|| window(29) == 1);
+                } else {
+                    until(|| window(28) == 1 && call().phase == CallPhase::Active);
+                }
+            }
+            "pair" | "trio" => {
+                let count = if command == "trio" { 2 } else { 1 };
+                until(|| window(24) == count && call().phase == CallPhase::Active);
+                println!("roster {count} {}", window(25));
+                continue;
+            }
+            "from-native" | "from-peer" | "from-third" => {
+                let base = match command.as_str() {
+                    "from-native" => 30,
+                    "from-peer" => 33,
+                    _ => 36,
+                };
+                // A reconnect can replace both tracks while sampling. Restart the interval on replacement.
+                let mut start = None;
+                let mut delta = (0, 0, 0);
+                until(|| {
+                    let version = window(39);
+                    let (a, b, c) = (window(base), window(base + 1), window(base + 2));
+                    if a < 0 || b < 0 || c < 0 || window(39) != version {
+                        start = None;
+                        return false;
+                    }
+                    let (v, x, y, z) = *start.get_or_insert((version, a, b, c));
+                    if version != v {
+                        start = None;
+                        return false;
+                    }
+                    delta = (a - x, b - y, c - z);
+                    delta.0 >= 10 && delta.1 >= 3 && delta.2 >= 20
+                });
+                println!("media {} {} {}", delta.0, delta.1, delta.2);
+                continue;
             }
             "video" => {
                 let (frames, changes, heard) = (window(4), window(5), window(6));

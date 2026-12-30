@@ -136,7 +136,8 @@ impl Desktop {
         drop(grant);
         // Keep hangup responsive while the SDK is establishing an Olm session.
         let connected = std::cell::Cell::new(false);
-        let exchange = self.exchange(&connected, &local, caller);
+        let displayed = std::cell::Cell::new(0);
+        let exchange = self.exchange(&connected, &displayed, &local, caller);
         tokio::pin!(exchange);
         loop {
             let event = tokio::select! {
@@ -152,6 +153,7 @@ impl Desktop {
                 None | Some(Event::Hangup) => return Ok(CallPhase::Ended),
                 Some(Event::Failed) => return Err(tr::native_call_media()),
                 Some(Event::Connected) => connected.set(true),
+                Some(Event::Roster) => displayed.set(displayed.get() + 1),
                 Some(Event::Muted) => line.report_microphone(&self.id, false),
                 Some(Event::Speaking) => {
                     line.report_microphone(&self.id, true);
@@ -183,6 +185,7 @@ impl Desktop {
     async fn exchange(
         &self,
         connected: &std::cell::Cell<bool>,
+        displayed: &std::cell::Cell<u64>,
         local: &str,
         caller: Option<String>,
     ) -> Result<CallPhase, &'static str> {
@@ -191,17 +194,19 @@ impl Desktop {
         let own = client.device_id().ok_or_else(tr::native_call_denied)?;
         let mut tick = interval(Duration::from_millis(100));
         let deadline = Instant::now() + Duration::from_secs(60);
-        let mut peer: Option<(String, std::sync::mpsc::Receiver<u8>, String)> = None;
-        let mut material = Key::new(vec![0; 32]);
-        getrandom::fill(&mut material).map_err(|_| tr::native_call_media())?;
-        let mut local_key = Some(material);
-        loop {
+        let mut peers = std::collections::BTreeMap::<String, _>::new();
+        let mut index = 0u8;
+        let mut published = false;
+        let mut seen_local = false;
+        let mut announced = 0;
+        let mut interrupted = false;
+        'poll: loop {
             tick.tick().await;
             if !self.feed.line().live(&self.id) {
                 return Ok(CallPhase::Ended);
             }
-            if local_key.is_some() && Instant::now() > deadline {
-                return if peer.is_some() || !connected.get() {
+            if !published && Instant::now() > deadline {
+                return if !peers.is_empty() || !connected.get() {
                     Err(tr::native_call_media())
                 } else {
                     Ok(CallPhase::Missed)
@@ -213,95 +218,183 @@ impl Desktop {
             {
                 return Err(tr::native_call_denied());
             }
-            let mut members = sticky::members(room)
-                .filter(|(u, d, _, _)| u != room.own_user_id().as_str() || d != own.as_str());
-            let remote = members.next();
-            if members.next().is_some() {
-                return Err(tr::native_call_multiple());
-            }
-            if remote.as_ref().is_some_and(|m| m.3 != self.service) {
-                return Err(tr::native_call_transport());
-            }
-            if let Some((identity, rx, user)) = &peer {
-                if !self
-                    .feed
-                    .line()
-                    .native_inbox
-                    .as_ref()
-                    .is_some_and(Inbox::active)
-                {
-                    return Ok(CallPhase::Ended);
+            if sticky::active(room, room.own_user_id(), own).as_ref() != Some(&self.member) {
+                if seen_local {
+                    return Err(tr::native_call_denied());
                 }
-                if !connected.get() {
+                continue;
+            }
+            seen_local = true;
+            if !connected.get() {
+                continue;
+            }
+            let mut members = std::collections::BTreeMap::new();
+            for (user, device, generation, service) in sticky::members(room) {
+                if user == room.own_user_id().as_str() && device == own.as_str() {
                     continue;
                 }
-                let session = self.session.upgrade().ok_or_else(tr::native_call_denied)?;
-                while let Ok(index) = rx.try_recv() {
-                    let key = session
-                        .take_media_key(&self.id, index)
-                        .ok_or_else(tr::native_call_denied)?;
-                    self.media(|m| m.key(identity, index, &key))?;
-                    if let Some(key) = local_key.take() {
-                        self.media(|m| {
-                            m.key(local, 0, &key);
-                            m.publish(user);
-                        })?;
-                    }
+                if service != self.service {
+                    return Err(tr::native_call_transport());
                 }
-                continue;
+                let user = ruma::UserId::parse(user).map_err(|_| tr::native_call_denied())?;
+                let device: ruma::OwnedDeviceId = device.into();
+                let identity =
+                    sticky::identity(room, &user, &device).ok_or_else(tr::native_call_denied)?;
+                if identity == local
+                    || members
+                        .insert(identity, (user, device, generation))
+                        .is_some()
+                {
+                    return Err(tr::native_call_denied());
+                }
             }
-            let Some((user, device, _, _)) = remote else {
-                continue;
-            };
-            if user == room.own_user_id().as_str() || caller.as_ref().is_some_and(|u| u != &user) {
-                return Err(tr::native_call_denied());
-            }
-            if sticky::active(room, room.own_user_id(), own).as_ref() != Some(&self.member) {
-                continue;
-            }
-            let user = ruma::UserId::parse(user).map_err(|_| tr::native_call_denied())?;
-            let device: ruma::OwnedDeviceId = device.into();
-            let identity =
-                sticky::identity(room, &user, &device).ok_or_else(tr::native_call_denied)?;
-            let (inbox, rx) = Inbox::open(room.clone(), user.clone(), device.clone())
-                .ok_or_else(tr::native_call_denied)?;
-            {
-                let mut line = self.feed.line();
-                if !line.live(&self.id) {
+            if members.is_empty() {
+                if !peers.is_empty() {
                     return Ok(CallPhase::Ended);
                 }
-                line.native_inbox = Some(inbox);
-                line.transition(&self.id, CallPhase::Connecting, now());
+                continue;
             }
-            let session = self.session.upgrade().ok_or_else(tr::native_call_denied)?;
-            // Give the other client time to observe our sticky membership before the first delivery.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            timeout(
-                Duration::from_secs(10),
-                session.send_media_key(
-                    &self.id,
-                    room,
-                    &user,
-                    &device,
-                    0,
-                    local_key.as_ref().ok_or_else(tr::native_call_denied)?,
-                ),
-            )
-            .await
-            .map_err(|_| tr::native_call_media())?
-            .ok_or_else(tr::native_call_denied)?;
-            peer = Some((identity, rx, user.to_string()));
+            if !published
+                && caller.as_ref().is_some_and(|expected| {
+                    !members
+                        .values()
+                        .any(|(user, _, _)| user.as_str() == expected)
+                })
+            {
+                return Err(tr::native_call_denied());
+            }
+            let changed = interrupted
+                || members.len() != peers.len()
+                || members.iter().any(|(id, (_, _, generation))| {
+                    peers.get(id).is_none_or(|(old, _)| old != generation)
+                });
+            if changed {
+                // Switch away from the old sender key before any network wait on a departure.
+                let mut material = Key::new(vec![0; 32]);
+                getrandom::fill(&mut material).map_err(|_| tr::native_call_media())?;
+                if !peers.is_empty() {
+                    index = index.wrapping_add(1);
+                }
+                {
+                    let mut line = self.feed.line();
+                    if !line.live(&self.id) {
+                        return Ok(CallPhase::Ended);
+                    }
+                    let media = line.media.as_ref().ok_or_else(tr::native_call_denied)?;
+                    if published {
+                        media.key(local, index, &material);
+                    }
+                    peers.retain(|id, (old, _)| {
+                        let keep = members
+                            .get(id)
+                            .is_some_and(|(_, _, current)| current == old);
+                        if !keep {
+                            media.remove_peer(id);
+                        }
+                        keep
+                    });
+                    line.native_inboxes
+                        .retain(|entry| peers.contains_key(&entry.identity()));
+                    for (id, (user, device, generation)) in &members {
+                        if peers.contains_key(id) {
+                            continue;
+                        }
+                        let (mut inbox, rx) =
+                            Inbox::open(room.clone(), user.clone(), device.clone())
+                                .ok_or_else(tr::native_call_denied)?;
+                        inbox.adopt(&mut line.early_keys);
+                        line.native_inboxes.push(inbox);
+                        peers.insert(id.clone(), (generation.clone(), rx));
+                    }
+                    let names: std::collections::BTreeMap<_, _> = members
+                        .iter()
+                        .map(|(id, (user, _, _))| (id, user.as_str()))
+                        .collect();
+                    let data = serde_json::to_vec(&names).map_err(|_| tr::native_call_media())?;
+                    announced += 1;
+                    line.media
+                        .as_ref()
+                        .ok_or_else(tr::native_call_denied)?
+                        .roster(&data);
+                    if !published {
+                        line.transition(&self.id, CallPhase::Connecting, now());
+                    }
+                }
+                let stale = || {
+                    sticky::members(room).count() != members.len() + 1
+                        || self
+                            .feed
+                            .line()
+                            .native_inboxes
+                            .iter()
+                            .any(|inbox| !inbox.active())
+                };
+                {
+                    let distribute = async {
+                        // Wait for AppKit to list every listener, including a receive-only client.
+                        while displayed.get() != announced {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        // Allow peers to observe our join before to-device delivery.
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let session = self.session.upgrade().ok_or_else(tr::native_call_denied)?;
+                        for (user, device, _) in members.values() {
+                            session
+                                .send_media_key(&self.id, room, user, device, index, &material)
+                                .await
+                                .ok_or_else(tr::native_call_denied)?;
+                        }
+                        Ok::<_, &'static str>(())
+                    };
+                    let delivery = timeout(Duration::from_secs(15), distribute);
+                    tokio::pin!(delivery);
+                    loop {
+                        tokio::select! {
+                            result = &mut delivery => {
+                                if stale() { interrupted = true; continue 'poll; }
+                                result.map_err(|_| tr::native_call_media())??;
+                                interrupted = false;
+                                break;
+                            }
+                            _ = tick.tick() => {
+                                if !self.feed.line().live(&self.id) { return Ok(CallPhase::Ended); }
+                                if stale() { interrupted = true; continue 'poll; }
+                            }
+                        }
+                    }
+                }
+                if !published {
+                    self.media(|m| m.key(local, index, &material))?;
+                }
+            }
+            let mut line = self.feed.line();
+            if !line.live(&self.id) {
+                return Ok(CallPhase::Ended);
+            }
+            for (identity, (_, rx)) in &peers {
+                while let Ok(slot) = rx.try_recv() {
+                    let Some(key) = line
+                        .native_inboxes
+                        .iter_mut()
+                        .find(|entry| entry.identity() == *identity)
+                        .and_then(|entry| entry.take(slot))
+                    else {
+                        continue;
+                    };
+                    let media = line.media.as_ref().ok_or_else(tr::native_call_denied)?;
+                    media.key(identity, slot, &key);
+                    if !published {
+                        media.publish();
+                        published = true;
+                    }
+                }
+            }
         }
     }
 
     fn media(&self, action: impl FnOnce(&Call)) -> Result<(), &'static str> {
         let line = self.feed.line();
-        if !line.live(&self.id)
-            || line
-                .native_inbox
-                .as_ref()
-                .is_some_and(|inbox| !inbox.active())
-        {
+        if !line.live(&self.id) || line.native_inboxes.iter().any(|inbox| !inbox.active()) {
             return Err(tr::native_call_denied());
         }
         action(line.media.as_ref().ok_or_else(tr::native_call_denied)?);

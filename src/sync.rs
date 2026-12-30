@@ -521,11 +521,10 @@ async fn listen(
                 }
                 for event in &response.to_device {
                     #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
-                    if let Some(inbox) =
-                        &mut calls.lock().unwrap_or_else(|e| e.into_inner()).native_inbox
-                    {
-                        inbox.receive(event);
-                    }
+                    calls
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .receive_key(event);
                     if let Ok(AnyToDeviceEvent::KeyVerificationRequest(event)) =
                         event.as_raw().deserialize()
                         && Some(event.sender.as_ref()) == client.user_id()

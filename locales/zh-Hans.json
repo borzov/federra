@@ -129,7 +129,6 @@
   "native_call_transport": "此服务器或通话不支持 Matrix 2.0 通话。",
   "native_call_media": "无法建立加密媒体连接。",
   "native_call_camera": "摄像头不可用。请在设置中检查访问权限。",
-  "native_call_multiple": "通话仅支持一台远程设备。",
   "native_call_video_usage": "在视频通话中使用摄像头。",
   "call_audio_output": "音频输出",
   "call_camera": "相机",

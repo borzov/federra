@@ -12,13 +12,64 @@ final class WindowLab {
         guard enabled else { return nil }
         let lab = WindowLab()
         current = lab
+        openRooms += 1
         return lab
     }
 
+    private static let users = ["native", "peer", "third"]
+    private static let frequencies = [1100.0, 700.0, 1500.0]
     private static let peer = CommandLine.arguments.last == "peer"
     let camera = TestVideo(camera: true, horizontal: peer)
     let pattern = PatternDetector(horizontal: !peer)
     let heard = Detector(frequency: peer ? 1100 : 700)
+    var reconnect: (() -> Void)?
+    var recovering = false
+    var restored = false
+    var hangup = false
+    static var endedWhileRecovering = false
+    static var openRooms: Int32 = 0
+
+    var memberCount = 0
+    var senderIndex: Int32 = -1
+    var generation: Int32 = 0
+    private var meters = [Int: (Detector, PatternDetector, RemoteAudioTrack, RemoteVideoTrack)]()
+
+    func measure(_ participants: [RemoteParticipant]) {
+        var active = Set<Int>()
+        for remote in participants {
+            guard let id = remote.identity?.stringValue,
+                  let i = Self.users.firstIndex(where: { id.hasPrefix("@"+$0+":localhost:8448:") }),
+                  let audio = remote.audioTracks.first(where: { $0.source == .microphone })?.track as? RemoteAudioTrack,
+                  let video = remote.videoTracks.first(where: { $0.source == .camera && !$0.isMuted })?.track as? RemoteVideoTrack
+            else { continue }
+            active.insert(i)
+            if let previous = meters[i], previous.2 === audio && previous.3 === video { continue }
+            detach(i)
+            let tone = Detector(frequency: Self.frequencies[i])
+            let pattern = PatternDetector(horizontal: i == 1)
+            audio.add(audioRenderer: tone)
+            video.add(videoRenderer: pattern)
+            generation += 1
+            meters[i] = (tone, pattern, audio, video)
+        }
+        for i in meters.keys where !active.contains(i) { detach(i) }
+    }
+
+    private func detach(_ i: Int) {
+        guard let (tone, pattern, audio, video) = meters.removeValue(forKey: i) else { return }
+        audio.remove(audioRenderer: tone)
+        video.remove(videoRenderer: pattern)
+    }
+
+    func count(_ metric: Int) -> Int32 {
+        guard let (tone, pattern, _, _) = meters[metric / 3] else { return -1 }
+        switch metric % 3 {
+        case 0: return pattern.frames
+        case 1: return pattern.count
+        default: return tone.count
+        }
+    }
+
     private var tone: Task<Void, Never>?
     private var audio: RemoteAudioTrack?
     private var video: RemoteVideoTrack?
@@ -115,19 +166,21 @@ final class WindowLab {
         case .microphone:
             try await participant.setMicrophone(enabled: enabled, captureOptions: .noProcessing)
             if enabled && tone == nil {
-                tone = startTone(Self.peer ? 700 : 1100) { preconditionFailure("manual rendering stopped") }
+                guard let i = Self.users.firstIndex(of: CommandLine.arguments.last ?? "") else { throw MediaError.unavailable }
+                tone = startTone(Self.frequencies[i]) { preconditionFailure("manual rendering stopped") }
             }
         }
     }
 
     func stop() {
+        measure([])
         tone?.cancel()
         camera.cancel()
         receive(nil, nil, nil)
     }
 }
 
-// Only the two-process loopback fixture calls this before any media command.
+// Only the loopback fixture calls this before any media command.
 @_cdecl("federra_lab_init")
 public func federra_lab_init() -> Int32 {
     guard Thread.isMainThread else { return -1 }
@@ -142,12 +195,27 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
     guard !Thread.isMainThread else { return -1 }
     return DispatchQueue.main.sync {
         guard AudioManager.shared.isManualRenderingMode else { return -1 }
-        if command == 18 { return WindowLab.activeShares }
+        if command == 18 { return WindowLab.activeShares + WindowLab.openRooms }
+        if command == 29 { return WindowLab.endedWhileRecovering ? 1 : 0 }
         guard let panel = DesktopCall.current?.session.window, let lab = WindowLab.current else {
             return command == 0 ? 0 : -1
         }
         let window = panel.window
         switch command {
+        case 24:
+            let views = ([panel.peer] + panel.additional).filter { $0.track != nil }
+            guard views.count == lab.memberCount, views.allSatisfy({ $0.isRendering && !$0.isHiddenOrHasHiddenAncestor }) else { return -1 }
+            return Int32(views.count)
+        case 25: return lab.senderIndex
+        case 26, 27:
+            guard let reconnect = lab.reconnect else { return -1 }
+            WindowLab.endedWhileRecovering = false
+            lab.hangup = command == 27
+            reconnect()
+            return 0
+        case 28: return lab.restored ? 1 : 0
+        case 39: return lab.generation
+        case 30...38: return lab.count(Int(command - 30))
         case 20:
             panel.share.performClick(nil)
             guard let selection = lab.selection else { return -1 }

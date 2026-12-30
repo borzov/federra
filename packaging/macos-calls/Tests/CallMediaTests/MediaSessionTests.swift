@@ -20,6 +20,7 @@ final class FakeRoom: MediaRoom {
     func install(_ key: Data, participant: String, index: UInt8) {
         operations.append("\(participant):\(index)")
     }
+    func remove(_ participant: String) { operations.append("remove \(participant)") }
     func activate(_ index: UInt8) { operations.append("active:\(index)") }
     func set(_ track: MediaTrack, enabled: Bool) async throws {
         if suspend { await withCheckedContinuation { pending = $0 } }

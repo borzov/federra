@@ -129,7 +129,6 @@
   "native_call_transport": "このサーバーまたは通話は Matrix 2.0 に対応していません。",
   "native_call_media": "暗号化されたメディア接続を確立できません。",
   "native_call_camera": "カメラを使用できません。設定でアクセス権を確認してください。",
-  "native_call_multiple": "通話相手のデバイスは1台のみ対応しています。",
   "native_call_video_usage": "ビデオ通話でカメラを使用します。",
   "call_audio_output": "音声出力",
   "call_camera": "カメラ",

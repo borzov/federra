@@ -61,7 +61,9 @@ pub(crate) struct Line {
     #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
     pub(super) native_invitation: Option<String>,
     #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
-    pub(crate) native_inbox: Option<super::native::keys::Inbox>,
+    pub(crate) native_inboxes: Vec<super::native::keys::Inbox>,
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) early_keys: VecDeque<super::native::keys::EarlyKey>,
     seen_caller: bool,
     answering: bool,
     recent: VecDeque<String>,
@@ -73,6 +75,30 @@ pub(crate) struct Line {
 }
 
 impl Line {
+    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+    pub(crate) fn receive_key(
+        &mut self,
+        event: &matrix_sdk::deserialized_responses::ProcessedToDeviceEvent,
+    ) {
+        if self
+            .native_inboxes
+            .iter_mut()
+            .any(|entry| entry.receive(event))
+        {
+            return;
+        }
+        #[cfg(feature = "desktop")]
+        if self.media.is_some()
+            && let Some(call) = &self.current
+            && let Some(packet) = super::native::keys::EarlyKey::parse(event, &call.room)
+        {
+            if self.early_keys.len() == 32 {
+                self.early_keys.pop_front();
+            }
+            self.early_keys.push_back(packet);
+        }
+    }
+
     pub(super) fn live(&self, id: &str) -> bool {
         self.current
             .as_ref()
@@ -257,9 +283,10 @@ impl Line {
         self.microphone = None;
         #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
         {
-            self.native_inbox = None;
+            self.native_inboxes.clear();
             #[cfg(feature = "desktop")]
             {
+                self.early_keys.clear();
                 self.media = None;
             }
         }
@@ -272,9 +299,10 @@ impl Line {
         self.microphone = None;
         #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
         {
-            self.native_inbox = None;
+            self.native_inboxes.clear();
             #[cfg(feature = "desktop")]
             {
+                self.early_keys.clear();
                 self.media = None;
             }
         }

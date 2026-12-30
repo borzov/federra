@@ -129,7 +129,6 @@
   "native_call_transport": "Server oder Anruf unterstützt Matrix 2.0 nicht.",
   "native_call_media": "Verschlüsselte Medienverbindung fehlgeschlagen.",
   "native_call_camera": "Kamera nicht verfügbar. Zugriff in den Einstellungen prüfen.",
-  "native_call_multiple": "Nur ein Gerät der Gegenseite wird unterstützt.",
   "native_call_video_usage": "Kamera für Videoanrufe verwenden.",
   "call_audio_output": "Audioausgabe",
   "call_camera": "Kamera",

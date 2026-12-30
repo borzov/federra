@@ -32,6 +32,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     package let window: NSWindow
     private let stage = NSView(frame: NSRect(x: 0, y: 0, width: 608, height: 342))
     let peer = VideoView(), preview = VideoView(), presentation = VideoView()
+    private(set) var additional = [VideoView]()
     let labels: Labels
     enum ShareState { case idle, choosing, active, stopping, failed }
     private(set) var shareState = ShareState.idle
@@ -39,14 +40,15 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     let microphone = NSButton(), camera = NSButton(), share = NSButton()
     let status = NSTextField(labelWithString: "")
     let duration = NSTextField(labelWithString: "")
-    private let participants = NSTextField(labelWithString: "")
+    let participants = NSTextField(labelWithString: "")
     private let attempt: UInt64
     private let send: (UInt64, Action) -> Void
     private var timer: Task<Void, Never>?
     private var closed = false
     private var active = false
     private var pending = Set<MediaTrack>()
-    private var audioOn = false, videoOn = false
+    private var audioOn = false
+    private(set) var videoOn = false
 
     package init(attempt: UInt64, title: String, labels: Labels,
                  selectCamera: @escaping (AVCaptureDevice) -> Void = { _ in },
@@ -125,7 +127,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
 
     deinit { timer?.cancel() }
 
-    func video(remote: VideoTrack?, local: LocalVideoTrack?, shared: VideoTrack? = nil) {
+    func video(remote: VideoTrack?, local: LocalVideoTrack?, shared: VideoTrack? = nil, others: [VideoTrack] = []) {
         guard !closed else { return }
         let visible = remote != nil || local != nil || shared != nil
         if stage.isHidden == visible {
@@ -143,6 +145,31 @@ package final class CallWindow: NSObject, NSWindowDelegate {
         } else {
             preview.frame = remote == nil ? stage.bounds : NSRect(x: 448, y: 12, width: 148, height: 84)
         }
+        while additional.count > others.count {
+            let view = additional.removeLast()
+            view.track = nil
+            view.removeFromSuperview()
+        }
+        while additional.count < others.count {
+            let view = VideoView()
+            view.layoutMode = .fit
+            view.setAccessibilityLabel(labels.camera)
+            stage.addSubview(view)
+            additional.append(view)
+        }
+        for (view, track) in zip(additional, others) where view.track !== track { view.track = track }
+        if !others.isEmpty {
+            let tiles = [peer] + additional + (local == nil ? [] : [preview])
+            let columns = sidebar ? 1 : Int(ceil(sqrt(Double(tiles.count))))
+            let rows = (tiles.count + columns - 1) / columns
+            let width = sidebar ? 136 : stage.bounds.width / CGFloat(columns)
+            let height = stage.bounds.height / CGFloat(rows)
+            for (i, tile) in tiles.enumerated() {
+                let x = sidebar ? 472 : CGFloat(i % columns) * width
+                let y = CGFloat(rows - 1 - i / columns) * height
+                tile.frame = NSRect(x: x, y: y, width: width, height: height).insetBy(dx: 2, dy: 2)
+            }
+        }
         if presentation.track !== shared { presentation.track = shared }
         presentation.isHidden = shared == nil
         if peer.track !== remote { peer.track = remote }
@@ -153,6 +180,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     }
 
     private func clearMedia() {
+        for view in additional { view.track = nil }
         presentation.track = nil
         peer.track = nil
         preview.track = nil
@@ -171,6 +199,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     package func updateParticipants(_ id: UInt64, names: [String]) {
         guard id == attempt, !closed else { return }
         participants.stringValue = names.formatted()
+        participants.toolTip = names.joined(separator: "\n")
     }
 
     package func receive(_ event: MediaEvent) {

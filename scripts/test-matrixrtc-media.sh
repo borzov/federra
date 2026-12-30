@@ -3,10 +3,11 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-if [[ ${1:-} == --native-desktop ]]; then
+if [[ ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     cargo build --locked --features desktop-tests --bin federra
     users=(native peer)
+    if [[ $1 == --native-group ]]; then users+=(third); fi
 elif [[ ${1:-} == --native-sticky ]]; then
     [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} ]] || exit 2
     users=(native peer)
@@ -95,14 +96,30 @@ for name in "${users[@]}"; do
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$hs" register_new_matrix_user \
         -c /data/homeserver.yaml -u "$name" --password-file /dev/stdin --no-admin http://localhost:8008 >/dev/null 2>&1
 done
-key=$(openssl rand -hex 10)
-secret=$(openssl rand -hex 28)
-printf 'LIVEKIT_KEY=%s\nLIVEKIT_SECRET=%s\n' "$key" "$secret" >"$work/live.env"
-printf 'port: 18710\nrtc:\n  node_ip: 127.0.0.1\n  tcp_port: 18711\n  udp_port: 18712\n  use_external_ip: false\n  enable_loopback_candidate: false\nroom:\n  auto_create: false\nkeys:\n  %s: %s\n' "$key" "$secret" >"$work/live.yaml"
-docker run --label "$label" --log-driver none -d --rm --network "container:$hs" -v "$work/live.yaml:/etc/live.yaml:ro" livekit/livekit-server@sha256:d8b1107d9234af8c84f5f219e02401fc176023a3564dab1550c6d14befa596de --config /etc/live.yaml >/dev/null 2>&1
-docker run --label "$label" --log-driver none -d --rm --network "container:$hs" --env-file "$work/live.env" -e LIVEKIT_URL=ws://localhost:18710 -e LIVEKIT_FULL_ACCESS_HOMESERVERS=localhost:8448 -e LIVEKIT_INSECURE_SKIP_VERIFY_TLS=YES_I_KNOW_WHAT_I_AM_DOING ghcr.io/element-hq/lk-jwt-service@sha256:6beec945a59b9b8b02161d29884abc2c1e5af9a376c1a2ccabbec3e26b07cf0c >/dev/null 2>&1
-unset key secret
-rm -f "$work/live.env"
+if [[ ${1:-} == --native-openid ]]; then
+    docker exec -d "$hs" python3 -c '
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Refuse(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(401 if self.path == "/sfu/get" else 404)
+        self.end_headers()
+
+HTTPServer(("", 8080), Refuse).serve_forever()'
+else
+    key=$(openssl rand -hex 10)
+    secret=$(openssl rand -hex 28)
+    printf 'LIVEKIT_KEY=%s\nLIVEKIT_SECRET=%s\n' "$key" "$secret" >"$work/live.env"
+    printf 'port: 18710\nrtc:\n  node_ip: 127.0.0.1\n  tcp_port: 18711\n  udp_port: 18712\n  use_external_ip: false\n  enable_loopback_candidate: false\nroom:\n  auto_create: false\nkeys:\n  %s: %s\n' "$key" "$secret" >"$work/live.yaml"
+    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" -v "$work/live.yaml:/etc/live.yaml:ro" livekit/livekit-server@sha256:d8b1107d9234af8c84f5f219e02401fc176023a3564dab1550c6d14befa596de --config /etc/live.yaml >/dev/null 2>&1
+    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" --env-file "$work/live.env" -e LIVEKIT_URL=ws://localhost:18710 -e LIVEKIT_FULL_ACCESS_HOMESERVERS=localhost:8448 -e LIVEKIT_INSECURE_SKIP_VERIFY_TLS=YES_I_KNOW_WHAT_I_AM_DOING ghcr.io/element-hq/lk-jwt-service@sha256:6beec945a59b9b8b02161d29884abc2c1e5af9a376c1a2ccabbec3e26b07cf0c >/dev/null 2>&1
+    unset key secret
+    rm -f "$work/live.env"
+fi
 
 # Run each test in its own process group so TERM also stops its children.
 run_media_test() {
@@ -128,9 +145,9 @@ run_media_test() {
     fi
     echo "$1 completed"
 }
-if [[ ${1:-} == --native-desktop ]]; then
+if [[ ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     set -m
-    printf '%s\n' "$ELEMENT_TEST_PASSWORD" | python3 scripts/matrixrtc-window.py "${CARGO_TARGET_DIR:-target}/debug/federra" &
+    printf '%s\n' "$ELEMENT_TEST_PASSWORD" | python3 scripts/matrixrtc-window.py "${CARGO_TARGET_DIR:-target}/debug/federra" "$1" &
     test_pid=$!
     wait "$test_pid"
     set +m

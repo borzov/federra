@@ -129,7 +129,6 @@
   "native_call_transport": "This server or call does not support Matrix 2.0 calling.",
   "native_call_media": "Could not establish encrypted media.",
   "native_call_camera": "Camera unavailable. Check camera access in Settings.",
-  "native_call_multiple": "Only one remote device is supported in this call.",
   "native_call_video_usage": "Use the camera in video calls.",
   "call_audio_output": "Audio output",
   "call_camera": "Camera",

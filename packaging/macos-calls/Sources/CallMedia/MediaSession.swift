@@ -20,6 +20,7 @@ public enum MediaError: Error {
 protocol MediaRoom: AnyObject {
     func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> (String, String)
     func install(_ key: Data, participant: String, index: UInt8)
+    func remove(_ participant: String)
     func activate(_ index: UInt8)
     func set(_ track: MediaTrack, enabled: Bool) async throws
     func switchCamera(_ deviceID: String) async throws
@@ -117,6 +118,15 @@ public final class MediaSession {
         let next = makeRoom()
         room = next
         if let live = next as? LiveRoom {
+            live.republishCamera = { [weak self, weak live] in
+                guard let self, let live, self.room === live, self.last == id, !self.changing.contains(.camera) else { return }
+                let restart = self.window?.videoOn == true
+                do { try await self.set(id, track: .camera, enabled: false) }
+                catch { self.stopNow(id, failed: true); return }
+                guard restart, self.room === live else { return }
+                do { try await self.set(id, track: .camera, enabled: true) }
+                catch { if self.room === live { self.emit(.trackFailed(id, .camera)) } }
+            }
             live.connectionChanged = { [weak self, weak live] recovering in
                 guard let self, let live, self.room === live, self.last == id else { return }
                 if !recovering && !live.matches(roomName, participant) {
@@ -154,6 +164,10 @@ public final class MediaSession {
         room.install(key, participant: participant, index: index)
         if participant == local { installed.insert(index) }
         emit(.installed(id, participant, index))
+    }
+
+    func remove(_ id: UInt64, participant: String) throws {
+        try connected(id).remove(participant)
     }
 
     public func activate(_ id: UInt64, index: UInt8) throws {
@@ -256,12 +270,12 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         encryptionOptions: EncryptionOptions(keyProvider: provider)
     ))
     var panel: CallWindow?
-    private var peer: String?
+    private var peers = [String: Set<UInt8>]()
     private(set) var share: WindowShare?
 
     func toggleShare() {
         if let share { return share.stop() }
-        guard let panel, peer != nil else { return }
+        guard let panel, !peers.isEmpty else { return }
         let next = WindowShare(panel: panel, participant: room.localParticipant) { [weak self] fatal in
             #if DEBUG && CallLab
             self?.lab?.shareEnded()
@@ -282,17 +296,42 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     }
 
     private func refreshVideo() {
-        guard let panel, let peer else { return }
-        let participant = room.remoteParticipants.values.first { $0.identity?.stringValue == peer }
-        let camera = participant?.videoTracks.first { $0.source == .camera && !$0.isMuted }?.track as? RemoteVideoTrack
-        let shared = participant?.videoTracks.first { $0.source == .screenShareVideo && !$0.isMuted }?.track as? RemoteVideoTrack
-        panel.video(remote: camera, local: localCamera, shared: shared)
+        guard let panel else { return }
+        let participants = room.remoteParticipants.values.filter {
+            guard let id = $0.identity?.stringValue else { return false }
+            return peers[id] != nil
+        }.sorted { ($0.identity?.stringValue ?? "") < ($1.identity?.stringValue ?? "") }
+        let cameras = participants.compactMap {
+            $0.videoTracks.first { $0.source == .camera && !$0.isMuted }?.track as? RemoteVideoTrack
+        }
+        let shared = participants.compactMap {
+            $0.videoTracks.first { $0.source == .screenShareVideo && !$0.isMuted }?.track as? RemoteVideoTrack
+        }.first
+        panel.video(remote: cameras.first, local: localCamera, shared: shared, others: Array(cameras.dropFirst()))
         #if DEBUG && CallLab
         if let lab {
-            let microphone = participant?.audioTracks.first { $0.source == .microphone }?.track as? RemoteAudioTrack
-            lab.receive(microphone, camera, shared)
+            let microphone = participants.first?.audioTracks.first { $0.source == .microphone }?.track as? RemoteAudioTrack
+            lab.receive(microphone, cameras.first, shared)
+            lab.memberCount = peers.count
+            lab.measure(participants)
         }
         #endif
+    }
+
+    private weak var publishedCamera: LocalVideoTrack?
+    var republishCamera: (() async -> Void)?
+
+    nonisolated func room(_ room: Room, participant: LocalParticipant, didPublishTrack publication: LocalTrackPublication) {
+        Task { @MainActor [weak self] in
+            guard let self, let track = self.localCamera, track === publication.track else { return }
+            // A full reconnect reuses a stopped camera source. Publish a fresh one.
+            if self.publishedCamera === track {
+                await self.republishCamera?()
+            } else {
+                self.publishedCamera = track
+                self.refreshVideo()
+            }
+        }
     }
 
     nonisolated func room(_ room: Room, participant: LocalParticipant, didUnpublishTrack publication: LocalTrackPublication) {
@@ -353,11 +392,26 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         Task { @MainActor [weak self] in
             self?.share?.stop()
             self?.connectionChanged?(true)
+            #if DEBUG && CallLab
+            if let lab = self?.lab {
+                lab.recovering = true
+                if lab.hangup && room.connectionState == .reconnecting {
+                    WindowLab.endedWhileRecovering = true
+                    self?.panel?.window.performClose(nil)
+                }
+            }
+            #endif
         }
     }
 
     nonisolated func roomDidReconnect(_ room: Room) {
-        Task { @MainActor [weak self] in self?.connectionChanged?(false); self?.refreshVideo() }
+        Task { @MainActor [weak self] in
+            self?.connectionChanged?(false)
+            self?.refreshVideo()
+            #if DEBUG && CallLab
+            if let lab = self?.lab { lab.restored = lab.recovering }
+            #endif
+        }
     }
 
     private var closed: (() -> Void)?
@@ -365,6 +419,11 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
 
     func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> (String, String) {
         self.closed = closed
+        #if DEBUG && CallLab
+        lab?.reconnect = { [weak self] in
+            Task { try? await self?.room.debug_simulate(scenario: .fullReconnect) }
+        }
+        #endif
         try await perform { [room] in try await room.connect(url: url, token: token) }
         return (room.name ?? "", room.localParticipant.identity?.stringValue ?? "")
     }
@@ -388,13 +447,26 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     func install(_ key: Data, participant: String, index: UInt8) {
         provider.setKey(keyData: key, participantId: participant, index: Int32(index))
         if participant != room.localParticipant.identity?.stringValue {
-            peer = participant
+            peers[participant, default: []].insert(index)
             refreshVideo()
         }
     }
 
+    func remove(_ participant: String) {
+        // The SDK has no per-participant erase. Invalidate each installed slot before identity reuse.
+        guard let slots = peers.removeValue(forKey: participant) else { return }
+        for slot in slots {
+            let replacement = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+            provider.setKey(keyData: replacement, participantId: participant, index: Int32(slot))
+        }
+        refreshVideo()
+    }
+
     func activate(_ index: UInt8) {
         provider.setCurrentKeyIndex(Int32(index))
+        #if DEBUG && CallLab
+        lab?.senderIndex = provider.getCurrentKeyIndex()
+        #endif
     }
 
     func set(_ track: MediaTrack, enabled: Bool) async throws {
@@ -435,7 +507,7 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         previousShare?.stop()
         let devices = panel?.devices
         panel = nil
-        peer = nil
+        peers.removeAll()
         closed = nil
         let pending = operations.values
         for task in pending { task.cancel() }
@@ -448,6 +520,11 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         lab?.stop()
         #endif
         await room.disconnect()
+        #if DEBUG && CallLab
+        if lab != nil && room.connectionState == .disconnected && room.localParticipant.trackPublications.isEmpty {
+            WindowLab.openRooms -= 1
+        }
+        #endif
         devices?.disconnected()
     }
 }

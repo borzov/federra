@@ -82,6 +82,49 @@ struct Binding {
     remote: String,
 }
 
+// Sync can deliver an encrypted key before its sticky membership reaches the roster.
+#[cfg(feature = "desktop")]
+pub(crate) struct EarlyKey {
+    user: OwnedUserId,
+    device: OwnedDeviceId,
+    generation: String,
+    index: u8,
+    key: Key,
+}
+
+#[cfg(feature = "desktop")]
+impl EarlyKey {
+    pub(crate) fn parse(event: &ProcessedToDeviceEvent, room: &str) -> Option<Self> {
+        let ProcessedToDeviceEvent::Decrypted {
+            raw,
+            encryption_info: info,
+        } = event
+        else {
+            return None;
+        };
+        if !trusted(&info.verification_state) {
+            return None;
+        }
+        let device = info.sender_device.as_ref()?;
+        let event = raw.deserialize_as::<Value>().ok()?;
+        let generation = event["content"]["member_id"].as_str()?;
+        let (index, key) = decode(
+            &event,
+            room,
+            info.sender.as_str(),
+            device.as_str(),
+            Some(generation),
+        )?;
+        Some(Self {
+            user: info.sender.clone(),
+            device: device.clone(),
+            generation: generation.to_owned(),
+            index,
+            key,
+        })
+    }
+}
+
 pub(crate) struct Inbox {
     generation: Option<Binding>,
     recent: std::collections::VecDeque<u8>,
@@ -143,6 +186,16 @@ impl Inbox {
         )
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn identity(&self) -> String {
+        format!("{}:{}", self.user, self.device)
+    }
+
+    pub(super) fn take(&mut self, index: u8) -> Option<Key> {
+        let key = self.pending.remove(&index)?;
+        self.active().then_some(key)
+    }
+
     pub(super) fn active(&self) -> bool {
         match &self.generation {
             Some(id) => {
@@ -160,20 +213,41 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn receive(&mut self, event: &ProcessedToDeviceEvent) {
+    #[cfg(feature = "desktop")]
+    pub(super) fn adopt(&mut self, early: &mut std::collections::VecDeque<EarlyKey>) {
+        for _ in 0..early.len() {
+            let Some(packet) = early.pop_front() else {
+                break;
+            };
+            if packet.user != self.user || packet.device != self.device {
+                early.push_back(packet);
+                continue;
+            }
+            if self
+                .generation
+                .as_ref()
+                .is_some_and(|id| id.remote == packet.generation)
+                && self.active()
+            {
+                self.enqueue(packet.index, packet.key);
+            }
+        }
+    }
+
+    pub(crate) fn receive(&mut self, event: &ProcessedToDeviceEvent) -> bool {
         let ProcessedToDeviceEvent::Decrypted {
             raw,
             encryption_info: info,
         } = event
         else {
-            return;
+            return false;
         };
         if info.sender != self.user
             || info.sender_device.as_ref() != Some(&self.device)
             || !trusted(&info.verification_state)
             || !self.active()
         {
-            return;
+            return false;
         }
         if let Ok(event) = raw.deserialize_as::<Value>()
             && let Some((index, key)) = decode(
@@ -183,7 +257,15 @@ impl Inbox {
                 self.device.as_str(),
                 self.generation.as_ref().map(|id| id.remote.as_str()),
             )
-            && !self.recent.contains(&index)
+        {
+            self.enqueue(index, key);
+            return true;
+        }
+        false
+    }
+
+    fn enqueue(&mut self, index: u8, key: Key) {
+        if !self.recent.contains(&index)
             && self.pending.len() < 8
             && self.keys.try_send(index).is_ok()
         {
@@ -197,15 +279,17 @@ impl Inbox {
 }
 
 impl crate::Session {
+    #[cfg(test)]
     pub(crate) fn take_media_key(&self, attempt: &str, index: u8) -> Option<Key> {
         let feed = self.sync_feed();
         let mut line = feed.line();
         if !line.live(attempt) {
             return None;
         }
-        let inbox = line.native_inbox.as_mut()?;
-        let key = inbox.pending.remove(&index)?;
-        inbox.active().then_some(key)
+        let [inbox] = line.native_inboxes.as_mut_slice() else {
+            return None;
+        };
+        inbox.take(index)
     }
 
     fn current_binding(
@@ -217,13 +301,12 @@ impl crate::Session {
     ) -> Option<Option<Binding>> {
         let feed = self.sync_feed();
         let line = feed.line();
-        let inbox = line.native_inbox.as_ref()?;
-        (line.live(attempt)
-            && inbox.room.room_id() == room.room_id()
-            && inbox.user == user
-            && inbox.device == device
-            && inbox.active())
-        .then(|| inbox.generation.clone())
+        let inbox = line
+            .native_inboxes
+            .iter()
+            .find(|entry| entry.user == user && entry.device == device)?;
+        (line.live(attempt) && inbox.room.room_id() == room.room_id() && inbox.active())
+            .then(|| inbox.generation.clone())
     }
 
     pub(crate) async fn send_media_key(

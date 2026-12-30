@@ -1602,7 +1602,7 @@ fn element_audio(modern: bool) {
         let legacy = (!modern).then(|| {
             let (inbox, rx) =
                 Inbox::element_web_probe(room.clone(), user.clone(), device.clone()).unwrap();
-            session.sync_feed().line().native_inbox = Some(inbox);
+            session.sync_feed().line().native_inboxes = vec![inbox];
             rx
         });
         let format = if modern {
@@ -1629,7 +1629,7 @@ fn element_audio(modern: bool) {
             let remote = || sticky::identity(&room, &user, &device);
             pairing::until(|| local().is_some() && remote().is_some());
             let (inbox, rx) = Inbox::open(room.clone(), user.clone(), device.clone()).unwrap();
-            session.sync_feed().line().native_inbox = Some(inbox);
+            session.sync_feed().line().native_inboxes = vec![inbox];
             (rx, local().unwrap(), remote().unwrap())
         };
         probe.connect(&grant.url, &grant.jwt, &room, &local, &remote);
@@ -1857,7 +1857,7 @@ fn matrix_rtc_native_sticky() {
             assert!(!rooms[i].has_active_room_call());
             let (inbox, rx) =
                 Inbox::open(rooms[i].clone(), user(j).to_owned(), device(j).to_owned()).unwrap();
-            sides[i].sync_feed().line().native_inbox = Some(inbox);
+            sides[i].sync_feed().line().native_inboxes = vec![inbox];
             let identity = |n| sticky::identity(&rooms[i], user(n), device(n)).unwrap();
             probes[i].connect(
                 &grants[i].url,

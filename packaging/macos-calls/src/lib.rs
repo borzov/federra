@@ -23,6 +23,7 @@ unsafe extern "C" {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Event {
     Connected,
+    Roster,
     Muted,
     Speaking,
     Hangup,
@@ -40,6 +41,7 @@ static ACTIVE: Mutex<Option<(u64, UnboundedSender<Event>)>> = Mutex::new(None);
 extern "C" fn notify(id: u64, code: i32) {
     let event = match code {
         1 => Event::Connected,
+        12 => Event::Roster,
         2 => Event::Muted,
         3 => Event::Speaking,
         4 => Event::Hangup,
@@ -93,8 +95,14 @@ impl Call {
     pub fn key(&self, user: &str, index: u8, key: &[u8]) {
         self.command(256 + i32::from(index), user.as_bytes(), key);
     }
-    pub fn publish(&self, peer: &str) {
-        self.command(2, peer.as_bytes(), &[]);
+    pub fn publish(&self) {
+        self.command(2, &[], &[]);
+    }
+    pub fn roster(&self, participants: &[u8]) {
+        self.command(7, participants, &[]);
+    }
+    pub fn remove_peer(&self, identity: &str) {
+        self.command(6, identity.as_bytes(), &[]);
     }
     pub fn focus(&self) {
         self.command(3, &[], &[]);
