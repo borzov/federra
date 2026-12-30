@@ -1,4 +1,4 @@
-//! macOS desktop route. No widget, loopback server or browser on this path.
+//! Native Apple media route. No widget, loopback server or browser on this path.
 use super::{
     AuthError, Format, Grant,
     keys::{Inbox, Key},
@@ -30,6 +30,20 @@ pub(super) fn auth_message(error: AuthError) -> &'static str {
     }
 }
 
+#[cfg(target_os = "ios")]
+#[uniffi::export]
+impl Session {
+    pub fn start_ios_call(
+        self: Arc<Self>,
+        room_id: String,
+        title: String,
+        video: bool,
+        answer: Option<String>,
+    ) -> Result<(), ChatError> {
+        self.start_apple_call(room_id, title, video, answer)
+    }
+}
+
 impl Session {
     pub fn call_problem(&self, id: &str) -> Option<&'static str> {
         let feed = self.feed.get()?;
@@ -40,12 +54,24 @@ impl Session {
             .flatten()
     }
 
-    // Reserve on the UI thread so a lock, logout or second click can cancel even before network I/O.
+    #[cfg(target_os = "macos")]
     pub fn start_macos_call(
         self: &Arc<Self>,
         room_id: String,
         title: String,
         avatar: Option<String>,
+        video: bool,
+        answer: Option<String>,
+    ) -> Result<(), ChatError> {
+        self.start_apple_call(room_id, title, avatar, video, answer)
+    }
+
+    // Reserve on the UI thread so a lock, logout or second click can cancel even before network I/O.
+    fn start_apple_call(
+        self: &Arc<Self>,
+        room_id: String,
+        title: String,
+        #[cfg(target_os = "macos")] avatar: Option<String>,
         video: bool,
         answer: Option<String>,
     ) -> Result<(), ChatError> {
@@ -84,6 +110,7 @@ impl Session {
                     id,
                     member,
                     service,
+                    #[cfg(target_os = "macos")]
                     avatar,
                 };
                 drop(session);
@@ -112,6 +139,7 @@ struct Desktop {
     id: String,
     member: String,
     service: Url,
+    #[cfg(target_os = "macos")]
     avatar: Option<String>,
 }
 
@@ -128,8 +156,15 @@ impl Desktop {
         let client = room.client();
         let own = client.device_id().ok_or_else(tr::native_call_denied)?;
         let local = format!("{}:{own}", room.own_user_id());
+        let group = room.joined_members_count() > 2 || room.direct_targets_length() != 1;
+        #[cfg(target_os = "ios")]
         let config = serde_json::json!({
-            "avatar":self.avatar,"group":room.joined_members_count() > 2 || room.direct_targets_length() != 1,
+            "callId":self.id,"roomId":room.room_id(),"group":group,
+            "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
+        });
+        #[cfg(target_os = "macos")]
+        let config = serde_json::json!({
+            "avatar":self.avatar,"group":group,
             "focus":{
                 "me":tr::focus_me(),"chat":tr::focus_chat(),"people":tr::focus_people(),
                 "share":tr::focus_share(),"stop":tr::focus_stop(),"sharing":tr::focus_sharing(),
@@ -361,7 +396,7 @@ impl Desktop {
                     announced += 1;
                     self.media(|media| media.roster(&data))?;
                     let distribute = async {
-                        // Wait for AppKit to list every listener, including a receive-only client.
+                        // Wait for the UI to list every listener, including a receive-only client.
                         while displayed.get() != announced {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }

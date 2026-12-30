@@ -368,8 +368,14 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
-    #[cfg_attr(target_os = "macos", error("{}", crate::tr::native_call_media()))]
-    #[cfg_attr(not(target_os = "macos"), error("{}", crate::tr::call_unavailable()))]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "ios"),
+        error("{}", crate::tr::native_call_media())
+    )]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "ios")),
+        error("{}", crate::tr::call_unavailable())
+    )]
     Call,
     #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,

@@ -14,7 +14,9 @@ You can chat in encrypted rooms, send voice messages, run polls and find shared 
 
 **Native call preview on macOS 0.2.1.** Call from an encrypted direct chat or join a group call using the phone or camera button. In a group, each participant joins from the chat. The server must support Matrix 2.0 sticky events and a LiveKit service URL. Use the chat button to minimize the call and return from the chat banner. Click your preview to move it. In a group, pin a speaker from the participant list or a video tile. Closing the window ends the call. You can answer a video call with audio only, turn on your camera later, and select the microphone, speakers or camera in Devices. Click Share window to send one window without system audio. Stop sharing from the call or chat without disconnecting. See the [native call tests](docs/calls-0.2.1.ru.md).
 
-**Call preview on Windows and iOS.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default Windows browser or inside the foreground iOS app. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
+**Native call preview on iPhone 0.2.1.** Use the phone menu in an encrypted chat on a Matrix 2.0 server with sticky events and LiveKit. Answer an incoming video call with or without your camera. Tap or drag your preview to move it, pin someone in a group, or expand a shared screen. Choose **More** to switch cameras or audio output. **Share** sends only the Federra window, including any chat or photo you open. App audio stays private. Return from the chat banner or stop sharing there. Leaving the app stops sharing and turns off your camera. Locking Federra ends the call.
+
+**Call preview on Windows.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default Windows browser. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
 
 ## What you can do
 
@@ -39,7 +41,7 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 To report a vulnerability privately, follow the [security policy](SECURITY.md).
 
-Federra renders chats natively. On macOS, Federra handles media keys and LiveKit access in the app. Calls on Windows and iOS load Element Call in the default browser and a nonpersistent WKWebView respectively. That web client runs JavaScript and receives call data and encryption keys after confirmation. Federra uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
+Federra renders chats natively. On macOS and iOS, Federra handles media keys and LiveKit access in the app. Calls on Windows load Element Call in the default browser. That web client runs JavaScript and receives call data and encryption keys after confirmation. Federra uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
 - **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
 - **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
@@ -92,7 +94,7 @@ ios/prepare.sh
 open ios/Federra.xcodeproj
 ```
 
-Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R or run the iOS tests with ⌘U. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
+Use Xcode 26 or later for LiveKit Swift 2.21.0. The preparation script copies the same package pins used on macOS. Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R or run the iOS tests with ⌘U. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
 
 ### First sign-in
 

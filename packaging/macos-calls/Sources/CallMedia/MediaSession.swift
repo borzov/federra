@@ -77,6 +77,18 @@ public final class MediaSession {
         (room as? LiveRoom)?.share?.stop()
     }
 
+    #if os(iOS)
+    func present(_ panel: CallWindow) {
+        window = panel
+        panel.media = self
+        (room as? LiveRoom)?.panel = panel
+    }
+
+    func toggleShare(_ id: UInt64) {
+        guard id == last, active, let live = room as? LiveRoom else { return }
+        live.toggleShare()
+    }
+    #else
     // Present before activating the first key. Subsequent requests only restore this window.
     package func present(_ id: UInt64, title: String, labels: CallWindow.Labels) {
         guard id == last, room != nil else { return }
@@ -113,6 +125,7 @@ public final class MediaSession {
         if local != nil { panel.receive(.connected(id)) }
         panel.show(id)
     }
+    #endif
 
     /// Use a strictly increasing attempt number and a short-lived SFU credential.
     public func connect(_ id: UInt64, url: String, token: String, roomName: String, participant: String) async throws {
@@ -194,8 +207,14 @@ public final class MediaSession {
             }
         }
         if enabled {
+            #if os(iOS)
+            if track == .camera, window?.cameraAllowed == false { return }
+            #endif
             guard await requestAccess(track) else { throw MediaError.permissionDenied }
             guard room === current, last == id, !Task.isCancelled else { throw MediaError.unavailable }
+            #if os(iOS)
+            if track == .camera, window?.cameraAllowed == false { return }
+            #endif
         }
         do { try await current.set(track, enabled: enabled) }
         catch { throw MediaError.trackFailed }
@@ -271,7 +290,7 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     private let lab = WindowLab.create()
     #endif
     private let provider = makeProvider()
-    private lazy var room = Room(delegate: self, roomOptions: RoomOptions(
+    private lazy var room = LiveKit.Room(delegate: self, roomOptions: LiveKit.RoomOptions(
         encryptionOptions: EncryptionOptions(keyProvider: provider)
     ))
     var panel: CallWindow?
@@ -527,7 +546,9 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     func disconnect() async {
         let previousShare = share
         previousShare?.stop()
+        #if os(macOS)
         let devices = panel?.devices
+        #endif
         panel = nil
         peers.removeAll()
         closed = nil
@@ -536,18 +557,26 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         if let mic = room.localParticipant.localAudioTracks.first(where: { $0.source == .microphone }) {
             try? await mic.mute()
         }
+        #if os(macOS)
         await previousShare?.wait()
+        #endif
         for task in pending { _ = await task.result }
         #if DEBUG && CallLab
         lab?.stop()
         #endif
         await room.disconnect()
+        #if os(iOS)
+        // A ReplayKit permission sheet must never keep the camera connected.
+        await previousShare?.wait()
+        #endif
         #if DEBUG && CallLab
         if lab != nil && room.connectionState == .disconnected && room.localParticipant.trackPublications.isEmpty {
             WindowLab.openRooms -= 1
         }
         #endif
+        #if os(macOS)
         devices?.disconnected()
+        #endif
     }
 }
 

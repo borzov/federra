@@ -520,7 +520,7 @@ async fn listen(
                     }
                 }
                 for event in &response.to_device {
-                    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+                    #[cfg(any(native_calls, all(test, target_os = "macos")))]
                     calls
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())

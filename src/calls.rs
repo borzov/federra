@@ -3,8 +3,7 @@ mod bridge;
 mod driver;
 mod element;
 mod line;
-// Native MatrixRTC uses the desktop Swift module only on macOS.
-#[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+#[cfg(any(native_calls, all(test, target_os = "macos")))]
 pub(crate) mod native;
 pub use driver::CallLaunch;
 pub(super) use line::Line;

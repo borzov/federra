@@ -1,5 +1,5 @@
 //! In-process commands only. Swift copies borrowed buffers before returning.
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 use std::sync::{
     Mutex,
@@ -7,7 +7,7 @@ use std::sync::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-#[link(name = "CallMedia")]
+#[cfg_attr(target_os = "macos", link(name = "CallMedia"))]
 unsafe extern "C" {
     fn federra_call_command(
         id: u64,
@@ -191,7 +191,7 @@ mod tests {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(target_os = "macos", debug_assertions))]
 pub mod lab {
     #[link(name = "CallMedia")]
     unsafe extern "C" {

@@ -575,6 +575,7 @@ extension EnvironmentValues {
 }
 
 struct MediaPreview: View {
+    @EnvironmentObject private var calls: Calls
     @Environment(\.mediaTransfer) private var mediaTransfer
     @EnvironmentObject private var playback: VoicePlayback
     @Environment(\.scenePhase) private var phase
@@ -638,7 +639,7 @@ struct MediaPreview: View {
             } else if !visual {
                 Button(post.media == .voice || post.media == .audio ? String(localized: "Прослушать") : String(localized: "Открыть")) {
                     download(small: false)
-                }
+                }.disabled((post.media == .voice || post.media == .audio) && calls.busy)
             }
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }
@@ -676,6 +677,7 @@ struct MediaPreview: View {
                 }.value
                 guard request === transfer else { return }
                 if small { image = UIImage(data: data); return }
+                if (post.media == .voice || post.media == .audio) && calls.busy { return }
                 if post.media == .voice { try playback.play(data, for: voiceID); return }
                 let ext = ((post.filename ?? "") as NSString).pathExtension.lowercased()
                 let safe = ["png","jpg","jpeg","webp","gif","heic","mp4","mov","m4v","mp3","m4a","wav","aac","ogg","pdf"]

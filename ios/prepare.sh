@@ -22,3 +22,6 @@ printf 'MARKETING_VERSION = %s\n' "${version##*@}" >target/ios/Version.xcconfig
 python3 scripts/localize.py ios target/ios/Localized
 cp ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png target/ios/Raven.png
 xcodegen generate --spec ios/project.yml
+pins=ios/Federra.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+mkdir -p "$pins"
+cp packaging/macos-calls/Package.resolved "$pins/"

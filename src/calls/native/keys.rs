@@ -83,7 +83,7 @@ struct Binding {
 }
 
 // Sync can deliver an encrypted key before its sticky membership reaches the roster.
-#[cfg(feature = "desktop")]
+#[cfg(native_calls)]
 pub(crate) struct EarlyKey {
     user: OwnedUserId,
     device: OwnedDeviceId,
@@ -92,7 +92,7 @@ pub(crate) struct EarlyKey {
     key: Key,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(native_calls)]
 impl EarlyKey {
     pub(crate) fn parse(event: &ProcessedToDeviceEvent, room: &str) -> Option<Self> {
         let ProcessedToDeviceEvent::Decrypted {
@@ -186,7 +186,7 @@ impl Inbox {
         )
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(native_calls)]
     pub(super) fn identity(&self) -> String {
         format!("{}:{}", self.user, self.device)
     }
@@ -213,7 +213,7 @@ impl Inbox {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(native_calls)]
     pub(super) fn adopt(&mut self, early: &mut std::collections::VecDeque<EarlyKey>) {
         for _ in 0..early.len() {
             let Some(packet) = early.pop_front() else {

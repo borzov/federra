@@ -411,7 +411,10 @@ struct Inbox: View {
         inboxContent
         .environment(writes)
         .disabled(writes.frozen)
-        .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
+        .modifier(CallOverlay(session: session, rooms: rooms, openChat: { room in
+            showAccount = false
+            selected = room
+        }, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, locked in
             if locked { activeAccount.transition?.cancel(); showProfiles = false; handoff = nil }

@@ -1,15 +1,24 @@
+#if os(macOS)
 import AppKit
+#else
+import Foundation
+#endif
 
 @MainActor
 final class DesktopCall {
     struct Config: Decodable {
         let url, participant, room, title: String
+        #if os(iOS)
+        let callId, roomId: String
+        let group: Bool
+        #else
         let connecting, microphone, camera, share, end, reconnecting: String
         let focus: [String:String]?
         let group: Bool?
         let avatar: String?
-        let video: Bool
         let devices, output, system, stopShare, shareFailed, cancel: String
+        #endif
+        let video: Bool
     }
 
     static var current: DesktopCall?
@@ -39,6 +48,12 @@ final class DesktopCall {
         guard !stopped, let config else { return }
         switch event {
         case .connecting(id):
+            #if os(iOS)
+            guard let owner = Calls.owner else { return }
+            let panel = CallWindow(attempt: id, group: config.group)
+            session.present(panel)
+            owner.attach(panel)
+            #else
             session.present(id, title: config.title, labels: .init(
                 connecting: config.connecting, microphone: config.microphone,
                 camera: config.camera, share: config.share, end: config.end,
@@ -53,6 +68,7 @@ final class DesktopCall {
                 guard let self, !self.stopped else { return }
                 self.notify(enabled ? 16 : 17)
             }
+            #endif
             session.window?.sharingChanged = { [weak self] running in
                 guard let self, !self.stopped else { return }
                 self.notify(running ? 13 : 14)
@@ -65,7 +81,9 @@ final class DesktopCall {
         case .trackFailed(id, .camera): notify(6)
         case .trackFailed(id, .microphone): notify(9)
         case .reconnecting(id, let reconnecting):
+            #if os(macOS)
             session.window?.reconnecting(reconnecting ? config.reconnecting : nil)
+            #endif
             notify(reconnecting ? 7 : 8)
         default: break
         }
@@ -73,6 +91,9 @@ final class DesktopCall {
 
     func start(_ config: Config, token: String) async throws {
         guard !stopped else { throw MediaError.invalidAttempt }
+        #if os(iOS)
+        guard let owner = Calls.owner, owner.matches(config) else { throw MediaError.invalidAttempt }
+        #endif
         self.config = config
         try await session.connect(id, url: config.url, token: token, roomName: config.room,
                                   participant: config.participant)
@@ -116,7 +137,12 @@ final class DesktopCall {
         try await session.set(id, track: .microphone, enabled: true)
         if !stopped, config?.video == true {
             do { try await session.set(id, track: .camera, enabled: true) }
-            catch { if !stopped { notify(6) } }
+            catch {
+                if !stopped {
+                    session.window?.receive(.trackFailed(id, .camera))
+                    notify(6)
+                }
+            }
         }
     }
 
@@ -131,9 +157,11 @@ final class DesktopCall {
         case 1:
             try await start(JSONDecoder().decode(Config.self, from: data), token: String(decoding: secret, as: UTF8.self))
         case 2: try await publish()
-        case 3: session.window?.show(id)
         case 8: session.stopShare(id)
+        #if os(macOS)
+        case 3: session.window?.show(id)
         case 9: session.window?.window.miniaturize(nil)
+        #endif
         case 4, 5: try await session.set(id, track: .microphone, enabled: code == 5)
         default: throw MediaError.invalidAttempt
         }

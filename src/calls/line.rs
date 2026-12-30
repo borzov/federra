@@ -54,19 +54,19 @@ pub(crate) struct Line {
     pub(crate) background: bool,
     current: Option<CallInfo>,
     pub(super) caller: String,
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) media: Option<federra_macos_calls::Call>,
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) problem: Option<&'static str>,
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) sharing: bool,
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) remote_video: bool,
-    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
     pub(super) native_invitation: Option<String>,
-    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
     pub(crate) native_inboxes: Vec<super::native::keys::Inbox>,
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) early_keys: VecDeque<super::native::keys::EarlyKey>,
     seen_caller: bool,
     answering: bool,
@@ -79,7 +79,7 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
     pub(crate) fn receive_key(
         &mut self,
         event: &matrix_sdk::deserialized_responses::ProcessedToDeviceEvent,
@@ -91,7 +91,7 @@ impl Line {
         {
             return;
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(native_calls)]
         if self.media.is_some()
             && let Some(call) = &self.current
             && let Some(packet) = super::native::keys::EarlyKey::parse(event, &call.room)
@@ -118,7 +118,7 @@ impl Line {
     }
 
     fn control(&self, id: &str, command: Control) {
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        #[cfg(native_calls)]
         if self.live(id)
             && let Some(media) = &self.media
         {
@@ -141,7 +141,7 @@ impl Line {
         }
     }
 
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     pub(super) fn report_camera(&mut self, id: &str, enabled: bool) {
         if let Some(call) = &mut self.current
             && call.id == id
@@ -152,7 +152,7 @@ impl Line {
         }
     }
 
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     fn sharing(&self, id: &str) -> bool {
         self.sharing && self.live(id)
     }
@@ -195,7 +195,7 @@ impl Line {
         if self.info(at).is_some_and(|c| !c.phase.terminal()) {
             return false;
         }
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        #[cfg(native_calls)]
         {
             self.problem = None;
         }
@@ -242,11 +242,11 @@ impl Line {
             uuid::Uuid::new_v4().to_string()
         };
         let (tx, rx) = oneshot::channel();
-        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
         {
             self.native_invitation = None;
         }
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        #[cfg(native_calls)]
         {
             self.problem = None;
         }
@@ -290,10 +290,10 @@ impl Line {
         self.until = at + 5000;
         self.controls = None;
         self.microphone = None;
-        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
         {
             self.native_inboxes.clear();
-            #[cfg(feature = "desktop")]
+            #[cfg(native_calls)]
             {
                 self.early_keys.clear();
                 self.media = None;
@@ -308,10 +308,10 @@ impl Line {
     pub(crate) fn shutdown(&mut self) {
         self.controls = None;
         self.microphone = None;
-        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
         {
             self.native_inboxes.clear();
-            #[cfg(feature = "desktop")]
+            #[cfg(native_calls)]
             {
                 self.early_keys.clear();
                 self.media = None;
@@ -362,7 +362,7 @@ impl Line {
                     at,
                 );
             }
-            #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
+            #[cfg(any(native_calls, all(test, target_os = "macos")))]
             AnySyncMessageLikeEvent::RtcDecline(event)
                 if let Some(ev) = event.as_original()
                     && ev.sender != me
@@ -431,7 +431,7 @@ impl SyncFeed {
     }
 }
 
-#[cfg(all(feature = "desktop", target_os = "macos"))]
+#[cfg(native_calls)]
 impl Session {
     pub fn call_sharing(&self, id: &str) -> bool {
         self.feed.get().is_some_and(|feed| feed.line().sharing(id))
@@ -562,7 +562,7 @@ mod tests {
         line.control(&first, Control::Focus);
         assert!(controls.try_recv().is_err());
         assert_eq!(line.microphone(&next), None);
-        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        #[cfg(native_calls)]
         {
             line.report_camera(&first, false);
             assert!(line.info(4).unwrap().video);
@@ -571,7 +571,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[cfg(native_calls)]
     #[test]
     fn sharing_and_remote_video_belong_to_the_live_call() {
         let mut line = Line::default();
@@ -639,8 +639,17 @@ mod tests {
         assert!(ring(&mut line, "three", 24));
         assert!(!line.finish("one", CallPhase::Ended, 25));
         assert!(line.begin("!other:x", false, Some("three"), 26).is_none());
-        assert!(line.begin("!r:x", false, Some("three"), 27).is_some());
+        let (id, mut stop) = line.begin("!r:x", true, Some("three"), 27).unwrap();
+        let info = line.info(27).unwrap();
+        assert_eq!(id, "three");
+        assert_eq!(info.id, id);
+        assert_eq!(info.room, "!r:x");
+        assert_eq!(info.phase, CallPhase::Connecting);
+        assert!(info.video);
         assert!(line.begin("!r:x", false, None, 28).is_none());
+        line.shutdown();
+        assert_eq!(stop.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert!(line.info(29).is_none());
     }
 
     #[test]

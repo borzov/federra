@@ -1,6 +1,6 @@
 //! MatrixRTC membership and short-lived SFU authorization.
 mod auth;
-#[cfg(feature = "desktop")]
+#[cfg(native_calls)]
 mod desktop;
 pub(crate) mod keys;
 pub(crate) mod sticky;
@@ -278,11 +278,11 @@ impl Session {
         let (guard, member, grant, subscription, service) = result.inspect_err(|error| {
             let mut line = feed.line();
             if line.live(&id) {
-                #[cfg(feature = "desktop")]
+                #[cfg(native_calls)]
                 {
                     line.problem = Some(desktop::auth_message(*error));
                 }
-                #[cfg(not(feature = "desktop"))]
+                #[cfg(not(native_calls))]
                 let _ = error;
                 line.finish(&id, CallPhase::Failed, now());
             }

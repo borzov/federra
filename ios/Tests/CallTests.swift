@@ -1,8 +1,47 @@
 import XCTest
-import WebKit
+import class LiveKit.LocalVideoTrack
+import class LiveKit.BufferCapturer
+import SwiftUI
 @testable import Federra
 
+private final class NativeAccount: Session, @unchecked Sendable {
+    var call: CallInfo?
+    override func callInfo() -> CallInfo? { call }
+    override func startIosCall(roomId: String, title: String, video: Bool, answer: String?) throws {
+        call = CallInfo(id: answer ?? "outgoing", room: roomId, phase: .connecting, video: video, seconds: 0)
+    }
+    override func endCall(id: String) { if call?.id == id { call = nil } }
+}
+
 final class CallTests: XCTestCase {
+    @MainActor
+    func testOnlyMatchingCallCanAttachAndBackgroundCancelsPendingVideo() throws {
+        let account = NativeAccount(noHandle: .init())
+        let calls = Calls()
+        let request = Calls.Request(room: "!a:test", video: true, answer: "$answer")
+        calls.start(request, session: account, title: "Call")
+        defer { calls.stop(account) }
+        let config = try JSONDecoder().decode(DesktopCall.Config.self, from: Data("""
+            {"callId":"$answer","roomId":"!a:test","group":false,"video":true,
+             "participant":"a","room":"room","url":"wss://example.invalid","title":"Call"}
+            """.utf8))
+        XCTAssertTrue(calls.matches(config))
+        account.call?.room = "!other:test"
+        XCTAssertFalse(calls.matches(config))
+        account.call?.room = request.room
+        account.call?.id = "$other"
+        XCTAssertFalse(calls.matches(config))
+        account.call?.id = "$answer"
+        calls.background()
+        let window = CallWindow(attempt: 1, group: false)
+        calls.attach(window)
+        XCTAssertFalse(window.cameraAllowed)
+        XCTAssertFalse(calls.matches(config))
+        calls.stop(account)
+        XCTAssertFalse(calls.matches(config))
+        XCTAssertNil(Calls.owner)
+    }
+
     func testIncomingScreenRequiresAnUnlockedActiveApp() {
         XCTAssertTrue(CallPhase.incoming.showInvitation(active: true, locked: false))
         XCTAssertFalse(CallPhase.incoming.showInvitation(active: false, locked: false))
@@ -20,20 +59,23 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(pending.matches(owner: "A", current: nil))
     }
 
-    func testRestrictCallNavigation() throws {
-        let launch = try XCTUnwrap(URL(string: "http://127.0.0.1:12345/#one"))
-        XCTAssertTrue(CallWindow.allows(launch, main: true, launch: launch, widgetPort: 23456))
-        for raw in ["http://127.0.0.1:54321/#one", "http://localhost:12345/#one",
-                    "http://127.0.0.1:12345/#two", "https://call.element.io/room"] {
-            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: true, launch: launch, widgetPort: 23456))
-        }
-        XCTAssertTrue(CallWindow.allows(try XCTUnwrap(URL(string: "http://127.0.0.1:23456/room#?a=1")),
-                                        main: false, launch: launch, widgetPort: 23456))
-        for raw in ["http://127.0.0.1:12345/room", "http://127.0.0.1:23457/room", "http://localhost:23456/room",
-                    "https://call.element.io/room", "https://call.element.io.example/room",
-                    "https://call.element.io:8443/room", "https://call.element.io/", "https://a@call.element.io/room"] {
-            XCTAssertFalse(CallWindow.allows(try XCTUnwrap(URL(string: raw)), main: false, launch: launch, widgetPort: 23456))
-        }
+    @MainActor
+    func testMemberReplacementDropsFocusAndLateRoster() {
+        let panel = CallWindow(attempt: 8, group: true)
+        panel.updateParticipants(8, names: ["a": "A", "b": "B"])
+        panel.speaking("b")
+        XCTAssertEqual(panel.featured, "b")
+        panel.pin = "a"
+        XCTAssertEqual(panel.featured, "a")
+        panel.updateParticipants(7, names: [:])
+        XCTAssertEqual(panel.pin, "a")
+        panel.updateParticipants(8, names: [:])
+        panel.updateParticipants(8, names: ["a": "A", "b": "B"])
+        XCTAssertNil(panel.pin)
+        XCTAssertNil(panel.speaker)
+        panel.receive(.ended(8))
+        panel.updateParticipants(8, names: ["b": "B"])
+        XCTAssertTrue(panel.names.isEmpty)
     }
 
     func testPushCannotAnswerDifferentProfileOrLaterCall() {
@@ -55,34 +97,26 @@ final class CallTests: XCTestCase {
     }
 
     @MainActor
-    func testShareCreatesOnlyVideoAndEndsTrack() async throws {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        let web = WKWebView(frame: .zero, configuration: config)
-        // Exercise the actual track adapter with a synthetic grant, without starting the recorder.
-        let adapter = CallShare.script(port: 23456)
-            .replacingOccurrences(of: "window === top", with: "false")
-            .replacingOccurrences(of: "location.origin", with: "'http://127.0.0.1:23456'")
-            .replacingOccurrences(of: "navigator.userActivation?.isActive", with: "true")
-            .replacingOccurrences(of: "window.webkit.messageHandlers.callShare", with: "{postMessage: async () => true}")
-        let result = try await web.callAsyncJavaScript("""
-            Object.defineProperty(navigator, 'mediaDevices', {value: {}});
-            \(adapter)
-            const stream = await navigator.mediaDevices.getDisplayMedia();
-            const track = stream.getVideoTracks()[0];
-            let ended = false;
-            track.onended = () => ended = true;
-            const canvas = document.createElement('canvas');
-            await window.federraDisplay(canvas.toDataURL('image/jpeg').split(',')[1]);
-            await window.federraDisplay(null);
-            const next = await navigator.mediaDevices.getDisplayMedia();
-            track.stop();
-            const stillSharing = typeof window.federraDisplay === 'function';
-            window.dispatchEvent(new Event('pagehide'));
-            return stream.getAudioTracks().length === 0 && ended && track.readyState === 'ended'
-                && stillSharing && next.getVideoTracks()[0].readyState === 'ended';
-            """, arguments: [:], in: nil, contentWorld: .page)
-        XCTAssertEqual(result as? Bool, true)
+    func testCameraAndShareRequireForegroundAndKey() {
+        let panel = CallWindow(attempt: 8, group: false)
+        XCTAssertFalse(panel.canShare)
+        panel.receive(.activated(7, 0))
+        XCTAssertFalse(panel.canShare)
+        panel.receive(.activated(8, 0))
+        panel.updateParticipants(8, names: ["a": "A"])
+        XCTAssertTrue(panel.canShare)
+        panel.receive(.reconnecting(8, true))
+        XCTAssertFalse(panel.canShare)
+        panel.receive(.reconnecting(8, false))
+        panel.suspendVideo()
+        XCTAssertFalse(panel.cameraAllowed)
+        panel.receive(.ended(8))
+        panel.receive(.activated(8, 1))
+        XCTAssertFalse(panel.canShare)
+    }
+
+    func testEncryptionProvider() {
+        XCTAssertEqual(federra_calls_self_test(), 0)
     }
 
     func testLatePushDoesNotRingAfterSyncAnswerOrTagChange() {
@@ -131,5 +165,75 @@ final class CallTests: XCTestCase {
         XCTAssertFalse(CallPhase.reconnecting.finished)
         XCTAssertTrue(CallPhase.untrusted.finished)
         XCTAssertTrue(CallPhase.missed.finished)
+    }
+
+    @MainActor
+    func testCallScreens() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        let calls = Calls()
+        let panel = CallWindow(attempt: 1, group: false)
+        // Render synthetic video in the real LiveKit views without opening hardware.
+        let camera = await LocalVideoTrack.createBufferTrack(source: .camera)
+        let slide = await LocalVideoTrack.createBufferTrack(source: .screenShareVideo)
+        let feed = try [camera, slide].map { try XCTUnwrap($0.capturer as? BufferCapturer) }
+        for capturer in feed { _ = try await capturer.startCapture() }
+        var frame: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, nil, &frame), kCVReturnSuccess)
+        let image = try XCTUnwrap(frame)
+        CVPixelBufferLockBaseAddress(image, [])
+        let pixels = try XCTUnwrap(CVPixelBufferGetBaseAddress(image))
+        for y in 0..<360 {
+            let row = pixels.advanced(by: y * CVPixelBufferGetBytesPerRow(image)).assumingMemoryBound(to: UInt32.self)
+            for x in 0..<640 { row[x] = [0xff184974, 0xff207b9c, 0xff49b1be, 0xffe2be80][(x + y) / 250] }
+        }
+        CVPixelBufferUnlockBaseAddress(image, [])
+        var call = CallInfo(id: "one", room: "!room:test", phase: .incoming, video: true, seconds: 204)
+        func capture(_ name: String) async throws {
+            let screen = CallScreen(call: call, title: panel.names.count > 1 ? "Команда дизайна" : "Анна Орлова",
+                                    calls: calls, panel: panel, end: {}, chat: {}) {
+                Portrait(name: "Анна Орлова", photo: nil, size: 152)
+            }.environment(\.locale, Locale(identifier: "ru_RU"))
+            window.rootViewController = UIHostingController(rootView: screen)
+            window.isHidden = false
+            for _ in 0..<6 {
+                for capturer in feed { capturer.capture(image) }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            let shot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: shot)
+            attachment.name = "Call-" + name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try await capture("Incoming")
+        call.phase = .active
+        panel.receive(.activated(1, 0))
+        panel.receive(.changed(1, .microphone, true))
+        panel.updateParticipants(1, names: ["a": "Анна Орлова"])
+        try await capture("Audio")
+        panel.video(cameras: ["a": camera], local: camera, shared: nil, presenter: nil)
+        panel.receive(.changed(1, .camera, true))
+        try await capture("Video")
+        XCTAssertNotNil(camera.dimensions)
+        panel.updateParticipants(1, names: ["a": "Анна Орлова", "b": "Максим Ветров"])
+        panel.speaking("a")
+        try await capture("Group")
+        panel.video(cameras: ["a": camera], local: camera, shared: slide, presenter: "a")
+        try await capture("Receiving")
+        XCTAssertNotNil(slide.dimensions)
+        panel.video(cameras: [:], local: nil, shared: nil, presenter: nil)
+        panel.receive(.changed(1, .camera, false))
+        panel.shareState = .active
+        try await capture("Sharing")
+        calls.window = panel
+        calls.minimized = true
+        XCTAssertFalse(panel.cameraAllowed)
+        XCTAssertTrue(panel.sharing)
+        try await capture("Banner")
+        for capturer in feed { _ = try await capturer.stopCapture() }
     }
 }
