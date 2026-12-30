@@ -55,6 +55,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- On Mac and iPhone, report a failed secure connection to the call server separately from incompatible call settings.
 - Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.
 
 - Keep long iOS chat titles clear of toolbar controls and fetch earlier messages as the conversation scrolls or when the first page is too short.

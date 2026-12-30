@@ -25,6 +25,7 @@ pub(super) fn auth_message(error: AuthError) -> &'static str {
     match error {
         AuthError::OpenId => tr::native_call_auth(),
         AuthError::Forbidden => tr::native_call_denied(),
+        AuthError::Connection => tr::native_call_connection(),
         AuthError::Transport => tr::native_call_transport(),
         AuthError::Sfu => tr::native_call_media(),
     }

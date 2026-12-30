@@ -21,6 +21,7 @@ pub(crate) enum AuthError {
     OpenId,
     Forbidden,
     Sfu,
+    Connection,
     Transport,
 }
 
@@ -96,6 +97,10 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
     Ok(grant)
 }
 
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, AuthError> {
+    request.send().await.map_err(|_| AuthError::Connection)
+}
+
 // Only a locally announced service or an approved, verified federated service may receive OpenID.
 pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthError> {
     let endpoint = endpoint(service)?;
@@ -139,13 +144,12 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
     let mut request = Zeroizing::new(Vec::new());
     serde_json::to_writer(&mut *request, &payload).map_err(|_| AuthError::OpenId)?;
     drop(payload);
-    let mut response = http
-        .post(endpoint)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(Bytes::from_owner(request))
-        .send()
-        .await
-        .map_err(|_| AuthError::Transport)?;
+    let mut response = send(
+        http.post(endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(Bytes::from_owner(request)),
+    )
+    .await?;
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(AuthError::OpenId),
         StatusCode::FORBIDDEN => return Err(AuthError::Forbidden),
@@ -159,7 +163,7 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
         return Err(AuthError::Sfu);
     }
     let mut body = Zeroizing::new(Vec::with_capacity(MAX_BODY));
-    while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Transport)? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Connection)? {
         append(&mut body, &chunk)?;
     }
     let grant = parse_grant(&body)?;
@@ -182,21 +186,21 @@ pub(super) async fn advertised(
     {
         return Err(AuthError::Transport);
     }
-    let mut response = Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|_| AuthError::Transport)?
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| AuthError::Transport)?;
+    let mut response = send(
+        Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|_| AuthError::Transport)?
+            .get(url),
+    )
+    .await?;
     if !response.status().is_success() {
         return Err(AuthError::Transport);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Transport)? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Connection)? {
         append(&mut body, &chunk).map_err(|_| AuthError::Transport)?;
     }
     advertised_services(&body)
@@ -267,6 +271,28 @@ mod tests {
             "https://rtc.example.org/livekit/jwt/sfu/get"
         );
         assert!(super::super::select_service(&list, Some(&url.join("/other").unwrap())).is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_tls_handshake_is_not_a_transport_mismatch() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/sfu/get", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        });
+        let http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let error = send(http.post(url)).await.unwrap_err();
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(error, AuthError::Connection);
     }
 
     #[test]
