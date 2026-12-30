@@ -7,6 +7,8 @@ package final class PatternDetector: NSObject, VideoRenderer, @unchecked Sendabl
     package let adaptiveStreamSize = CGSize(width: 320, height: 180)
     private let lock = NSLock()
     private var previous = 0
+    private var decoys: Int32 = 0
+    package var decoyFrames: Int32 { lock.withLock { decoys } }
     private var changes: Int32 = 0
     private let horizontal: Bool
     private var decoded: Int32 = 0
@@ -17,6 +19,14 @@ package final class PatternDetector: NSObject, VideoRenderer, @unchecked Sendabl
     package func render(frame: VideoFrame) {
         guard let buffer = frame.toI420(), buffer.width > 8, buffer.height > 8 else { return }
         let w = Int(buffer.width), h = Int(buffer.height), stride = Int(buffer.strideY)
+        // The overlapping decoy is solid red. The shared source is entirely grayscale.
+        for y in Swift.stride(from: 0, to: h / 2, by: 4) {
+            let row = buffer.dataV.advanced(by: y * Int(buffer.strideV))
+            if Swift.stride(from: 0, to: w / 2, by: 4).contains(where: { row[$0] > 185 }) {
+                lock.withLock { decoys += 1 }
+                break
+            }
+        }
         let a = horizontal ? h / 4 * stride + w / 2 : h / 2 * stride + w / 4
         let b = horizontal ? 3 * h / 4 * stride + w / 2 : h / 2 * stride + 3 * w / 4
         let delta = Int(buffer.dataY[a]) - Int(buffer.dataY[b])

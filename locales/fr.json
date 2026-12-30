@@ -122,6 +122,7 @@
   "room_call": "Appel",
   "room_sound": "Son",
   "return_to_call": "Revenir à l’appel",
+  "native_call_share_failed": "Partage impossible. Vérifiez les autorisations de capture.",
   "native_call_share": "Partager une fenêtre",
   "native_call_auth": "Échec de l’autorisation de l’appel.",
   "native_call_denied": "Vérifiez les droits du salon et la confiance accordée aux appareils.",

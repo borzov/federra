@@ -122,6 +122,7 @@
   "room_call": "Anruf",
   "room_sound": "Ton",
   "return_to_call": "Zurück zum Anruf",
+  "native_call_share_failed": "Fenster kann nicht geteilt werden. Bitte Zugriff und Fenster prüfen.",
   "native_call_share": "Fenster teilen",
   "native_call_auth": "Autorisierung des Anrufs fehlgeschlagen.",
   "native_call_denied": "Raumrechte und Gerätevertrauen prüfen.",

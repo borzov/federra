@@ -1,5 +1,6 @@
 #if DEBUG && CallLab
 import AppKit
+import ScreenCaptureKit
 import LiveKit
 import TestSignals
 
@@ -22,7 +23,78 @@ final class WindowLab {
     private var audio: RemoteAudioTrack?
     private var video: RemoteVideoTrack?
 
-    func receive(_ microphone: RemoteAudioTrack?, _ camera: RemoteVideoTrack?) {
+    static var activeShares: Int32 = 0
+    let shared = PatternDetector(horizontal: peer)
+    private var presentation: RemoteVideoTrack?
+    private var source: NSWindow?
+    fileprivate weak var selection: WindowShare?
+    private var decoy: NSWindow?
+    private var animate: Task<Void, Never>?
+
+    func choose(_ share: WindowShare) {
+        guard #available(macOS 14.4, *) else { return share.stop(failed: true) }
+        selection = share
+        Self.activeShares += 1
+        let frame = NSRect(x: Self.peer ? 380 : 20, y: 80, width: 320, height: 180)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let overlap = NSWindow(contentRect: frame.offsetBy(dx: 110, dy: 20), styleMask: .borderless,
+                               backing: .buffered, defer: false)
+        source = window
+        decoy = overlap
+        window.isReleasedWhenClosed = false
+        overlap.isReleasedWhenClosed = false
+        overlap.backgroundColor = .red
+        let half = NSBox(frame: NSRect(x: 0, y: 0, width: Self.peer ? 160 : 320, height: Self.peer ? 180 : 90))
+        half.boxType = .custom
+        half.borderWidth = 0
+        half.isTransparent = false
+        window.contentView?.addSubview(half)
+        window.orderFrontRegardless()
+        overlap.orderFrontRegardless()
+        animate = Task {
+            var invert = false
+            while !Task.isCancelled {
+                window.backgroundColor = invert ? .black : .white
+                half.fillColor = invert ? .white : .black
+                half.needsDisplay = true
+                invert.toggle()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        Task {
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                let content = try await SCShareableContent.currentProcess
+                guard source === window, window.isVisible, overlap.isVisible,
+                      let selected = content.windows.first(where: {
+                          Int($0.windowID) == window.windowNumber && $0.owningApplication?.processID == getpid()
+                      }) else { return share.stop(failed: true) }
+                share.select(SCContentFilter(desktopIndependentWindow: selected), size: selected.frame.size)
+            } catch { share.stop(failed: true) }
+        }
+    }
+
+    func closeSource() {
+        animate?.cancel()
+        animate = nil
+        source?.close()
+    }
+
+    func shareEnded() {
+        guard source != nil else { return }
+        closeSource()
+        decoy?.close()
+        decoy = nil
+        source = nil
+        Self.activeShares -= 1
+    }
+
+    func receive(_ microphone: RemoteAudioTrack?, _ camera: RemoteVideoTrack?, _ screen: RemoteVideoTrack?) {
+        if presentation !== screen {
+            presentation?.remove(videoRenderer: shared)
+            presentation = screen
+            screen?.add(videoRenderer: shared)
+        }
         if audio !== microphone {
             audio?.remove(audioRenderer: heard)
             audio = microphone
@@ -52,7 +124,7 @@ final class WindowLab {
     func stop() {
         tone?.cancel()
         camera.cancel()
-        receive(nil, nil)
+        receive(nil, nil, nil)
     }
 }
 
@@ -71,11 +143,32 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
     guard !Thread.isMainThread else { return -1 }
     return DispatchQueue.main.sync {
         guard AudioManager.shared.isManualRenderingMode else { return -1 }
+        if command == 18 { return WindowLab.activeShares }
         guard let panel = DesktopCall.current?.session.window, let lab = WindowLab.current else {
             return command == 0 ? 0 : -1
         }
         let window = panel.window
         switch command {
+        case 19:
+            guard let selection = lab.selection, selection.capturing else { return -1 }
+            selection.simulateRevocation()
+            return 0
+        case 11:
+            guard panel.share.isEnabled else { return -1 }
+            panel.share.performClick(nil)
+            return 0
+        case 12:
+            switch panel.shareState {
+            case .idle: return 0
+            case .active: return 1
+            case .failed: return -2
+            default: return 2
+            }
+        case 13: return lab.shared.frames
+        case 14: return lab.shared.count
+        case 15: return lab.shared.decoyFrames
+        case 16: return panel.presentation.track == nil ? 0 : panel.presentation.isRendering ? 1 : 2
+        case 17: lab.closeSource(); return 0
         case 8: return lab.camera.waiting ? 1 : 0
         case 9:
             guard lab.camera.waiting else { return -1 }

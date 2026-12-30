@@ -149,6 +149,45 @@ pub(super) fn run() {
                 click!("call-mic");
                 until(|| s.call_microphone(&id) == Some(enabled));
             }
+            "revoke" => {
+                assert_eq!(window(19), 0);
+                until(|| window(12) == -2);
+            }
+            "share" | "stop-share" | "close-source" => {
+                let starting = command == "share";
+                if starting {
+                    assert!(matches!(window(12), 0 | -2));
+                } else {
+                    assert_eq!(window(12), 1);
+                }
+                assert_eq!(window(if command == "close-source" { 17 } else { 11 }), 0);
+                until(|| {
+                    let state = window(12);
+                    assert!(state >= 0);
+                    state == i32::from(starting)
+                });
+            }
+            "shared" => {
+                let (frames, changes) = (window(13), window(14));
+                until(|| {
+                    assert_eq!(window(15), 0);
+                    window(13) >= frames + 8 && window(14) >= changes + 4 && window(16) == 1
+                });
+                println!(
+                    "share {} {} {}",
+                    window(13) - frames,
+                    window(14) - changes,
+                    window(15)
+                );
+                continue;
+            }
+            "no-share" => {
+                until(|| window(16) == 0);
+                let frames = window(13);
+                std::thread::sleep(Duration::from_millis(650));
+                assert_eq!(window(13), frames);
+                assert_eq!(window(15), 0);
+            }
             "camera-wait" => {
                 assert_eq!(window(10), 0);
                 until(|| window(8) == 1);
@@ -228,7 +267,7 @@ pub(super) fn run() {
                     assert!(v.privacy.locked);
                 })
             }),
-            "ended" => until(|| !s.switch_blocked() && window(0) == 0),
+            "ended" => until(|| !s.switch_blocked() && window(0) == 0 && window(18) == 0),
             "quit" => return,
             _ => panic!(),
         }

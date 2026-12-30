@@ -22,7 +22,7 @@ final class CallWindowTests: XCTestCase {
         call.receive(.activated(7, 1))
         XCTAssertEqual(call.duration.stringValue, "00:00")
         XCTAssertTrue(call.microphone.isEnabled)
-        XCTAssertFalse(call.share.isEnabled)
+        XCTAssertTrue(call.share.isEnabled)
         call.microphone.performClick(nil)
         XCTAssertFalse(call.microphone.isEnabled)
         call.receive(.changed(6, .microphone, true))

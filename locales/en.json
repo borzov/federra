@@ -122,6 +122,7 @@
   "room_call": "Call",
   "room_sound": "Sound",
   "return_to_call": "Return to call",
+  "native_call_share_failed": "Cannot share this window. Check access and try again.",
   "native_call_share": "Share window",
   "native_call_auth": "Call authorization failed.",
   "native_call_denied": "Check room permissions and device trust.",

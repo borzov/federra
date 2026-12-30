@@ -127,6 +127,7 @@ impl Desktop {
         let local = format!("{}:{own}", room.own_user_id());
         let config = serde_json::json!({
             "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
+            "stopShare":tr::stop_screen_share(),"shareFailed":tr::native_call_share_failed(),"cancel":tr::cancel(),
             "devices":tr::devices(),"output":tr::call_audio_output(),"system":tr::default(),
             "connecting":tr::call_connecting(),"reconnecting":tr::call_reconnecting(),
             "microphone":tr::call_mic(),"camera":tr::call_camera(),"share":tr::native_call_share(),"end":tr::end_call()

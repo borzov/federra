@@ -24,7 +24,7 @@ let package = Package(
             "CallMedia", "TestSignals",
             .product(name: "LiveKit", package: "client-sdk-swift")
         ], path: "Tests/AudioProbe"),
-        .testTarget(name: "CallMediaTests", dependencies: ["CallMedia"])
+        .testTarget(name: "CallMediaTests", dependencies: ["CallMedia", "TestSignals"])
     ],
     swiftLanguageModes: [.v5]
 )

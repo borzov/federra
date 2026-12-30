@@ -1,7 +1,9 @@
 """Drive two local macOS clients. Never print child output or login credentials."""
 import os
 import re
+import plistlib
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,9 @@ import time
 
 def expect(client, operation, reply=b"lab ok"):
     line = client.stdout.readline().strip() if select.select([client.stdout], [], [], 50)[0] else b""
+    if operation == "shared" and re.fullmatch(rb"share [0-9]{1,6} [0-9]{1,6} 0", line):
+        print("Window frames, changes, decoy hits", *line.decode().split()[1:], flush=True)
+        return
     if operation == "video" and re.fullmatch(rb"media [0-9]{1,6} [0-9]{1,6} [0-9]{1,6}", line):
         print("Decoded frames, pattern changes, tone blocks", *line.decode().split()[1:], flush=True)
         return
@@ -30,7 +35,15 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         try:
             for user in ("native", "peer"):
-                client = subprocess.Popen([sys.argv[1], "--matrixrtc-window-test", user], stdin=subprocess.PIPE,
+                # Separate application identities avoid SCStream error -3805 on the second sender.
+                contents = os.path.join(tmp, user + ".app", "Contents")
+                folder = os.path.join(contents, "MacOS")
+                os.makedirs(folder)
+                path = shutil.copy2(sys.argv[1], os.path.join(folder, user))
+                with open(os.path.join(contents, "Info.plist"), "wb") as stream:
+                    plistlib.dump(dict(CFBundleIdentifier="org.example.windowlab." + user,
+                                       CFBundleExecutable=user, CFBundlePackageType="APPL", CFBundleName=user), stream)
+                client = subprocess.Popen([path, "--matrixrtc-window-test", user], stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                           env=dict(os.environ, TMPDIR=tmp + "/"))
                 clients.append(client)
@@ -53,6 +66,12 @@ def main():
                     send(client, "no-video")
                     send(client, "audio")
                     send(client, "restore")
+                    send(client, "no-share")
+                send(caller, "share")
+                send(callee, "shared")
+                send(caller, "close-source")
+                send(callee, "no-share")
+                send(callee, "audio")
                 for sender, receiver in ((caller, callee), (callee, caller)):
                     send(sender, "camera-wait")
                     send(sender, "mute")
@@ -60,12 +79,19 @@ def main():
                     send(sender, "unmute")
                     send(receiver, "audio")
                     send(sender, "camera-resume")
+                send(callee, "share")
+                send(caller, "shared")
                 for client in (caller, callee):
                     send(client, "video")
+                send(callee, "stop-share" if caller == first else "revoke")
+                send(caller, "no-share")
+                send(caller, "video")
                 for sender, receiver in ((caller, callee), (callee, caller)):
                     send(sender, "camera")
                     send(receiver, "no-video")
                     send(receiver, "audio")
+                send(caller, "share")
+                send(callee, "shared")
                 send(caller, "close" if caller == first else "end")
                 send(caller, "ended")
                 send(callee, "ended")
@@ -77,6 +103,8 @@ def main():
             send(first, "no-video")
             send(first, "audio")
             send(first, "cancel-switch")
+            send(first, "share")
+            send(second, "shared")
             for client, action in [(first, "lock"), (second, "logout")]:
                 client.stdin.write(action.encode() + b"\n")
                 client.stdin.flush()

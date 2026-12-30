@@ -6,9 +6,14 @@ import LiveKit
 package final class CallWindow: NSObject, NSWindowDelegate {
     package struct Labels {
         let connecting, microphone, camera, share, end, devices, output, system: String
+        let stopShare, shareFailed, cancel: String
 
         package init(connecting: String, microphone: String, camera: String, share: String, end: String,
-                     devices: String = "Devices", output: String = "Speaker", system: String = "System default") {
+                     devices: String = "Devices", output: String = "Speaker", system: String = "System default",
+                     stopShare: String = "Stop sharing", shareFailed: String = "Cannot share", cancel: String = "Cancel") {
+            self.stopShare = stopShare
+            self.shareFailed = shareFailed
+            self.cancel = cancel
             self.devices = devices
             self.output = output
             self.system = system
@@ -21,12 +26,15 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     }
 
     package enum Action: Equatable {
-        case set(MediaTrack, Bool), end
+        case set(MediaTrack, Bool), share, end
     }
 
     package let window: NSWindow
     private let stage = NSView(frame: NSRect(x: 0, y: 0, width: 608, height: 342))
-    let peer = VideoView(), preview = VideoView()
+    let peer = VideoView(), preview = VideoView(), presentation = VideoView()
+    let labels: Labels
+    enum ShareState { case idle, choosing, active, stopping, failed }
+    private(set) var shareState = ShareState.idle
     let devices: Devices
     let microphone = NSButton(), camera = NSButton(), share = NSButton()
     let status = NSTextField(labelWithString: "")
@@ -44,6 +52,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
                  selectCamera: @escaping (AVCaptureDevice) -> Void = { _ in },
                  send: @escaping (UInt64, Action) -> Void) {
         devices = Devices(labels, selectCamera: selectCamera)
+        self.labels = labels
         self.attempt = attempt
         self.send = send
         window = NSWindow(contentRect: NSMakeRect(0, 0, 448, 290), styleMask: [.titled, .closable, .miniaturizable],
@@ -77,7 +86,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
             button.setAccessibilityLabel(label)
             button.widthAnchor.constraint(equalToConstant: 64).isActive = true
             button.target = self
-            if button !== share { button.action = #selector(pressed) }
+            button.action = #selector(pressed)
             button.isEnabled = button === end
         }
         for (button, key) in [(microphone, "m"), (camera, "v")] {
@@ -92,13 +101,14 @@ package final class CallWindow: NSObject, NSWindowDelegate {
         stage.widthAnchor.constraint(equalToConstant: 608).isActive = true
         stage.heightAnchor.constraint(equalToConstant: 342).isActive = true
         stage.isHidden = true
-        for view in [peer, preview] {
+        for view in [presentation, peer, preview] {
             view.layoutMode = .fit
             view.isHidden = true
             stage.addSubview(view)
         }
         preview.setAccessibilityLabel(labels.camera)
         peer.setAccessibilityLabel(title)
+        presentation.setAccessibilityLabel(labels.share)
         let controls = NSStackView(views: [microphone, camera, share, devices.button, end])
         controls.spacing = 12
         let stack = NSStackView(views: [name, participants, stage, status, duration, controls])
@@ -115,9 +125,9 @@ package final class CallWindow: NSObject, NSWindowDelegate {
 
     deinit { timer?.cancel() }
 
-    func video(remote: VideoTrack?, local: LocalVideoTrack?) {
+    func video(remote: VideoTrack?, local: LocalVideoTrack?, shared: VideoTrack? = nil) {
         guard !closed else { return }
-        let visible = remote != nil || local != nil
+        let visible = remote != nil || local != nil || shared != nil
         if stage.isHidden == visible {
             stage.isHidden = !visible
             let size = visible ? NSSize(width: 640, height: 600) : NSSize(width: 448, height: 290)
@@ -125,8 +135,16 @@ package final class CallWindow: NSObject, NSWindowDelegate {
             frame.origin = NSPoint(x: window.frame.midX - frame.width / 2, y: window.frame.midY - frame.height / 2)
             window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true)
         }
-        peer.frame = stage.bounds
-        preview.frame = remote == nil ? stage.bounds : NSRect(x: 448, y: 12, width: 148, height: 84)
+        let sidebar = shared != nil && (remote != nil || local != nil)
+        presentation.frame = sidebar ? NSRect(x: 0, y: 0, width: 464, height: 342) : stage.bounds
+        peer.frame = sidebar ? NSRect(x: 472, y: 175, width: 136, height: 160) : stage.bounds
+        if sidebar {
+            preview.frame = NSRect(x: 472, y: 7, width: 136, height: 160)
+        } else {
+            preview.frame = remote == nil ? stage.bounds : NSRect(x: 448, y: 12, width: 148, height: 84)
+        }
+        if presentation.track !== shared { presentation.track = shared }
+        presentation.isHidden = shared == nil
         if peer.track !== remote { peer.track = remote }
         if preview.track !== local { preview.track = local }
         peer.isHidden = remote == nil
@@ -135,11 +153,13 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     }
 
     private func clearMedia() {
+        presentation.track = nil
         peer.track = nil
         preview.track = nil
         devices.stop()
         timer?.cancel()
         closed = true
+        share.isEnabled = false
     }
 
     package func show(_ id: UInt64) {
@@ -190,14 +210,33 @@ package final class CallWindow: NSObject, NSWindowDelegate {
         updateControls()
     }
 
+    func sharing(_ state: ShareState) {
+        guard !closed else { return }
+        shareState = state
+        let running = state == .active
+        let label = running ? labels.stopShare : state == .choosing ? labels.cancel : labels.share
+        share.toolTip = label
+        share.setAccessibilityLabel(label)
+        share.setAccessibilityValue(running)
+        share.bezelColor = running ? .systemBlue : nil
+        share.image = NSImage(systemSymbolName: running ? "stop.fill" : "rectangle.on.rectangle",
+                              accessibilityDescription: nil)
+        if state == .failed { status.stringValue = labels.shareFailed }
+        else if status.stringValue == labels.shareFailed { status.stringValue = "" }
+        updateControls()
+    }
+
     private func updateControls() {
+        share.isEnabled = active && shareState != .stopping
         microphone.isEnabled = active && !pending.contains(.microphone)
         camera.isEnabled = active && pending.isEmpty
     }
 
     @objc private func pressed(_ sender: NSButton) {
         guard !closed, sender.isEnabled else { return }
-        if sender === microphone || sender === camera {
+        if sender === share {
+            send(attempt, .share)
+        } else if sender === microphone || sender === camera {
             let track: MediaTrack = sender === microphone ? .microphone : .camera
             busy(track, true)
             send(attempt, .set(track, track == .microphone ? !audioOn : !videoOn))
