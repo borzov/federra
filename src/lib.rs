@@ -68,6 +68,32 @@ pub use notifications::{
     matrix_to_url, notice_matches, protected_delivery,
 };
 mod calls;
+#[cfg(any(
+    test,
+    all(target_os = "macos", feature = "desktop-tests", debug_assertions)
+))]
+#[path = "tests/synapse/fixture.rs"]
+mod synapse_fixture;
+
+#[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+#[doc(hidden)]
+pub fn call_lab_session(
+    peer: bool,
+    dir: &std::path::Path,
+    password: &str,
+) -> (Arc<Session>, String) {
+    let user = if peer { "peer" } else { "native" };
+    let s = synapse_fixture::device_with_password(18708, user, dir, "fixture", None, password);
+    synapse_fixture::wait(&s);
+    let room = s
+        .runtime
+        .block_on(
+            s.client
+                .create_room(ruma::api::client::room::create_room::v3::Request::new()),
+        )
+        .unwrap();
+    (Arc::new(s), room.room_id().to_string())
+}
 pub use calls::{CallInfo, CallLaunch, CallPhase};
 mod sync;
 pub use sync::{Connection, SyncFeed};
@@ -342,7 +368,8 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
-    #[error("{}", crate::tr::call_unavailable())]
+    #[cfg_attr(target_os = "macos", error("{}", crate::tr::native_call_media()))]
+    #[cfg_attr(not(target_os = "macos"), error("{}", crate::tr::call_unavailable()))]
     Call,
     #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,

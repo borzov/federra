@@ -615,6 +615,9 @@ impl Messenger {
         }
         let session = self.session.clone();
         let slot = session.as_ref().filter(|_| pause).map(|s| s.account_slot());
+        #[cfg(target_os = "macos")]
+        self.stop_call();
+        #[cfg(not(target_os = "macos"))]
         if session.as_ref().is_some_and(|s| s.switch_blocked()) {
             self.error = Some(ChatError::Call);
             cx.notify();
@@ -1298,6 +1301,8 @@ mod actions;
 mod app_menu;
 mod appearance;
 use appearance::tone;
+#[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+mod call_lab;
 mod chat_header;
 mod composing;
 mod desktop_calls;
@@ -1359,6 +1364,10 @@ fn sandbox_smoke() {
 }
 
 fn main() {
+    #[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+    if std::env::args().nth(1).as_deref() == Some("--matrixrtc-window-test") {
+        return federra_macos_calls::lab::start(call_lab::run);
+    }
     #[cfg(target_os = "macos")]
     let smoke = std::env::args().nth(1).as_deref() == Some("--sandbox-smoke");
     #[cfg(target_os = "macos")]

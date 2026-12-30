@@ -3,7 +3,7 @@ import XCTest
 @testable import CallMedia
 
 @MainActor
-private final class FakeRoom: MediaRoom {
+final class FakeRoom: MediaRoom {
     var operations = [String]()
     var fail = false
     var closed: (() -> Void)?

@@ -147,7 +147,7 @@ impl Messenger {
         self.request_profile(slot, false, w, cx);
     }
 
-    fn request_profile(
+    pub(super) fn request_profile(
         &mut self,
         slot: Option<String>,
         notices: bool,

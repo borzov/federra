@@ -3,7 +3,11 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-if [[ ${1:-} == --native-sticky ]]; then
+if [[ ${1:-} == --native-desktop ]]; then
+    [[ $(uname -s) == Darwin ]] || exit 2
+    cargo build --locked --features desktop-tests --bin federra
+    users=(native peer)
+elif [[ ${1:-} == --native-sticky ]]; then
     [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} ]] || exit 2
     users=(native peer)
 elif [[ ${1:-} == --native-membership ]]; then
@@ -124,7 +128,15 @@ run_media_test() {
     fi
     echo "$1 completed"
 }
-if [[ ${1:-} == --native-membership ]]; then
+if [[ ${1:-} == --native-desktop ]]; then
+    set -m
+    printf '%s\n' "$ELEMENT_TEST_PASSWORD" | python3 scripts/matrixrtc-window.py "${CARGO_TARGET_DIR:-target}/debug/federra" &
+    test_pid=$!
+    wait "$test_pid"
+    set +m
+    test_pid=
+    exit 0
+elif [[ ${1:-} == --native-membership ]]; then
     run_media_test matrix_rtc_native_membership
     exit 0
 elif [[ ${1:-} == --native-sticky ]]; then

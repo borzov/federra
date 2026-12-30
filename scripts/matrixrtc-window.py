@@ -1,0 +1,77 @@
+"""Drive two local macOS clients. Never print child output or login credentials."""
+import os
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def expect(client, operation, reply=b"lab ok"):
+    if not select.select([client.stdout], [], [], 50)[0] or client.stdout.readline().strip() != reply:
+        raise SystemExit(f"Window lab failed during {operation}")
+    print("Window lab passed", operation, flush=True)
+
+
+def send(client, operation):
+    client.stdin.write(operation.encode() + b"\n")
+    client.stdin.flush()
+    expect(client, operation)
+
+
+def main():
+    password = sys.stdin.buffer.readline()
+    clients = []
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            for user in ("native", "peer"):
+                client = subprocess.Popen([sys.argv[1], "--matrixrtc-window-test", user], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                          env=dict(os.environ, TMPDIR=tmp + "/"))
+                clients.append(client)
+                client.stdin.write(password)
+                client.stdin.flush()
+                expect(client, "login", b"lab ready")
+            del password
+            first, second = clients
+            send(first, "denied")
+            send(first, "create")
+            send(second, "join")
+            time.sleep(1)
+            send(first, "abort")
+            send(first, "ended")
+            for caller, callee in [(first, second), (second, first)]:
+                send(caller, "dial")
+                send(callee, "answer")
+                for client in (caller, callee):
+                    for action in ("active", "restore", "mute", "unmute"):
+                        send(client, action)
+                send(caller, "close" if caller == first else "end")
+                send(caller, "ended")
+                send(callee, "ended")
+            send(first, "dial")
+            send(second, "answer")
+            send(first, "active")
+            send(second, "active")
+            send(first, "cancel-switch")
+            for client, action in [(first, "lock"), (second, "logout")]:
+                client.stdin.write(action.encode() + b"\n")
+                client.stdin.flush()
+            expect(first, "lock")
+            expect(second, "logout")
+            send(first, "ended")
+            send(second, "ended")
+            for client in clients:
+                client.stdin.write(b"quit\n")
+                client.stdin.flush()
+                if client.wait(timeout=10):
+                    raise SystemExit("Window lab failed during shutdown")
+        finally:
+            for client in clients:
+                if client.poll() is None:
+                    client.kill()
+                client.wait()
+
+
+if __name__ == "__main__":
+    main()

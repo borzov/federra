@@ -53,7 +53,8 @@ def main():
     mapping = read("ios/localization.json")
     permissions = mapping["permissions"]
     if platform == "macos":
-        permissions = {k: v for k, v in permissions.items() if v == "NSMicrophoneUsageDescription"}
+        permissions = {"record_voice_messages_to_send_in_chats": "NSMicrophoneUsageDescription",
+                       "native_call_video_usage": "NSCameraUsageDescription"}
     base = read("locales/en.json")
     for path in sorted(Path("locales").glob("*.json")):
         strings = read(path)

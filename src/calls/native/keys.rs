@@ -1,4 +1,4 @@
-// Test-only MatrixRTC key transport. The SDK owns Olm and device trust.
+// MatrixRTC key transport. The SDK owns Olm and device trust.
 use matrix_sdk::{
     Room,
     deserialized_responses::{ProcessedToDeviceEvent, VerificationLevel, VerificationState},
@@ -143,7 +143,7 @@ impl Inbox {
         )
     }
 
-    fn active(&self) -> bool {
+    pub(super) fn active(&self) -> bool {
         match &self.generation {
             Some(id) => {
                 !self.room.has_active_room_call()
@@ -208,6 +208,24 @@ impl crate::Session {
         inbox.active().then_some(key)
     }
 
+    fn current_binding(
+        &self,
+        attempt: &str,
+        room: &Room,
+        user: &ruma::UserId,
+        device: &ruma::DeviceId,
+    ) -> Option<Option<Binding>> {
+        let feed = self.sync_feed();
+        let line = feed.line();
+        let inbox = line.native_inbox.as_ref()?;
+        (line.live(attempt)
+            && inbox.room.room_id() == room.room_id()
+            && inbox.user == user
+            && inbox.device == device
+            && inbox.active())
+        .then(|| inbox.generation.clone())
+    }
+
     pub(crate) async fn send_media_key(
         &self,
         attempt: &str,
@@ -217,19 +235,12 @@ impl crate::Session {
         index: u8,
         key: &Key,
     ) -> Option<()> {
-        let current = || {
-            let feed = self.sync_feed();
-            let line = feed.line();
-            let inbox = line.native_inbox.as_ref()?;
-            (line.live(attempt)
-                && inbox.room.room_id() == room.room_id()
-                && inbox.user == user
-                && inbox.device == device
-                && inbox.active())
-            .then(|| inbox.generation.clone())
-        };
-        let generation = current()?;
-        self.check_call_room(room).await?;
+        let generation = self.current_binding(attempt, room, user, device)?;
+        if generation.is_some() {
+            self.check_call_security(room).await?;
+        } else {
+            self.check_call_room(room).await?;
+        }
         let own = self.client.device_id()?;
         let expected = if generation.is_some() { 32 } else { 16 };
         if key.len() != expected {
@@ -269,7 +280,7 @@ impl crate::Session {
             }
             (LEGACY, body)
         };
-        if current()? != generation {
+        if self.current_binding(attempt, room, user, device)? != generation {
             return None;
         }
         let recipients =

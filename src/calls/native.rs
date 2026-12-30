@@ -1,10 +1,13 @@
-//! MatrixRTC control path under test. Media and UI remain gated on interoperability.
+//! MatrixRTC membership and short-lived SFU authorization.
 mod auth;
+#[cfg(feature = "desktop")]
+mod desktop;
 pub(crate) mod keys;
 pub(crate) mod sticky;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Format {
+    #[cfg(test)]
     Legacy,
     Sticky,
 }
@@ -150,6 +153,7 @@ impl Membership {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn start_native_call(
         &self,
         room_id: String,
@@ -160,6 +164,7 @@ impl Session {
             .map(|(id, _)| id)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_native_call(
         &self,
         room_id: String,
@@ -169,16 +174,34 @@ impl Session {
     ) -> Result<(String, Grant), AuthError> {
         let room = self.joined(&room_id).map_err(|_| AuthError::Forbidden)?;
         let feed = self.sync_feed();
-        let (id, mut stop) = feed
+        let (id, stop) = feed
             .line()
             .begin(&room_id, video, answering.as_deref(), now())
             .ok_or(AuthError::Forbidden)?;
+        self.runtime
+            .block_on(self.join_native(room, video, answering.is_some(), format, id, stop))
+            .map(|(id, grant, _, _)| (id, grant))
+    }
+
+    async fn join_native(
+        &self,
+        room: Room,
+        video: bool,
+        answering: bool,
+        format: Format,
+        id: String,
+        mut stop: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<(String, Grant, Option<String>, Url), AuthError> {
+        let feed = self.sync_feed();
         let member_id = (format == Format::Sticky).then(|| uuid::Uuid::new_v4().to_string());
         let prepare = async {
             let guard = feed.call_guard.clone().lock_owned().await;
-            self.check_call_room(&room)
-                .await
-                .ok_or(AuthError::Forbidden)?;
+            if format == Format::Sticky {
+                self.check_call_security(&room).await
+            } else {
+                self.check_call_room(&room).await
+            }
+            .ok_or(AuthError::Forbidden)?;
             let transports = self
                 .client
                 .discover_rtc_transports()
@@ -200,7 +223,7 @@ impl Session {
             } else {
                 current_service(&room).await?
             };
-            if answering.is_some() && existing.is_none() {
+            if answering && existing.is_none() {
                 return Err(AuthError::Transport);
             }
             let service = select_service(&transports, existing.as_ref())?;
@@ -208,7 +231,7 @@ impl Session {
             let ring = existing.is_none() && room.direct_targets_length() > 0;
             Ok((guard, service, grant, ring, subscription))
         };
-        let result = self.runtime.block_on(async {
+        let result = async {
             let (guard, service, grant, ring, subscription) = tokio::select! {
                 _ = &mut stop => return Err(AuthError::Forbidden),
                 result = timeout(Duration::from_secs(30),prepare) => result.unwrap_or(Err(AuthError::Transport))?,
@@ -235,7 +258,10 @@ impl Session {
                 });
                 match timeout(RENEW, membership.room.send(invitation)).await {
                     Ok(Ok(event)) => {
-                        feed.line().native_invitation = Some(event.response.event_id.to_string())
+                        let mut line = feed.line();
+                        if line.live(&id) {
+                            line.native_invitation = Some(event.response.event_id.to_string());
+                        }
                     }
                     _ => {
                         membership.leave().await;
@@ -247,10 +273,19 @@ impl Session {
                 membership.leave().await;
                 return Err(AuthError::Forbidden);
             }
-            Ok((guard, membership, grant, subscription))
-        });
-        let (guard, member, grant, subscription) = result.inspect_err(|_| {
-            feed.line().finish(&id, CallPhase::Failed, now());
+            Ok((guard, membership, grant, subscription, service))
+        }.await;
+        let (guard, member, grant, subscription, service) = result.inspect_err(|error| {
+            let mut line = feed.line();
+            if line.live(&id) {
+                #[cfg(feature = "desktop")]
+                {
+                    line.problem = Some(desktop::auth_message(*error));
+                }
+                #[cfg(not(feature = "desktop"))]
+                let _ = error;
+                line.finish(&id, CallPhase::Failed, now());
+            }
         })?;
         let attempt = id.clone();
         self.runtime.spawn(async move {
@@ -275,7 +310,7 @@ impl Session {
             feed.line().finish(&attempt, phase, now());
             member.leave().await;
         });
-        Ok((id, grant))
+        Ok((id, grant, member_id, service))
     }
 }
 

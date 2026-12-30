@@ -1,0 +1,184 @@
+//! Two local clients with a GPUI test window and a real AppKit call window.
+use super::*;
+use element_native::CallPhase;
+use federra_macos_calls::lab::window;
+use gpui_kit::test::TestWindowExt;
+use std::{
+    io::{self, BufRead},
+    time::{Duration, Instant},
+};
+
+fn until(mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(32));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(super) fn run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut password = zeroize::Zeroizing::new(String::new());
+    io::stdin().read_line(&mut password).unwrap();
+    let (s, mut room) = element_native::call_lab_session(
+        std::env::args().nth(2).as_deref() == Some("peer"),
+        dir.path(),
+        password.trim_end(),
+    );
+    drop(password);
+    let call = || s.call_info().unwrap();
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    let (view, cx) = app.add_window_view(|w, cx| {
+        let mut v = Messenger::new(w, cx);
+        v.session = Some(s.clone());
+        v.preview = true;
+        v.restored = true;
+        v.panel = Panel::Chats;
+        v
+    });
+    macro_rules! click {
+        ($name:expr) => {
+            cx.update(|w, cx| {
+                let name = $name;
+                w.render_frame(cx);
+                assert!(w.try_find(name).is_some());
+                w.click(name, cx);
+            })
+        };
+    }
+    println!("lab ready");
+    for line in io::stdin().lock().lines() {
+        let command = line.unwrap();
+        match command.as_str() {
+            "create" => room = s.start_chat("@peer:localhost:8448".into(), None).unwrap(),
+            "join" => {
+                until(|| s.cached_chats().unwrap().iter().any(|c| c.invited));
+                room = s
+                    .cached_chats()
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.invited)
+                    .unwrap()
+                    .id;
+                s.respond_to_invite(room.clone(), true).unwrap();
+            }
+            "dial" | "answer" | "abort" | "denied" => {
+                if command == "answer" {
+                    until(|| {
+                        s.call_info()
+                            .is_some_and(|c| c.phase == CallPhase::Incoming)
+                    });
+                } else {
+                    until(|| s.call_info().is_none());
+                }
+                cx.update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.rooms = s.cached_chats().unwrap();
+                        v.current = Some(v.rooms.iter().find(|c| c.id == room).unwrap().clone());
+                        v.rooms_only = false;
+                        v.draft.update(cx, |f, cx| f.set_value("draft 👋", w, cx));
+                        cx.notify();
+                    })
+                });
+                if command == "denied" {
+                    cx.update(|w, cx| {
+                        w.render_frame(cx);
+                        assert!(w.try_find("voice-call").is_none());
+                        view.update(cx, |v, cx| v.offer_call(false, None, w, cx));
+                    });
+                    until(|| call().phase == CallPhase::Failed);
+                    assert_eq!(s.call_problem(&call().id), Some(tr::native_call_denied()));
+                    assert_eq!(window(0), 0);
+                    println!("lab ok");
+                    continue;
+                }
+                click!(if command == "answer" {
+                    "accept-call"
+                } else {
+                    "voice-call"
+                });
+                assert!(s.switch_blocked());
+                cx.update(|_, cx| view.update(cx, |v, _| assert!(!v.can_record())));
+                if command == "abort" {
+                    click!("end-call");
+                    assert!(!s.switch_blocked());
+                    println!("lab ok");
+                    continue;
+                }
+                assert!(
+                    s.start_macos_call(room.clone(), String::new(), false, None)
+                        .is_err()
+                );
+            }
+            "active" => until(|| {
+                let c = call();
+                assert_ne!(c.phase, CallPhase::Failed);
+                c.phase == CallPhase::Active
+                    && s.call_microphone(&c.id) == Some(true)
+                    && window(0) == 1
+            }),
+            "restore" => {
+                let id = call().id;
+                window(1);
+                until(|| window(0) == 2);
+                cx.update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        let mut other = v.current.clone().unwrap();
+                        other.id = "!draft:localhost".into();
+                        v.switch_draft(&other.id, w, cx);
+                        v.current = Some(other);
+                        cx.notify();
+                    })
+                });
+                click!("call-tab");
+                click!("call-chat");
+                cx.update(|_, cx| {
+                    view.update(cx, |v, cx| {
+                        assert!(v.current.as_ref().is_some_and(|c| c.id == room));
+                        assert_eq!(v.draft.read(cx).value().as_ref(), "draft 👋");
+                    })
+                });
+                until(|| window(0) == 1);
+                assert!(call().id == id && call().phase == CallPhase::Active);
+            }
+            "mute" | "unmute" => {
+                let enabled = command == "unmute";
+                let id = call().id;
+                click!("call-mic");
+                until(|| s.call_microphone(&id) == Some(enabled));
+            }
+            "cancel-switch" => {
+                let id = call().id;
+                cx.update(|w, cx| view.update(cx, |v, cx| v.request_profile(None, false, w, cx)));
+                assert!(cx.has_pending_prompt());
+                cx.simulate_prompt_answer(tr::cancel());
+                cx.run_until_parked();
+                assert!(call().id == id && s.switch_blocked() && window(0) == 1);
+            }
+            "logout" => cx.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.sign_out(false, w, cx);
+                    assert!(!s.switch_blocked() && v.busy);
+                })
+            }),
+            "close" => {
+                window(2);
+            }
+            "end" => {
+                click!("end-call");
+            }
+            "lock" => cx.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.privacy.enabled = true;
+                    v.lock_screen(w, cx);
+                    assert!(v.privacy.locked);
+                })
+            }),
+            "ended" => until(|| !s.switch_blocked() && window(0) == 0),
+            "quit" => return,
+            _ => panic!(),
+        }
+        println!("lab ok");
+    }
+}

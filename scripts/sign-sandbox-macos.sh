@@ -5,10 +5,21 @@ cd "$(dirname "$0")/.."
 app=$1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-if [[ -n $(find "$app" -type l -print -quit) ]]; then
-    echo "Unexpected symlink in test bundle" >&2
-    exit 1
-fi
+# Allow only the standard, relative links of the two versioned frameworks.
+python3 - "$app" <<'PYTHON'
+import sys
+from pathlib import Path
+app = Path(sys.argv[1])
+allowed = {}
+for name in ("LiveKitWebRTC", "RustLiveKitFFI"):
+    root = app / "Contents/Frameworks" / (name + ".framework")
+    allowed[root / "Versions/Current"] = Path("A")
+    for part in ("Headers", "Modules", "Resources", name):
+        allowed[root / part] = Path("Versions/Current") / part
+for path in app.rglob("*"):
+    if path.is_symlink() and allowed.get(path) != path.readlink():
+        sys.exit("Unexpected symlink in test bundle")
+PYTHON
 
 sign_and_check() {
     local target=$1 rights=$2

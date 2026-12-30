@@ -48,7 +48,7 @@ fn clean_url(url: &Url) -> bool {
 }
 
 fn endpoint(service: &Url) -> Result<Url, AuthError> {
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "desktop-tests", debug_assertions)))]
     if service.as_str() == "http://localhost:18709/" {
         return service.join("/sfu/get").map_err(|_| AuthError::Transport);
     }
@@ -81,7 +81,7 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
     {
         return Err(AuthError::Sfu);
     }
-    #[cfg(test)]
+    #[cfg(any(test, all(feature = "desktop-tests", debug_assertions)))]
     if matches!(
         grant.url.as_str(),
         "ws://localhost:18710" | "ws://localhost:18710/"
@@ -99,6 +99,14 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
 // The caller must verify the service against the local homeserver before entry.
 pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthError> {
     let endpoint = endpoint(service)?;
+    #[cfg(all(feature = "desktop-tests", debug_assertions))]
+    if endpoint.scheme() != "https"
+        && room.client().homeserver().as_str() != "http://127.0.0.1:18708/"
+    {
+        return Err(AuthError::Transport);
+    }
+    #[cfg(all(feature = "desktop-tests", debug_assertions))]
+    let endpoint_scheme_is_secure = endpoint.scheme() == "https";
     let http = Client::builder()
         .redirect(Policy::none())
         .no_proxy()
@@ -154,7 +162,12 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
     while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Transport)? {
         append(&mut body, &chunk)?;
     }
-    parse_grant(&body)
+    let grant = parse_grant(&body)?;
+    #[cfg(all(feature = "desktop-tests", debug_assertions))]
+    if grant.url.starts_with("ws:") && endpoint_scheme_is_secure {
+        return Err(AuthError::Transport);
+    }
+    Ok(grant)
 }
 
 #[cfg(test)]

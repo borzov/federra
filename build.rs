@@ -7,6 +7,12 @@ fn read(path: &str) -> Catalog {
 }
 
 fn main() {
+    if let Ok(bin) = env::var("DEP_FEDERRA_CALLS_BIN") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        if env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{bin}");
+        }
+    }
     println!("cargo:rerun-if-changed=locales");
     let mut languages: Vec<_> = fs::read_dir("locales")
         .unwrap()

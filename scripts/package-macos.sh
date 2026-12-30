@@ -88,6 +88,27 @@ if [[ $identity = - ]]; then
 else
     codesign --force --timestamp --options runtime --sign "$identity" "$video"
 fi
+# Embed exactly the SwiftPM configuration linked by Cargo.
+calls=packaging/macos-calls
+products=$(swift build --package-path "$calls" --configuration "$profile" --disable-automatic-resolution --show-bin-path)
+frameworks="$app/Contents/Frameworks"
+mkdir "$frameworks"
+for item in LiveKitWebRTC.framework RustLiveKitFFI.framework libCallMedia.dylib; do
+    ditto "$products/$item" "$frameworks/$item"
+    if [[ $identity = - ]]; then
+        codesign --force --sign - "$frameworks/$item"
+    else
+        codesign --force --timestamp --options runtime --sign "$identity" "$frameworks/$item"
+    fi
+done
+ditto "$products/LiveKit_LiveKit.bundle" "$res/LiveKit_LiveKit.bundle"
+deps="$calls/.build/checkouts"
+for dep in client-sdk-swift livekit-ffi-xcframework webrtc-xcframework; do
+    install -m 644 "$deps/$dep/LICENSE" "$res/$dep-LICENSE.txt"
+done
+install -m 644 "$deps/client-sdk-swift/NOTICE" "$res/LiveKit-NOTICE.txt"
+install -m 644 "$deps/client-sdk-swift/Sources/CLiveKitProto/LICENSE-nanopb.txt" "$res/"
+install -m 644 "$calls/.build/artifacts/webrtc-xcframework/LiveKitWebRTC/LiveKitWebRTC.xcframework/LICENSE" "$res/WebRTC-LICENSE.txt"
 install -m 644 packaging/PrivacyInfo.xcprivacy "$res/PrivacyInfo.xcprivacy"
 install -m 644 prototype/LUCIDE-LICENSE "$res/LUCIDE-LICENSE.txt"
 icon=ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
@@ -113,7 +134,8 @@ plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert LSApplicationCategoryType -string public.app-category.social-networking "$plist"
 plutil -insert LSMinimumSystemVersion -string "$minimum" "$plist"
 plutil -insert NSHumanReadableCopyright -string "Copyright © 2026 Federra" "$plist"
-plutil -insert NSMicrophoneUsageDescription -string "Record voice messages to send in chats." "$plist"
+plutil -insert NSMicrophoneUsageDescription -string "Record voice messages and use the microphone in calls." "$plist"
+plutil -insert NSCameraUsageDescription -string "Use the camera in video calls." "$plist"
 if [[ ${1:-} == --sandbox ]]; then
     plutil -replace CFBundleIdentifier -string org.federra.sandbox-preview "$plist"
     plutil -replace CFBundleName -string "Federra Sandbox" "$plist"
@@ -129,7 +151,8 @@ else
 fi
 plutil -lint "$plist"
 # The plist alone cannot lower the deployment target of nested executables.
-for executable in "$app"/Contents/MacOS/*; do
+for executable in "$app"/Contents/MacOS/* "$frameworks/libCallMedia.dylib" \
+        "$frameworks/LiveKitWebRTC.framework/LiveKitWebRTC" "$frameworks/RustLiveKitFFI.framework/RustLiveKitFFI"; do
     xcrun vtool -show-build "$executable" | awk -v max="$minimum" '
         $1 == "minos" { found = 1; if ($2 + 0 > max + 0) exit 1 }
         END { if (!found) exit 1 }
@@ -149,7 +172,7 @@ elif [[ $identity = - ]]; then
 else
     codesign --force --timestamp --options runtime --entitlements packaging/macOS.entitlements --sign "$identity" "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 if [[ ${1:-} == --appstore ]]; then
     mkdir -p target/dist
     pkg="target/dist/Federra-$version-$number-macappstore.pkg"
@@ -182,7 +205,11 @@ if [[ $profile = release && ${1:-} != --sandbox && ${1:-} != --appstore ]]; then
         hdiutil detach "$mounted"
         mounted=
     fi
-    hdiutil verify "$dmg"
+    # The image can still be busy immediately after creation.
+    if ! hdiutil verify "$dmg"; then
+        sleep 2
+        hdiutil verify "$dmg"
+    fi
     mv "$dmg" target/dist/
     shasum -a 256 "target/dist/$image.dmg"
 fi

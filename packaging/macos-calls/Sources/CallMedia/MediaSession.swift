@@ -7,6 +7,7 @@ public enum MediaEvent: Equatable, Sendable {
     case connecting(UInt64), connected(UInt64), failed(UInt64), ended(UInt64)
     case installed(UInt64, String, UInt8), activated(UInt64, UInt8)
     case changed(UInt64, MediaTrack, Bool)
+    case reconnecting(UInt64, Bool)
     case endRequested(UInt64), trackFailed(UInt64, MediaTrack)
 }
 
@@ -95,6 +96,16 @@ public final class MediaSession {
         last = id
         let next = makeRoom()
         room = next
+        if let live = next as? LiveRoom {
+            live.connectionChanged = { [weak self, weak live] recovering in
+                guard let self, let live, self.room === live, self.last == id else { return }
+                if !recovering && !live.matches(roomName, participant) {
+                    self.stopNow(id, failed: true)
+                } else {
+                    self.emit(.reconnecting(id, recovering))
+                }
+            }
+        }
         emit(.connecting(id))
         do {
             let (name, identity) = try await next.connect(url: url, token: token) { [weak self] in
@@ -144,6 +155,11 @@ public final class MediaSession {
         emit(.changed(id, track, enabled))
     }
 
+    func stopNow(_ id: UInt64, failed: Bool = false) {
+        guard let previous = invalidate(id) else { return }
+        Task { await close(previous, id: id, failed: failed) }
+    }
+
     public func disconnect(_ id: UInt64) async {
         await finish(id, failed: false)
     }
@@ -186,6 +202,20 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     private lazy var room = Room(delegate: self, roomOptions: RoomOptions(
         encryptionOptions: EncryptionOptions(keyProvider: provider)
     ))
+    var connectionChanged: ((Bool) -> Void)?
+
+    func matches(_ name: String, _ participant: String) -> Bool {
+        room.name == name && room.localParticipant.identity?.stringValue == participant
+    }
+
+    nonisolated func roomIsReconnecting(_ room: Room) {
+        Task { @MainActor [weak self] in self?.connectionChanged?(true) }
+    }
+
+    nonisolated func roomDidReconnect(_ room: Room) {
+        Task { @MainActor [weak self] in self?.connectionChanged?(false) }
+    }
+
     private var closed: (() -> Void)?
     private var operation: Task<Void, Error>?
 

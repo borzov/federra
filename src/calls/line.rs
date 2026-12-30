@@ -53,10 +53,14 @@ pub struct CallInfo {
 pub(crate) struct Line {
     pub(crate) background: bool,
     current: Option<CallInfo>,
-    caller: String,
-    #[cfg(all(test, target_os = "macos"))]
+    pub(super) caller: String,
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) media: Option<federra_macos_calls::Call>,
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) problem: Option<&'static str>,
+    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
     pub(super) native_invitation: Option<String>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
     pub(crate) native_inbox: Option<super::native::keys::Inbox>,
     seen_caller: bool,
     answering: bool,
@@ -84,6 +88,16 @@ impl Line {
     }
 
     fn control(&self, id: &str, command: Control) {
+        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        if self.live(id)
+            && let Some(media) = &self.media
+        {
+            match command {
+                Control::Focus => media.focus(),
+                Control::Microphone(enabled) => media.microphone(enabled),
+            }
+            return;
+        }
         if self.live(id)
             && let Some(tx) = &self.controls
         {
@@ -97,7 +111,7 @@ impl Line {
         }
     }
 
-    fn microphone(&self, id: &str) -> Option<bool> {
+    pub(super) fn microphone(&self, id: &str) -> Option<bool> {
         self.live(id).then_some(self.microphone).flatten()
     }
 
@@ -134,6 +148,10 @@ impl Line {
         self.remember(call.id.clone());
         if self.info(at).is_some_and(|c| !c.phase.terminal()) {
             return false;
+        }
+        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        {
+            self.problem = None;
         }
         self.caller = caller;
         self.seen_caller = false;
@@ -178,9 +196,13 @@ impl Line {
             uuid::Uuid::new_v4().to_string()
         };
         let (tx, rx) = oneshot::channel();
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
         {
             self.native_invitation = None;
+        }
+        #[cfg(all(feature = "desktop", target_os = "macos"))]
+        {
+            self.problem = None;
         }
         self.stop = Some(tx);
         self.started = None;
@@ -222,9 +244,13 @@ impl Line {
         self.until = at + 5000;
         self.controls = None;
         self.microphone = None;
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
         {
             self.native_inbox = None;
+            #[cfg(feature = "desktop")]
+            {
+                self.media = None;
+            }
         }
         self.stop.take();
         true
@@ -233,9 +259,13 @@ impl Line {
     pub(crate) fn shutdown(&mut self) {
         self.controls = None;
         self.microphone = None;
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
         {
             self.native_inbox = None;
+            #[cfg(feature = "desktop")]
+            {
+                self.media = None;
+            }
         }
         self.stop.take();
         self.current = None;
@@ -280,7 +310,7 @@ impl Line {
                     at,
                 );
             }
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
             AnySyncMessageLikeEvent::RtcDecline(event)
                 if let Some(ev) = event.as_original()
                     && ev.sender != me

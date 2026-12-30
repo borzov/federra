@@ -20,6 +20,7 @@ package final class CallWindow: NSObject, NSWindowDelegate {
 
     package let window: NSWindow
     let microphone = NSButton(), camera = NSButton(), share = NSButton()
+    let status = NSTextField(labelWithString: "")
     let duration = NSTextField(labelWithString: "")
     private let participants = NSTextField(labelWithString: "")
     private let attempt: UInt64
@@ -67,9 +68,14 @@ package final class CallWindow: NSObject, NSWindowDelegate {
             if button !== share { button.action = #selector(pressed) }
             button.isEnabled = button === end
         }
+        for (button, key) in [(microphone, "m"), (camera, "v")] {
+            button.keyEquivalent = key.uppercased()
+            button.keyEquivalentModifierMask = [.command, .shift]
+        }
+        status.textColor = .secondaryLabelColor
         let controls = NSStackView(views: [microphone, camera, share, end])
         controls.spacing = 12
-        let stack = NSStackView(views: [name, participants, duration, controls])
+        let stack = NSStackView(views: [name, participants, status, duration, controls])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 10
@@ -97,7 +103,8 @@ package final class CallWindow: NSObject, NSWindowDelegate {
     package func receive(_ event: MediaEvent) {
         guard !closed else { return }
         switch event {
-        case .connected(attempt) where timer == nil:
+        case .activated(attempt, _) where timer == nil:
+            active = true
             let start = ContinuousClock.now
             duration.stringValue = "00:00"
             timer = Task { [weak self] in
@@ -107,8 +114,6 @@ package final class CallWindow: NSObject, NSWindowDelegate {
                     self?.duration.stringValue = String(format: "%02lld:%02lld", elapsed / 60, elapsed % 60)
                 }
             }
-        case .activated(attempt, _):
-            active = true
         case .trackFailed(attempt, let track) where pending == track:
             pending = nil
         case .changed(attempt, let track, let enabled):

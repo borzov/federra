@@ -315,7 +315,10 @@ impl Store {
         Self::lock_with(root, accounts::current)
     }
 
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(target_os = "macos", feature = "desktop-tests", debug_assertions)
+    ))]
     pub(crate) fn lock(root: PathBuf, entry: Entry) -> Result<Self, ChatError> {
         Self::lock_with(root, || Ok((Uuid::nil(), entry)))
     }

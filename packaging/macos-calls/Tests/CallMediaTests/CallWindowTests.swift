@@ -48,6 +48,34 @@ final class CallWindowTests: XCTestCase {
         XCTAssertEqual(commands, [.set(.microphone, true), .set(.microphone, false), .set(.camera, true), .end])
     }
 
+    func testKeyboardAndAccessibleLabelsInBothAppearances() async throws {
+        _ = NSApplication.shared
+        for theme in [NSAppearance.Name.aqua, .darkAqua] {
+            var commands = [CallWindow.Action]()
+            let call = CallWindow(attempt: 1, title: "Команда", labels: .test) { _, action in commands.append(action) }
+            call.window.appearance = NSAppearance(named: theme)
+            call.show(1)
+            call.receive(.connected(1))
+            call.receive(.activated(1, 0))
+            call.window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(call.window.effectiveAppearance.name, theme)
+            XCTAssertEqual(call.microphone.accessibilityLabel(), "Microphone")
+            XCTAssertEqual(call.camera.accessibilityLabel(), "Camera")
+            XCTAssertEqual(call.share.accessibilityLabel(), "Share window")
+            XCTAssertFalse(call.microphone.frame.isEmpty)
+            for (key, code, button) in [("m", UInt16(46), call.microphone), ("v", UInt16(9), call.camera)] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                    modifierFlags: [.command, .shift], timestamp: 1, windowNumber: call.window.windowNumber,
+                    context: nil, characters: key.uppercased(), charactersIgnoringModifiers: key.uppercased(),
+                    isARepeat: false, keyCode: code))
+                XCTAssertTrue(button.performKeyEquivalent(with: event))
+                call.receive(.changed(1, key == "m" ? .microphone : .camera, true))
+            }
+            call.receive(.ended(1))
+            XCTAssertEqual(commands, [.set(.microphone, true), .set(.camera, true)])
+        }
+    }
+
     func testRemoteEndDoesNotSendHangup() async {
         _ = NSApplication.shared
         let call = CallWindow(attempt: 9, title: "Federra", labels: .test) { _, _ in XCTFail() }

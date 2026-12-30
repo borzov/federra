@@ -520,7 +520,7 @@ async fn listen(
                     }
                 }
                 for event in &response.to_device {
-                    #[cfg(all(test, target_os = "macos"))]
+                    #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
                     if let Some(inbox) =
                         &mut calls.lock().unwrap_or_else(|e| e.into_inner()).native_inbox
                     {

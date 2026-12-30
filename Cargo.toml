@@ -1,5 +1,5 @@
 [workspace]
-members = ["packaging/macos-menu"]
+members = ["packaging/macos-menu", "packaging/macos-calls"]
 
 [package]
 name = "federra"
@@ -31,7 +31,7 @@ required-features = ["desktop"]
 test = false
 
 [features]
-desktop = ["dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
+desktop = ["dep:federra-macos-calls", "dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support", "objc2-app-kit?/NSWindow"]
 bindings = ["uniffi/cli"]
 
@@ -78,6 +78,8 @@ url = "2"
 security-framework = "3.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+matrix-sdk = { version = "0.21", default-features = false, features = ["unstable-msc4354"] }
+federra-macos-calls = { path = "packaging/macos-calls", optional = true }
 federra-macos-menu = { path = "packaging/macos-menu", version = "0.1.0", optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility", "NSSpellChecker"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"], optional = true }

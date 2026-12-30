@@ -16,7 +16,7 @@ impl Messenger {
     }
 
     pub(super) fn offer_call(
-        &self,
+        &mut self,
         video: bool,
         incoming: Option<CallInfo>,
         w: &mut Window,
@@ -36,48 +36,70 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
-        let label = if video {
-            tr::video_call()
-        } else {
-            tr::voice_call()
-        };
-        let epoch = self.account_epoch;
-        let answer = w.prompt(
-            PromptLevel::Info,
-            label,
-            Some(tr::call_privacy()),
-            &[tr::cancel(), tr::open()],
-            cx,
-        );
-        cx.spawn_in(w, async move |this, cx| {
-            if !matches!(answer.await, Ok(1)) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.privacy.locked {
                 return;
             }
-            let _ = this.update_in(cx, |v, w, cx| {
-                if v.account_epoch != epoch
-                    || v.privacy.locked
-                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
-                {
+            let title = self
+                .rooms
+                .iter()
+                .find(|c| c.id == room)
+                .map(|c| c.title.clone())
+                .unwrap_or_else(|| room.clone());
+            self.player = None;
+            if let Err(error) = session.start_macos_call(room, title, video, incoming.map(|c| c.id))
+            {
+                self.error = Some(error);
+            }
+            cx.notify();
+            let _ = w;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let label = if video {
+                tr::video_call()
+            } else {
+                tr::voice_call()
+            };
+            let epoch = self.account_epoch;
+            let answer = w.prompt(
+                PromptLevel::Info,
+                label,
+                Some(tr::call_privacy()),
+                &[tr::cancel(), tr::open()],
+                cx,
+            );
+            cx.spawn_in(w, async move |this, cx| {
+                if !matches!(answer.await, Ok(1)) {
                     return;
                 }
-                v.player = None;
-                v.run(
-                    w,
-                    cx,
-                    move || session.start_call(room, video, incoming.map(|c| c.id)),
-                    |v, launch, _, cx| {
-                        if v.privacy.locked || open::that_detached(&launch.url).is_err() {
-                            if let Some(session) = &v.session {
-                                session.end_call(launch.id);
+                let _ = this.update_in(cx, |v, w, cx| {
+                    if v.account_epoch != epoch
+                        || v.privacy.locked
+                        || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                    {
+                        return;
+                    }
+                    v.player = None;
+                    v.run(
+                        w,
+                        cx,
+                        move || session.start_call(room, video, incoming.map(|c| c.id)),
+                        |v, launch, _, cx| {
+                            if v.privacy.locked || open::that_detached(&launch.url).is_err() {
+                                if let Some(session) = &v.session {
+                                    session.end_call(launch.id);
+                                }
+                                v.error = Some(ChatError::Call);
                             }
-                            v.error = Some(ChatError::Call);
-                        }
-                        cx.notify();
-                    },
-                );
-            });
-        })
-        .detach();
+                            cx.notify();
+                        },
+                    );
+                });
+            })
+            .detach();
+        }
     }
 
     pub(super) fn call_banner(&self, call: CallInfo, cx: &Context<Self>) -> Div {
@@ -86,7 +108,7 @@ impl Messenger {
             .iter()
             .find(|c| c.id == call.room)
             .map(|c| c.title.as_str())
-            .unwrap_or("Element Call");
+            .unwrap_or("Federra");
         let label = match call.phase {
             CallPhase::Incoming => tr::incoming_call(),
             CallPhase::Outgoing | CallPhase::Connecting => tr::call_connecting(),
@@ -100,10 +122,23 @@ impl Messenger {
             CallPhase::Reconnecting => tr::call_reconnecting(),
             CallPhase::Declined => tr::call_declined(),
             CallPhase::Untrusted => tr::unsigned_devices_detected_keys_are_withheld_in(),
+            #[cfg(not(target_os = "macos"))]
             CallPhase::Failed => tr::call_unavailable(),
+            #[cfg(target_os = "macos")]
+            CallPhase::Failed => tr::native_call_media(),
             CallPhase::Missed => tr::call_missed(),
             CallPhase::Ended => tr::call_ended(),
         };
+        #[cfg(target_os = "macos")]
+        let label = self
+            .session
+            .as_ref()
+            .and_then(|s| s.call_problem(&call.id))
+            .unwrap_or(label);
+        #[cfg(target_os = "macos")]
+        let restore = tr::return_to_call();
+        #[cfg(not(target_os = "macos"))]
+        let restore = tr::return_to_browser();
         let microphone = self
             .session
             .as_ref()
@@ -170,7 +205,7 @@ impl Messenger {
                 .child(
                     Button::new("call-tab")
                         .compact()
-                        .label(tr::return_to_browser())
+                        .label(restore)
                         .on_click(cx.listener(move |v, _, _, _| {
                             if let Some(s) = &v.session {
                                 s.focus_call(&focus_id);

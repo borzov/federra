@@ -81,11 +81,17 @@ impl Session {
 
 impl Session {
     pub(crate) async fn check_call_room(&self, room: &Room) -> Option<()> {
+        if !room.power_levels().await.ok()?.user_can_send_state(
+            room.own_user_id(),
+            ruma::events::StateEventType::from(super::MEMBERS),
+        ) {
+            return None;
+        }
+        self.check_call_security(room).await
+    }
+
+    pub(crate) async fn check_call_security(&self, room: &Room) -> Option<()> {
         if room.is_space()
-            || !room.power_levels().await.ok()?.user_can_send_state(
-                room.own_user_id(),
-                ruma::events::StateEventType::from(super::MEMBERS),
-            )
             || !room.latest_encryption_state().await.ok()?.is_encrypted()
             || matches!(
                 crate::security::inspect_room_trust(self, room).await.shield,

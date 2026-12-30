@@ -14,6 +14,16 @@ cp "$(dirname "$0")/../ios/localization.json" "$tmp/ios/"
 cp -R "$(dirname "$0")/../locales" "$tmp/"
 cd "$tmp"
 echo original >target/release/federra
+mkdir -p media/{LiveKitWebRTC.framework,RustLiveKitFFI.framework,LiveKit_LiveKit.bundle}
+touch media/{libCallMedia.dylib,LiveKitWebRTC.framework/LiveKitWebRTC,RustLiveKitFFI.framework/RustLiveKitFFI}
+printf '#!/bin/bash\necho media\n' >bin/swift
+chmod +x bin/swift
+sdk=packaging/macos-calls/.build
+mkdir -p "$sdk/checkouts/client-sdk-swift/Sources/CLiveKitProto" "$sdk/artifacts/webrtc-xcframework/LiveKitWebRTC/LiveKitWebRTC.xcframework"
+mkdir -p "$sdk/checkouts/"{livekit-ffi-xcframework,webrtc-xcframework}
+touch "$sdk/checkouts/"{client-sdk-swift,livekit-ffi-xcframework,webrtc-xcframework}/LICENSE
+touch "$sdk/checkouts/client-sdk-swift/"{NOTICE,Sources/CLiveKitProto/LICENSE-nanopb.txt}
+touch "$sdk/artifacts/webrtc-xcframework/LiveKitWebRTC/LiveKitWebRTC.xcframework/LICENSE"
 touch prototype/LUCIDE-LICENSE
 for cmd in codesign sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"; done
 cat >bin/xcrun <<'EOF'
@@ -35,6 +45,7 @@ cat >bin/hdiutil <<'EOF'
 #!/bin/bash
 case $1 in
     create) [[ $* == *"-format ULFO "* ]] && touch "${!#}" ;;
+    verify) if [[ ! -e verify-retry ]]; then touch verify-retry; exit 1; fi ;;
     attach) mkdir -p "$3/Federra.app"; touch attached ;;
     detach) touch detached ;;
 esac
@@ -70,9 +81,15 @@ compgen -G 'target/dist/*.dmg' >/dev/null
 [[ $(cat target/symbols/federra-1234) == original ]]
 [[ $(cat target/release/Federra.app/Contents/MacOS/federra) == stripped ]]
 cmp packaging/PrivacyInfo.xcprivacy target/release/Federra.app/Contents/Resources/PrivacyInfo.xcprivacy
+for component in LiveKitWebRTC.framework RustLiveKitFFI.framework libCallMedia.dylib; do
+    test -e "target/release/Federra.app/Contents/Frameworks/$component"
+done
+test -d target/release/Federra.app/Contents/Resources/LiveKit_LiveKit.bundle
 for catalog in locales/*.json; do
     lang=$(basename "$catalog" .json)
-    test -s "target/release/Federra.app/Contents/Resources/$lang.lproj/InfoPlist.strings"
+    file="target/release/Federra.app/Contents/Resources/$lang.lproj/InfoPlist.strings"
+    /usr/bin/grep -q NSCameraUsageDescription "$file"
+    /usr/bin/grep -q NSMicrophoneUsageDescription "$file"
 done
 mkdir target/debug
 cp target/release/federra target/debug/

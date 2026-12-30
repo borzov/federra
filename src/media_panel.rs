@@ -160,13 +160,16 @@ impl Messenger {
         );
     }
 
+    pub(super) fn can_record(&self) -> bool {
+        self.current_call().is_none()
+            && !self.busy
+            && self.connection != Some(Connection::Expired)
+            && self.session.is_some()
+            && self.current.is_some()
+    }
+
     pub(super) fn record(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.current_call().is_some()
-            || self.busy
-            || self.connection == Some(Connection::Expired)
-            || self.session.is_none()
-            || self.current.is_none()
-        {
+        if !self.can_record() {
             return;
         }
         self.player = None;
