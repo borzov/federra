@@ -16,6 +16,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     var capturing: Bool { stream != nil }
     private var track: LocalVideoTrack?
+    private var publication: LocalTrackPublication?
     private var lastFrame: CVPixelBuffer?
     private var suspension: Task<Void, Never>?
     private var repeatFrame: Task<Void, Never>?
@@ -58,11 +59,13 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    static func available(_ selected: SCWindow, in windows: [SCWindow]) -> Bool {
-        windows.contains {
-            $0.windowID == selected.windowID &&
+    func selectWindow(_ selected: SCWindow, in windows: [SCWindow]) {
+        guard cleanup == nil else { return }
+        guard let current = windows.first(where: {
+            $0.isOnScreen && $0.windowID == selected.windowID &&
             $0.owningApplication?.processID == selected.owningApplication?.processID
-        }
+        }) else { return stop(failed: true) }
+        select(SCContentFilter(desktopIndependentWindow: current), size: current.frame.size)
     }
 
     private func presentWindows(_ windows: [SCWindow]) {
@@ -91,8 +94,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
             work = Task {
                 do {
                     let current = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-                    guard Self.available(selected, in: current.windows) else { return self.stop(failed: true) }
-                    self.select(SCContentFilter(desktopIndependentWindow: selected), size: selected.frame.size)
+                    self.selectWindow(selected, in: current.windows)
                 } catch { self.stop(failed: true) }
             }
         }
@@ -146,8 +148,12 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
                         if let lastFrame { send(lastFrame) }
                     }
                 }
-                _ = try await participant.publish(videoTrack: video)
+                let published = try await participant.publish(videoTrack: video)
+                publication = published
                 try Task.checkCancellation()
+                guard participant.localVideoTracks.contains(where: { $0 === published }) else {
+                    return stop(failed: true)
+                }
                 panel.sharing(.active)
             } catch { stop(failed: true) }
         }
@@ -155,6 +161,9 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func send(_ frame: CVPixelBuffer) {
         guard cleanup == nil else { return }
+        #if DEBUG && CallLab
+        if holdFrames { return }
+        #endif
         (track?.capturer as? BufferCapturer)?.capture(frame)
     }
 
@@ -192,6 +201,10 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
         Task { @MainActor in if self.stream === stream { stop(failed: true) } }
     }
 
+    func unpublished(_ removed: LocalTrackPublication) {
+        if removed === publication { stop(failed: true) }
+    }
+
     func stop(failed: Bool = false) {
         guard cleanup == nil else { return }
         panel.sharing(.stopping)
@@ -209,6 +222,8 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         if let source { try? source.removeStreamOutput(self, type: .screen) }
         cleanup = Task {
+            // LiveKit skips muted tracks when republishing after a reconnect.
+            try? await publication?.mute()
             if let source {
                 try? await source.stopCapture()
                 await work?.value
@@ -218,6 +233,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
                 do { try await participant.unpublish(publication: current) }
                 catch { fatal = true }
             }
+            publication = nil
             track = nil
             panel.sharing(failed || fatal ? .failed : .idle)
             finished(fatal)
@@ -226,6 +242,14 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     #if DEBUG && CallLab
+    var holdFrames = false
+    var waiting: Bool { holdFrames && lastFrame != nil }
+
+    func simulateUnpublish() {
+        guard let publication else { return }
+        Task { try? await participant.unpublish(publication: publication) }
+    }
+
     func simulateRevocation() {
         if let stream { self.stream(stream, didStopWithError: MediaError.permissionDenied) }
     }

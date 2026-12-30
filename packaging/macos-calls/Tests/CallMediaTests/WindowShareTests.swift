@@ -73,14 +73,27 @@ final class WindowShareTests: XCTestCase {
         source.orderFrontRegardless()
         let windows = try await SCShareableContent.currentProcess.windows
         let selected = try XCTUnwrap(windows.first { Int($0.windowID) == source.windowNumber })
-        XCTAssertTrue(WindowShare.available(selected, in: windows))
-        source.close()
-        XCTAssertFalse(WindowShare.available(selected, in: []))
         let room = Room()
+        let pending = WindowShare(panel: panel, participant: room.localParticipant) { _ in }
+        source.close()
+        var refreshed = try await SCShareableContent.currentProcess.windows
+        for _ in 0..<40 where refreshed.contains(where: { $0.windowID == selected.windowID && $0.isOnScreen }) {
+            try await Task.sleep(for: .milliseconds(25))
+            refreshed = try await SCShareableContent.currentProcess.windows
+        }
+        XCTAssertFalse(refreshed.contains { $0.windowID == selected.windowID && $0.isOnScreen })
+        pending.selectWindow(selected, in: refreshed)
+        await pending.wait()
+        XCTAssertFalse(pending.capturing)
+        XCTAssertEqual(panel.shareState, .failed)
+        XCTAssertTrue(room.localParticipant.localVideoTracks.isEmpty)
+
         let share = WindowShare(panel: panel, participant: room.localParticipant) { _ in }
         share.stop()
         await share.wait()
-        share.select(SCContentFilter(desktopIndependentWindow: selected), size: selected.frame.size)
+        share.selectWindow(selected, in: windows)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(room.localParticipant.localVideoTracks.isEmpty)
         XCTAssertFalse(share.capturing)
         XCTAssertEqual(panel.shareState, .idle)
     }
@@ -100,7 +113,9 @@ final class WindowShareTests: XCTestCase {
                 } else {
                     share.contentSharingPicker(.shared, didCancelFor: nil)
                 }
-                await Task.yield()
+                for _ in 0..<50 where panel.shareState == .choosing {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
             } else {
                 share.stop(failed: failed)
             }

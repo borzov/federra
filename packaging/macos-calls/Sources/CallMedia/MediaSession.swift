@@ -295,6 +295,10 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         #endif
     }
 
+    nonisolated func room(_ room: Room, participant: LocalParticipant, didUnpublishTrack publication: LocalTrackPublication) {
+        Task { @MainActor [weak self] in self?.share?.unpublished(publication) }
+    }
+
     nonisolated func room(_ room: Room, participant: RemoteParticipant, didSubscribeTrack publication: RemoteTrackPublication) {
         Task { @MainActor [weak self] in self?.refreshVideo() }
     }
@@ -323,8 +327,14 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
         }
     }
 
+    private var cameraOptions: CameraCaptureOptions?
+
     // A failed restart leaves the unavailable device in the capturer's options.
     func discardCamera() async throws {
+        cameraOptions = nil
+        #if DEBUG && CallLab
+        lab?.camera.cancel()
+        #endif
         let local = room.localParticipant
         if let camera = local.localVideoTracks.first(where: { $0.source == .camera }) {
             try await perform(.camera) {
@@ -388,6 +398,13 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     }
 
     func set(_ track: MediaTrack, enabled: Bool) async throws {
+        // Don't queue camera shutdown behind a screen share waiting for its first frame.
+        if track == .camera && !enabled {
+            let options = (localCamera?.capturer as? CameraCapturer)?.options
+            try await discardCamera()
+            cameraOptions = options
+            return
+        }
         // LiveKit queues setMicrophone behind camera publication waiting for its first frame.
         if track == .microphone,
            let mic = room.localParticipant.localAudioTracks.first(where: { $0.source == .microphone }) {
@@ -404,9 +421,9 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
             return
         }
         #endif
-        try await perform(track) { [room] in
+        try await perform(track) { [room, cameraOptions] in
             switch track {
-            case .camera: try await room.localParticipant.setCamera(enabled: enabled)
+            case .camera: try await room.localParticipant.setCamera(enabled: true, captureOptions: cameraOptions)
             case .microphone: try await room.localParticipant.setMicrophone(enabled: enabled)
             }
         }

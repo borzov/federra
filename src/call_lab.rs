@@ -149,8 +149,17 @@ pub(super) fn run() {
                 click!("call-mic");
                 until(|| s.call_microphone(&id) == Some(enabled));
             }
-            "revoke" => {
-                assert_eq!(window(19), 0);
+            "share-wait" => {
+                assert_eq!(window(20), 0);
+                until(|| window(21) == 1);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            "share-resume" => {
+                assert_eq!(window(22), 0);
+                until(|| window(12) == 1);
+            }
+            "revoke" | "unpublish" => {
+                assert_eq!(window(if command == "revoke" { 19 } else { 23 }), 0);
                 until(|| window(12) == -2);
             }
             "share" | "stop-share" | "close-source" => {

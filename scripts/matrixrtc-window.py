@@ -67,6 +67,11 @@ def main():
                     send(client, "audio")
                     send(client, "restore")
                     send(client, "no-share")
+                if caller == first:
+                    send(callee, "share")
+                    send(caller, "shared")
+                    send(callee, "unpublish")
+                    send(caller, "no-share")
                 send(caller, "share")
                 send(callee, "shared")
                 send(caller, "close-source")
@@ -79,7 +84,13 @@ def main():
                     send(sender, "unmute")
                     send(receiver, "audio")
                     send(sender, "camera-resume")
-                send(callee, "share")
+                for client in (caller, callee):
+                    send(client, "video")
+                send(callee, "share-wait")
+                send(callee, "camera")
+                send(caller, "no-video")
+                send(callee, "share-resume")
+                send(callee, "camera")
                 send(caller, "shared")
                 for client in (caller, callee):
                     send(client, "video")

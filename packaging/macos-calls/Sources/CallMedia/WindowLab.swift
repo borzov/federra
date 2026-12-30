@@ -112,7 +112,6 @@ final class WindowLab {
         switch track {
         case .camera:
             if enabled { try await camera.start(participant) }
-            else { try await camera.stop(participant) }
         case .microphone:
             try await participant.setMicrophone(enabled: enabled, captureOptions: .noProcessing)
             if enabled && tone == nil {
@@ -149,6 +148,17 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
         }
         let window = panel.window
         switch command {
+        case 20:
+            panel.share.performClick(nil)
+            guard let selection = lab.selection else { return -1 }
+            selection.holdFrames = true
+            return 0
+        case 21: return lab.selection?.waiting == true ? 1 : 0
+        case 22:
+            guard let selection = lab.selection, selection.waiting else { return -1 }
+            selection.holdFrames = false
+            return 0
+        case 23: lab.selection?.simulateUnpublish(); return 0
         case 19:
             guard let selection = lab.selection, selection.capturing else { return -1 }
             selection.simulateRevocation()
