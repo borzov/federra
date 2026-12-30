@@ -3,8 +3,15 @@ import AVFoundation
 import LiveKit
 
 struct AudioRoutes {
+    weak var owner: AnyObject?
     private(set) var input: String?
     private(set) var output: String?
+
+    mutating func restore(after call: AnyObject, apply: (Bool, String?) -> Void) {
+        guard owner === call else { return }
+        owner = nil
+        refresh(inputs: [], outputs: [], apply: apply)
+    }
 
     mutating func select(input: Bool, id: String?, apply: (Bool, String?) -> Void) {
         if input { self.input = id } else { output = id }
@@ -20,7 +27,7 @@ struct AudioRoutes {
 @MainActor
 final class Devices: NSObject {
     private let manager = AudioManager.shared
-    private var routes = AudioRoutes()
+    private static var routes = AudioRoutes()
     private var listening = false
     private let labels: CallWindow.Labels
     private let selectCamera: (AVCaptureDevice) -> Void
@@ -43,6 +50,7 @@ final class Devices: NSObject {
 
     func start() {
         guard !listening, !manager.isManualRenderingMode else { return }
+        Self.routes.owner = self
         listening = true
         button.isEnabled = true
         manager.onDeviceUpdate = { [weak self] _ in
@@ -53,11 +61,13 @@ final class Devices: NSObject {
     func stop() {
         guard listening else { return }
         listening = false
-        manager.onDeviceUpdate = nil
-        if routes.input != nil { manager.inputDevice = manager.defaultInputDevice }
-        if routes.output != nil { manager.outputDevice = manager.defaultOutputDevice }
+        if Self.routes.owner === self { manager.onDeviceUpdate = nil }
         button.isEnabled = false
         camera = nil
+    }
+
+    func disconnected() {
+        Self.routes.restore(after: self, apply: apply)
     }
 
     func updateCamera(_ capturer: CameraCapturer?) {
@@ -66,7 +76,7 @@ final class Devices: NSObject {
 
     private func refresh() {
         guard listening else { return }
-        routes.refresh(inputs: manager.inputDevices.map(\.deviceId),
+        Self.routes.refresh(inputs: manager.inputDevices.map(\.deviceId),
                        outputs: manager.outputDevices.map(\.deviceId), apply: apply)
     }
 
@@ -101,7 +111,7 @@ final class Devices: NSObject {
         for input in [true, false] {
             if !input { menu.addItem(.separator()) }
             menu.addItem(withTitle: input ? labels.microphone : labels.output, action: nil, keyEquivalent: "")
-            let selected = input ? routes.input : routes.output
+            let selected = input ? Self.routes.input : Self.routes.output
             let tag = input ? 1 : 2
             add(labels.system, selected == nil, tag, nil)
             for device in (input ? manager.inputDevices : manager.outputDevices) where !device.isDefault {
@@ -123,7 +133,7 @@ final class Devices: NSObject {
         if let device = item.representedObject as? AVCaptureDevice {
             if camera != nil, device.isConnected { selectCamera(device) }
         } else {
-            routes.select(input: item.tag == 1, id: item.representedObject as? String, apply: apply)
+            Self.routes.select(input: item.tag == 1, id: item.representedObject as? String, apply: apply)
             refresh()
         }
     }

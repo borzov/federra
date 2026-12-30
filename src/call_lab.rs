@@ -149,6 +149,16 @@ pub(super) fn run() {
                 click!("call-mic");
                 until(|| s.call_microphone(&id) == Some(enabled));
             }
+            "camera-wait" => {
+                assert_eq!(window(10), 0);
+                until(|| window(8) == 1);
+                // Let LiveKit enter publication and wait for the first frame.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            "camera-resume" => {
+                assert_eq!(window(9), 0);
+                until(|| call().video);
+            }
             "camera" => {
                 let before = call().video;
                 assert_eq!(window(3), 0);

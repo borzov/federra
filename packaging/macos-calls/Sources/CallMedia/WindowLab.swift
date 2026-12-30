@@ -76,8 +76,14 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
         }
         let window = panel.window
         switch command {
-        case 3:
+        case 8: return lab.camera.waiting ? 1 : 0
+        case 9:
+            guard lab.camera.waiting else { return -1 }
+            lab.camera.holdFrames = false
+            return 0
+        case 3, 10:
             guard panel.camera.isEnabled else { return -1 }
+            lab.camera.holdFrames = command == 10
             panel.camera.performClick(nil)
             return 0
         case 4: return lab.pattern.frames

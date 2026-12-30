@@ -68,11 +68,29 @@ final class DeviceTests: XCTestCase {
         XCTAssertEqual(room.operations, before + ["usb"])
         await session.switchCamera(1, "removed")
         XCTAssertEqual(events.suffix(2), [.changed(1, .camera, false), .trackFailed(1, .camera)])
-        XCTAssertEqual(room.operations, before + ["usb", "track"])
+        XCTAssertEqual(room.operations, before + ["usb", "discard camera"])
+        try await session.set(1, track: .camera, enabled: true)
+        XCTAssertEqual(events.last, .changed(1, .camera, true))
         try await session.set(1, track: .microphone, enabled: false)
         await session.disconnect(1)
         await session.switchCamera(1, "usb")
         XCTAssertEqual(room.operations.last, "close")
+    }
+
+    func testOldDisconnectCannotResetNextCallsRoutes() {
+        var routes = AudioRoutes()
+        let previous = NSObject(), next = NSObject()
+        routes.owner = previous
+        routes.select(input: false, id: "usb") { _, _ in }
+        routes.owner = next
+        routes.restore(after: previous) { _, _ in XCTFail() }
+        XCTAssertEqual(routes.output, "usb")
+        routes.restore(after: next) { input, id in
+            XCTAssertFalse(input)
+            XCTAssertNil(id)
+        }
+        XCTAssertNil(routes.output)
+        XCTAssertNil(routes.owner)
     }
 
     func testIndependentRoutesAndHeadsetRemoval() async {

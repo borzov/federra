@@ -30,6 +30,7 @@ final class FakeRoom: MediaRoom {
         guard id == "usb" else { throw MediaError.trackFailed }
         operations.append(id)
     }
+    func discardCamera() async throws { operations.append("discard camera") }
     func disconnect() async {
         operations.append("close")
         disconnected?.fulfill()

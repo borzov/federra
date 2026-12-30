@@ -37,6 +37,8 @@ package final class TestVideo {
         self.camera = camera
         self.horizontal = horizontal
     }
+    package var holdFrames = false
+    package var waiting: Bool { holdFrames && source != nil && track == nil }
     private var source: Task<Void, Never>?
     private var track: LocalVideoTrack?
 
@@ -47,7 +49,10 @@ package final class TestVideo {
             options: BufferCaptureOptions(dimensions: Dimensions(width: 320, height: 180)))
         guard let capturer = track.capturer as? BufferCapturer, source == nil else { throw CancellationError() }
         try Task.checkCancellation()
-        source = Task { [horizontal] in
+        source = Task { [weak self, horizontal] in
+            while self?.holdFrames == true && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
             var tick = 0
             while !Task.isCancelled {
                 guard let buffer = Self.pattern(tick / 3 % 2 == 0, horizontal) else { return }

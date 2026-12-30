@@ -23,6 +23,7 @@ protocol MediaRoom: AnyObject {
     func activate(_ index: UInt8)
     func set(_ track: MediaTrack, enabled: Bool) async throws
     func switchCamera(_ deviceID: String) async throws
+    func discardCamera() async throws
     func disconnect() async
 }
 
@@ -96,7 +97,10 @@ public final class MediaSession {
             }
         }
         window = panel
-        (room as? LiveRoom)?.panel = panel
+        if let live = room as? LiveRoom {
+            live.panel = panel
+            panel.devices.start()
+        }
         if local != nil { panel.receive(.connected(id)) }
         panel.show(id)
     }
@@ -174,7 +178,6 @@ public final class MediaSession {
         do { try await current.set(track, enabled: enabled) }
         catch { throw MediaError.trackFailed }
         guard room === current, last == id else { throw MediaError.unavailable }
-        if track == .microphone, enabled, current is LiveRoom { window?.devices.start() }
         emit(.changed(id, track, enabled))
     }
 
@@ -190,7 +193,7 @@ public final class MediaSession {
         do { try await live.switchCamera(deviceID) }
         catch {
             guard room === live else { return }
-            do { try await live.set(.camera, enabled: false) }
+            do { try await live.discardCamera() }
             catch { await finish(id, failed: true); return }
             guard room === live else { return }
             emit(.changed(id, .camera, false))
@@ -248,7 +251,7 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     private lazy var room = Room(delegate: self, roomOptions: RoomOptions(
         encryptionOptions: EncryptionOptions(keyProvider: provider)
     ))
-    weak var panel: CallWindow?
+    var panel: CallWindow?
     private var peer: String?
     var connectionChanged: ((Bool) -> Void)?
 
@@ -295,6 +298,18 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
             _ = try await capturer.set(options: CameraCaptureOptions(device: device))
             guard capturer.device?.uniqueID == device.uniqueID else { throw MediaError.trackFailed }
         }
+    }
+
+    // A failed restart leaves the unavailable device in the capturer's options.
+    func discardCamera() async throws {
+        let local = room.localParticipant
+        if let camera = local.localVideoTracks.first(where: { $0.source == .camera }) {
+            try await perform(.camera) {
+                try await camera.mute()
+                try await local.unpublish(publication: camera)
+            }
+        }
+        refreshVideo()
     }
 
     func matches(_ name: String, _ participant: String) -> Bool {
@@ -347,6 +362,15 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     }
 
     func set(_ track: MediaTrack, enabled: Bool) async throws {
+        // LiveKit queues setMicrophone behind camera publication waiting for its first frame.
+        if track == .microphone,
+           let mic = room.localParticipant.localAudioTracks.first(where: { $0.source == .microphone }) {
+            try await perform(track) {
+                if enabled { try await mic.unmute() }
+                else { try await mic.mute() }
+            }
+            return
+        }
         #if DEBUG && CallLab
         if let lab {
             try await perform(track) { [room] in try await lab.set(room.localParticipant, track, enabled) }
@@ -364,16 +388,21 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     }
 
     func disconnect() async {
+        let devices = panel?.devices
         panel = nil
         peer = nil
         closed = nil
         let pending = operations.values
         for task in pending { task.cancel() }
+        if let mic = room.localParticipant.localAudioTracks.first(where: { $0.source == .microphone }) {
+            try? await mic.mute()
+        }
         for task in pending { _ = await task.result }
         #if DEBUG && CallLab
         lab?.stop()
         #endif
         await room.disconnect()
+        devices?.disconnected()
     }
 }
 

@@ -54,11 +54,12 @@ def main():
                     send(client, "audio")
                     send(client, "restore")
                 for sender, receiver in ((caller, callee), (callee, caller)):
+                    send(sender, "camera-wait")
                     send(sender, "mute")
                     send(receiver, "silence")
                     send(sender, "unmute")
                     send(receiver, "audio")
-                    send(sender, "camera")
+                    send(sender, "camera-resume")
                 for client in (caller, callee):
                     send(client, "video")
                 for sender, receiver in ((caller, callee), (callee, caller)):
