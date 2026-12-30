@@ -1991,6 +1991,9 @@ fn matrix_rtc_native_sticky() {
         }
         let changes = probes[callee].command("changes");
         assert!(changes >= 3);
+        let heard = probes[callee].command("heard");
+        assert_eq!(probes[callee].command("window"), 0);
+        assert!(probes[callee].command("heard") > heard);
         assert_eq!(probes[caller].command("reconnect"), 0);
         let before = probes.each_mut().map(|p| p.command("heard"));
         std::thread::sleep(Duration::from_secs(4));

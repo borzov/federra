@@ -7,6 +7,7 @@ public enum MediaEvent: Equatable, Sendable {
     case connecting(UInt64), connected(UInt64), failed(UInt64), ended(UInt64)
     case installed(UInt64, String, UInt8), activated(UInt64, UInt8)
     case changed(UInt64, MediaTrack, Bool)
+    case endRequested(UInt64), trackFailed(UInt64, MediaTrack)
 }
 
 public enum MediaError: Error {
@@ -25,7 +26,8 @@ protocol MediaRoom: AnyObject {
 @MainActor
 public final class MediaSession {
     private let makeRoom: () -> MediaRoom
-    private let emit: (MediaEvent) -> Void
+    private let events: (MediaEvent) -> Void
+    package private(set) var window: CallWindow?
     private var last: UInt64?
     private var room: MediaRoom?
     private var local: String?
@@ -40,11 +42,49 @@ public final class MediaSession {
 
     init(makeRoom: @escaping () -> MediaRoom, events: @escaping (MediaEvent) -> Void) {
         self.makeRoom = makeRoom
-        emit = events
+        self.events = events
     }
 
     deinit {
-        if let room { Task { @MainActor in await room.disconnect() } }
+        if let room, let last {
+            Task { @MainActor [window] in
+                window?.receive(.ended(last))
+                await room.disconnect()
+            }
+        }
+    }
+
+    private func emit(_ event: MediaEvent) {
+        window?.receive(event)
+        events(event)
+    }
+
+    // Present before activating the first key. Subsequent requests only restore this window.
+    package func present(_ id: UInt64, title: String, labels: CallWindow.Labels) {
+        guard id == last, room != nil else { return }
+        if let window { return window.show(id) }
+        guard !active else { return }
+        let panel = CallWindow(attempt: id, title: title, labels: labels) { [weak self] id, action in
+            guard let self, self.last == id, self.room != nil else { return }
+            switch action {
+            case .end:
+                guard let previous = self.invalidate(id) else { return }
+                self.events(.endRequested(id))
+                Task { await self.close(previous, id: id, failed: false) }
+            case .set(let track, let enabled):
+                Task {
+                    do { try await self.set(id, track: track, enabled: enabled) }
+                    catch {
+                        guard self.last == id, self.room != nil else { return }
+                        if enabled { self.emit(.trackFailed(id, track)) }
+                        else { await self.finish(id, failed: true) }
+                    }
+                }
+            }
+        }
+        window = panel
+        if local != nil { panel.receive(.connected(id)) }
+        panel.show(id)
     }
 
     /// Use a strictly increasing attempt number and a short-lived SFU credential.
@@ -109,13 +149,24 @@ public final class MediaSession {
     }
 
     private func finish(_ id: UInt64, failed: Bool) async {
-        guard id == last, let previous = room else { return }
+        guard let previous = invalidate(id) else { return }
+        await close(previous, id: id, failed: failed)
+    }
+
+    private func invalidate(_ id: UInt64) -> MediaRoom? {
+        guard id == last, let previous = room else { return nil }
         closing = true
         room = nil
         local = nil
         installed.removeAll()
         active = false
         changing = false
+        window?.receive(.ended(id))
+        window = nil
+        return previous
+    }
+
+    private func close(_ previous: MediaRoom, id: UInt64, failed: Bool) async {
         await previous.disconnect()
         closing = false
         emit(failed ? .failed(id) : .ended(id))

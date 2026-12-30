@@ -111,7 +111,7 @@ run_media_test() {
         /^thread .* panicked at src\/tests\/synapse.rs:[0-9:]+:$/ {print "failure at", $NF; fflush()}
         /^called .* value: (Forbidden|OpenId|Transport|Sfu)$/ {print "failure", $NF}
         /^test result: ok. [0-9]+ passed/ {print "passed", $4}
-        /^audio (auth|start|local|remote|publish|heard|sample|changes|screen|share|unshare|reconnect|cancel|stop|member|key|sent) -?[0-9]+$/ {print; fflush()}
+        /^audio (auth|start|local|remote|publish|heard|sample|changes|screen|share|unshare|window|reconnect|cancel|stop|member|key|sent) -?[0-9]+$/ {print; fflush()}
         /^stopped receiver 1 video 0$/ {print}
     ') 2>&1 &
     test_pid=$!

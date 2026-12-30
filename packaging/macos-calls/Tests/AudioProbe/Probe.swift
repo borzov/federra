@@ -1,3 +1,5 @@
+import AppKit
+import CallMedia
 import LiveKit
 import AVFoundation
 
@@ -301,6 +303,42 @@ public func rtc_publish(attempt: UInt64) -> Int32 {
     call(attempt) {
         guard let probe = Probe.current, probe.id == attempt else { return -2 }
         return await probe.publish()
+    }
+}
+
+// Exercise the actual AppKit window while the receiver is decoding both tracks.
+@_cdecl("rtc_window")
+public func rtc_window(attempt: UInt64) -> Int32 {
+    call(attempt) {
+        guard let probe = Probe.current, probe.id == attempt, probe.ready,
+              let sid = probe.room.localParticipant.sid else { return -2 }
+        _ = NSApplication.shared
+        var unexpected = false
+        let labels = CallWindow.Labels(connecting: "Connecting…", microphone: "Microphone",
+                                       camera: "Camera", share: "Share window", end: "End call")
+        let panel = CallWindow(attempt: attempt, title: "Federra · MatrixRTC", labels: labels) { _, _ in
+            unexpected = true
+        }
+        defer { panel.receive(.ended(attempt)) }
+        panel.updateParticipants(attempt, names: ["Native", "Peer"])
+        panel.receive(.connected(attempt))
+        panel.receive(.changed(attempt, .microphone, true))
+        panel.show(attempt)
+        let window = panel.window
+        window.miniaturize(nil)
+        for _ in 0..<100 where !window.isMiniaturized { try? await Task.sleep(for: .milliseconds(20)) }
+        guard window.isMiniaturized else { return -9 }
+        let audio = probe.detector.count, video = probe.pattern.count
+        for _ in 0..<100 {
+            if probe.detector.count > audio && probe.pattern.count > video { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        guard window.isMiniaturized, probe.detector.count > audio, probe.pattern.count > video else { return -9 }
+        panel.show(attempt)
+        for _ in 0..<100 where window.isMiniaturized { try? await Task.sleep(for: .milliseconds(20)) }
+        guard !unexpected, window.isVisible, !window.isMiniaturized, panel.window === window,
+              probe.ready, probe.room.localParticipant.sid == sid else { return -9 }
+        return 0
     }
 }
 

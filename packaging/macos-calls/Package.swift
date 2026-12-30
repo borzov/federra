@@ -16,6 +16,7 @@ let package = Package(
             .product(name: "LiveKit", package: "client-sdk-swift")
         ]),
         .target(name: "AudioProbe", dependencies: [
+            "CallMedia",
             .product(name: "LiveKit", package: "client-sdk-swift")
         ], path: "Tests/AudioProbe"),
         .testTarget(name: "CallMediaTests", dependencies: ["CallMedia"])

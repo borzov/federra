@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import CallMedia
 
@@ -22,6 +23,7 @@ private final class FakeRoom: MediaRoom {
     func activate(_ index: UInt8) { operations.append("active:\(index)") }
     func set(_ track: MediaTrack, enabled: Bool) async throws {
         if suspend { await withCheckedContinuation { pending = $0 } }
+        if fail { throw CancellationError() }
         operations.append("track")
     }
     func disconnect() async {
@@ -152,6 +154,55 @@ final class MediaSessionTests: XCTestCase {
         session = nil
         await fulfillment(of: [done], timeout: 2)
         XCTAssertEqual(room.operations, ["close"])
+    }
+
+    func testCallWindowDrivesOnlyItsSession() async throws {
+        _ = NSApplication.shared
+        let room = FakeRoom()
+        var events = [MediaEvent]()
+        let session = MediaSession(makeRoom: { room }) { events.append($0) }
+        try await session.connect(3, url: "", token: "", roomName: "room", participant: "local")
+        session.present(3, title: "Federra", labels: .test)
+        let call = try XCTUnwrap(session.window)
+        try session.install(3, key: key, participant: "local", index: 0)
+        try session.activate(3, index: 0)
+        session.present(3, title: "Federra", labels: .test)
+        XCTAssertTrue(session.window === call)
+        call.microphone.performClick(nil)
+        for _ in 0..<100 where !call.microphone.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, .changed(3, .microphone, true))
+        room.fail = true
+        call.camera.performClick(nil)
+        for _ in 0..<100 where !call.microphone.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, .trackFailed(3, .camera))
+        XCTAssertTrue(call.microphone.isEnabled)
+        call.window.performClose(nil)
+        XCTAssertEqual(events.last, .endRequested(3))
+        XCTAssertThrowsError(try session.activate(3, index: 0))
+        for _ in 0..<100 where events.last != .ended(3) { try await Task.sleep(for: .milliseconds(10)) }
+        session.present(3, title: "Federra", labels: .test)
+        XCTAssertNil(session.window)
+        XCTAssertEqual(events.last, .ended(3))
+        XCTAssertEqual(room.operations, ["local:0", "active:0", "track", "close"])
+    }
+
+    func testFailedMuteEndsCall() async throws {
+        _ = NSApplication.shared
+        let room = FakeRoom()
+        var events = [MediaEvent]()
+        let session = MediaSession(makeRoom: { room }) { events.append($0) }
+        try await session.connect(4, url: "", token: "", roomName: "room", participant: "local")
+        session.present(4, title: "Federra", labels: .test)
+        try session.install(4, key: key, participant: "local", index: 0)
+        try session.activate(4, index: 0)
+        try await session.set(4, track: .microphone, enabled: true)
+        room.fail = true
+        let call = try XCTUnwrap(session.window)
+        call.microphone.performClick(nil)
+        for _ in 0..<100 where events.last != .failed(4) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(events.last, .failed(4))
+        XCTAssertFalse(call.window.isVisible)
+        XCTAssertEqual(room.operations.last, "close")
     }
 
     func testABI() {
