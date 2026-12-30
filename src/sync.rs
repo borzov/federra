@@ -541,6 +541,17 @@ async fn listen(
                     for (room_id, room) in &response.rooms.joined {
                         let joined = client.get_room(room_id);
                         for item in &room.timeline.events {
+                            #[cfg(native_calls)]
+                            if item.raw().get_field::<&str>("type").ok().flatten()
+                                == Some(calls::native::direct::LEAVE)
+                                && let Some(joined) = &joined
+                            {
+                                calls
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .direct_leave(joined, item);
+                                continue;
+                            }
                             let Ok(AnySyncTimelineEvent::MessageLike(event)) =
                                 item.raw().deserialize()
                             else {
@@ -556,7 +567,7 @@ async fn listen(
                                 calls
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .observe(joined, &event);
+                                    .observe(joined, &event, item);
                             }
                             if let AnySyncMessageLikeEvent::RoomMessage(
                                 SyncRoomMessageEvent::Original(ev),

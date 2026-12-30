@@ -6,6 +6,9 @@ import SwiftUI
 
 private final class NativeAccount: Session, @unchecked Sendable {
     var call: CallInfo?
+    var service: String?
+    override func callServiceRequest(id: String) -> String? { service }
+    override func iosCallProblem(id: String) -> String? { "Server unavailable" }
     override func callInfo() -> CallInfo? { call }
     override func startIosCall(roomId: String, title: String, video: Bool, answer: String?) throws {
         call = CallInfo(id: answer ?? "outgoing", room: roomId, phase: .connecting, video: video, seconds: 0)
@@ -14,6 +17,24 @@ private final class NativeAccount: Session, @unchecked Sendable {
 }
 
 final class CallTests: XCTestCase {
+    @MainActor
+    func testServicePromptAndFailureFollowTheLiveAttempt() {
+        let account = NativeAccount(noHandle: .init())
+        let calls = Calls()
+        account.call = CallInfo(id: "a", room: "!room:test", phase: .connecting, video: false, seconds: 0)
+        calls.refresh(account)
+        account.service = "https://rtc.example.org/"
+        calls.refresh(account)
+        XCTAssertEqual(calls.service, account.service)
+        account.call?.phase = .failed
+        calls.refresh(account)
+        XCTAssertNil(calls.service)
+        XCTAssertEqual(calls.problem, "Server unavailable")
+        account.call = nil
+        calls.refresh(account)
+        XCTAssertNil(calls.problem)
+    }
+
     @MainActor
     func testOnlyMatchingCallCanAttachAndBackgroundCancelsPendingVideo() throws {
         let account = NativeAccount(noHandle: .init())

@@ -164,6 +164,7 @@ struct CallScreen<Portrait: View>: View {
     private var remote: VideoTrack? { panel.cameras.values.first }
     private var single: Bool { !group && panel.shared == nil && (remote != nil || panel.local != nil) }
     private var status: String {
+        if call.phase == .failed, let problem = calls.problem { return problem }
         if call.phase != .active { return call.status }
         if let id = panel.presenter { return name(id) + " " + String(localized: "показывает окно") + " · " + call.status }
         if group { return "\(panel.people.count) " + String(localized: "в звонке") + " · " + call.status }
@@ -434,7 +435,7 @@ struct CallScreen<Portrait: View>: View {
                 Group {
                     if panel.sharing { Text(shareLabel) }
                     else { Text(verbatim: status) }
-                }.font(.caption).lineLimit(2).monospacedDigit()
+                }.font(.caption).lineLimit(call.phase == .failed ? nil : 2).monospacedDigit()
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle()).onTapGesture { calls.minimized = false }
             if !call.phase.finished {
@@ -443,7 +444,7 @@ struct CallScreen<Portrait: View>: View {
                 circle(panel.audioOn ? "mic" : "mic.slash", "Микрофон") { panel.set(.microphone, !panel.audioOn) }
                     .disabled(!panel.active || panel.changing.contains(.microphone))
                 circle("phone.down.fill", "Завершить", action: end).background(.red, in: Circle())
-            } else if call.phase == .failed {
+            } else if call.phase == .failed && calls.problem == String(localized: "Разрешите доступ к микрофону в настройках.") {
                 Link("Язык и разрешения", destination: URL(string: UIApplication.openSettingsURLString)!)
             }
         }.padding(8).foregroundStyle(.white).background(Color(red: 0.08, green: 0.14, blue: 0.22))

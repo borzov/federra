@@ -3,7 +3,7 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-if [[ ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
+if [[ ${1:-} == --native-direct || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     cargo build --locked --features desktop-tests --bin federra
     users=(native peer)
@@ -71,6 +71,8 @@ trap 'exit 130' INT
 trap 'exit 129' HUP
 chmod 700 "$work"
 network=$(docker network create --label "$label" "federra-rtc-${work##*/}")
+sticky=true
+if [[ ${1:-} == --native-direct ]]; then sticky=false; fi
 hs=$(docker run --label "$label" --log-driver none --network "$network" --rm -d --tmpfs /data:rw,mode=1777 -p 127.0.0.1:18708:8008 -p 127.0.0.1:18709:8080 -p 127.0.0.1:18710:18710 -p 127.0.0.1:18711:18711 -p 127.0.0.1:18712:18712/udp -e SYNAPSE_SERVER_NAME=localhost:8448 -e SYNAPSE_REPORT_STATS=no --entrypoint sh matrixdotorg/synapse@sha256:51cd87504ab4e6816d5587f2c75f5a3f7da3af348fa74feaf5003c01906e0d2e -c 'cd /data && /start.py generate >/dev/null && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.pem -days 1 2>/dev/null && cat >>homeserver.yaml <<EOF
 
 tls_certificate_path: /data/cert.pem
@@ -78,7 +80,7 @@ tls_private_key_path: /data/key.pem
 listeners:
   - {port: 8448, type: http, tls: true, resources: [{names: [federation]}]}
   - {port: 8008, type: http, resources: [{names: [client, federation]}]}
-experimental_features: {msc4354_enabled: true, msc3266_enabled: true, msc4143_enabled: true, msc4222_enabled: true}
+experimental_features: {msc4354_enabled: '"$sticky"', msc3266_enabled: true, msc4143_enabled: true, msc4222_enabled: true}
 max_event_delay_duration: 24h
 rc_message: {per_second: 5, burst_count: 100}
 rc_delayed_event_mgmt: {per_second: 5, burst_count: 50}
@@ -145,7 +147,7 @@ run_media_test() {
     fi
     echo "$1 completed"
 }
-if [[ ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
+if [[ ${1:-} == --native-direct || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     set -m
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | python3 scripts/matrixrtc-window.py "${CARGO_TARGET_DIR:-target}/debug/federra" "$1" &
     test_pid=$!

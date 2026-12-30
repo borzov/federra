@@ -78,6 +78,8 @@ pub(super) fn trusted(state: &VerificationState) -> bool {
 
 #[derive(Clone, PartialEq)]
 struct Binding {
+    #[cfg(native_calls)]
+    direct: bool,
     local: String,
     remote: String,
 }
@@ -146,10 +148,33 @@ impl Inbox {
             return None;
         }
         let generation = Binding {
+            #[cfg(native_calls)]
+            direct: false,
             local: super::sticky::active(&room, room.own_user_id(), room.client().device_id()?)?,
             remote: super::sticky::active(&room, &user, &device)?,
         };
         Some(Self::channel(room, user, device, Some(generation)))
+    }
+
+    // The line owns both DM generations. Hangup drops the entire inbox.
+    #[cfg(native_calls)]
+    pub(super) fn direct(
+        room: Room,
+        user: OwnedUserId,
+        device: OwnedDeviceId,
+        local: String,
+        remote: String,
+    ) -> (Self, std::sync::mpsc::Receiver<u8>) {
+        Self::channel(
+            room,
+            user,
+            device,
+            Some(Binding {
+                direct: true,
+                local,
+                remote,
+            }),
+        )
     }
 
     // Web 1.12.24 does not publish the UUID from its key packets in room state.
@@ -198,6 +223,13 @@ impl Inbox {
 
     pub(super) fn active(&self) -> bool {
         match &self.generation {
+            #[cfg(native_calls)]
+            Some(id) if id.direct => {
+                self.room.state() == matrix_sdk::RoomState::Joined
+                    && self.room.encryption_state().is_encrypted()
+                    && self.room.joined_members_count() <= 2
+                    && !self.room.has_active_room_call()
+            }
             Some(id) => {
                 !self.room.has_active_room_call()
                     && super::sticky::active(&self.room, &self.user, &self.device).as_ref()
@@ -363,6 +395,12 @@ impl crate::Session {
             }
             (LEGACY, body)
         };
+        #[cfg(native_calls)]
+        if generation.as_ref().is_some_and(|binding| binding.direct)
+            && super::direct::other_member(room).await.ok()? != user
+        {
+            return None;
+        }
         if self.current_binding(attempt, room, user, device)? != generation {
             return None;
         }

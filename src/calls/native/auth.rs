@@ -96,7 +96,7 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
     Ok(grant)
 }
 
-// The caller must verify the service against the local homeserver before entry.
+// Only a locally announced service or an approved, verified federated service may receive OpenID.
 pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthError> {
     let endpoint = endpoint(service)?;
     #[cfg(all(feature = "desktop-tests", debug_assertions))]
@@ -170,9 +170,104 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
     Ok(grant)
 }
 
+#[cfg(native_calls)]
+pub(super) async fn advertised(
+    server: &ruma::ServerName,
+) -> Result<Vec<ruma::api::client::rtc::RtcTransport>, AuthError> {
+    let url = Url::parse(&format!("https://{server}/.well-known/matrix/client"))
+        .map_err(|_| AuthError::Transport)?;
+    if !clean_url(&url)
+        || url.domain().is_none_or(|name| !name.contains('.'))
+        || url.port().is_some()
+    {
+        return Err(AuthError::Transport);
+    }
+    let mut response = Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| AuthError::Transport)?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| AuthError::Transport)?;
+    if !response.status().is_success() {
+        return Err(AuthError::Transport);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| AuthError::Transport)? {
+        append(&mut body, &chunk).map_err(|_| AuthError::Transport)?;
+    }
+    advertised_services(&body)
+}
+
+#[cfg(native_calls)]
+fn advertised_services(
+    body: &[u8],
+) -> Result<Vec<ruma::api::client::rtc::RtcTransport>, AuthError> {
+    let config: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| AuthError::Transport)?;
+    let list = config
+        .get("m.rtc_foci")
+        .unwrap_or(&config["org.matrix.msc4143.rtc_foci"]);
+    Ok(list
+        .as_array()
+        .ok_or(AuthError::Transport)?
+        .iter()
+        .filter_map(|v| serde_json::from_value(v.clone()).ok())
+        .collect())
+}
+
+#[cfg(native_calls)]
+pub(super) async fn verify_federated(
+    server: &ruma::ServerName,
+    service: &Url,
+) -> Result<(), AuthError> {
+    validate_domain(server, service)?;
+    super::select_service(&advertised(server).await?, Some(service))?;
+    Ok(())
+}
+
+#[cfg(native_calls)]
+fn validate_domain(server: &ruma::ServerName, service: &Url) -> Result<(), AuthError> {
+    endpoint(service)?;
+    if service.port().is_some()
+        || service
+            .domain()
+            .is_none_or(|d| !d.ends_with(&format!(".{server}")) && d != server.as_str())
+    {
+        return Err(AuthError::Transport);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(native_calls)]
+    #[test]
+    fn federated_focus_must_match_domain_and_exact_advertised_path() {
+        let server = ruma::server_name!("example.org");
+        for bad in [
+            "https://notexample.org",
+            "http://rtc.example.org",
+            "https://rtc.example.org.evil.test",
+            "https://rtc.example.org:8448",
+            "https://user@rtc.example.org",
+        ] {
+            assert!(validate_domain(server, &Url::parse(bad).unwrap()).is_err());
+        }
+        let list=advertised_services(br#"{"org.matrix.msc4143.rtc_foci":[{"type":"livekit","livekit_service_url":"https://rtc.example.org/livekit/jwt"}]}"#).unwrap();
+        let url = super::super::select_service(&list, None).unwrap();
+        validate_domain(server, &url).unwrap();
+        assert_eq!(
+            endpoint(&url).unwrap().as_str(),
+            "https://rtc.example.org/livekit/jwt/sfu/get"
+        );
+        assert!(super::super::select_service(&list, Some(&url.join("/other").unwrap())).is_err());
+    }
 
     #[test]
     fn service_requires_tls_and_no_credentials() {

@@ -2,6 +2,8 @@
 mod auth;
 #[cfg(native_calls)]
 mod desktop;
+#[cfg(native_calls)]
+pub(crate) mod direct;
 pub(crate) mod keys;
 pub(crate) mod sticky;
 
@@ -206,8 +208,27 @@ impl Session {
                 .client
                 .discover_rtc_transports()
                 .await
-                .map_err(|_| AuthError::Transport)?
+                .ok()
+                .flatten()
                 .unwrap_or_default();
+            #[cfg(native_calls)]
+            if format == Format::Sticky
+                && (if answering {
+                    feed.line().direct.is_some()
+                } else {
+                    room.direct_targets_length() == 1
+                        && !self
+                            .client
+                            .supports_sticky_events()
+                            .await
+                            .map_err(|_| AuthError::Transport)?
+                })
+            {
+                let (local, service) =
+                    direct::prepare(&feed, &room, &id, answering, &transports).await?;
+                let grant = auth::authorize(&room, &service).await?;
+                return Ok((guard, service, grant, !answering, None, Some(local)));
+            }
             let subscription = if format == Format::Sticky {
                 Some(sticky::subscribe(&room).await?)
             } else {
@@ -229,20 +250,21 @@ impl Session {
             let service = select_service(&transports, existing.as_ref())?;
             let grant = auth::authorize(&room, &service).await?;
             let ring = existing.is_none() && room.direct_targets_length() > 0;
-            Ok((guard, service, grant, ring, subscription))
+            Ok((guard, service, grant, ring, subscription, member_id))
         };
         let result = async {
-            let (guard, service, grant, ring, subscription) = tokio::select! {
+            let (guard, service, grant, ring, subscription, member_id) = tokio::select! {
                 _ = &mut stop => return Err(AuthError::Forbidden),
                 result = timeout(Duration::from_secs(30),prepare) => result.unwrap_or(Err(AuthError::Transport))?,
             };
             // Finish the bounded state writes even when stop arrives during join.
             let membership = match member_id.as_deref() {
-                None => Membership::join(room.clone(), &service, video).await?,
-                Some(member) => sticky::join(room.clone(), &service, video, member).await?,
+                None => Some(Membership::join(room.clone(), &service, video).await?),
+                Some(member) if subscription.is_some() => Some(sticky::join(room.clone(), &service, video, member).await?),
+                Some(_) => None,
             };
             if ring && !feed.line().live(&id) {
-                membership.leave().await;
+                if let Some(m) = &membership { m.leave().await; }
                 return Err(AuthError::Forbidden);
             }
             if ring {
@@ -256,7 +278,16 @@ impl Session {
                 } else {
                     CallIntent::Audio
                 });
-                match timeout(RENEW, membership.room.send(invitation)).await {
+                let content = json!(invitation);
+                #[cfg(native_calls)]
+                let content = {
+                    let mut content = content;
+                    if let Some(d) = &feed.line().direct {
+                        content[direct::MEMBER] = d.offer();
+                    }
+                    content
+                };
+                match timeout(Duration::from_secs(10), room.send_raw("m.rtc.notification", content)).await {
                     Ok(Ok(event)) => {
                         let mut line = feed.line();
                         if line.live(&id) {
@@ -264,32 +295,47 @@ impl Session {
                         }
                     }
                     _ => {
-                        membership.leave().await;
+                        if let Some(m) = &membership { m.leave().await; }
                         return Err(AuthError::Transport);
                     }
                 }
             }
             if !feed.line().live(&id) {
-                membership.leave().await;
+                if let Some(m) = &membership { m.leave().await; }
                 return Err(AuthError::Forbidden);
             }
-            Ok((guard, membership, grant, subscription, service))
+            Ok((guard, membership, grant, subscription, service, member_id))
         }.await;
-        let (guard, member, grant, subscription, service) = result.inspect_err(|error| {
-            let mut line = feed.line();
-            if line.live(&id) {
-                #[cfg(native_calls)]
-                {
-                    line.problem = Some(desktop::auth_message(*error));
+        let (guard, member, grant, subscription, service, member_id) =
+            result.inspect_err(|error| {
+                let mut line = feed.line();
+                if line.live(&id) {
+                    #[cfg(native_calls)]
+                    {
+                        line.problem = Some(desktop::auth_message(*error));
+                    }
+                    #[cfg(not(native_calls))]
+                    let _ = error;
+                    line.finish(&id, CallPhase::Failed, now());
                 }
-                #[cfg(not(native_calls))]
-                let _ = error;
-                line.finish(&id, CallPhase::Failed, now());
-            }
-        })?;
+            })?;
         let attempt = id.clone();
+        #[cfg(native_calls)]
+        let local = member_id.clone();
         self.runtime.spawn(async move {
             let _guard = guard;
+            let Some(member) = member else {
+                #[cfg(native_calls)]
+                if let Some(local) = local {
+                    let phase = tokio::select! {
+                        _ = &mut stop => CallPhase::Ended,
+                        phase = direct::watch(feed.clone(), &room, &attempt, &local) => phase,
+                    };
+                    feed.line().finish(&attempt, phase, now());
+                    let _ = timeout(RENEW, room.send_raw(direct::LEAVE, json!({"id":local}))).await;
+                }
+                return;
+            };
             let watch = async {
                 if let Some(sync) = subscription {
                     while sync.sync_once().await.is_ok() {}

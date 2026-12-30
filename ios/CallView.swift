@@ -39,6 +39,8 @@ final class Calls: ObservableObject {
     }
     @Published var request: Request?
     @Published private(set) var info: CallInfo?
+    @Published private(set) var service: String?
+    private(set) var problem: String?
     @Published var window: CallWindow?
     @Published var minimized = false {
         didSet { if minimized { allowInitialVideo = false; window?.suspendCamera() } }
@@ -72,7 +74,10 @@ final class Calls: ObservableObject {
 
     func refresh(_ session: Session) {
         let current = session.callInfo()
+        let pending = current.flatMap { $0.phase == .connecting ? session.callServiceRequest(id: $0.id) : nil }
+        if pending != service { service = pending }
         if current != info {
+            problem = current.flatMap { $0.phase == .failed ? session.iosCallProblem(id: $0.id) : nil }
             if current?.id != info?.id || current?.phase.finished != false {
                 window = nil
                 minimized = false
@@ -104,6 +109,8 @@ final class Calls: ObservableObject {
         }
         if Self.owner === self { Self.owner = nil }
         window = nil
+        service = nil
+        problem = nil
         info = nil
     }
 }
@@ -145,6 +152,14 @@ struct CallOverlay: ViewModifier {
             .alert("Не удалось установить зашифрованное соединение для звонка.", isPresented: $calls.failed) {
                 Button("Закрыть", role: .cancel) {}
             }
+            .alert("Передать серверу звонка ваш Matrix ID и временный токен OpenID?", isPresented: Binding(
+                get: { visible != nil && phase == .active && calls.service != nil }, set: { _ in }
+            ), presenting: calls.service) { service in
+                Button("Принять") {
+                    if let id = visible?.id { session?.approveCallService(id: id, service: service) }
+                }
+                Button("Отмена", role: .cancel) { calls.stop(session) }
+            } message: { service in Text(verbatim: service) }
             .onChange(of: calls.request?.id) {
                 guard let request = calls.request else { return }
                 calls.request = nil

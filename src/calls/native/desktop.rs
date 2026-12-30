@@ -33,6 +33,10 @@ pub(super) fn auth_message(error: AuthError) -> &'static str {
 #[cfg(target_os = "ios")]
 #[uniffi::export]
 impl Session {
+    pub fn ios_call_problem(&self, id: String) -> Option<String> {
+        self.call_problem(&id).map(str::to_owned)
+    }
+
     pub fn start_ios_call(
         self: Arc<Self>,
         room_id: String,
@@ -246,6 +250,7 @@ impl Desktop {
         let mut peers = std::collections::BTreeMap::<String, _>::new();
         let mut index = 0u8;
         let mut published = false;
+        let direct = self.feed.line().direct.is_some();
         let mut seen_local = false;
         let mut announced = 0;
         let mut interrupted = false;
@@ -267,7 +272,12 @@ impl Desktop {
             {
                 return Err(tr::native_call_denied());
             }
-            if sticky::active(room, room.own_user_id(), own).as_ref() != Some(&self.member) {
+            if direct && room.joined_members_count() > 2 {
+                return Err(tr::native_call_denied());
+            }
+            if !direct
+                && sticky::active(room, room.own_user_id(), own).as_ref() != Some(&self.member)
+            {
                 if seen_local {
                     return Err(tr::native_call_denied());
                 }
@@ -278,23 +288,37 @@ impl Desktop {
                 continue;
             }
             let mut members = std::collections::BTreeMap::new();
-            for (user, device, generation, service) in sticky::members(room) {
-                if user == room.own_user_id().as_str() && device == own.as_str() {
+            if direct {
+                let line = self.feed.line();
+                let Some(peer) = line.direct.as_ref().and_then(|d| d.participant()) else {
                     continue;
-                }
-                if service != self.service {
-                    return Err(tr::native_call_transport());
-                }
-                let user = ruma::UserId::parse(user).map_err(|_| tr::native_call_denied())?;
-                let device: ruma::OwnedDeviceId = device.into();
-                let identity =
-                    sticky::identity(room, &user, &device).ok_or_else(tr::native_call_denied)?;
-                if identity == local
-                    || members
-                        .insert(identity, (user, device, generation))
-                        .is_some()
-                {
+                };
+                if peer.user == room.own_user_id() {
                     return Err(tr::native_call_denied());
+                }
+                members.insert(
+                    format!("{}:{}", peer.user, peer.device),
+                    (peer.user.clone(), peer.device.clone(), peer.member.clone()),
+                );
+            } else {
+                for (user, device, generation, service) in sticky::members(room) {
+                    if user == room.own_user_id().as_str() && device == own.as_str() {
+                        continue;
+                    }
+                    if service != self.service {
+                        return Err(tr::native_call_transport());
+                    }
+                    let user = ruma::UserId::parse(user).map_err(|_| tr::native_call_denied())?;
+                    let device: ruma::OwnedDeviceId = device.into();
+                    let identity = sticky::identity(room, &user, &device)
+                        .ok_or_else(tr::native_call_denied)?;
+                    if identity == local
+                        || members
+                            .insert(identity, (user, device, generation))
+                            .is_some()
+                    {
+                        return Err(tr::native_call_denied());
+                    }
                 }
             }
             if members.is_empty() {
@@ -348,9 +372,18 @@ impl Desktop {
                         if peers.contains_key(id) {
                             continue;
                         }
-                        let (mut inbox, rx) =
+                        let (mut inbox, rx) = if direct {
+                            Inbox::direct(
+                                room.clone(),
+                                user.clone(),
+                                device.clone(),
+                                self.member.clone(),
+                                generation.clone(),
+                            )
+                        } else {
                             Inbox::open(room.clone(), user.clone(), device.clone())
-                                .ok_or_else(tr::native_call_denied)?;
+                                .ok_or_else(tr::native_call_denied)?
+                        };
                         inbox.adopt(&mut line.early_keys);
                         line.native_inboxes.push(inbox);
                         peers.insert(id.clone(), (generation.clone(), rx));
@@ -360,7 +393,7 @@ impl Desktop {
                     }
                 }
                 let stale = || {
-                    sticky::members(room).count() != members.len() + 1
+                    (!direct && sticky::members(room).count() != members.len() + 1)
                         || self
                             .feed
                             .line()

@@ -239,7 +239,7 @@ impl Messenger {
                         )
                         .child(
                             div()
-                                .truncate()
+                                .when(call.phase != CallPhase::Failed, |d| d.truncate())
                                 .text_size(px(12.))
                                 .text_color(rgb(0xccd8e9))
                                 .child(label),
@@ -277,7 +277,28 @@ impl Messenger {
                 .gap(px(8.))
                 .flex_none()
                 .when(narrow, |d| d.w_full().justify_end().flex_wrap());
-            if incoming {
+            if let Some(service) = self
+                .session
+                .as_ref()
+                .and_then(|s| s.call_service_request(id.clone()))
+            {
+                let attempt = id.clone();
+                banner = banner
+                    .flex_col()
+                    .items_start()
+                    .child(tr::native_call_service())
+                    .child(service.clone());
+                actions = actions.child(blue("approve-service").label(tr::accept()).on_click(
+                    cx.listener(move |v, _, _, cx| {
+                        if !v.privacy.locked
+                            && let Some(s) = &v.session
+                        {
+                            s.approve_call_service(attempt.clone(), service.clone());
+                            cx.notify();
+                        }
+                    }),
+                ));
+            } else if incoming {
                 let disabled = self.busy || self.inline_recording();
                 if call.video {
                     let audio = call.clone();

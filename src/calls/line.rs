@@ -55,6 +55,8 @@ pub(crate) struct Line {
     current: Option<CallInfo>,
     pub(super) caller: String,
     #[cfg(native_calls)]
+    pub(super) direct: Option<super::native::direct::Direct>,
+    #[cfg(native_calls)]
     pub(super) media: Option<federra_macos_calls::Call>,
     #[cfg(native_calls)]
     pub(super) problem: Option<&'static str>,
@@ -84,6 +86,12 @@ impl Line {
         &mut self,
         event: &matrix_sdk::deserialized_responses::ProcessedToDeviceEvent,
     ) {
+        #[cfg(native_calls)]
+        if self.media.is_some()
+            && let Some(d) = &mut self.direct
+        {
+            d.receive(event);
+        }
         if self
             .native_inboxes
             .iter_mut()
@@ -250,6 +258,10 @@ impl Line {
         {
             self.problem = None;
         }
+        #[cfg(native_calls)]
+        if answering.is_none() {
+            self.direct = None;
+        }
         self.stop = Some(tx);
         self.started = None;
         self.answering = answering.is_some();
@@ -295,6 +307,7 @@ impl Line {
             self.native_inboxes.clear();
             #[cfg(native_calls)]
             {
+                self.direct = None;
                 self.early_keys.clear();
                 self.media = None;
                 self.sharing = false;
@@ -313,6 +326,7 @@ impl Line {
             self.native_inboxes.clear();
             #[cfg(native_calls)]
             {
+                self.direct = None;
                 self.early_keys.clear();
                 self.media = None;
                 self.sharing = false;
@@ -323,7 +337,12 @@ impl Line {
         self.current = None;
     }
 
-    pub(crate) fn observe(&mut self, room: &Room, event: &AnySyncMessageLikeEvent) {
+    pub(crate) fn observe(
+        &mut self,
+        room: &Room,
+        event: &AnySyncMessageLikeEvent,
+        _item: &matrix_sdk::deserialized_responses::TimelineEvent,
+    ) {
         let me = room.own_user_id();
         let at = now();
         match event {
@@ -349,7 +368,7 @@ impl Line {
                     .expiration_ts(ev.origin_server_ts, None)
                     .get()
                     .into();
-                self.ring(
+                if self.ring(
                     CallInfo {
                         id: ev.event_id.to_string(),
                         room: room.room_id().to_string(),
@@ -360,7 +379,12 @@ impl Line {
                     ev.sender.to_string(),
                     expires,
                     at,
-                );
+                ) {
+                    #[cfg(native_calls)]
+                    {
+                        self.direct = super::native::direct::Direct::incoming(room, _item);
+                    }
+                }
             }
             #[cfg(any(native_calls, all(test, target_os = "macos")))]
             AnySyncMessageLikeEvent::RtcDecline(event)
@@ -509,6 +533,10 @@ impl Session {
             return;
         };
         let reject = call.phase == CallPhase::Incoming;
+        #[cfg(native_calls)]
+        let reject = reject
+            || (call.phase == CallPhase::Connecting
+                && self.call_service_request(id.clone()).is_some());
         let phase = if reject {
             CallPhase::Declined
         } else {
