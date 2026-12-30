@@ -6,6 +6,22 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
+- Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call. Use a compatible desktop browser or keep Federra open on iOS. The experimental iOS sharing control shows only the Federra window.
+- Open the chat, mute or unmute the microphone, and request focus for the existing browser tab from the desktop call bar.
+- Register a separate optional iOS VoIP channel and match CallKit answers to encrypted invitations from the active account.
+- On iOS, keep push notifications enabled for saved accounts and confirm before switching from a notification. Reply, mark a message read privately or mute a chat from a system banner. Message previews stay in the unlocked app.
+- Verify contacts on iOS by comparing seven emoji and transfer encrypted room keys with a passphrase through Files.
+- Customize the iOS theme, chat background, message size and read receipt display. Manage notification keywords and check the size of cached chat media before clearing it.
+- Mark visible chats read privately on iOS after half a second at the end of the conversation. Sharing typing status and public read receipts is opt-in for each account on the device.
+- Find existing chats and contacts on iOS, select several people for a private encrypted group, and confirm before joining a room by address.
+- Tap an iOS chat title to browse shared media, copy Matrix links, manage members and notifications, and review room addresses, access, history visibility and encryption.
+- Search cached messages and files across iOS chats by text, sender and day. Server search is opt-in and limited to unencrypted rooms.
+- Select messages on iOS to forward them in conversation order or delete your own after confirmation. Inspect cached edits and event JSON, and export local chat history as TXT, HTML or JSON.
+- Review and reorder up to ten attachments on iOS, caption each file, paste images, and choose whether to forward a caption.
+- Record voice messages beside the iOS composer and listen or seek before sending.
+- Format text and insert emoji in iOS chats and threads, swipe to reply, toggle individual reactions, and create polls from the attachment menu.
+- On iOS, browse messages grouped by author and day, jump to unread messages, see who shared a read receipt, and open older pins from the conversation header.
+- Switch between Chats and Settings on iOS, filter chats by folder, see room and contact photos, and swipe to mark a chat unread or read privately, change favourites, archive or mute.
 - Click individual reaction pills directly to toggle your reaction, use the `+` trigger inside the quick-reaction bar, insert emojis directly from a composer emoji picker, and double-click a message row to start a quick reply.
 - Configure privacy-by-default toggles in General settings for sending typing indicators and publishing public read receipts on auto-read, and mark chats as unread (`m.marked_unread`) from the sidebar right-click or chat header menus.
 - Copy canonical `matrix.to` share links for rooms, member profiles, and your own account, with instant visual confirmation feedback across Matrix IDs, recovery keys, messages, and room IDs.
@@ -17,6 +33,16 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- On iOS, edit your display name directly in your profile, review room roles separately from Matrix permissions, and expand messages in history. The attachment sheet now shows the system photo library and preserves selection order for review.
+- Show times for today's chats, weekdays for recent conversations and dates for older chats. Align day labels in shared media with the gallery grid.
+
+- On iOS, open a compact message action panel with a long press, find participants in a full-screen mention picker and format a draft without losing the selection.
+- See group authors, quotes and delivery times in the conversation, open a room or contact profile from its header, and browse media by day. The attachment sheet shows recent room media separately from the system photo picker.
+- Start on iOS with the Federra raven and choose sign-in or registration. Review the Matrix server before entering credentials.
+- Open chat actions from one menu, jump from a reply to its source and browse room details, members by role, pins and access rules. Shared media uses a two-column grid grouped by day.
+- Review the active profile, appearance, storage, devices and call permissions on iOS.
+- After consent, Federra downloads Element Call 0.30.2 from GitHub and verifies it before use. On macOS and Windows, Federra rechecks the cached copy after restarting to avoid another download.
+- Reuse message indexes while scrolling on iOS and keep the current selection when new messages arrive.
 - Replace the mobile bottom tab bar in the desktop sidebar with a compact macOS profile footer, surface custom chat folders directly in the sidebar tab strip, and enforce a `420×480` minimum main window size.
 - Redesign file attachment bubbles with compact Telegram-style spacing, human-readable file sizes, and guaranteed visible file extensions even when long filenames truncate.
 - Improve macOS dark mode and outgoing bubble contrast across polls (with inline End Poll confirmation), location cards, thread reply pills, undecrypted notices, and elevated popovers, menus, modals, bubbles, and avatars.
@@ -26,6 +52,17 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.
+
+- Keep long iOS chat titles clear of toolbar controls and fetch earlier messages as the conversation scrolls or when the first page is too short.
+- Show available Matrix profile photos and names in the iOS account picker and conversations. Request media previews automatically and show contact activity only when available.
+- Recheck the active chat and app lock before opening a notification on iOS. A duplicate response no longer dismisses a newer preview.
+- Stop sharing the Federra window when the iOS call view closes and ignore late CallKit callbacks after cancellation or an account switch.
+- Save a numbered copy of desktop attachments when the destination exists. Report download and save failures separately and retry after token renewal.
+- Preserve newer edits during a send and surface failed draft writes and deletions with an option to retry before switching profiles.
+- Keep iOS account activation off the main actor and clear thread loading warnings after a successful refresh.
+
+- Show saved accounts on the iOS sign-in screen and release the previous session when switching accounts after opening a chat.
 - Pressing `Enter` in the `@mention` autocomplete inserts the selected mention without sending the message.
 - Multiline pinned messages stay compact on a single line in the pinned bar without overlapping the timeline or getting stuck expanded.
 - Cancelling account deletion on desktop returns to the Account section of the Settings window.

@@ -4,5 +4,5 @@
   "marketingUrl": "https://borzov.github.io/FederraApp/",
   "promotionalText": "Fast, native Matrix messaging for iOS with end-to-end encryption, QR and emoji device verification, Face ID lock, and Spaces.",
   "supportUrl": "https://borzov.github.io/FederraApp/support.html",
-  "whatsNew": "What's new in 0.1.10:\n• Improved SAS emoji verification layout with separate symbol and description sizing.\n• Stability, localization, and shared Matrix SDK core improvements."
+  "whatsNew": "Preview voice and video calls through Element Call. Federra now warns you when a draft cannot be saved and retries attachment downloads after renewing your session. Improved account switching and thread recovery."
 }

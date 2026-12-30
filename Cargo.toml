@@ -1,6 +1,9 @@
+[workspace]
+members = ["packaging/macos-menu"]
+
 [package]
 name = "federra"
-version = "0.1.10"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 
@@ -28,11 +31,16 @@ required-features = ["desktop"]
 test = false
 
 [features]
-desktop = ["dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:jiff", "dep:gpui-kit", "dep:cpal", "dep:tempfile", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
+desktop = ["dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support", "objc2-app-kit?/NSWindow"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
+flate2 = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 futures-util = "0.3"
 argon2 = "0.6"
 getrandom = "0.4"
@@ -41,17 +49,18 @@ subtle = "2.6"
 zeroize = { version = "1", features = ["derive", "serde"] }
 unicode-normalization = "0.1"
 matrix-sdk-store-encryption = "0.21"
-jiff = { version = "1", optional = true }
+jiff = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 open = { version = "5", optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4", "mkv"], optional = true }
 cpal = { version = "0.18", optional = true }
 ogg = "0.9.2"
 opus-decoder = "0.1.1"
 hound = "3.5"
-tempfile = { version = "3", optional = true }
+tempfile = "3"
 ruma = { version = "0.18", features = ["markdown", "html-matrix", "unstable-msc3381", "compat-encrypted-stickers", "unstable-msc3245-v1-compat"] }
 gpui-kit = { version = "1.1", optional = true }
-matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "rustls-aws-lc-rs"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "qrcode", "rustls-aws-lc-rs", "experimental-widgets"] }
 matrix-sdk-crypto = { version = "0.21", default-features = false }
 dirs = "6"
 mime_guess = "2"
@@ -69,6 +78,7 @@ url = "2"
 security-framework = "3.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+federra-macos-menu = { path = "packaging/macos-menu", version = "0.1.0", optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility", "NSSpellChecker"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"], optional = true }
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
@@ -79,9 +89,9 @@ windows = { version = "0.101", features = ["ApplicationModel_DataTransfer", "Sec
 winreg = { version = "0.56", optional = true }
 
 [dev-dependencies]
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["net", "io-util"] }
 matrix-sdk = { version = "0.21", default-features = false, features = ["testing"] }
-tempfile = "3"
 proptest = "1"
 
 [profile.dev]

@@ -6,7 +6,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/target/release" "$tmp/prototype" "$tmp/bin"
 cp "$(dirname "$0")/package-macos.sh" "$tmp/scripts/"
 cp "$(dirname "$0")/localize.py" "$tmp/scripts/"
-mkdir "$tmp/ios" "$tmp/packaging"
+icon=ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+mkdir -p "$tmp/$(dirname "$icon")" "$tmp/packaging"
+cp "$(dirname "$0")/../$icon" "$tmp/$icon"
 cp "$(dirname "$0")/../packaging/PrivacyInfo.xcprivacy" "$tmp/packaging/"
 cp "$(dirname "$0")/../ios/localization.json" "$tmp/ios/"
 cp -R "$(dirname "$0")/../locales" "$tmp/"
@@ -17,6 +19,13 @@ for cmd in codesign sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"
 cat >bin/xcrun <<'EOF'
 #!/bin/bash
 case $1 in
+    swiftc) touch "${!#}" ;;
+    vtool)
+        if [[ $3 == */FederraVideo ]]; then
+            echo "minos ${VIDEO_MINOS:-13.0}"
+        else
+            echo "minos 13.0"
+        fi ;;
     dwarfdump) echo 'UUID: 1234 (arm64) federra' ;;
     strip) [[ $2 == -x ]] && echo stripped >"$3" ;;
 esac
@@ -43,6 +52,11 @@ if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
     exit 1
 fi
 export BUILD_NUMBER=29
+if VIDEO_MINOS=14.0 ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution >minimum.log 2>&1; then
+    echo 'Accepted a video helper requiring macOS 14' >&2
+    exit 1
+fi
+[[ $(cat minimum.log) == *"Check macOS deployment target:"*"/FederraVideo"* ]]
 if ASSESS_STATUS=3 bash scripts/package-macos.sh --distribution; then
     echo 'Gatekeeper rejection did not stop distribution' >&2
     exit 1

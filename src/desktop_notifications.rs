@@ -56,13 +56,20 @@ pub(super) struct Desktop {
     delegate: Option<usernotifications::UserNotificationCenter>,
     #[cfg(target_os = "macos")]
     dock_count: Option<u64>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     access_warning: Option<&'static str>,
     #[cfg(target_os = "windows")]
     clicks: Option<Sender<Request>>,
 }
 
 impl Desktop {
+    pub(super) fn background_profile(&self, slot: &str) -> Option<Arc<Session>> {
+        self.background
+            .iter()
+            .find(|b| b.state != Connection::Expired && b.session.account_slot() == slot)
+            .map(|b| b.session.clone())
+    }
+
     pub(super) fn apply_delivery(&mut self, delivery: Delivery, tag: String) {
         self.generation = Arc::new(());
         self.settings = NoticeSettings { delivery, tag };
@@ -209,7 +216,9 @@ fn authorize() -> Result<(), ChatError> {
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-use windows::{authorize, clear};
+use windows::clear;
+#[cfg(target_os = "windows")]
+pub(super) const APP_ID: &str = "org.example.ElementNative";
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn authorize() -> Result<(), ChatError> {
@@ -485,72 +494,137 @@ impl Messenger {
         true
     }
 
-    fn switch_for_notice(&mut self, next: Arc<Session>, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_background(&mut self, slot: &str) {
+        self.desktop
+            .background
+            .retain(|b| b.session.account_slot() != slot);
+        self.desktop.generation = Arc::new(());
+        self.locations.remove(slot);
+    }
+
+    fn switch_profile(
+        &mut self,
+        slot: String,
+        target: Option<Target>,
+        open_notices: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(current) = self.session.clone() else {
             return;
         };
-        let Some(target) = self.desktop.pending.take() else {
+        if self.privacy.locked || current.switch_blocked() || self.busy || !self.desktop.ready {
             return;
-        };
+        }
+        let source = current.clone();
         self.save_draft(cx);
         self.run(
             w,
             cx,
             move || {
+                let next = source.open_account(slot)?;
+                if let Some(t) = &target {
+                    next.check_notice_target(
+                        t.tag.clone().ok_or(ChatError::MissingRoom)?,
+                        t.room.clone(),
+                    )?;
+                }
                 let rooms = next.cached_chats()?;
-                if !rooms
-                    .iter()
-                    .any(|r| r.id == target.room && !r.invited && !r.space)
-                {
+                if target.as_ref().is_some_and(|t| {
+                    !rooms
+                        .iter()
+                        .any(|r| r.id == t.room && !r.invited && !r.space)
+                }) {
                     return Err(ChatError::MissingRoom);
                 }
                 let drafts = next.saved_drafts()?;
-
-                Ok((next, rooms, drafts, target))
+                let settings = next.notice_settings()?;
+                Ok((next, rooms, drafts, settings, target))
             },
-            move |v, (next, rooms, drafts, target), w, cx| {
-                let Some(i) = v
-                    .desktop
-                    .background
-                    .iter()
-                    .position(|b| Arc::ptr_eq(&b.session, &next))
-                else {
+            move |v, (next, rooms, drafts, settings, target), w, cx| {
+                if v.privacy.locked || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current))
+                {
+                    return;
+                }
+                if target.is_some()
+                    && !v
+                        .desktop
+                        .background
+                        .iter()
+                        .any(|b| Arc::ptr_eq(&b.session, &next))
+                {
                     v.error = Some(ChatError::Revoked);
                     return;
-                };
-                // Commit the active slot only while both live sessions still belong to this window.
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &current)) {
-                    return;
                 }
-                if let Err(e) = current.switch_device(&next) {
-                    v.error = Some(e);
-                    return;
-                }
-                let device = v.desktop.background.swap_remove(i);
-                if let Some(session) = v.session.take()
-                    && v.desktop.settings.delivery != Delivery::Off
-                {
-                    v.desktop.background.push(Background {
-                        session,
-                        settings: std::mem::take(&mut v.desktop.settings),
-                        state: v.connection.unwrap_or(Connection::Offline),
-                    });
-                }
-                v.clear_account(w, cx);
-                v.session = Some(next.clone());
-                v.desktop.settings = device.settings;
-                v.connection = Some(device.state);
-                v.restore_drafts(drafts);
-                v.replace_rooms(rooms);
-                v.desktop.pending.get_or_insert(target);
-                v.check_recovery(next, w, cx);
-                v.refresh(w, cx);
+                let park = v.desktop.settings.delivery != Delivery::Off;
+                v.run_account_change(
+                    w,
+                    cx,
+                    move || {
+                        if park {
+                            current.switch_device(&next)?;
+                        } else {
+                            next.activate_account(current.clone())?;
+                        }
+                        Ok((current, next))
+                    },
+                    move |v, (current, next), w, cx| {
+                        let hot = v
+                            .desktop
+                            .background
+                            .iter()
+                            .position(|b| Arc::ptr_eq(&b.session, &next));
+                        let state = if let Some(i) = hot {
+                            v.desktop.background.swap_remove(i).state
+                        } else {
+                            v.watch_feed(next.sync_feed(), w, cx);
+                            Connection::Offline
+                        };
+                        if park {
+                            v.desktop.background.push(Background {
+                                session: current,
+                                settings: std::mem::take(&mut v.desktop.settings),
+                                state: v.connection.unwrap_or(Connection::Offline),
+                            });
+                        }
+                        v.remember_location();
+                        v.clear_account(w, cx);
+                        v.session = Some(next.clone());
+                        v.desktop.apply_delivery(settings.delivery, settings.tag);
+                        v.desktop.keywords.clear();
+                        v.desktop.keywords_loaded = false;
+                        v.connection = Some(state);
+                        v.restore_drafts(drafts);
+                        v.replace_rooms(rooms);
+                        if v.desktop.pending.is_none() {
+                            v.desktop.pending = target;
+                        }
+                        v.restore_location(!v.privacy.locked && v.desktop.pending.is_none(), w, cx);
+                        v.check_recovery(next, w, cx);
+                        v.refresh(w, cx);
+                        if open_notices && !v.privacy.locked {
+                            v.open_notification_settings(w, cx);
+                        }
+                    },
+                );
             },
         );
     }
 
+    pub(super) fn select_profile(
+        &mut self,
+        slot: String,
+        open_notices: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.desktop.pending = None;
+        self.switch_profile(slot, None, open_notices, w, cx);
+    }
+
     pub(super) fn follow_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.privacy.locked
+            || self.profiles.visible()
             || self.busy
             || !self.desktop.ready
             || self.connection == Some(Connection::Expired)
@@ -620,7 +694,11 @@ impl Messenger {
             return;
         }
         if let Some(next) = switch {
-            self.switch_for_notice(next, w, cx);
+            if self.session.as_ref().is_some_and(|s| s.switch_blocked()) {
+                return;
+            }
+            let route = self.desktop.pending.take();
+            self.switch_profile(next.account_slot(), route, false, w, cx);
             return;
         }
         let Some(room) = self.rooms.iter().find(|r| r.id == target.room).cloned() else {
@@ -702,6 +780,15 @@ impl Messenger {
         };
         // A pending batch belongs to exactly one session and privacy setting.
         let generation = Arc::downgrade(&self.desktop.generation);
+        // GPUI initializes COM on its Windows UI thread.
+        #[cfg(target_os = "windows")]
+        let task = cx.spawn(async move |_, _| {
+            items.into_iter().all(|n| {
+                generation.strong_count() == 0
+                    || windows::show(n, tag.clone(), clicks.clone()).is_ok()
+            })
+        });
+        #[cfg(not(target_os = "windows"))]
         let task = cx.background_spawn(async move {
             #[cfg(target_os = "macos")]
             {
@@ -724,13 +811,6 @@ impl Messenger {
                     }
                 }
                 true
-            }
-            #[cfg(target_os = "windows")]
-            {
-                items.into_iter().all(|n| {
-                    generation.strong_count() == 0
-                        || windows::show(n, tag.clone(), clicks.clone()).is_ok()
-                })
             }
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
             {
@@ -874,10 +954,23 @@ impl Messenger {
                                 if !v.desktop.ready || v.desktop.settings.delivery == mode {
                                     return;
                                 }
+                                #[cfg(target_os = "windows")]
+                                {
+                                    v.desktop.access_warning = if mode == Delivery::Off {
+                                        None
+                                    } else {
+                                        windows::authorize().err()
+                                    };
+                                    if v.desktop.access_warning.is_some() {
+                                        cx.notify();
+                                        return;
+                                    }
+                                }
                                 v.run(
                                     w,
                                     cx,
                                     move || {
+                                        #[cfg(not(target_os = "windows"))]
                                         if mode != Delivery::Off {
                                             authorize()?;
                                         }
@@ -926,18 +1019,38 @@ impl Messenger {
                 )),
         );
         #[cfg(target_os = "macos")]
-        let controls = controls.child(
-            drawer::form_group().child(drawer::form_row()
-                .child(drawer::form_label(tr::macos_notifications(),self.desktop.access_warning.unwrap_or_default()))
-                .child(Button::new("mac-notification-settings").compact()
-                    .label(tr::configure())
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if open::that_detached("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative").is_err() {
-                            v.error = Some(ChatError::Notifications);
-                            cx.notify();
-                        }
-                    }))))
+        let system_settings = (
+            tr::macos_notifications(),
+            "mac-notification-settings",
+            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative",
         );
+        #[cfg(target_os = "windows")]
+        let system_settings = (
+            tr::general_notification_settings(),
+            "windows-notification-settings",
+            "ms-settings:notifications",
+        );
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let controls = {
+            let (label, id, url) = system_settings;
+            controls.child(
+                drawer::form_group().child(
+                    drawer::form_row()
+                        .child(drawer::form_label(
+                            label,
+                            self.desktop.access_warning.unwrap_or_default(),
+                        ))
+                        .child(Button::new(id).compact().label(tr::configure()).on_click(
+                            cx.listener(move |v, _, _, cx| {
+                                if open::that_detached(url).is_err() {
+                                    v.error = Some(ChatError::Notifications);
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                ),
+            )
+        };
         controls
             .child(drawer::heading(tr::on_the_lock_screen()))
             .child(match notice_example(selected) {
@@ -1187,6 +1300,7 @@ mod tests {
                 alerts: element_native::Alerts::Default,
                 topic: None,
                 preview: None,
+                latest_event: None,
                 latest: 0,
             });
             view

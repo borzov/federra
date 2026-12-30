@@ -175,6 +175,40 @@ impl<T: Clone + PartialEq> Track<T> {
     }
 }
 
+// Measure the unconstrained row once it is mounted, then reveal it from the
+// bottom of the viewport. The list keeps ownership of scrolling and hit tests.
+pub(super) struct Reveal {
+    measured: std::rc::Rc<std::cell::Cell<Pixels>>,
+    from: Pixels,
+    pub progress: f32,
+}
+
+impl Default for Reveal {
+    fn default() -> Self {
+        Self {
+            measured: Default::default(),
+            from: px(0.),
+            progress: 1.,
+        }
+    }
+}
+
+impl Reveal {
+    fn height(&self) -> Pixels {
+        self.from + (self.measured.get() - self.from) * self.progress
+    }
+
+    pub fn wrap(&self, row: impl IntoElement) -> Div {
+        let measured = self.measured.clone();
+        div()
+            .w_full()
+            .flex_none()
+            .when(self.progress < 1., |d| d.h(self.height()).overflow_hidden())
+            .on_children_prepainted(move |children, _, _| measured.set(children[0].size.height))
+            .child(row)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Motion {
     pub send: f32,
@@ -186,7 +220,8 @@ pub(super) struct Motion {
     pub clear: f32,
     pub panel: f32,
     pub section: f32,
-    pub outgoing: Option<(String, f32)>,
+    pub tail: Reveal,
+    pub outbox: Reveal,
 }
 impl Messenger {
     pub(super) fn update_motion(&mut self, drawer: bool, w: &mut Window, cx: &App) {
@@ -215,18 +250,11 @@ impl Messenger {
                 cx,
             )
             .1;
-        m.outgoing = None;
+        m.tail.progress = 1.;
         if let Some(room) = &self.current {
             w.with_id(SharedString::from(room.id.clone()), |w| {
-                m.send = mode
-                    .sample(
-                        w,
-                        "send-motion",
-                        self.draft.read(cx).value().trim().is_empty(),
-                        110,
-                        cx,
-                    )
-                    .1;
+                let empty = self.draft.read(cx).value().trim().is_empty();
+                m.send = mode.scalar(w, "send-motion", if empty { 0. } else { 1. }, 160, cx);
                 m.reply = mode
                     .sample(w, "reply-motion", self.reply.is_some(), 140, cx)
                     .1;
@@ -240,17 +268,32 @@ impl Messenger {
                         cx,
                     )
                     .1;
-                let tail = self.posts.last();
+                let following = self.scroll.is_following_tail();
+                let pending = !self.pending.is_empty();
+                let (_, q) = mode.sample(w, "outbox-motion", pending, 180, cx);
+                let tail = self.posts.last().filter(|_| following);
                 let (previous, t) =
-                    mode.sample(w, "tail-motion", tail.map(|p| p.id.clone()), 140, cx);
+                    mode.sample(w, "tail-motion", tail.map(|p| p.id.clone()), 180, cx);
                 if t < 1.
-                    && self.scroll.is_following_tail()
-                    && let Some(post) = tail.filter(|p| p.mine)
+                    && let Some(post) = tail
                     && let Some(prev) = previous
                     && self.posts.iter().rev().nth(1).is_some_and(|p| p.id == prev)
                 {
-                    m.outgoing = Some((post.id.clone(), t));
+                    if t == 0. {
+                        // Acknowledgement can replace a partly visible queue with a bubble.
+                        m.tail.from = if post.mine && !pending {
+                            m.outbox.height()
+                        } else {
+                            px(0.)
+                        };
+                    }
+                    m.tail.progress = t;
                 }
+                m.outbox.progress = match (pending, following) {
+                    (false, _) => 0.,
+                    (true, false) => 1.,
+                    (true, true) => q,
+                };
             });
         }
     }

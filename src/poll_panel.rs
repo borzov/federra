@@ -193,23 +193,23 @@ impl Messenger {
         &self,
         post: &Post,
         index: usize,
-        outgoing: bool,
+        on_dark: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let poll = post.poll.as_ref().expect("poll card");
         let target = post.id.clone();
         let total: u64 = poll.choices.iter().map(|c| c.votes).sum();
         let confirming = self.confirm_end_poll.as_deref() == Some(post.id.as_str());
-        let subtitle_color = if outgoing {
+        let subtitle_color = if on_dark {
             rgb(0xffffff)
         } else {
-            tone(0x536980)
+            appearance::light_tone(0x536980)
         };
-        let track_bg = rgba(if outgoing { 0x001b4444 } else { 0x2484e822 });
-        let fill_bg = if outgoing {
+        let track_bg = rgba(if on_dark { 0x001b4444 } else { 0x2484e822 });
+        let fill_bg = if on_dark {
             rgb(0xffffff)
         } else {
-            tone(0x2484e8)
+            appearance::light_tone(0x2484e8)
         };
         div()
             .flex()
@@ -238,7 +238,7 @@ impl Messenger {
                     0
                 };
                 let mark = if choice.selected { "✓ " } else { "" };
-                let row_bg = if outgoing {
+                let row_bg = if on_dark {
                     if choice.selected {
                         rgba(0x001b4452)
                     } else {
@@ -249,26 +249,26 @@ impl Messenger {
                 } else {
                     appearance::subtle_fill()
                 };
-                let row_hover = if outgoing {
+                let row_hover = if on_dark {
                     rgba(0x001b4466)
                 } else {
                     rgba(0x2484e81a)
                 };
-                let row_border = if outgoing {
+                let row_border = if on_dark {
                     if choice.selected {
                         rgba(0xffffffcc)
                     } else {
                         rgba(0xffffff44)
                     }
                 } else if choice.selected {
-                    tone(0x2484e8)
+                    appearance::light_tone(0x2484e8)
                 } else {
                     appearance::surface_border()
                 };
-                let label_color = if outgoing {
+                let label_color = if on_dark {
                     rgb(0xffffff)
                 } else {
-                    tone(0x18191c)
+                    appearance::light_tone(0x18191c)
                 };
                 div()
                     .flex()
@@ -336,20 +336,20 @@ impl Messenger {
             }))
             .when(post.mine && !poll.closed, |d| {
                 if confirming {
-                    let cancel_bg = if outgoing {
+                    let cancel_bg = if on_dark {
                         rgba(0x001b442b)
                     } else {
                         appearance::subtle_fill()
                     };
-                    let cancel_hover = if outgoing {
+                    let cancel_hover = if on_dark {
                         rgba(0x001b4448)
                     } else {
-                        tone(0xeff4f9)
+                        appearance::light_tone(0xeff4f9)
                     };
-                    let cancel_fg = if outgoing {
+                    let cancel_fg = if on_dark {
                         rgb(0xffffff)
                     } else {
-                        tone(0x18191c)
+                        appearance::light_tone(0x18191c)
                     };
                     d.child(
                         div()
@@ -400,25 +400,25 @@ impl Messenger {
                             ),
                     )
                 } else {
-                    let end_bg = if outgoing {
+                    let end_bg = if on_dark {
                         rgba(0x001b442b)
                     } else {
                         appearance::subtle_fill()
                     };
-                    let end_hover = if outgoing {
+                    let end_hover = if on_dark {
                         rgba(0x001b4448)
                     } else {
                         rgba(0x2484e81a)
                     };
-                    let end_border = if outgoing {
+                    let end_border = if on_dark {
                         rgba(0xffffff55)
                     } else {
                         appearance::surface_border()
                     };
-                    let end_fg = if outgoing {
+                    let end_fg = if on_dark {
                         rgb(0xffffff)
                     } else {
-                        tone(0x146fc8)
+                        appearance::light_tone(0x146fc8)
                     };
                     d.child(
                         div()

@@ -17,7 +17,14 @@ pub enum Connection {
     Expired,
 }
 
-type Presence = Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, bool>>>;
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct ContactActivity {
+    pub online: bool,
+    pub last_active: Option<u64>,
+}
+
+type Presence =
+    Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, ContactActivity>>>;
 
 #[derive(Clone)]
 pub(crate) struct CachedRoomMeta {
@@ -27,6 +34,7 @@ pub(crate) struct CachedRoomMeta {
     pub(crate) folders: Vec<String>,
     pub(crate) alerts: Alerts,
     pub(crate) preview: Option<String>,
+    pub(crate) latest_event: Option<String>,
     pub(crate) latest: u64,
 }
 
@@ -36,6 +44,7 @@ type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::Identi
 pub(crate) struct RoomMetaCache {
     identities: Option<std::collections::HashMap<String, IdentityLookup>>,
     entries: std::collections::HashMap<String, CachedRoomMeta>,
+    avatar_revisions: std::collections::HashMap<String, u64>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
@@ -77,6 +86,7 @@ impl RoomMetaCache {
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
         self.typing.retain(|id, _| live.contains(id));
+        self.avatar_revisions.retain(|id, _| live.contains(id));
         self.entries.retain(|id, _| live.contains(id));
     }
 
@@ -91,6 +101,18 @@ impl RoomMetaCache {
 
 #[uniffi::export]
 impl Session {
+    pub fn avatar_revision(&self, room_id: &str) -> u64 {
+        let Some(feed) = self.feed.get() else {
+            return 0;
+        };
+        let cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .avatar_revisions
+            .get(room_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub fn typing_users(&self, room_id: &str) -> Vec<String> {
         let Some(feed) = self.feed.get() else {
             return Vec::new();
@@ -121,11 +143,12 @@ fn typing_is_room_scoped_and_expires_without_a_stop_event() {
 
 #[derive(uniffi::Object)]
 pub struct SyncFeed {
+    pub(crate) call_guard: Arc<Mutex<()>>,
+    pub(crate) calls: Arc<std::sync::Mutex<calls::Line>>,
     pub(super) presence: Presence,
     pub(crate) room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
     pending: watch::Receiver<Option<VerificationRequest>>,
-    #[cfg(feature = "desktop")]
     pending_users:
         Arc<std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>>,
     updates: Mutex<watch::Receiver<Connection>>,
@@ -136,22 +159,24 @@ pub struct SyncFeed {
 impl SyncFeed {
     #[cfg(test)]
     pub(super) fn start(client: Client) -> Self {
-        Self::start_with_records(client, None)
+        Self::start_with_records(client, None, false)
     }
 
     pub(super) fn start_with_records(
         client: Client,
         records: Option<private::OwnedRecords>,
+        background: bool,
     ) -> Self {
         let (sender, receiver) = watch::channel(Connection::Offline);
         let wake = Arc::new(Notify::new());
         let (requests, pending) = watch::channel(None);
-        #[cfg(feature = "desktop")]
         let pending_users = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let notices = Arc::new(std::sync::Mutex::new(notifications::Inbox::default()));
         let presence = Presence::default();
         let room_cache = Arc::new(std::sync::Mutex::new(RoomMetaCache::default()));
+        let calls = Arc::new(std::sync::Mutex::new(calls::Line::new(background)));
         let worker = tokio::spawn(listen(
+            calls.clone(),
             presence.clone(),
             room_cache.clone(),
             client,
@@ -159,16 +184,16 @@ impl SyncFeed {
             sender,
             wake.clone(),
             requests,
-            #[cfg(feature = "desktop")]
             pending_users.clone(),
             notices.clone(),
         ));
         Self {
+            calls,
+            call_guard: Default::default(),
             presence,
             room_cache,
             notices,
             pending,
-            #[cfg(feature = "desktop")]
             pending_users,
             updates: Mutex::new(receiver),
             wake,
@@ -194,24 +219,26 @@ impl SyncFeed {
         self.pending.borrow().clone()
     }
 
-    #[cfg(feature = "desktop")]
-    pub(super) fn pending_user(&self, user: &UserId) -> Option<VerificationRequest> {
+    pub(super) fn contact_requests(&self) -> Vec<VerificationRequest> {
         let mut guard = self.pending_users.lock().unwrap_or_else(|e| e.into_inner());
-        let req = guard.get(user).cloned()?;
-        if req.is_done() || req.is_cancelled() || req.is_passive() {
-            guard.remove(user);
-            return None;
-        }
-        Some(req)
+        guard.retain(|_, req| !req.is_done() && !req.is_cancelled() && !req.is_passive());
+        guard.values().cloned().collect()
     }
 
     pub(super) fn abort(&self) {
+        self.line().shutdown();
         if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             worker.abort();
         }
     }
 
+    pub(super) async fn stop_call(&self) {
+        self.line().shutdown();
+        let _ = timeout(Duration::from_secs(5), self.call_guard.lock()).await;
+    }
+
     pub(super) async fn stop(&self) {
+        self.stop_call().await;
         let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(worker) = worker {
             worker.abort();
@@ -226,10 +253,46 @@ impl Drop for SyncFeed {
     }
 }
 
+#[derive(Default)]
+pub(super) struct FeedSlot(
+    std::sync::Mutex<Option<Arc<SyncFeed>>>,
+    std::sync::atomic::AtomicBool,
+);
+
+impl FeedSlot {
+    // Hold the line across publication so that a late ring or start cannot slip past the guard.
+    pub(super) fn set_background(
+        &self,
+        background: bool,
+        commit: impl FnOnce() -> Result<(), ChatError>,
+    ) -> Result<(), ChatError> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut line = guard.as_ref().map(|feed| feed.line());
+        if background && line.as_mut().is_some_and(|l| l.busy()) {
+            return Err(ChatError::Call);
+        }
+        commit()?;
+        self.1
+            .store(background, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut line) = line {
+            if background {
+                line.shutdown();
+            }
+            line.background = background;
+        }
+        Ok(())
+    }
+
+    pub(super) fn get(&self) -> Option<Arc<SyncFeed>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 impl Session {
     pub(super) fn stop_sending(&self) {
         self.runtime.block_on(async {
-            if let Some(feed) = self.feed.get() {
+            let stopped = self.feed.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(feed) = stopped {
                 feed.stop().await;
             }
             // A finishing sync must not re-enable a parked device's queue.
@@ -240,6 +303,21 @@ impl Session {
 
 #[uniffi::export]
 impl SyncFeed {
+    pub fn contact_activity(
+        &self,
+        users: Vec<String>,
+    ) -> std::collections::HashMap<String, ContactActivity> {
+        let live = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        users
+            .into_iter()
+            .filter_map(|user| {
+                let id = <&UserId>::try_from(user.as_str()).ok()?;
+                let activity = *live.get(id)?;
+                Some((user, activity))
+            })
+            .collect()
+    }
+
     /// One consumer per native window. A closed feed ends the UI task.
     pub async fn next(&self) -> Option<Connection> {
         let mut updates = self.updates.lock().await;
@@ -263,11 +341,15 @@ impl SyncFeed {
 impl Session {
     pub fn sync_feed(&self) -> Arc<SyncFeed> {
         self.feed
-            .get_or_init(|| {
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| {
                 let _guard = self.runtime.enter();
                 Arc::new(SyncFeed::start_with_records(
                     self.client.clone(),
                     Some(self.owned_records()),
+                    self.feed.1.load(std::sync::atomic::Ordering::Relaxed),
                 ))
             })
             .clone()
@@ -289,6 +371,7 @@ pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 async fn listen(
+    calls: Arc<std::sync::Mutex<calls::Line>>,
     presence: Presence,
     room_cache: Arc<std::sync::Mutex<RoomMetaCache>>,
     client: Client,
@@ -296,7 +379,7 @@ async fn listen(
     updates: watch::Sender<Connection>,
     wake: Arc<Notify>,
     requests: watch::Sender<Option<VerificationRequest>>,
-    #[cfg(feature = "desktop")] pending_users: Arc<
+    pending_users: Arc<
         std::sync::Mutex<std::collections::HashMap<ruma::OwnedUserId, VerificationRequest>>,
     >,
     notices: Arc<std::sync::Mutex<notifications::Inbox>>,
@@ -422,7 +505,18 @@ async fn listen(
                     {
                         let online =
                             event.content.presence == ruma::presence::PresenceState::Online;
-                        status_changed |= live.insert(event.sender, online) != Some(online);
+                        let last_active = event.content.last_active_ago.and_then(|age| {
+                            u64::from(ruma::MilliSecondsSinceUnixEpoch::now().0)
+                                .checked_sub(u64::from(age))
+                        });
+                        let previous = live.insert(
+                            event.sender,
+                            ContactActivity {
+                                online,
+                                last_active,
+                            },
+                        );
+                        status_changed |= previous.map(|state| state.online) != Some(online);
                     }
                 }
                 for event in &response.to_device {
@@ -439,14 +533,29 @@ async fn listen(
                     }
                 }
                 if let Some(me) = client.user_id() {
-                    #[cfg(feature = "desktop")]
-                    for room in response.rooms.joined.values() {
+                    for (room_id, room) in &response.rooms.joined {
+                        let joined = client.get_room(room_id);
                         for item in &room.timeline.events {
-                            if let Ok(AnySyncTimelineEvent::MessageLike(
-                                AnySyncMessageLikeEvent::RoomMessage(
-                                    SyncRoomMessageEvent::Original(ev),
-                                ),
-                            )) = item.raw().deserialize()
+                            let Ok(AnySyncTimelineEvent::MessageLike(event)) =
+                                item.raw().deserialize()
+                            else {
+                                continue;
+                            };
+                            if matches!(
+                                event,
+                                AnySyncMessageLikeEvent::RtcNotification(_)
+                                    | AnySyncMessageLikeEvent::RtcDecline(_)
+                            ) && calls::trusted_invite(MessageProtection::of(item, true))
+                                && let Some(joined) = &joined
+                            {
+                                calls
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .observe(joined, &event);
+                            }
+                            if let AnySyncMessageLikeEvent::RoomMessage(
+                                SyncRoomMessageEvent::Original(ev),
+                            ) = event
                                 && ev.sender != me
                                 && matches!(
                                     ev.content.msgtype,
@@ -468,10 +577,31 @@ async fn listen(
                                     .insert(ev.sender.clone(), req);
                             }
                         }
+                        if let Some(joined) = joined {
+                            calls
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .reconcile(&joined);
+                        }
                     }
                     {
                         let mut cache = room_cache.lock().unwrap_or_else(|e| e.into_inner());
                         for (id, room) in &response.rooms.joined {
+                            // Direct chats can use the other member's photo.
+                            use matrix_sdk::sync::State;
+                            let (State::Before(state) | State::After(state)) = &room.state;
+                            if !state.is_empty()
+                                || room.timeline.events.iter().any(|item| {
+                                    matches!(
+                                        item.raw().get_field::<&str>("type"),
+                                        Ok(Some(
+                                            "m.room.avatar" | "m.room.member" | "m.room.redaction"
+                                        ))
+                                    )
+                                })
+                            {
+                                *cache.avatar_revisions.entry(id.to_string()).or_default() += 1;
+                            }
                             for raw in &room.ephemeral {
                                 if let Ok(ruma::events::AnySyncEphemeralRoomEvent::Typing(event)) =
                                     raw.deserialize()
@@ -559,6 +689,7 @@ async fn listen(
             let _ = timeout(pause, wake.notified()).await;
         }
     }
+    calls.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
     let saved_revoked = if let Some(records) = &records {
@@ -632,7 +763,11 @@ fn shared_runtime_reuses_one_pool_and_session_drop_stops_sync_worker() {
         runtime: first.clone(),
         store: store::Store::lock(dir.path().into(), entry).unwrap(),
     };
+    let first_feed = session.sync_feed();
+    assert!(Arc::ptr_eq(&first_feed, &session.sync_feed()));
+    session.stop_sending();
     let feed = session.sync_feed();
+    assert!(!Arc::ptr_eq(&first_feed, &feed));
     drop(session);
     assert_eq!(
         first.block_on(async {
@@ -655,6 +790,7 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
         folders: vec![],
         alerts: Alerts::Default,
         preview: Some("hi".into()),
+        latest_event: None,
         latest: 10,
     };
     cache.insert("!a:ex".into(), sample("A", false));

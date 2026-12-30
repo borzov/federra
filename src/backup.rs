@@ -363,7 +363,21 @@ impl BackupDraft {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
+impl Session {
+    pub fn export_key_file(&self, passphrase: String) -> Result<Vec<u8>, ChatError> {
+        let file = tempfile::NamedTempFile::new().map_err(|_| ChatError::Storage)?;
+        self.export_room_keys(file.path().to_owned(), passphrase)?;
+        std::fs::read(file.path()).map_err(|_| ChatError::Storage)
+    }
+
+    pub fn import_key_file(&self, data: Vec<u8>, passphrase: String) -> Result<u64, ChatError> {
+        let file = tempfile::NamedTempFile::new().map_err(|_| ChatError::Storage)?;
+        std::fs::write(file.path(), data).map_err(|_| ChatError::Storage)?;
+        self.import_room_keys(file.path().to_owned(), passphrase)
+    }
+}
+
 impl Session {
     pub fn export_room_keys(
         &self,

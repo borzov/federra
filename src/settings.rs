@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Change {
     OpenNotifications,
     RefreshRooms,
+    ProfileChanged,
     Appearance(appearance::Appearance),
     Delivery(element_native::Delivery, String),
     Recovered,
@@ -25,6 +26,81 @@ fn same_account(main: &Messenger, child: &Messenger) -> bool {
         }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Section {
+    App(Panel),
+    Room(usize),
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    back: Vec<Section>,
+    next: Vec<Section>,
+}
+
+impl Navigation {
+    pub(super) fn leave(&mut self, current: Section) {
+        self.back.push(current);
+        self.next.clear();
+    }
+}
+
+impl Messenger {
+    fn navigate_settings(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.privacy.locked {
+            return;
+        }
+        let current = self
+            .room_settings
+            .as_ref()
+            .map_or(Section::App(self.panel), |r| Section::Room(r.section));
+        let Navigation { back, next } = &mut self.settings_history;
+        let (from, to) = if forward { (next, back) } else { (back, next) };
+        let Some(target) = from.pop() else { return };
+        to.push(current);
+        match target {
+            Section::App(panel) => self.show_section(panel, w, cx),
+            Section::Room(section) => self.show_room_section(section, cx),
+        }
+    }
+
+    pub(super) fn settings_navigation(&self, cx: &Context<Self>) -> Div {
+        use gpui_kit::base::Disableable;
+        let arrow = |forward: bool| {
+            let (id, icon, label, empty) = if forward {
+                (
+                    "settings-next",
+                    include_bytes!("icons/chevron-right.svg").as_slice(),
+                    tr::next(),
+                    self.settings_history.next.is_empty(),
+                )
+            } else {
+                (
+                    "settings-back",
+                    include_bytes!("icons/chevron-left.svg").as_slice(),
+                    tr::back(),
+                    self.settings_history.back.is_empty(),
+                )
+            };
+            view::tool(id, icon, label)
+                .rounded_full()
+                .size(px(32.))
+                .disabled(self.busy || empty)
+                .on_click(cx.listener(move |v, _, w, cx| v.navigate_settings(forward, w, cx)))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded_full()
+            .bg(appearance::subtle_fill())
+            .border_1()
+            .border_color(appearance::surface_border())
+            .child(arrow(false))
+            .child(div().w(px(1.)).h(px(15.)).bg(appearance::surface_border()))
+            .child(arrow(true))
+    }
+}
 impl Messenger {
     pub(super) fn apply_enter_mode(&self, cx: &mut Context<Self>) {
         for input in std::iter::once(&self.draft)
@@ -35,26 +111,6 @@ impl Messenger {
                 field.set_submit_on_enter(!self.appearance.modified_enter, cx)
             });
         }
-    }
-
-    pub(super) fn load_settings_name(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.session.clone() else {
-            return;
-        };
-        let request = cx.background_spawn(async move {
-            let page = s
-                .manage(element_native::Manage::Profile, String::new())
-                .ok()?;
-            page.rows.get(1).map(|row| row.label.clone())
-        });
-        cx.spawn(async move |this, cx| {
-            let name = request.await;
-            let _ = this.update(cx, |v, cx| {
-                v.settings_name = name.filter(|n| n != tr::no_name_set());
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn open_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -136,7 +192,7 @@ impl Messenger {
                 v.desktop.ready = main.desktop.ready;
                 v.desktop.settings.delivery = main.desktop.settings.delivery;
                 v.desktop.settings.tag = main.desktop.settings.tag.clone();
-                v.load_settings_name(cx);
+                v.settings_name = main.settings_name.clone();
                 if section == Panel::Notifications {
                     v.load_notification_keywords(w, cx);
                 }
@@ -218,6 +274,7 @@ impl Messenger {
                     }
                     match change {
                         Change::OpenNotifications => v.open_notification_settings(w, cx),
+                        Change::ProfileChanged => v.images.clear_avatar(None, cx),
                         Change::RefreshRooms => v.refresh(w, cx),
                         Change::Appearance(value) => {
                             v.reader_list = None;
@@ -249,7 +306,11 @@ impl Messenger {
                             let _ = window.update(cx, |_, w, _| w.remove_window());
                             w.activate_window();
                             if let Change::SignOut(pause) = change {
-                                v.sign_out(*pause, w, cx);
+                                if *pause {
+                                    v.show_profiles(w, cx);
+                                } else {
+                                    v.sign_out(false, w, cx);
+                                }
                             } else {
                                 v.panel = Panel::DeleteAccount;
                                 v.error = None;

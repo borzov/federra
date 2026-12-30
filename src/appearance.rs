@@ -37,6 +37,8 @@ pub(super) struct Appearance {
     pattern: Pattern,
     background: Palette,
     ink: Palette,
+    // Incoming background/text, then outgoing background/text. None follows the theme.
+    bubbles: [Option<u32>; 4],
     interface: Typeface,
     messages: Typeface,
 }
@@ -172,6 +174,11 @@ pub(super) fn media_outline() -> Rgba {
 
 pub(super) fn tone(light: u32) -> Rgba {
     rgb(color(light, dark(), CONTRAST.get()))
+}
+
+// A light message can be displayed in a dark window.
+pub(super) fn light_tone(light: u32) -> Rgba {
+    rgb(color(light, false, CONTRAST.get()))
 }
 
 fn dark_color(light: u32) -> u32 {
@@ -315,7 +322,43 @@ fn appearance_row() -> Div {
     drawer::form_row().min_h(px(34.)).py_0()
 }
 
+fn luminance(c: u32) -> f64 {
+    let linear = |x: u32| {
+        let v = (x & 255) as f64 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
+}
+
+fn rgb24(c: Rgba) -> u32 {
+    let channel = |x: f32| (x * 255.).round() as u32;
+    channel(c.r) << 16 | channel(c.g) << 8 | channel(c.b)
+}
+
+pub(super) fn dark_fill(bg: Rgba) -> bool {
+    luminance(rgb24(bg)) < 0.179
+}
+
 impl Appearance {
+    pub(super) fn bubble_colors(&self, mine: bool) -> (Rgba, Rgba) {
+        let i = usize::from(mine) * 2;
+        let bg = self.bubbles[i]
+            .map(rgb)
+            .unwrap_or_else(|| tone(if mine { 0x0064ce } else { 0xffffff }));
+        let text = self.bubbles[i + 1].map(rgb).unwrap_or_else(|| {
+            if dark_fill(bg) {
+                rgb(0xffffff)
+            } else {
+                rgb(0x101010)
+            }
+        });
+        (bg, text)
+    }
+
     pub(super) fn wallpaper(&self, size: Size<Pixels>) -> Div {
         let background = div()
             .absolute()
@@ -437,7 +480,7 @@ impl Appearance {
         let size = self.message_size();
         d.font_family(self.messages.name())
             .text_size(size)
-            .line_height((size * 1.25).round())
+            .line_height((size * 1.22).round())
     }
 
     #[cfg(feature = "desktop-tests")]
@@ -540,7 +583,11 @@ impl Messenger {
         if self.appearance == value {
             return;
         }
-        if let Err(e) = value.save() {
+        #[cfg(feature = "desktop-tests")]
+        let persist = !self.preview;
+        #[cfg(not(feature = "desktop-tests"))]
+        let persist = true;
+        if persist && let Err(e) = value.save() {
             self.error = Some(e);
             cx.notify();
             return;
@@ -793,9 +840,198 @@ impl Messenger {
             })
     }
 
-    pub(super) fn appearance_panel(&self, cx: &Context<Self>) -> Div {
+    fn bubble_controls(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        use component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+        let mut group = drawer::form_group();
+        for (i, label) in [(0, tr::incoming_messages()), (2, tr::my_messages())] {
+            let (bg, fg) = self.appearance.bubble_colors(i == 2);
+            let a = luminance(rgb24(bg)) + 0.05;
+            let b = luminance(rgb24(fg)) + 0.05;
+            let hint = if a.max(b) / a.min(b) < 4.5 {
+                tr::low_text_contrast()
+            } else {
+                ""
+            };
+            let mut row = drawer::form_row().child(drawer::form_label(label, hint));
+            for (key, caption, color) in [
+                (i, tr::background_color(), bg),
+                (i + 1, tr::text_color(), fg),
+            ] {
+                let owner = cx.weak_entity();
+                let state = w.use_keyed_state(
+                    ("bubble-color", key),
+                    cx,
+                    |w, cx: &mut Context<ColorPickerState>| {
+                        cx.subscribe_in(
+                            &cx.entity(),
+                            w,
+                            move |_, _, event: &ColorPickerEvent, w, cx| {
+                                let ColorPickerEvent::Change(value) = event;
+                                let _ = owner.update(cx, |v, cx| {
+                                    let mut prefs = v.appearance.clone();
+                                    prefs.bubbles[key] = value.map(|h| rgb24(h.to_rgb()));
+                                    v.change_appearance(prefs, w, cx);
+                                });
+                            },
+                        )
+                        .detach();
+                        ColorPickerState::new(w, cx).default_value(color)
+                    },
+                );
+                if !state.read(cx).is_open()
+                    && state.read(cx).value().map(|h| rgb24(h.to_rgb())) != Some(rgb24(color))
+                {
+                    state.update(cx, |v, cx| v.set_value(color, w, cx));
+                }
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_sm()
+                        .child(if key == i {
+                            tr::background_color()
+                        } else {
+                            tr::text()
+                        })
+                        .child(
+                            div().id(("color-control", key)).test_support().child(
+                                ColorPicker::new(&state)
+                                    .accessibility_label(format!("{label} · {caption}"))
+                                    .featured_colors(
+                                        [
+                                            0xffffff, 0x101010, 0x0064ce, 0xedffd9, 0x15522f,
+                                            0xfce6ea, 0x202c38,
+                                        ]
+                                        .map(|c| rgb(c).into())
+                                        .to_vec(),
+                                    ),
+                            ),
+                        ),
+                );
+            }
+            if i > 0 {
+                group = group.child(drawer::separator())
+            }
+            group = group.child(row);
+        }
+        group
+    }
+
+    fn theme_picker(&self, cx: &Context<Self>) -> Div {
+        let themes = [
+            (Mode::System, tr::system_mode()),
+            (Mode::Light, tr::light()),
+            (Mode::Dark, tr::dark()),
+        ];
+        drawer::form_group().child(
+            div()
+                .id("theme-choice")
+                .test_support()
+                .flex()
+                .gap_3()
+                .py_2()
+                .children(themes.into_iter().enumerate().map(|(i, (mode, name))| {
+                    let selected = mode == self.appearance.mode;
+                    let dark = mode == Mode::Dark;
+                    let pane = if dark { 0x292a30 } else { 0xffffff };
+                    let sidebar = if mode == Mode::Light {
+                        0xe8ecf3
+                    } else {
+                        0x1e222b
+                    };
+                    let sample = div()
+                        .w(px(60.))
+                        .h(px(37.))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .flex()
+                        .shadow_sm()
+                        .bg(rgb(pane))
+                        .child(div().w(px(20.)).bg(rgb(sidebar)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_1()
+                                .p_1()
+                                .child(div().w(px(24.)).h(px(8.)).rounded_full().bg(rgb(if dark {
+                                    0x54565e
+                                } else {
+                                    0xdde1e7
+                                })))
+                                .child(
+                                    div()
+                                        .self_end()
+                                        .w(px(19.))
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(rgb(0x2989ee)),
+                                ),
+                        );
+                    div()
+                        .id(("theme-option", i))
+                        .test_support()
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(name)
+                        .aria_selected(selected)
+                        .cursor_pointer()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(116.))
+                        .rounded(px(12.))
+                        .focus_visible(|d| d.bg(appearance::media_outline()))
+                        .child(
+                            div()
+                                .p(px(2.))
+                                .rounded(px(14.))
+                                .border_2()
+                                .border_color(if selected { tone(0x2484e8) } else { rgba(0) })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_center()
+                                        .items_center()
+                                        .h(px(55.))
+                                        .rounded(px(10.))
+                                        .bg(linear_gradient(
+                                            135.,
+                                            linear_color_stop(rgb(0x21c1fc), 0.),
+                                            linear_color_stop(rgb(0x0449b5), 1.),
+                                        ))
+                                        .hover(|d| d.opacity(0.85))
+                                        .child(sample),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_center()
+                                .text_sm()
+                                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                .child(name),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.change_appearance(
+                                Appearance {
+                                    mode,
+                                    ..v.appearance.clone()
+                                },
+                                w,
+                                cx,
+                            )
+                        }))
+                })),
+        )
+    }
+
+    pub(super) fn appearance_panel(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let current = &self.appearance;
         let contrast = tr::increase_contrast();
+        let colors = self.bubble_controls(w, cx);
         use component::tab::{Tab, TabBar};
         let group =
             |id: &'static str, title: &'static str, choices: [(&'static str, Appearance); 3]| {
@@ -826,6 +1062,27 @@ impl Messenger {
         div()
             .flex()
             .flex_col()
+            .child(drawer::heading(tr::theme()).pt_0())
+            .child(self.theme_picker(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(drawer::heading(tr::messages()).py_0())
+                    .child(
+                        Button::new("reset-colors")
+                            .compact()
+                            .ghost()
+                            .disabled(current.bubbles == [None; 4])
+                            .label(tr::reset_colors())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let mut prefs = v.appearance.clone();
+                                prefs.bubbles = [None; 4];
+                                v.change_appearance(prefs, w, cx);
+                            })),
+                    ),
+            )
             .child(
                 self.message_preview(cx)
                     .rounded(px(12.))
@@ -833,6 +1090,7 @@ impl Messenger {
                     .border_color(appearance::surface_border())
                     .py(px(4.)),
             )
+            .child(colors.mt(px(6.)))
             .child(
                 drawer::form_group()
                     .mt(px(6.))
@@ -854,25 +1112,6 @@ impl Messenger {
                                 self.appearance.readers as usize,
                             )),
                     )
-                    .child(drawer::separator())
-                    .child(group(
-                        "theme-choice",
-                        tr::theme(),
-                        [
-                            (tr::light(), Mode::Light),
-                            (tr::dark(), Mode::Dark),
-                            (tr::system_mode(), Mode::System),
-                        ]
-                        .map(|(label, mode)| {
-                            (
-                                label,
-                                Appearance {
-                                    mode,
-                                    ..current.clone()
-                                },
-                            )
-                        }),
-                    ))
                     .child(drawer::separator())
                     .child(group(
                         "width-choice",
@@ -969,6 +1208,60 @@ mod tests {
 
     #[cfg(feature = "desktop-tests")]
     #[test]
+    fn color_picker_updates_only_its_bubble_and_survives_theme_changes() {
+        use super::component::color_picker::{ColorPickerEvent, ColorPickerState};
+        use super::{Messenger, Panel};
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let pickers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let states = pickers.clone();
+        let _watch = app.update(|cx| {
+            cx.observe_new::<ColorPickerState>(move |_, _, cx| {
+                states.borrow_mut().push(cx.entity());
+            })
+        });
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.in_settings = true;
+            v.preview = true;
+            v.panel = Panel::Appearance;
+            v.appearance = Appearance::default();
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(952.), gpui_kit::px(676.)));
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("color-control", 2usize), cx);
+            w.render_frame(cx);
+        });
+        cx.update(|_, cx| {
+            let states = pickers.borrow();
+            assert_eq!(states.len(), 4);
+            assert!(states[2].read(cx).is_open());
+            states[2].update(cx, |v, cx| {
+                v.set_open(false, cx);
+                cx.emit(ColorPickerEvent::Change(Some(
+                    gpui_kit::rgb(0xedffd9).into(),
+                )));
+            });
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("theme-option", 2usize), cx);
+            w.render_frame(cx);
+        });
+        cx.update(|_, cx| {
+            let prefs = &view.read(cx).appearance;
+            assert!(prefs.mode == Mode::Dark);
+            assert_eq!(super::light_tone(0x14689e), super::rgb(0x14689e));
+            assert_eq!(prefs.bubbles, [None, None, Some(0xedffd9), None]);
+        });
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
     fn wallpaper_palette_opens_on_demand() {
         use super::{Messenger, Panel};
         use gpui_kit::{TestAppContext, test::TestWindowExt};
@@ -985,6 +1278,15 @@ mod tests {
         });
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(816.), gpui_kit::px(566.)));
         cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.scroll(
+                "info-panel",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-460.),
+                )),
+                cx,
+            );
             w.render_frame(cx);
             assert!(
                 w.find("wallpaper-ink").bounds().bottom() <= w.find("info-panel").bounds().bottom(),
@@ -1040,6 +1342,30 @@ mod tests {
     }
 
     #[test]
+    fn bubble_colors_are_independent_and_old_preferences_still_load() {
+        let mut settings = Appearance::load(br#"{"language":"ru"}"#).unwrap();
+        assert_eq!(settings.bubbles, [None; 4]);
+        settings.bubbles = [
+            Some(0xffcc88),
+            Some(0x39290b),
+            Some(0x144098),
+            Some(0xeeeeff),
+        ];
+        let saved = Appearance::load(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved.bubble_colors(false),
+            (super::rgb(0xffcc88), super::rgb(0x39290b))
+        );
+        assert_eq!(
+            saved.bubble_colors(true),
+            (super::rgb(0x144098), super::rgb(0xeeeeff))
+        );
+        settings.bubbles = [Some(0x101010), None, Some(0xfafafa), None];
+        assert_eq!(settings.bubble_colors(false).1, super::rgb(0xffffff));
+        assert_eq!(settings.bubble_colors(true).1, super::rgb(0x101010));
+    }
+
+    #[test]
     fn appearance_round_trip_and_dark_text_contrast() {
         let settings = Appearance {
             high_contrast: true,
@@ -1064,22 +1390,13 @@ mod tests {
             pattern: super::Pattern::Waves,
             background: super::Palette::Lilac,
             ink: super::Palette::Mint,
+            bubbles: [None; 4],
         };
         assert!(
             serde_json::from_slice::<Appearance>(&serde_json::to_vec(&settings).unwrap()).unwrap()
                 == settings
         );
-        fn luminance(c: u32) -> f64 {
-            let linear = |x: u32| {
-                let v = (x & 255) as f64 / 255.;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c >> 16) + 0.7152 * linear(c >> 8) + 0.0722 * linear(c)
-        }
+        use super::luminance;
         assert!(Appearance::default().pattern == super::Pattern::Solid);
         for night in [false, true] {
             for contrast in [false, true] {

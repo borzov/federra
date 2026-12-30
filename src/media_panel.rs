@@ -161,7 +161,8 @@ impl Messenger {
     }
 
     pub(super) fn record(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy
+        if self.current_call().is_some()
+            || self.busy
             || self.connection == Some(Connection::Expired)
             || self.session.is_none()
             || self.current.is_none()
@@ -258,27 +259,19 @@ impl Messenger {
         }
     }
 
-    pub(super) fn preview_button(
+    pub(super) fn preview_label(
         &self,
         post: &Post,
         kind: MediaKind,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let event = post.id.clone();
+    ) -> (&'static [u8], &'static str) {
         let image = matches!(kind, MediaKind::Photo | MediaKind::Sticker);
-        let (icon, label) = if kind == MediaKind::Voice {
-            self.voice_action(&event)
+        if kind == MediaKind::Voice {
+            self.voice_action(&post.id)
         } else if image {
-            (include_bytes!("icons/eye.svg").as_slice(), tr::open())
+            (include_bytes!("icons/eye.svg"), tr::open())
         } else {
-            (
-                include_bytes!("icons/play.svg").as_slice(),
-                tr::open_in_player(),
-            )
-        };
-        actions::menu_item(("preview", index), icon, label)
-            .on_click(cx.listener(move |v, _, w, cx| v.open_media(event.clone(), kind, w, cx)))
+            (include_bytes!("icons/play.svg"), tr::open_in_player())
+        }
     }
 
     pub(super) fn open_media(
@@ -310,7 +303,14 @@ impl Messenger {
             cx,
             move || {
                 use std::io::Write;
-                let data = request.download(s.clone(), room.id, event, false)?;
+                let data = request
+                    .download(s.clone(), room.id, event, false)
+                    .map_err(|error| match error {
+                        ChatError::Attachment | ChatError::Download if kind == MediaKind::Voice => {
+                            ChatError::VoiceDownload
+                        }
+                        other => other,
+                    })?;
                 if image {
                     let data = element_native::display_photo(&data)?;
                     return Ok((
@@ -319,14 +319,12 @@ impl Messenger {
                         None,
                     ));
                 }
-                if kind == MediaKind::Voice {
-                    if let Some(clip) = playback::Clip::decode(&data) {
-                        return Ok((None, None, Some(clip)));
-                    }
-                    // Never pass a rejected Opus voice clip to an external application.
-                    if data.starts_with(b"OggS") && data.get(28..36) == Some(b"OpusHead") {
-                        return Err(ChatError::Attachment);
-                    }
+                if kind == MediaKind::Voice
+                    && !data.starts_with(b"ID3")
+                    && !data.starts_with(&[0xff, 0xfb])
+                {
+                    let clip = playback::Clip::decode(data).ok_or(ChatError::VoiceFormat)?;
+                    return Ok((None, None, Some(clip)));
                 }
                 let suffix = player_suffix(kind, &data)?;
                 let mut file = s.playback_file(suffix)?;

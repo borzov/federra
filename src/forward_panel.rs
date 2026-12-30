@@ -394,6 +394,7 @@ mod tests {
                 alerts: element_native::Alerts::Default,
                 topic: None,
                 preview: None,
+                latest_event: None,
                 latest: 0,
             };
             view.rooms = vec![

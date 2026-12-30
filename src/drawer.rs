@@ -2,25 +2,7 @@ use super::*;
 
 pub(super) const WIDTH: f32 = 386.;
 
-pub(super) fn matrix_to_url(id: &str) -> Option<String> {
-    let trimmed = id.trim();
-    if trimmed.is_empty()
-        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
-        || !trimmed.contains(':')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let mut encoded = String::with_capacity(trimmed.len() + 4);
-    for b in trimmed.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
-            encoded.push(b as char);
-        } else {
-            encoded.push_str(&format!("%{:02X}", b));
-        }
-    }
-    Some(format!("https://matrix.to/#/{encoded}"))
-}
+pub(super) use element_native::matrix_to_url;
 
 pub(super) fn matrix_id(
     text: String,
@@ -134,17 +116,15 @@ pub(super) fn separator() -> Div {
 }
 
 pub(super) fn settings_card(d: Div) -> Div {
-    d.bg(tone(0xffffff))
-        .border_1()
-        .border_color(rgba(if appearance::dark() {
-            0xffffff12
-        } else {
-            0x0000000c
-        }))
-        .rounded(px(12.))
-        .px(px(13.))
-        .py_2()
-        .text_size(rems(1.))
+    d.bg(rgb(if appearance::dark() {
+        0x313237
+    } else {
+        0xefeff1
+    }))
+    .rounded(px(14.))
+    .px(px(13.))
+    .py_2()
+    .text_size(rems(1.))
 }
 
 pub(super) fn form_group() -> Div {
@@ -194,28 +174,18 @@ pub(super) fn title_row(height: Pixels) -> Div {
     area
 }
 
-pub(super) fn settings_title(title: impl Into<SharedString>) -> Div {
-    title_area().px(px(18.)).child(
-        div()
-            .truncate()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(rems(15. / 13.))
-            .child(title.into()),
-    )
-}
-
 pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .w(px(210.))
+        .w(px(222.))
         .flex_none()
         .h_full()
-        .bg(linear_gradient(
-            150.,
-            linear_color_stop(tone(0xf3f1f3), 0.),
-            linear_color_stop(tone(0xe7ebf3), 1.),
-        ))
+        .bg(rgb(if appearance::dark() {
+            0x1a1b1e
+        } else {
+            0xffffff
+        }))
         .border_r_1()
         .border_color(appearance::surface_border())
         .px(px(10.))
@@ -240,9 +210,7 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
 
 pub(super) fn settings_item(
     id: impl Into<ElementId>,
-    icon: &'static [u8],
     label: &'static str,
-    color: u32,
     active: bool,
 ) -> Stateful<Div> {
     div()
@@ -253,32 +221,68 @@ pub(super) fn settings_item(
         .tab_index(0)
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(10.))
         .px_2()
-        .py(px(5.))
-        .rounded(px(7.))
+        .py(px(6.))
+        .rounded(px(10.))
         .cursor_pointer()
         .border_1()
         .border_color(rgba(0))
-        .focus_visible(|d| d.border_color(tone(if active { 0xffffff } else { 0x2484e8 })))
+        .focus_visible(|d| d.border_color(tone(0x2484e8)))
         .when(active, |d| {
-            d.bg(rgb(0x147ef6))
-                .text_color(rgb(0xffffff))
-                .font_weight(FontWeight::MEDIUM)
+            d.bg(rgb(if appearance::dark() {
+                0x36383e
+            } else {
+                0xe5e6e9
+            }))
+            .font_weight(FontWeight::SEMIBOLD)
         })
-        .when(!active, |d| d.hover(|d| d.bg(tone(0xeff4f9))))
+        .when(!active, |d| d.hover(|d| d.bg(appearance::subtle_fill())))
+}
+
+pub(super) fn settings_icon(icon: &'static [u8], color: u32) -> Div {
+    div()
+        .size(px(23.))
+        .flex_none()
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgb(color), 0.),
+            linear_color_stop(rgb(color).blend(rgba(0x0000001a)), 1.),
+        ))
+        .child(svg().data(icon).size(px(16.)).text_color(rgb(0xffffff)))
+}
+
+pub(super) fn identity(photo: Div, title: &str, detail: &str) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(photo.size(px(36.)).text_base().flex_none())
         .child(
             div()
-                .size(px(22.))
-                .flex_none()
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(color))
-                .child(svg().data(icon).size(px(16.)).text_color(rgb(0xffffff))),
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(rems(12. / 13.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(tone(0x697383))
+                        .child(detail.to_owned()),
+                ),
         )
-        .child(div().flex_1().min_w_0().child(label))
 }
 
 fn matches_shortcut(label: &str, key: &str, query: &str) -> bool {
@@ -322,11 +326,11 @@ impl Messenger {
             .px_2()
             .h(px(31.))
             .flex_none()
-            .rounded(px(8.))
+            .rounded_full()
             .text_size(rems(1.))
             .bg(tone(0xffffff))
             .border_1()
-            .border_color(appearance::surface_border())
+            .border_color(rgba(0))
             .in_focus(|d| d.border_color(tone(0x2484e8)).bg(tone(0xffffff)))
             .child(
                 svg()
@@ -523,7 +527,7 @@ impl Messenger {
             Panel::Backup => (tr::key_backup(), self.account_panel(cx).into_any_element()),
             Panel::Appearance => (
                 tr::appearance(),
-                self.appearance_panel(cx).into_any_element(),
+                self.appearance_panel(w, cx).into_any_element(),
             ),
             Panel::Notifications => (
                 tr::notifications_title(),
@@ -557,6 +561,15 @@ impl Messenger {
             .absolute()
             .inset_0()
             .flex()
+            // Leave the room list interactive beside a read-only inspector.
+            .when(
+                docked && !self.in_settings && self.can_leave_room_info(),
+                |d| {
+                    d.left(px(self
+                        .appearance
+                        .sidebar_width(w.viewport_size().width.into())))
+                },
+            )
             .when(!docked, |d| d.flex_row_reverse())
             .when(self.in_settings, |d| d.child(self.settings_sections(cx)))
             .occlude()
@@ -606,10 +619,16 @@ impl Messenger {
                             .gap_2()
                             .h(px(if docked { 54. } else { 60. }))
                             .when(self.in_settings, |d| {
-                                d.h(px(55.))
+                                d.h(px(57.))
                                     .px(px(18.))
                                     .relative()
                                     .child(div().absolute().inset_0().child(title_area()))
+                                    .when(
+                                        !sheet
+                                            && !(section == Panel::Devices
+                                                && self.devices.has_selection()),
+                                        |d| d.child(self.settings_navigation(cx)),
+                                    )
                             })
                             .flex_none()
                             .when(!self.in_settings, |d| d.border_b_1())
@@ -649,7 +668,7 @@ impl Messenger {
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_lg()
-                                    .when(self.in_settings, |d| d.text_size(rems(15. / 13.)))
+                                    .when(self.in_settings, |d| d.text_size(rems(17. / 13.)))
                                     .child(title),
                             )
                             .when(!self.in_settings, |d| {
@@ -673,7 +692,7 @@ impl Messenger {
                             .id(SharedString::from(format!("drawer-content-{title}")))
                             .flex_1()
                             .min_h_0()
-                            .when(self.in_settings, |d| d.max_w(px(620.)))
+                            .when(self.in_settings, |d| d.max_w(px(760.)))
                             .overflow_y_scroll()
                             .when(section == Panel::Manage, |d| {
                                 d.track_scroll(&self.manager.scroll)
@@ -750,6 +769,14 @@ impl Messenger {
         if self.busy || self.panel == panel {
             return;
         }
+        if self.in_settings {
+            let current = self.manager.from_settings.unwrap_or(self.panel);
+            self.settings_history.leave(settings::Section::App(current));
+        }
+        self.show_section(panel, w, cx);
+    }
+
+    pub(super) fn show_section(&mut self, panel: Panel, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.panel, Panel::Backup | Panel::Devices | Panel::Manage) {
             self.close_drawer(w, cx);
         }
@@ -781,13 +808,19 @@ impl Messenger {
         } else {
             String::new()
         };
-        let mut sections = if self.in_settings {
-            settings_sidebar(&self.search, cx)
-        } else {
-            div().flex().flex_col()
-        };
+        let mut sections = div()
+            .flex()
+            .flex_col()
+            .when(self.in_settings, |d| d.gap(px(2.)));
         let mut found = false;
         for (panel, id, icon, label, keywords) in [
+            (
+                Panel::Account,
+                "settings-account",
+                &include_bytes!("icons/user.svg")[..],
+                tr::account(),
+                tr::profile_sign_out(),
+            ),
             (
                 Panel::General,
                 "general",
@@ -824,13 +857,6 @@ impl Messenger {
                 tr::commands(),
             ),
             (
-                Panel::Account,
-                "settings-account",
-                &include_bytes!("icons/user.svg")[..],
-                tr::account(),
-                tr::profile_sign_out(),
-            ),
-            (
                 Panel::Devices,
                 "devices",
                 include_bytes!("icons/monitor-smartphone.svg"),
@@ -853,9 +879,6 @@ impl Messenger {
             }
             found = true;
             let item = if self.in_settings {
-                if panel == Panel::Account && query.is_empty() {
-                    sections = sections.child(separator().my_2());
-                }
                 let active = self.panel == panel
                     || self.panel == Panel::Manage && self.manager.from_settings == Some(panel);
                 let color = match panel {
@@ -868,7 +891,26 @@ impl Messenger {
                     Panel::Backup => 0xe59a25,
                     _ => 0x308be9,
                 };
-                settings_item(id, icon, label, color, active)
+                let item = settings_item(id, label, active);
+                if panel == Panel::Account {
+                    let account = self
+                        .session
+                        .as_ref()
+                        .map(|s| s.device_label())
+                        .unwrap_or_default();
+                    let user = account.split(" · ").next().unwrap_or_default();
+                    let name = self
+                        .settings_name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(label);
+                    let initial = name.chars().take(1).collect::<String>().to_uppercase();
+                    item.mb_2()
+                        .child(identity(self.profile_photo(initial, cx), name, user))
+                } else {
+                    item.child(settings_icon(icon, color))
+                        .child(div().flex_1().min_w_0().child(label))
+                }
             } else {
                 if panel == Panel::Appearance {
                     sections = sections.child(heading(tr::application()));
@@ -883,60 +925,25 @@ impl Messenger {
                     .on_click(cx.listener(move |v, _, w, cx| v.select_section(panel, w, cx))),
             );
         }
-        sections.when(!found, |d| {
+        let sections = sections.when(!found, |d| {
             d.child(
                 div()
                     .px_2()
                     .text_color(tone(0x536980))
                     .child(tr::no_search_results()),
             )
-        })
-    }
-
-    fn profile_card(&self, cx: &Context<Self>) -> Div {
-        let account = self
-            .session
-            .as_ref()
-            .map(|s| s.device_label())
-            .unwrap_or_default();
-        let user = account.split(" · ").next().unwrap_or_default();
-        let name = self.settings_name.as_deref().unwrap_or_else(|| {
-            user.trim_start_matches('@')
-                .split(':')
-                .next()
-                .unwrap_or(user)
         });
-        let initial = name.chars().take(1).collect::<String>().to_uppercase();
-        form_group().child(
-            form_row()
-                .py(px(9.))
-                .child(self.profile_photo(initial, cx).size(px(42.)).flex_none())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(name.to_string()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(rems(12. / 13.))
-                                .text_color(tone(0x697383))
-                                .child(user.to_owned()),
-                        ),
-                )
-                .child(
-                    Button::new("edit-profile")
-                        .label(tr::edit_dialog())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            v.manage(element_native::Manage::Profile, String::new(), w, cx)
-                        })),
-                ),
-        )
+        if self.in_settings {
+            settings_sidebar(&self.search, cx).child(
+                div()
+                    .id("settings-list")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(sections),
+            )
+        } else {
+            sections
+        }
     }
 
     fn general_panel(&self, cx: &Context<Self>) -> Div {
@@ -1013,10 +1020,18 @@ impl Messenger {
                 v.change_appearance(value, w, cx)
             }));
         let app = form_group()
-            .child(form_row().child(tr::language()).child(language))
-            .child(separator());
+            .child(
+                form_row()
+                    .child(img(account::app_icon()).size(px(34.)).rounded(px(8.)))
+                    .child(form_label(
+                        "Federra",
+                        format!("{} {}", tr::version(), env!("CARGO_PKG_VERSION")),
+                    )),
+            )
+            .child(separator())
+            .child(form_row().child(tr::language()).child(language));
         #[cfg(target_os = "macos")]
-        let app = app.child(
+        let app = app.child(separator()).child(
             form_row().child(tr::open_at_login()).child(
                 Button::new("login-items")
                     .compact()
@@ -1032,12 +1047,6 @@ impl Messenger {
                         }
                     })),
             ),
-        );
-        #[cfg(not(target_os = "macos"))]
-        let app = app.child(
-            form_row()
-                .child(tr::version())
-                .child(env!("CARGO_PKG_VERSION")),
         );
         div()
             .flex()
@@ -1103,7 +1112,17 @@ impl Messenger {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(self.profile_card(cx))
+                .child(
+                    form_group().child(
+                        form_row().child(tr::my_profile()).child(
+                            Button::new("edit-profile")
+                                .label(tr::edit_dialog())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.manage(element_native::Manage::Profile, String::new(), w, cx)
+                                })),
+                        ),
+                    ),
+                )
                 .child(
                     form_group()
                         .child(
@@ -1265,14 +1284,16 @@ impl Messenger {
                     )
                 }),
         )
-        .child(
-            div()
-                .text_center()
-                .pt_3()
-                .text_xs()
-                .text_color(tone(0x718196))
-                .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
-        )
+        .when(!self.in_settings, |d| {
+            d.child(
+                div()
+                    .text_center()
+                    .pt_3()
+                    .text_xs()
+                    .text_color(tone(0x718196))
+                    .child(concat!("Federra ", env!("CARGO_PKG_VERSION"))),
+            )
+        })
     }
 }
 
@@ -1394,16 +1415,31 @@ mod window_tests {
             assert!(incoming.bottom() < outgoing.top());
             assert!(incoming.left() < outgoing.left() && incoming.right() < outgoing.right());
             assert!(delivery.right() <= outgoing.right() && delivery.bottom() <= outgoing.bottom());
+            for i in 0usize..4 {
+                let control = w.find(("color-control", i)).bounds();
+                assert!(control.left() >= area.left() && control.right() <= area.right());
+            }
             for id in [
                 "theme-choice",
+                "width-choice",
                 "font-choice",
                 "message-font",
-                "width-choice",
             ] {
+                if w.find(id).bounds().bottom() > area.bottom() {
+                    w.scroll(
+                        "info-panel",
+                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                            gpui_kit::px(0.),
+                            gpui_kit::px(-240.),
+                        )),
+                        cx,
+                    );
+                    w.render_frame(cx);
+                }
                 let segment = w.find(id).bounds();
                 assert!(segment.left() >= area.left() && segment.right() <= area.right());
                 assert!(
-                    segment.bottom() <= area.bottom(),
+                    segment.top() >= area.top() && segment.bottom() <= area.bottom(),
                     "{id}: {segment:?} {area:?}"
                 );
             }
@@ -1455,6 +1491,12 @@ mod window_tests {
                     );
                     assert!(w.try_find("general").is_some());
                     w.click("settings-account", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find("blocked-users").is_some());
+                    w.click("settings-back", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find("blocked-users").is_none());
+                    w.click("settings-next", cx);
                     w.render_frame(cx);
                     assert!(w.try_find("blocked-users").is_some());
                     w.click("general", cx);

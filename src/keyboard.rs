@@ -169,6 +169,11 @@ impl Messenger {
             w.prevent_default();
             return;
         }
+        if self.profile_key(&lower, primary && m.shift && !m.alt, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.group_editing() {
             if event.keystroke.key == "escape" && !event.is_held {
                 self.cancel_group_edit(w, cx);

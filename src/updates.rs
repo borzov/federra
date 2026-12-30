@@ -2,6 +2,25 @@
 use super::*;
 
 impl Messenger {
+    pub(super) fn watch_drafts(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_watch.is_some() {
+            return;
+        }
+        let mut status = session.draft_status();
+        self.draft_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            while status.changed().await.is_ok() {
+                if this.update_in(cx, |_, _, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
     pub(super) fn listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let feed = session.sync_feed();
@@ -242,6 +261,7 @@ impl Messenger {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let epoch = self.account_epoch;
         let client = session.clone();
         let task = cx.background_spawn(async move {
             let needed = client.needs_recovery();
@@ -254,7 +274,8 @@ impl Messenger {
         cx.spawn_in(window, async move |this, cx| {
             let (needed, trusted) = task.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                if epoch != v.account_epoch
+                    || !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
                     || v.connection == Some(Connection::Expired)
                 {
                     return;
@@ -548,6 +569,7 @@ mod tests {
                         cleared_copy.store(true, std::sync::atomic::Ordering::SeqCst);
                     },
                 );
+                assert!(v.changing_account);
                 v.connection = Some(Connection::Expired);
             });
         });
@@ -555,8 +577,23 @@ mod tests {
         cx.update(|_, cx| {
             let v = view.read(cx);
             assert!(!v.busy);
+            assert!(!v.changing_account);
             assert!(cleared.load(std::sync::atomic::Ordering::SeqCst));
         });
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.connection = Some(Connection::Online);
+                v.run(
+                    w,
+                    cx,
+                    || Ok(()),
+                    |_, _, _, _| panic!("old generation applied"),
+                );
+                v.account_epoch += 2;
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).busy));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Общая логика Federra 0.1.8
+# Общая логика Federra 0.2.0
 
 GPUI Kit на macOS и Windows вызывает библиотеку `element_native` напрямую.
 SwiftUI получает тот же контракт через UniFFI. При подключении Android нужно
@@ -7,9 +7,9 @@ SwiftUI получает тот же контракт через UniFFI. При 
 
 | Правило | Rust | Десктоп | iOS | Проверка |
 | --- | --- | --- | --- | --- |
-| Отбор чатов | `rooms::room_matches_filter` | `view.rs` | `Inbox.visibleRooms` | `room_filter_visibility`, `ordered_room_ids`, `testOrderedRoomIDs` |
-| Поиск названия | `rooms::room_title_matches` | `filtered_chats` | `Inbox.visibleRooms` | `room_search_examples`, `testOrderedRoomIDs` |
-| Допуск отправки и очистка черновика | `drafts::can_submit`, `submission_matches` | `actions.rs` | `Messenger.swift` | `submission_snapshot`, `offline_reply_survives_restart_and_cancel_removes_only_its_target`, `testOrderedRoomIDs` |
+| Отбор чатов | `rooms::room_matches_filter` | `view.rs` | `ChatListFilter.visibleRooms` | `room_filter_visibility`, `ordered_room_ids`, `testOrderedRoomIDs` |
+| Поиск названия | `rooms::room_title_matches` | `filtered_chats` | `ChatListFilter.visibleRooms` | `room_search_examples`, `testOrderedRoomIDs` |
+| Допуск отправки и очистка черновика | `drafts::can_submit`, `submission_matches` | `actions.rs` | `Messenger.swift` | `submission_snapshot`, `offline_reply_survives_restart_and_cancel_removes_only_its_target`, `testMatchingAndFilterCost` |
 | Привязка уведомления к сессии | `notifications::notice_matches` | `follow_notice` | `NoticeRoute.matches` | `route_is_account_scoped`, `testNotificationMustBelongToActiveAccount` |
 
 Оба клиента передают признаки комнаты без копирования истории. Порядок задаёт
@@ -17,12 +17,23 @@ SwiftUI получает тот же контракт через UniFFI. При 
 и избранным. Неизвестная вкладка ведёт себя как первая. Приглашения видны даже
 в архиве и пространствах. Смена аккаунта сбрасывает вкладку. Поиск обрезает
 пробелы по краям запроса, использует NFC и нижний регистр, различает е и ё.
-Индекс сообщений, серверный поиск, папки десктопа и жесты iOS остаются прежними.
+В обоих клиентах ручная отметка `Chat.marked_unread` включает чат в «Новые»
+даже при нулевом счётчике. Папки исключают приглашения, архив и пространства.
+Сверка порядка по ID есть в `ordered_room_ids`, `testManualMarkDoesNotReplaceUnreadCount`
+и `testFoldersAndAccountReset`. Для прочтения свайпом iOS передаёт `latest_event`
+из показанной строки. При смене последнего события ядро отклоняет устаревшую отметку.
 
 Очередь SDK хранит идентификатор транзакции для повтора. Клиенты владеют
 состоянием ввода, проверяют текущий контекст и передают в ядро отправленный
 и текущий текст с целью ответа или правки. Смена текста или цели сохраняет
-новый черновик. Отбор и устранение повторов уведомлений остаются в Rust.
+новый черновик. При повторном вводе того же текста клиенты различают редакции.
+Очередь записи хранит последнее изменение для каждой комнаты и ветки. Если
+запись или очистка не удалась, ошибка остаётся до успешного повтора или новой
+записи по тому же ключу. Смена профиля ждёт окончания записи в фоновом потоке.
+Данные, которые не удалось записать до закрытия приложения, останутся только
+в памяти текущего процесса.
+
+Отбор и устранение повторов уведомлений остаются в Rust.
 Десктоп скрывает текст при блокировке, iOS может полностью подавлять показ.
 Привязанное к аккаунту событие требует совпадения метки. Обычная ссылка без
 метки не даёт разрешения на вступление в комнату. На iOS при отсутствии события

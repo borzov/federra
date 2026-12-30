@@ -1,6 +1,6 @@
 //! Account, recovery and destructive action confirmation panels.
 use super::*;
-use gpui_kit::base::Disableable;
+use gpui_kit::{base::Disableable, component::Sizable};
 
 mod deletion;
 pub(crate) mod login;
@@ -231,12 +231,14 @@ impl Messenger {
             return;
         };
         let password = self.password.read(cx).value().to_string();
+        if password.is_empty() {
+            return;
+        }
         let token = self
             .registration
             .as_ref()
             .map(|field| field.read(cx).value().to_string());
-        self.password
-            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.clear_login_password(window, cx);
         self.run(
             window,
             cx,
@@ -278,8 +280,7 @@ impl Messenger {
             return;
         };
         self.timed_out = None;
-        self.password
-            .update(cx, |field, cx| field.set_value("", w, cx));
+        self.clear_login_password(w, cx);
         self.run(
             w,
             cx,
@@ -559,7 +560,9 @@ impl Messenger {
             .flex()
             .flex_col()
             .map(|d| {
-                if self.panel == Panel::Backup {
+                if self.panel == Panel::Chats && self.session.is_none() && self.restored {
+                    d.w_full().min_w_0().flex_none()
+                } else if self.panel == Panel::Backup {
                     d.w_full().when(!self.in_settings, |d| d.px_2())
                 } else {
                     d.max_h(relative(0.9))
@@ -998,11 +1001,21 @@ impl Messenger {
         let card = card.when_some(self.privacy.danger.notice(), |d, notice| {
             d.child(div().text_sm().text_color(tone(0xa93324)).child(notice))
         });
-        let card = card.child(div().text_2xl().child(if self.registration.is_some() {
-            crate::tr::create_account_title()
-        } else {
-            crate::tr::sign_in_to_matrix()
-        }));
+        let card = card.child(
+            div()
+                .text_size(px(27.))
+                .font_weight(FontWeight::BOLD)
+                .child(if self.registration.is_some() {
+                    crate::tr::create_account_title()
+                } else if self.sso.is_none()
+                    && self.timed_out.is_none()
+                    && self.target.as_ref().is_some_and(|t| t.password_available())
+                {
+                    tr::login_enter_password()
+                } else {
+                    crate::tr::sign_in_to_matrix()
+                }),
+        );
         if let Some(attempt) = &self.sso {
             let left = attempt.remaining();
             return card
@@ -1059,6 +1072,7 @@ impl Messenger {
                         .child(div().font_weight(FontWeight::MEDIUM).child("Matrix ID"))
                         .child(
                             Input::new(&self.account)
+                                .large()
                                 .disabled(self.busy)
                                 .aria_label("Matrix ID"),
                         ),
@@ -1094,6 +1108,7 @@ impl Messenger {
                 .when(self.manual_server, |d| {
                     d.child(tr::matrix_server()).child(
                         Input::new(&self.server)
+                            .large()
                             .disabled(self.busy)
                             .aria_label(tr::matrix_server()),
                     )
@@ -1102,6 +1117,9 @@ impl Messenger {
                 .child(
                     Button::new("check-server")
                         .primary()
+                        .large()
+                        .rounded(px(12.))
+                        .h(px(44.))
                         .disabled(self.busy)
                         .label(if self.busy {
                             tr::checking_server()
@@ -1177,6 +1195,32 @@ mod tests {
     }
 
     #[test]
+    fn login_layout_adapts_to_window_width() {
+        use gpui_kit::{px, size};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let mut view = Messenger::new(window, cx);
+            view.restored = true;
+            view
+        });
+        for width in [1120., 720., 375.] {
+            cx.simulate_resize(size(px(width), px(630.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let brand = w.find("login-brand").bounds();
+                let action = w.find("check-server").bounds();
+                assert!(action.left() > px(0.) && action.right() < px(width));
+                if width > 760. {
+                    assert!(brand.right() < action.left());
+                } else {
+                    assert!(brand.bottom() < action.top());
+                }
+            });
+        }
+    }
+
+    #[test]
     fn login_requires_server_check_before_password_entry() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
@@ -1207,6 +1251,17 @@ mod tests {
                 "@alice:example.org"
             );
             assert!(window.try_find("check-server").is_some());
+            view.update(cx, |v, cx| {
+                v.terms_accepted = true;
+                v.password.update(cx, |f, cx| {
+                    f.set_value("fixture", window, cx);
+                    f.set_masked(false, window, cx);
+                });
+                v.login_back(window, cx);
+                assert!(!v.terms_accepted);
+                assert!(v.password.read(cx).value().is_empty());
+                assert!(v.password.read(cx).presentation().is_masked());
+            });
         });
     }
 

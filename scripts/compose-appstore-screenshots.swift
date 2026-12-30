@@ -13,28 +13,28 @@ struct Slide {
 
 let enSlides: [Slide] = [
     Slide(
-        source: "docs/screenshots/chat.png",
+        source: "media/screenshots/macos/en/chat.png",
         output: "docs/screenshots/appstore/en-US/01-native-chat.png",
         headline: "Native Matrix messaging for macOS",
         subtitle: "End-to-end encrypted chats, polls, pinned messages, custom folders, and inline voice notes",
         dark: false
     ),
     Slide(
-        source: "docs/screenshots/selection.png",
+        source: "media/screenshots/macos/en/selection.png",
         output: "docs/screenshots/appstore/en-US/02-dark-mode-selection.png",
         headline: "Refined Dark Mode & fast multi-select",
         subtitle: "Select ranges with Shift+Click to copy or delete messages with crisp contrast",
         dark: true
     ),
     Slide(
-        source: "docs/screenshots/search.png",
+        source: "media/screenshots/macos/en/search.png",
         output: "docs/screenshots/appstore/en-US/03-global-search.png",
         headline: "Instant local search across all chats",
         subtitle: "Find conversations, people, messages, and shared files right on your Mac",
         dark: false
     ),
     Slide(
-        source: "docs/screenshots/appearance.png",
+        source: "media/screenshots/macos/en/appearance.png",
         output: "docs/screenshots/appstore/en-US/04-native-settings.png",
         headline: "Designed to feel right at home",
         subtitle: "Native macOS Settings, themes, wallpapers, read receipt styles, and E2EE key backup",
@@ -44,28 +44,28 @@ let enSlides: [Slide] = [
 
 let ruSlides: [Slide] = [
     Slide(
-        source: "docs/screenshots/chat.png",
+        source: "media/screenshots/macos/ru/chat.png",
         output: "docs/screenshots/appstore/ru/01-native-chat.png",
         headline: "Нативный клиент Matrix для macOS",
         subtitle: "Сквозное шифрование, опросы, закреплённые сообщения, папки и голосовые в строке ввода",
         dark: false
     ),
     Slide(
-        source: "docs/screenshots/selection.png",
+        source: "media/screenshots/macos/ru/selection.png",
         output: "docs/screenshots/appstore/ru/02-dark-mode-selection.png",
         headline: "Тёмная тема и быстрое выделение",
         subtitle: "Выбирайте диапазоны сообщений через Shift+Click для копирования или удаления",
         dark: true
     ),
     Slide(
-        source: "docs/screenshots/search.png",
+        source: "media/screenshots/macos/ru/search.png",
         output: "docs/screenshots/appstore/ru/03-global-search.png",
         headline: "Мгновенный локальный поиск по всем чатам",
         subtitle: "Находите чаты, участников, сообщения и файлы прямо на вашем Mac",
         dark: false
     ),
     Slide(
-        source: "docs/screenshots/appearance.png",
+        source: "media/screenshots/macos/ru/appearance.png",
         output: "docs/screenshots/appstore/ru/04-native-settings.png",
         headline: "Нативные настройки и оформление",
         subtitle: "Темы, обои, шрифты, стили отметок прочтения и резервное копирование ключей E2EE",

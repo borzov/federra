@@ -1,7 +1,7 @@
 use super::*;
 
 #[track_caller]
-fn until(mut condition: impl FnMut() -> bool) {
+pub(super) fn until(mut condition: impl FnMut() -> bool) {
     for _ in 0..150 {
         if condition() {
             return;
@@ -44,30 +44,164 @@ pub(super) fn verify_pair(a: &Session, b: &Session) {
         assert!(!left.answer(CheckAnswer::Match));
         until(|| b.sync_feed().pending_device().as_ref() == Some(&from));
         let right = b.verify_device(from.clone(), CheckMode::Emoji).unwrap();
-        if answer != CheckAnswer::Cancel {
-            let CheckState::Compare { symbols, .. } = next(a, &left) else {
-                panic!("no challenge")
-            };
-            assert_eq!(symbols.len(), 7);
-            assert!(
-                matches!(next(b,&right),CheckState::Compare{symbols:remote, ..} if symbols==remote)
-            );
-        }
-        assert!(left.answer(answer));
-        if answer == CheckAnswer::Match {
-            assert!(matches!(next(a, &left), CheckState::Confirmed));
-            assert!(right.answer(answer));
-            assert!(matches!(next(a, &left), CheckState::Done));
-            let mut state = next(b, &right);
-            if matches!(state, CheckState::Confirmed) {
-                state = next(b, &right);
-            }
-            assert!(matches!(state, CheckState::Done));
-            assert_eq!(trusted(), Some(true));
+        compare(a, b, &left, &right, answer);
+        assert_eq!(trusted(), Some(answer == CheckAnswer::Match));
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated local Synapse"]
+fn contact_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::env::var("ELEMENT_TEST_PORT").unwrap().parse().unwrap();
+    let login = |name: &str| {
+        device(
+            port,
+            name,
+            &dir.path().join(name),
+            &uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+    };
+    let a = login("dana");
+    let b = login("erin");
+    wait(&a);
+    wait(&b);
+    let from = a.client.user_id().unwrap().to_string();
+    let to = b.client.user_id().unwrap().to_string();
+    let room = a.start_chat(to.clone(), None).unwrap();
+    until(|| {
+        b.cached_chats()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == room && r.invited)
+    });
+    b.respond_to_invite(room.clone(), true).unwrap();
+    b.enqueue_message(room.clone(), "hello".into(), None)
+        .unwrap();
+    until(|| {
+        a.history(room.clone())
+            .unwrap()
+            .iter()
+            .any(|p| p.body == "hello")
+    });
+    let trusted = |expected| {
+        a.user_verified(to.clone()) == Some(expected)
+            && b.user_verified(from.clone()) == Some(expected)
+    };
+    until(|| trusted(false));
+    assert!(a.verify_user(from.clone()).is_err());
+    for answer in [
+        CheckAnswer::Cancel,
+        CheckAnswer::Mismatch,
+        CheckAnswer::Match,
+    ] {
+        // Exercise the same stack budget as an iOS worker calling through UniFFI.
+        let left = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn_scoped(scope, || a.verify_user(to.clone()).unwrap())
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert!(!left.answer(CheckAnswer::Match));
+        until(|| !b.pending_contacts().is_empty());
+        let request = b.pending_contacts().pop().unwrap();
+        assert_eq!(request.user_id, from);
+        until(|| {
+            b.history(room.clone())
+                .unwrap()
+                .iter()
+                .any(|p| p.id == request.flow_id && p.body == tr::emoji_verification())
+        });
+        let mut stale = request.clone();
+        stale.flow_id.push('!');
+        assert!(b.accept_contact(stale).is_err());
+        if answer == CheckAnswer::Cancel {
+            assert!(left.answer(answer));
+            assert!(matches!(next(&a, &left), CheckState::Cancelled));
+            until(|| b.pending_contacts().is_empty());
+            assert!(b.accept_contact(request).is_err());
         } else {
-            assert!(matches!(next(a, &left), CheckState::Cancelled));
-            assert!(matches!(next(b, &right), CheckState::Cancelled));
+            let right = b.accept_contact(request).unwrap();
+            assert!(b.pending_contacts().is_empty());
+            compare(&a, &b, &left, &right, answer);
         }
+        until(|| trusted(answer == CheckAnswer::Match));
+    }
+
+    // The same physical phone receives pushes for two accounts on this server.
+    let pushers = |s: &Session| {
+        s.runtime
+            .block_on(async {
+                s.client
+                    .send(ruma::api::client::push::get_pushers::v3::Request::new())
+                    .await
+            })
+            .unwrap()
+            .pushers
+            .len()
+    };
+    for s in [&a, &b] {
+        let settings = s.set_delivery(Delivery::Hidden).unwrap();
+        s.register_apns(
+            "https://127.0.0.1:1/_matrix/push/v1/notify".into(),
+            "org.example.test".into(),
+            "dGVzdA==".into(),
+            settings.tag,
+        )
+        .unwrap();
+    }
+    assert_eq!((pushers(&a), pushers(&b)), (1, 1));
+    let tag = b.notice_settings().unwrap().tag;
+    assert!(
+        b.check_notice_target(a.notice_settings().unwrap().tag, room.clone())
+            .is_err()
+    );
+    assert!(
+        b.check_notice_target(tag.clone(), "!absent:localhost".into())
+            .is_err()
+    );
+    b.check_notice_target(tag.clone(), room.clone()).unwrap();
+    assert!(
+        b.apply_notice(&tag, room, "$absent".into(), NoticeAction::Mute)
+            .is_err()
+    );
+    a.logout().unwrap();
+    let other = device(
+        port,
+        "dana",
+        &dir.path().join("other"),
+        &uuid::Uuid::new_v4().to_string(),
+        None,
+    );
+    assert_eq!((pushers(&other), pushers(&b)), (0, 1));
+    b.set_delivery(Delivery::Off).unwrap();
+    assert_eq!(pushers(&b), 0);
+}
+
+fn compare(a: &Session, b: &Session, left: &DeviceCheck, right: &DeviceCheck, answer: CheckAnswer) {
+    if answer != CheckAnswer::Cancel {
+        let CheckState::Compare { symbols, .. } = next(a, left) else {
+            panic!("no challenge")
+        };
+        assert_eq!(symbols.len(), 7);
+        assert!(matches!(next(b,right),CheckState::Compare{symbols:remote, ..} if symbols==remote));
+    }
+    assert!(left.answer(answer));
+    if answer == CheckAnswer::Match {
+        assert!(matches!(next(a, left), CheckState::Confirmed));
+        assert!(right.answer(answer));
+        assert!(matches!(next(a, left), CheckState::Done));
+        let mut state = next(b, right);
+        if matches!(state, CheckState::Confirmed) {
+            state = next(b, right);
+        }
+        assert!(matches!(state, CheckState::Done));
+    } else {
+        assert!(matches!(next(a, left), CheckState::Cancelled));
+        assert!(matches!(next(b, right), CheckState::Cancelled));
     }
 }
 

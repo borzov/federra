@@ -27,30 +27,6 @@ pub(super) struct Pins {
 }
 
 impl Messenger {
-    pub(super) fn pin_action(
-        &self,
-        post: &Post,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let target = post.id.clone();
-        let enable = !post.pinned;
-        actions::menu_item(
-            ("pin", index),
-            include_bytes!("icons/pin.svg"),
-            if enable {
-                crate::tr::pin()
-            } else {
-                crate::tr::unpin()
-            },
-        )
-        .on_click(cx.listener(move |v, _, _, cx| {
-            v.action_menu = None;
-            v.pins.confirm = Some((target.clone(), enable));
-            cx.notify();
-        }))
-    }
-
     pub(super) fn pin_panel(&self, cx: &Context<Self>) -> impl IntoElement {
         let pane = div().bg(tone(0xffffff));
         if let Some((id, enable)) = self.pins.confirm.clone()
@@ -79,7 +55,7 @@ impl Messenger {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .child(one_line(&post.protection.preview(&post.body))),
+                        .child(one_line(&post.protection.chat_preview(&post.body))),
                 )
                 .child(
                     Button::new("cancel-pin")
@@ -131,7 +107,7 @@ impl Messenger {
         let latest = pins.first().map(|p| {
             (
                 p.id.clone(),
-                one_line(&p.protection.preview(&rich_text::displayed(p))),
+                one_line(&p.protection.chat_preview(&rich_text::displayed(p))),
             )
         });
         let expandable = total > 1 || total > count as u64;
@@ -265,8 +241,9 @@ impl Messenger {
                         })
                         .children(pins.into_iter().enumerate().map(|(i, post)| {
                             let target = post.id.clone();
-                            let preview =
-                                one_line(&post.protection.preview(&rich_text::displayed(post)));
+                            let preview = one_line(
+                                &post.protection.chat_preview(&rich_text::displayed(post)),
+                            );
                             div().h(px(34.)).overflow_hidden().child(
                                 Button::new(("jump-pin", i))
                                     .ghost()

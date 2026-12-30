@@ -11,6 +11,26 @@ pub(super) fn check_preferences(
     let change = |action| alice.room_options(id.into(), Some(action)).unwrap();
     let before = alice.room_options(id.into(), None).unwrap();
     assert!(before.can_address && before.can_history);
+    assert!(before.encrypted);
+    assert!(!before.history_rules.iter().any(|r| r == "world_readable"));
+    assert!(
+        alice
+            .room_options(
+                id.into(),
+                Some(RoomChange::History {
+                    visibility: "world_readable".into()
+                })
+            )
+            .is_err()
+    );
+    assert!(before.access_rules.iter().any(|r| r == "knock"));
+    change(RoomChange::Access {
+        rule: "knock".into(),
+    });
+    assert_eq!(bob.room_options(id.into(), None).unwrap().access, "knock");
+    change(RoomChange::Access {
+        rule: before.access.clone(),
+    });
     let address = format!("#room-{}:{}", uuid::Uuid::new_v4(), before.server);
     assert!(matches!(
         bob.room_options(
@@ -73,7 +93,7 @@ pub(super) fn check_preferences(
             .into_iter()
             .find(|c| c.id == id)
             .unwrap();
-        (room.favourite, room.alerts)
+        (room.favourite, room.alerts, room.marked_unread)
     };
     for (flag, mode) in [
         (true, Alerts::Silent),
@@ -82,6 +102,7 @@ pub(super) fn check_preferences(
         (false, Alerts::Default),
     ] {
         alice.set_favourite(id.into(), flag).unwrap();
+        alice.set_unread(id.into(), flag).unwrap();
         if mode == Alerts::Silent {
             alice
                 .apply_notice(
@@ -95,13 +116,13 @@ pub(super) fn check_preferences(
             alice.set_alerts(id.into(), mode).unwrap();
         }
         for _ in 0..10 {
-            if settings(alice) == (flag, mode) {
+            if settings(alice) == (flag, mode, flag) {
                 break;
             }
             wait(alice);
         }
-        assert_eq!(settings(alice), (flag, mode));
-        assert_eq!(settings(bob), (false, Alerts::Default));
+        assert_eq!(settings(alice), (flag, mode, flag));
+        assert_eq!(settings(bob), (false, Alerts::Default, false));
         if mode == Alerts::Silent {
             let feed = alice.sync_feed();
             feed.take_notices(Delivery::Off, None);
@@ -309,11 +330,21 @@ pub(super) fn check_receipts(
         unread() > 0,
         "incoming message should increment the room badge"
     );
+    let marked = || alice.room(room).unwrap().is_marked_unread();
+    alice.set_unread(room.into(), true).unwrap();
+    for _ in 0..10 {
+        if marked() {
+            break;
+        }
+        wait(alice);
+    }
+    assert!(marked());
     assert!(
         alice
             .mark_read(room.into(), "$unknown".into(), ReadVisibility::Public)
             .is_err()
     );
+    assert!(marked(), "a stale receipt must preserve the manual mark");
     alice
         .apply_notice(
             &alice.notice_settings().unwrap().tag,
@@ -323,12 +354,13 @@ pub(super) fn check_receipts(
         )
         .unwrap();
     for _ in 0..10 {
-        if private(alice).as_deref() == Some(event) && unread() == 0 {
+        if private(alice).as_deref() == Some(event) && unread() == 0 && !marked() {
             break;
         }
         wait(alice);
     }
     assert_eq!(private(alice).as_deref(), Some(event));
+    assert!(!marked(), "private read must also clear the manual mark");
     assert_eq!(unread(), 0, "private read must clear the room badge");
     assert!(!read(bob));
     alice

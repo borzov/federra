@@ -3,38 +3,68 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APP_ID=${1:?Usage: $0 <APP_STORE_CONNECT_APP_ID> [VERSION]}
-VERSION=${2:-0.1.10}
+package=$(cargo pkgid --locked)
+package=${package##*#}
+VERSION=${package##*@}
+[[ ${2:-$VERSION} == "$VERSION" ]] || { echo "Expected Cargo version $VERSION" >&2; exit 2; }
 PLATFORM=${PLATFORM:-MAC_OS}
-META_DIR="./metadata/macos"
-if [[ "$PLATFORM" == "IOS" ]]; then
-    META_DIR="./metadata/ios"
-fi
+case "$PLATFORM" in
+    MAC_OS) META_DIR="./metadata/macos" ;;
+    IOS) META_DIR="./metadata/ios" ;;
+    *) echo "Expected MAC_OS or IOS" >&2; exit 2 ;;
+esac
 
-echo "==> 1. Validating local metadata ($META_DIR)"
+for LOC in en-US ru; do
+    test -s "$META_DIR/version/$VERSION/$LOC.json"
+    if [[ "$PLATFORM" == MAC_OS ]]; then
+        asc screenshots validate --path "./docs/screenshots/appstore/$LOC" --device-type APP_DESKTOP --output table
+    fi
+done
 asc metadata validate --dir "$META_DIR" --output table
+asc localizations list --app "$APP_ID" --version "$VERSION" --platform "$PLATFORM" --paginate --output json |
+    python3 -c '
+import json, sys
+locales = {item["attributes"]["locale"] for item in json.load(sys.stdin)["data"]}
+if not {"en-US", "ru"} <= locales:
+    sys.exit("Missing en-US or ru version localization")
+'
 
-echo "==> 2. Setting category (SOCIAL_NETWORKING), Free pricing, and content rights"
+# ASC sometimes encodes the territory in the resource ID instead of a relationship.
+storefronts() {
+    asc pricing availability territory-availabilities --app "$APP_ID" --paginate --output json |
+        python3 -c '
+import base64, json, re, sys
+states = {}
+for item in json.load(sys.stdin)["data"]:
+    code = item.get("relationships", {}).get("territory", {}).get("data", {}).get("id")
+    if not code:
+        code = json.loads(base64.urlsafe_b64decode(item["id"] + "==="))["t"]
+    available = item["attributes"]["available"]
+    if not re.fullmatch("[A-Z]{3}", code) or code in states or not isinstance(available, bool):
+        sys.exit("Invalid storefront data")
+    states[code] = available
+if "UKR" not in states or len(states) < 2:
+    sys.exit("Incomplete storefront list")
+if sys.argv[1] == "verify" and any(on != (code != "UKR") for code, on in states.items()):
+    sys.exit("Unexpected storefront availability")
+print(",".join(sorted(set(states) - {"UKR"})))
+' "$1"
+}
+
+allowed=$(storefronts list)
+asc app-setup availability edit --app "$APP_ID" --territory UKR --available false
+asc app-setup availability edit --app "$APP_ID" --territory "$allowed" --available true
+saved=$(storefronts verify)
+[[ "$saved" == "$allowed" ]] || { echo "Storefront list changed" >&2; exit 1; }
+
 asc app-setup categories set --app "$APP_ID" --primary SOCIAL_NETWORKING
 asc app-setup pricing set --app "$APP_ID" --free --base-territory USA
 asc apps content-rights edit --app "$APP_ID" --uses-third-party-content=false
-
-echo "==> 3. Configuring storefront availability (all territories except UKR per docs/releases.md)"
-asc app-setup availability edit --app "$APP_ID" --all-territories --available true
-asc app-setup availability edit --app "$APP_ID" --territory UKR --available false
-
-echo "==> 4. Pushing localized metadata for $PLATFORM v$VERSION"
 asc metadata push --app "$APP_ID" --version "$VERSION" --platform "$PLATFORM" --dir "$META_DIR" --output table
-
-if [[ "$PLATFORM" == "MAC_OS" ]]; then
-    echo "==> 5. Uploading 2560x1600 Mac App Store screenshots (en-US & ru)"
-    VERSION_ID=$(asc versions list --app "$APP_ID" --platform MAC_OS --latest --output json | python3 -c "import sys,json; print(json.load(sys.stdin)['data'][0]['id'])")
+if [[ "$PLATFORM" == MAC_OS ]]; then
     for LOC in en-US ru; do
-        LOC_ID=$(asc localizations list --version "$VERSION_ID" --output json | python3 -c "import sys,json; items=json.load(sys.stdin)['data']; print(next((i['id'] for i in items if i['attributes']['locale']=='$LOC'), ''))")
-        if [[ -n "$LOC_ID" ]]; then
-            asc screenshots upload --version-localization "$LOC_ID" --path "./docs/screenshots/appstore/$LOC" --device-type APP_DESKTOP --output table || true
-        fi
+        asc screenshots upload --app "$APP_ID" --version "$VERSION" --platform MAC_OS --locale "$LOC" \
+            --path "./docs/screenshots/appstore/$LOC" --device-type APP_DESKTOP --output table
     done
 fi
-
-echo "==> 6. Running readiness validation"
-asc validate --app "$APP_ID" --version "$VERSION" --platform "$PLATFORM" --output table || true
+asc validate --app "$APP_ID" --version "$VERSION" --platform "$PLATFORM" --output table

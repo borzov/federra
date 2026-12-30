@@ -4,7 +4,7 @@ use std::ops::Range;
 
 mod typing;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum Format {
     Bold,
     Italic,
@@ -21,7 +21,7 @@ pub enum Format {
     PlainPaste,
 }
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq, uniffi::Object)]
 pub struct Document {
     pub runs: Vec<TextSpan>,
     typing: Option<(usize, TextSpan)>,
@@ -148,9 +148,6 @@ impl Document {
             runs: merged,
             typing: None,
         }
-    }
-    pub fn text(&self) -> String {
-        self.runs.iter().map(|r| r.text.as_str()).collect()
     }
     pub fn ranges(&self) -> impl Iterator<Item = (Range<usize>, &TextSpan)> {
         let mut pos = 0;
@@ -301,13 +298,6 @@ impl Document {
             lines.start..end
         }
     }
-    pub fn html(&self) -> Option<String> {
-        self.serialize(true)
-    }
-    // Drafts keep literal markers and indentation so byte offsets survive restoration.
-    pub fn draft_html(&self) -> Option<String> {
-        self.serialize(false)
-    }
     fn serialize(&self, lists_enabled: bool) -> Option<String> {
         let text = self.text();
         if self.runs.iter().all(|r| style(r) == TextSpan::default())
@@ -409,9 +399,106 @@ impl Document {
         Some(html)
     }
 }
+
+// UIKit selections are UTF-16 offsets. Clamp stale ranges at a scalar boundary.
+fn byte_offset(text: &str, units: u64) -> usize {
+    let mut n = 0;
+    for (i, c) in text.char_indices() {
+        n += c.len_utf16() as u64;
+        if n > units {
+            return i;
+        }
+    }
+    text.len()
+}
+
+#[uniffi::export]
+impl Document {
+    #[uniffi::constructor]
+    pub fn new(text: String, html: Option<String>) -> Self {
+        if let Some(html) = html {
+            let doc = Self::from_runs(formatting::from_html(&html));
+            if doc.text() == text {
+                return doc;
+            }
+            if html.contains("data-mx-spoiler") {
+                return Self::from_runs(vec![TextSpan {
+                    text,
+                    spoiler: true,
+                    ..Default::default()
+                }]);
+            }
+        }
+        Self::plain(&text)
+    }
+
+    #[uniffi::constructor]
+    pub fn editing(spans: Vec<TextSpan>) -> Self {
+        Self::from_runs(spans)
+    }
+
+    pub fn updated(&self, text: String, caret: u64) -> Self {
+        let mut doc = self.clone();
+        doc.sync(&text, byte_offset(&text, caret));
+        doc
+    }
+
+    pub fn formatted(&self, start: u64, end: u64, action: Format, url: Option<String>) -> Self {
+        let text = self.text();
+        let range = byte_offset(&text, start)..byte_offset(&text, end.max(start));
+        let mut doc = self.clone();
+        if matches!(action, Format::Bullet | Format::Ordered) {
+            doc.list(range, action == Format::Ordered);
+        } else {
+            doc.toggle(range, action, url.as_deref());
+        }
+        doc
+    }
+
+    pub fn spans(&self) -> Vec<TextSpan> {
+        self.runs.clone()
+    }
+    pub fn preview(&self) -> String {
+        formatting::masked(&self.runs)
+    }
+    pub fn text(&self) -> String {
+        self.runs.iter().map(|r| r.text.as_str()).collect()
+    }
+    pub fn html(&self) -> Option<String> {
+        self.serialize(true)
+    }
+    // Drafts keep literal markers and indentation so byte offsets survive restoration.
+    pub fn draft_html(&self) -> Option<String> {
+        self.serialize(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mobile_selection_and_draft_preserve_styles_and_original_snapshot() {
+        let initial = Document::plain("🦀 Ёж");
+        let bold = initial.formatted(3, 5, Format::Bold, None);
+        assert!(initial.html().is_none());
+        assert!(bold.active(5..9, Format::Bold));
+        let hidden = bold.formatted(3, 5, Format::Spoiler, None);
+        let restored = Document::new(hidden.text(), hidden.draft_html());
+        assert_eq!(restored.preview(), "🦀 ░░");
+        assert_eq!(restored.html(), hidden.html());
+        let typed = initial
+            .formatted(5, 5, Format::Italic, None)
+            .updated("🦀 Ёж!".into(), 6);
+        assert!(typed.active(9..10, Format::Italic));
+        assert_eq!(
+            initial.formatted(1, 999, Format::Quote, None).text(),
+            initial.text()
+        );
+        assert_eq!(
+            Document::new("секрет".into(), hidden.draft_html()).preview(),
+            "░░░░░░"
+        );
+    }
     #[test]
     fn replacing_hidden_text_keeps_it_hidden() {
         let mut d = Document::plain("a secret!");

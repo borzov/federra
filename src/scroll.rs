@@ -439,6 +439,7 @@ pub(crate) mod tests {
         cx.update(|w, cx| {
             w.render_frame(cx);
             let draft = view.read(cx).draft.clone();
+            let original = w.find("record").bounds();
             let mut height = |text: &str| {
                 draft.update(cx, |input, cx| input.set_value(text.to_owned(), w, cx));
                 w.render_frame(cx);
@@ -447,6 +448,8 @@ pub(crate) mod tests {
                 let action = w
                     .find(if text.is_empty() { "record" } else { "send" })
                     .bounds();
+                assert_eq!(action.size, original.size);
+                assert_eq!(action.center().x, original.center().x);
                 assert_eq!(clip.center().y, action.center().y, "{clip:?} {action:?}");
                 assert_eq!(clip.size, gpui_kit::size(px(32.), px(32.)));
                 w.find("composer-row").bounds().size.height
@@ -480,12 +483,12 @@ pub(crate) mod tests {
             let reply = w.find(("bubble", 2usize)).bounds();
             assert_eq!(next.left(), first.left());
             assert!(next.size.height < first.size.height);
-            assert_eq!(reply.size.height, px(32.));
+            assert_eq!(reply.size.height, px(30.));
             assert!(
                 (w.find("timeline").bounds().right() - reply.right() - px(10.)).abs() <= px(1.)
             );
-            assert!((next.top() - first.bottom() - px(4.)).abs() <= px(1.));
-            assert!((reply.top() - next.bottom() - px(4.)).abs() <= px(1.));
+            assert!((next.top() - first.bottom() - px(3.)).abs() <= px(1.));
+            assert!((reply.top() - next.bottom() - px(5.)).abs() <= px(1.));
         });
     }
 
@@ -522,6 +525,7 @@ pub(crate) mod tests {
             let reactions = w.find(("reactions", 99usize)).bounds();
             let delivery = w.find(("delivery", 99usize)).bounds();
             assert!(bubble.bottom() <= timeline.bottom() - px(8.));
+            assert!(reactions.size.height >= px(27.));
             assert!(reactions.origin.x <= bubble.origin.x + px(16.));
             assert!(reactions.right() < delivery.origin.x);
             assert!((reactions.center().y - delivery.center().y).abs() <= px(2.));
@@ -692,6 +696,84 @@ pub(crate) mod tests {
                 v.show(page(0..1, false));
                 assert!(v.action_menu.is_none() && v.pending_delete.is_none());
             });
+        });
+    }
+
+    #[test]
+    fn confirming_a_queued_message_does_not_move_history_twice() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut view = Messenger::new(w, cx);
+            view.preview = true;
+            view.current = Some(crate::view::tests::room());
+            view.show(page(0..20, false));
+            let id = view.current.as_ref().unwrap().id.clone();
+            view.local_echo(&id, "txn".into(), "Тест".into(), None);
+            view
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let before = w.find(("bubble", 19usize)).bounds().top();
+            let composer = w.find("composer-row").bounds();
+            view.update(cx, |v, cx| {
+                let mut next = page(0..21, false);
+                next.posts[20].mine = true;
+                next.posts[20].body = "Тест\nВторая строка\nТретья строка".into();
+                v.show(next);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(composer, w.find("composer-row").bounds());
+            let start = w.find(("bubble", 19usize)).bounds().top();
+            if w.is_visible() && !cx.reduce_motion() {
+                assert_eq!(before, start);
+            }
+            view.update(cx, |v, cx| {
+                v.appearance.motion = crate::motion::Mode::Off;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert!(w.find(("bubble", 19usize)).bounds().top() < before);
+            assert_eq!(composer, w.find("composer-row").bounds());
+        });
+    }
+
+    #[test]
+    fn new_tail_moves_previous_bubbles_by_the_revealed_height() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (scene, cx) = app.add_window_view(|w, cx| {
+            TestChat(cx.new(|cx| {
+                let mut view = Messenger::new(w, cx);
+                view.show(page(0..20, false));
+                view
+            }))
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            let before = w.find(("bubble", 19usize)).bounds().top();
+            let mut draw = |progress: f32| {
+                scene.update(cx, |chat, cx| {
+                    chat.0.update(cx, |view, _| {
+                        if view.posts.len() == 20 {
+                            let mut next = page(0..21, false);
+                            next.posts[20].body = "Первая строка\nВторая строка".into();
+                            view.show(next);
+                        }
+                        view.motion.tail.progress = progress;
+                    });
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                w.find(("bubble", 19usize)).bounds().top()
+            };
+            let start = draw(0.);
+            let half = draw(0.5);
+            let end = draw(1.);
+            assert_eq!(before, start);
+            assert!(start > half && half > end, "{start:?} {half:?} {end:?}");
+            assert!(((start - half) - (half - end)).abs() <= px(1.));
         });
     }
 

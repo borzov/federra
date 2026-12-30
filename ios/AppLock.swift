@@ -85,10 +85,12 @@ struct LockControls: View {
 
     var body: some View {
         Section {
-            Toggle("Блокировка приложения", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { enabled },
                 set: { lock.authenticate(setting: $0) }
-            )).disabled(lock.checking)
+            )) {
+                SettingsLabel(title: "Блокировка приложения", icon: "lock", color: .blue)
+            }.disabled(lock.checking)
             if let error = lock.error { Text(error).foregroundStyle(.red) }
         } footer: {
             Text("При запуске и после ухода в фон потребуется Face ID, Touch ID или код-пароль устройства.")
@@ -108,6 +110,11 @@ struct ProtectedInbox: View {
             Color(.systemBackground).ignoresSafeArea()
             if opened || !lock.locked {
                 Inbox(notifications: notifications)
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard let room = linkedRoom(link: url.absoluteString) else { return .systemAction }
+                        notifications.route = NoticeRoute(room: room, tag: nil, event: linkedEvent(link: url.absoluteString))
+                        return .handled
+                    })
                     .environmentObject(lock)
                     .disabled(lock.locked)
                     .accessibilityHidden(lock.locked || phase != .active)
@@ -183,14 +190,14 @@ private struct LockScreen: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.tint).accessibilityHidden(true)
+            Raven(size: 98)
             Text(verbatim: "Federra").font(.title.bold())
             if active && lock.locked {
                 if lock.checking {
                     ProgressView()
                 } else {
                     if let error = lock.error { Text(error).multilineTextAlignment(.center) }
-                    Button("Разблокировать") { lock.authenticate() }.buttonStyle(.borderedProminent)
+                    Button("Разблокировать", systemImage: "lock.open") { lock.authenticate() }.buttonStyle(.borderedProminent)
                 }
             }
         }

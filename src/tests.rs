@@ -131,6 +131,11 @@ fn sync_read_and_send() {
     let timeline = Timeline::new(session.clone(), id.clone());
     let page = timeline.load(false).unwrap();
     assert_eq!(page.people.names["@bob:localhost"], "Борис");
+    let contacts = session.chat_contacts().unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].id, "@bob:localhost");
+    assert_eq!(contacts[0].name, "Борис");
+    assert!(session.invite_contacts(id.clone()).unwrap().is_empty());
     let senders = std::collections::HashMap::from([("@bob:localhost".into(), id.clone())]);
     assert_eq!(
         session.search_names(&senders, || false)["@bob:localhost"],
@@ -181,7 +186,10 @@ fn sync_read_and_send() {
             .is_err()
     );
     let created = session
-        .start_chat("@bob:localhost".into(), Some("Алтай".into()))
+        .start_chat(
+            "@bob:localhost, @bob:localhost".into(),
+            Some("Алтай".into()),
+        )
         .unwrap();
     assert_eq!(created, "!room:example.org");
     session.runtime.block_on(async {
@@ -380,6 +388,55 @@ fn cached_history_window() {
     });
     let timeline = Timeline::new(session.clone(), id.clone());
     crate::archive::check_search(&timeline);
+    let search = HistorySearch::new(session.clone());
+    let mut query = HistoryQuery {
+        text: "сООбщение".into(),
+        author: "BOB".into(),
+        since: Some(3),
+        until: Some(5),
+        files_only: false,
+    };
+    let rooms = vec![id.clone()];
+    let hits = search
+        .local(rooms.clone(), query.clone(), None)
+        .unwrap()
+        .hits;
+    assert_eq!(
+        hits.iter().map(|h| h.event.as_str()).collect::<Vec<_>>(),
+        ["$post3", "$post2"]
+    );
+    query.files_only = true;
+    assert!(
+        search
+            .local(rooms.clone(), query.clone(), None)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    query.files_only = false;
+    query.author = "alice".into();
+    assert!(
+        search
+            .local(rooms.clone(), query.clone(), None)
+            .unwrap()
+            .hits
+            .is_empty()
+    );
+    search.cancel();
+    assert!(matches!(
+        search.local(rooms, query, None),
+        Err(ChatError::Cancelled)
+    ));
+    let inspection = session.inspect_event(id.clone(), "$post3".into()).unwrap();
+    assert_eq!(inspection.versions[0].body, "Сообщение 3");
+    assert!(inspection.source_json.contains("$post3"));
+    let file = session
+        .export_chat(id.clone(), "Team / 1".into(), ChatExportFormat::Json)
+        .unwrap();
+    assert_eq!(file.filename, "Team _ 1.json");
+    let json: serde_json::Value = serde_json::from_slice(&file.data).unwrap();
+    assert_eq!(json["messages"][3]["event_id"], "$post3");
+
     let mut index = crate::SearchIndex::new(&session);
     let rooms = [id.clone()];
     let page = index
@@ -437,11 +494,20 @@ fn cached_history_window() {
     );
     assert_eq!(first.posts.len(), 50);
     assert_eq!(first.pin_count, 2);
+    let old_pin = format!("$post{}", count - 86);
+    assert_eq!(first.pinned_ids[0], old_pin);
+    assert_eq!(first.pinned_posts[0].id, old_pin);
+    assert!(first.pinned_remote.is_empty());
+    let resolved = session.fetch_pinned_posts(id.clone()).unwrap();
+    assert!(!resolved.incomplete);
+    assert_eq!(resolved.posts.len(), 2);
+    assert_eq!(resolved.posts[1].id, old_pin);
     assert_eq!(first.posts.iter().filter(|p| p.pinned).count(), 1);
     assert!(first.has_older);
     let older = timeline.load(true).unwrap();
     assert_eq!(older.posts.len(), 100);
     assert_eq!(older.pin_count, 2);
+    assert!(older.pinned_posts.is_empty());
     assert_eq!(older.posts.iter().filter(|p| p.pinned).count(), 2);
     assert_eq!(older.posts[0].id, format!("$post{}", count - 100));
     assert_eq!(timeline.load(false).unwrap().posts.len(), 100);
@@ -453,10 +519,15 @@ fn cached_history_window() {
     };
     assert!(!at_start().has_older);
     session.runtime.block_on(async {
-        let arriving: Vec<_> = (0..60).map(|i|json!({
+        let mut arriving: Vec<_> = (0..60).map(|i|json!({
             "event_id":format!("$live{i}"),"sender":"@bob:localhost","origin_server_ts":count+i+1,
             "type":"m.room.message","content":{"body":"Новое","msgtype":"m.text"}
         })).collect();
+        // Redacting an old pin does not remove its ID from the room state.
+        arriving.push(json!({
+            "event_id":"$delete","sender":"@bob:localhost","origin_server_ts":count+61,
+            "type":"m.room.redaction","redacts":old_pin,"content":{"redacts":old_pin}
+        }));
         server
             .mock_sync()
             .ok_json(json!({"next_batch":"live","rooms":{"join":{
@@ -487,7 +558,11 @@ fn cached_history_window() {
     assert_eq!(expanded.posts.len(), 160);
     assert_eq!(expanded.posts[50].id, pinned);
     assert_eq!(reading.posts.len(), 110);
-    assert_eq!(refreshed.load(false).unwrap().posts.len(), 50);
+    let redacted = refreshed.load(false).unwrap();
+    assert_eq!(redacted.posts.len(), 50);
+    assert!(redacted.pinned_ids.contains(&old_pin));
+    assert!(redacted.pinned_posts.iter().all(|p| p.id != old_pin));
+    assert!(!redacted.pinned_remote.contains(&old_pin));
     assert_eq!(
         refreshed
             .load_anchored(false, Some("$missing".into()))
@@ -823,14 +898,53 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
             .hits
             .is_empty()
     );
+    let query = HistoryQuery {
+        text: "meeting".into(),
+        author: "anna".into(),
+        since: None,
+        until: Some(124),
+        files_only: false,
+    };
     let page = session
-        .search_server("meeting".into(), &[id, "!unknown:test".into()], None)
+        .server_history(
+            vec![id.clone(), "!unknown:test".into()],
+            query.clone(),
+            None,
+        )
         .unwrap();
     assert_eq!(page.next.as_deref(), Some("next"));
     assert_eq!(page.hits.len(), 1);
-    let (hit, context) = &page.hits[0];
-    assert_eq!(hit.event, "$ok");
+    assert!(page.more);
+    assert_eq!(page.hits[0].event, "$ok");
+    let context = &page.contexts["$ok"];
     assert_eq!(context.posts.len(), 2);
     assert_eq!(context.posts[1].id, "$neighbor");
+    // A stale chat list or pagination token must not opt a newly encrypted room back in.
+    session.runtime.block_on(async {
+        server
+            .mock_sync()
+            .ok_json(json!({"next_batch":"encrypted","rooms":{"join":{(id.as_str()):{
+                "state":{"events":[{"type":"m.room.encryption","state_key":"","event_id":"$encrypt",
+                    "sender":"@anna:localhost","origin_server_ts":125,
+                    "content":{"algorithm":"m.megolm.v1.aes-sha2"}}]}
+            }}}}))
+            .mock_once()
+            .mount()
+            .await;
+        session
+            .client
+            .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+    });
+    assert!(
+        session
+            .joined(&id)
+            .unwrap()
+            .encryption_state()
+            .is_encrypted()
+    );
+    let stopped = session.server_history(vec![id], query, page.next).unwrap();
+    assert!(stopped.hits.is_empty() && !stopped.more);
     session.runtime.block_on(server.verify_and_reset());
 }

@@ -17,7 +17,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings
       - run: cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
       - run: cargo build --locked --features desktop --bin federra
       - run: cargo test --locked --features desktop-tests --all-targets
+      - run: python3 -B -m unittest discover -s tests
       - run: bash scripts/test-package-macos.sh

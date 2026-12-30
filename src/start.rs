@@ -416,7 +416,7 @@ impl Messenger {
                 v.creating_group = false;
                 v.group_members.clear();
                 v.room_review = None;
-                v.filter = 0;
+                v.sidebar.select(0, None);
                 for field in [&v.address, &v.group_name, &v.search] {
                     field.update(cx, |field, cx| field.set_value("", w, cx));
                 }

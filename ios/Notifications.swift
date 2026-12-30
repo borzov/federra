@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UserNotifications
 
@@ -6,6 +7,59 @@ struct NoticeRoute: Equatable {
     let tag: String?
     var event: String? = nil
     var firstAttempt: Int?
+    var action: NoticeAction? = nil
+
+    static var category: UNNotificationCategory {
+        let options: UNNotificationActionOptions = [.authenticationRequired, .foreground]
+        return UNNotificationCategory(identifier: "FEDERRA_MESSAGE", actions: [
+            UNTextInputNotificationAction(identifier: "reply", title: String(localized: "Ответить"), options: options,
+                                          textInputButtonTitle: String(localized: "Отправить"), textInputPlaceholder: ""),
+            UNNotificationAction(identifier: "read", title: String(localized: "Отметить прочитанным"), options: options),
+            UNNotificationAction(identifier: "mute", title: String(localized: "Отключить уведомления"), options: options)
+        ], intentIdentifiers: [])
+    }
+
+    static func response(_ info: [AnyHashable: Any], identifier: String, reply: String? = nil) -> Self? {
+        let invalid = CharacterSet.whitespacesAndNewlines.union(.controlCharacters)
+        guard let room = info["room_id"] as? String, room.first == "!", room.count > 1,
+              let event = info["event_id"] as? String, event.first == "$", event.count > 1,
+              let tag = info["element_device"] as? String, !tag.isEmpty,
+              [room, event, tag].allSatisfy({ $0.rangeOfCharacter(from: invalid) == nil }) else { return nil }
+        var route = Self(room: room, tag: tag, event: event)
+        switch identifier {
+        case UNNotificationDefaultActionIdentifier: break
+        case "reply":
+            guard let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            route.action = .reply(reply)
+        case "read": route.action = .read
+        case "mute": route.action = .mute
+        default: return nil
+        }
+        return route
+    }
+
+    enum Destination: Equatable { case wait, current, confirm(String), reject }
+
+    func destination(_ active: NoticeSettings?, profiles: [String: String], unlocked: Bool) -> Destination {
+        guard unlocked else { return .wait }
+        if let active, matches(active) { return .current }
+        guard let tag else { return .wait }
+        if let label = profiles[tag] { return .confirm(label) }
+        return .reject
+    }
+
+    func content() -> UNNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = "Federra"
+        content.body = String(localized: "Новое сообщение")
+        content.categoryIdentifier = Self.category.identifier
+        content.sound = .default
+        if let tag, let event {
+            content.threadIdentifier = tag + "/" + room
+            content.userInfo = ["room_id": room, "event_id": event, "element_device": tag]
+        }
+        return content
+    }
 
     static func shouldWaitForSync(firstAttempt: Int?, revision: Int) -> Bool {
         firstAttempt == nil || firstAttempt == revision
@@ -13,6 +67,42 @@ struct NoticeRoute: Equatable {
 
     func matches(_ settings: NoticeSettings) -> Bool {
         noticeMatches(tag: tag, active: settings.tag, delivery: settings.delivery)
+    }
+}
+
+struct NoticeHistory {
+    private static let storageKey = "federra.notificationResponses"
+    private let defaults: UserDefaults?
+    private var seen: [Data]
+    private var presented = [Data]()
+
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        seen = defaults?.array(forKey: Self.storageKey) as? [Data] ?? []
+    }
+
+    private func digest(_ route: NoticeRoute) -> Data? {
+        guard let tag = route.tag, let event = route.event else { return nil }
+        let bytes = [tag, route.room, event].joined(separator: "\0").utf8
+        return Data(SHA256.hash(data: Data(bytes)))
+    }
+
+    private static func remember(_ key: Data, in keys: inout [Data]) -> Bool {
+        guard !keys.contains(key) else { return false }
+        keys.append(key)
+        if keys.count > 512 { keys.removeFirst(keys.count - 512) }
+        return true
+    }
+
+    mutating func present(_ route: NoticeRoute) -> Bool {
+        guard let key = digest(route), !seen.contains(key) else { return false }
+        return Self.remember(key, in: &presented)
+    }
+
+    mutating func insert(_ route: NoticeRoute) -> Bool {
+        guard let key = digest(route), Self.remember(key, in: &seen) else { return false }
+        defaults?.set(seen, forKey: Self.storageKey)
+        return true
     }
 }
 
@@ -24,42 +114,61 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
     @Published private(set) var permissionDenied = false
     @Published var route: NoticeRoute?
     @Published var target: NoticeRoute?
+    @Published var preview: Notice?
+    private(set) var profiles = [String: String]()
+    private var ready = false
+    private var history = NoticeHistory(defaults: .standard)
+    private var registration: Task<Void, Never>?
     weak var lock: AppLock?
     private weak var client: Session?
     private let center = UNUserNotificationCenter.current()
     private let gateway = Bundle.main.object(forInfoDictionaryKey: "MatrixPushGateway") as? String ?? ""
     private let appID = Bundle.main.object(forInfoDictionaryKey: "MatrixPushAppID") as? String ?? ""
+    private(set) var systemCalls: SystemCalls?
     var hasGateway: Bool { !gateway.isEmpty && !appID.isEmpty }
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        systemCalls = SystemCalls()
         center.delegate = self
+        center.setNotificationCategories([NoticeRoute.category])
         return true
     }
 
-    func attach(_ session: Session) async {
+    func attached(to session: Session?) -> Bool { ready && client === session }
+
+    func attach(_ session: Session?) async {
         client = session
+        ready = false
         permissionDenied = false
         status = ""
         settings = nil
-        let saved = try? await Task.detached { try session.noticeSettings() }.value
-        guard client === session else { return }
+        let (saved, labels) = await Task.detached {
+            let saved = try? session?.noticeSettings()
+            let parked = (try? savedNoticeProfiles(active: session)) ?? []
+            var labels = [String: String]()
+            for profile in parked { labels[profile.settings.tag] = profile.session.deviceLabel() }
+            return (saved, labels)
+        }.value
+        guard !Task.isCancelled, client === session else { return }
         settings = saved
-        if let saved, saved.delivery != .off { await activate(session) }
+        systemCalls?.attach(session, settings: saved)
+        profiles = labels
+        ready = true
+        if enabled { await activate(session) }
     }
 
-    private func activate(_ session: Session) async {
+    private var enabled: Bool { (settings?.delivery ?? .off) != .off || !profiles.isEmpty }
+
+    private func activate(_ session: Session?) async {
         let permission = await center.notificationSettings()
-        guard client === session, let settings, settings.delivery != .off else { return }
+        guard client === session, ready, enabled else { return }
         permissionDenied = permission.authorizationStatus == .denied
         guard [.authorized, .provisional, .ephemeral].contains(permission.authorizationStatus) else {
             status = String(localized: "Разрешите уведомления в настройках iOS.")
             return
         }
-        guard hasGateway else {
-            status = String(localized: "Только при открытом приложении. Шлюз фоновых уведомлений не настроен.")
-            return
-        }
+        guard hasGateway else { status = ""; return }
         status = String(localized: "Регистрация в APNs…")
         UIApplication.shared.registerForRemoteNotifications()
     }
@@ -74,7 +183,7 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
         } else if permissionDenied {
             permissionDenied = false
             status = ""
-            if settings.delivery != .off { await activate(session) }
+            if enabled { await activate(session) }
         }
     }
 
@@ -95,50 +204,86 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
             guard client === session else { return }
             let saved = try await Task.detached { try session.setDelivery(delivery: delivery) }.value
             guard client === session else { return }
+            let previous = settings?.tag
             settings = saved
-            center.removeAllPendingNotificationRequests()
-            center.removeAllDeliveredNotifications()
+            systemCalls?.attach(session, settings: saved)
+            preview = nil
             if delivery == .off {
                 status = ""
-                route = nil
-                UIApplication.shared.unregisterForRemoteNotifications()
+                if route?.tag == previous { route = nil }
+                if target?.tag == previous { target = nil }
+                removeNotifications(tag: previous)
             } else {
                 await activate(session)
             }
-        } catch { status = String(localized: "Настройки не изменены. Проверьте подключение и повторите.") }
+        } catch {
+            guard client === session else { return }
+            status = String(localized: "Настройки не изменены. Проверьте подключение и повторите.")
+        }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        guard let session = client, let settings, settings.delivery != .off, hasGateway else { return }
-        Task {
-            do {
-                try await Task.detached { [gateway, appID] in
-                    try session.registerApns(gateway: gateway, appId: appID,
-                                             token: token.base64EncodedString(), tag: settings.tag)
-                }.value
-                guard client === session, self.settings?.tag == settings.tag else { return }
-                status = String(localized: "Шлюз зарегистрирован. В фоне текст всегда скрыт.")
-            } catch {
-                guard client === session, self.settings?.tag == settings.tag else { return }
-                status = String(localized: "Шлюз не зарегистрирован. Проверьте сеть и повторите.")
+        guard ready, enabled, hasGateway else { return }
+        let previous = registration
+        previous?.cancel()
+        registration = Task { [weak session = client, gateway, appID] in
+            await previous?.value
+            guard !Task.isCancelled, client === session else { return }
+            var failed = false
+            var devices = [NoticeProfile]()
+            if let session, let settings, settings.delivery != .off {
+                devices.append(NoticeProfile(session: session, settings: settings))
             }
+            do {
+                devices += try await Task.detached { try savedNoticeProfiles(active: session) }.value
+            } catch { failed = true }
+            for device in devices {
+                guard !Task.isCancelled, client === session else { return }
+                do {
+                    try await Task.detached {
+                        try device.session.registerApns(gateway: gateway, appId: appID,
+                                                        token: token.base64EncodedString(), tag: device.settings.tag)
+                    }.value
+                } catch { failed = true }
+            }
+            guard !Task.isCancelled, client === session, enabled else { return }
+            status = failed ? String(localized: "Шлюз не зарегистрирован. Проверьте сеть и повторите.")
+                            : String(localized: "Шлюз зарегистрирован. В фоне текст всегда скрыт.")
         }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        if let settings, settings.delivery != .off { status = String(localized: "APNs недоступен. Проверьте подпись приложения и сеть.") }
+        if enabled { status = String(localized: "APNs недоступен. Проверьте подпись приложения и сеть.") }
     }
 
-    func reset() {
+    private func removeNotifications(tag: String?) {
+        guard let tag, !tag.isEmpty else { return }
+        Task {
+            let delivered = await center.deliveredNotifications().map(\.request)
+            let pending = await center.pendingNotificationRequests()
+            func ids(_ requests: [UNNotificationRequest]) -> [String] {
+                requests.filter { $0.content.userInfo["element_device"] as? String == tag }.map(\.identifier)
+            }
+            center.removeDeliveredNotifications(withIdentifiers: ids(delivered))
+            center.removePendingNotificationRequests(withIdentifiers: ids(pending))
+        }
+    }
+
+    func reset(keepRegistration: Bool = false) {
+        registration?.cancel()
+        if keepRegistration, let tag = settings?.tag, !tag.isEmpty {
+            profiles[tag] = client?.deviceLabel()
+        } else {
+            removeNotifications(tag: settings?.tag)
+        }
+        systemCalls?.attach(nil, settings: nil)
         client = nil
         permissionDenied = false
         settings = nil
         route = nil
         target = nil
+        preview = nil
         status = ""
-        center.removeAllPendingNotificationRequests()
-        center.removeAllDeliveredNotifications()
-        UIApplication.shared.unregisterForRemoteNotifications()
     }
 
     func clearRead(room: String, before: Date, for session: Session) async {
@@ -160,33 +305,47 @@ final class Notifications: NSObject, UIApplicationDelegate, ObservableObject, UN
             return
         }
         for item in feed.takeNotices(delivery: settings.delivery, active: activeRoom) {
-            let content = UNMutableNotificationContent()
-            content.title = item.title
-            content.body = item.body
-            content.sound = .default
-            content.threadIdentifier = settings.tag + "/" + item.room
-            content.userInfo = ["room_id": item.room, "event_id": item.event, "element_device": settings.tag]
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { _ in }
+            let route = NoticeRoute(room: item.room, tag: settings.tag, event: item.event)
+            if settings.delivery == .preview {
+                if history.present(route) { preview = item }
+            } else { banner(route) }
         }
     }
 
-    // Use sync for foreground delivery. Never show a second banner for the APNs copy.
+    private func banner(_ route: NoticeRoute) {
+        guard history.present(route) else { return }
+        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: route.content(), trigger: nil)) { _ in }
+    }
+
+    // Only the active profile has a sync feed. Never display text from a remote payload.
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let request = notification.request
-        guard lock?.locked == false, !(request.trigger is UNPushNotificationTrigger), UIApplication.shared.applicationState == .active,
-              let settings, settings.delivery != .off, !changing,
-              request.content.userInfo["element_device"] as? String == settings.tag else { return [] }
+        guard lock?.locked == false, UIApplication.shared.applicationState == .active, ready,
+              let notice = NoticeRoute.response(request.content.userInfo, identifier: UNNotificationDefaultActionIdentifier),
+              let tag = notice.tag else { return [] }
+        let parked = profiles[tag] != nil
+        if request.trigger is UNPushNotificationTrigger {
+            if parked { banner(notice) }
+            return []
+        }
+        guard parked || (!changing && settings.map(notice.matches) == true) else { return [] }
         return [.banner, .sound]
+    }
+
+    func receive(_ notice: NoticeRoute) {
+        guard history.insert(notice) else { return }
+        preview = nil
+        route = notice
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        let info = response.notification.request.content.userInfo
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let room = info["room_id"] as? String,
-              let tag = info["element_device"] as? String, !tag.isEmpty else { return }
-        route = NoticeRoute(room: room, tag: tag, event: info["event_id"] as? String)
+        if let notice = NoticeRoute.response(response.notification.request.content.userInfo,
+                                             identifier: response.actionIdentifier,
+                                             reply: (response as? UNTextInputNotificationResponse)?.userText) {
+            receive(notice)
+        }
     }
 }
 
@@ -203,6 +362,10 @@ struct NoticeControls: View {
                 Text("Выключено").tag(Delivery.off)
                 Text("Без текста").tag(Delivery.hidden)
                 Text("С текстом в приложении").tag(Delivery.preview)
+            }
+            .pickerStyle(.inline)
+            if !notifications.hasGateway {
+                Text("Только при открытом приложении. Шлюз фоновых уведомлений не настроен.").font(.footnote)
             }
             if !notifications.status.isEmpty { Text(notifications.status).font(.footnote) }
             if notifications.permissionDenied {

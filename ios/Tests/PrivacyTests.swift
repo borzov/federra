@@ -1,9 +1,20 @@
 import XCTest
+import UserNotifications
 import Security
 import LocalAuthentication
 @testable import Federra
 
 final class PrivacyTests: XCTestCase {
+    func testStorageChartHandlesEmptyCacheAndKeepsMediaSeparate() {
+        let empty = CacheUsage(images: 0, video: 0, audio: 0, files: 0)
+        XCTAssertTrue(empty.segments.isEmpty)
+        let usage = CacheUsage(images: 7, video: 0, audio: 2, files: 3)
+        XCTAssertEqual(usage.segments.map(\.bytes), [7, 2, 3])
+        XCTAssertEqual(usage.total, 12)
+        XCTAssertEqual(usage.segments.map(\.end), [7.0 / 12, 9.0 / 12, 1])
+        XCTAssertEqual(usage.segments.map(\.start), [0, 7.0 / 12, 9.0 / 12])
+    }
+
     func testPrivacyManifestShipsInAppBundle() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
         let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
@@ -139,5 +150,117 @@ final class PrivacyTests: XCTestCase {
         XCTAssertFalse(route.matches(NoticeSettings(delivery: .off, tag: "current")))
         XCTAssertFalse(NoticeRoute(room: route.room, tag: "").matches(current))
         XCTAssertTrue(NoticeRoute(room: route.room, tag: nil).matches(NoticeSettings(delivery: .off, tag: "current")))
+    }
+}
+
+extension PrivacyTests {
+    func testSharingIsOptInForEachAccount() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = ChatPrivacy(tag: "one", defaults: defaults)
+        XCTAssertFalse(first.sendTyping)
+        XCTAssertFalse(first.publicReceipts)
+        first.sendTyping = true
+        XCTAssertFalse(first.publicReceipts)
+        first.publicReceipts = true
+        let restored = ChatPrivacy(tag: "one", defaults: defaults)
+        XCTAssertTrue(restored.sendTyping)
+        XCTAssertTrue(restored.publicReceipts)
+        for tag in ["two", "", nil] {
+            let other = ChatPrivacy(tag: tag, defaults: defaults)
+            XCTAssertFalse(other.sendTyping)
+            XCTAssertFalse(other.publicReceipts)
+        }
+    }
+}
+
+extension PrivacyTests {
+    func testNoticeResponseRequiresAnEventAndRechecksTheDestinationAfterUnlock() throws {
+        let info = ["room_id": "!room:example.org", "event_id": "$event", "element_device": "b"]
+        let route = try XCTUnwrap(NoticeRoute.response(info, identifier: "reply", reply: "Ответ"))
+        XCTAssertEqual(route.action, .reply("Ответ"))
+        XCTAssertEqual(NoticeRoute.response(info, identifier: "read")?.action, .read)
+        XCTAssertEqual(NoticeRoute.response(info, identifier: "mute")?.action, .mute)
+        XCTAssertNil(NoticeRoute.response(info, identifier: "reply", reply: "  "))
+        XCTAssertNil(NoticeRoute.response(info, identifier: UNNotificationDismissActionIdentifier))
+        for key in info.keys {
+            var bad = info
+            bad[key] = ""
+            XCTAssertNil(NoticeRoute.response(bad, identifier: UNNotificationDefaultActionIdentifier))
+        }
+        let active = NoticeSettings(delivery: .hidden, tag: "a")
+        XCTAssertEqual(route.destination(active, profiles: ["b": "Bob"], unlocked: false), .wait)
+        XCTAssertEqual(route.destination(active, profiles: ["b": "Bob"], unlocked: true), .confirm("Bob"))
+        XCTAssertEqual(route.destination(nil, profiles: ["b": "Bob"], unlocked: true), .confirm("Bob"))
+        XCTAssertEqual(route.destination(active, profiles: [:], unlocked: true), .reject)
+        XCTAssertEqual(route.destination(NoticeSettings(delivery: .hidden, tag: "b"), profiles: [:], unlocked: true), .current)
+    }
+
+    func testNoticeDeduplicationIsScopedToProfileAndDoesNotStoreReplyText() {
+        var history = NoticeHistory()
+        let first = NoticeRoute(room: "!room:example.org", tag: "a", event: "$1", action: .reply("private"))
+        XCTAssertTrue(history.insert(first))
+        XCTAssertFalse(history.insert(NoticeRoute(room: first.room, tag: "a", event: "$1")))
+        XCTAssertTrue(history.insert(NoticeRoute(room: first.room, tag: "b", event: "$1")))
+        XCTAssertTrue(history.insert(NoticeRoute(room: first.room, tag: "a", event: "$2")))
+        let content = first.content()
+        XCTAssertEqual(content.title, "Federra")
+        XCTAssertEqual(content.body, String(localized: "Новое сообщение"))
+        XCTAssertEqual(Set(content.userInfo.keys), ["room_id", "event_id", "element_device"])
+        XCTAssertEqual(content.categoryIdentifier, "FEDERRA_MESSAGE")
+        XCTAssertEqual(NoticeRoute.category.identifier, content.categoryIdentifier)
+        XCTAssertEqual(NoticeRoute.category.actions.map(\.identifier), ["reply", "read", "mute"])
+        for action in NoticeRoute.category.actions {
+            XCTAssertTrue(action.options.contains([.foreground, .authenticationRequired]))
+        }
+    }
+}
+
+extension PrivacyTests {
+    func testRepeatedResponseAfterRestartOnlyPersistsADigest() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let route = NoticeRoute(room: "!room:example.org", tag: "a", event: "$1", action: .reply("private"))
+        var first = NoticeHistory(defaults: defaults)
+        XCTAssertTrue(first.present(route))
+        XCTAssertFalse(first.present(route))
+        XCTAssertTrue(first.insert(route))
+        var restarted = NoticeHistory(defaults: defaults)
+        XCTAssertFalse(restarted.insert(route))
+        XCTAssertFalse(restarted.present(route))
+        XCTAssertTrue(restarted.present(NoticeRoute(room: route.room, tag: "b", event: route.event)))
+        let stored = defaults.persistentDomain(forName: suite)
+        XCTAssertEqual(stored?.count, 1)
+        XCTAssertEqual((stored?.values.first as? [Data])?.map(\.count), [32])
+    }
+}
+
+extension PrivacyTests {
+    func testNotificationIdentifiersRejectControlCharacters() {
+        let info = ["room_id": "!room:localhost", "event_id": "$event", "element_device": "profile"]
+        for key in info.keys {
+            var invalid = info
+            invalid[key]?.append("\0extra")
+            XCTAssertNil(NoticeRoute.response(invalid, identifier: "read"), key)
+        }
+    }
+
+    @MainActor
+    func testDuplicateResponseCannotDismissNewPreviewOrReplacePendingRoute() {
+        let key = "federra.notificationResponses"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        let notifications = Notifications()
+        let old = NoticeRoute(room: "!room:localhost", tag: UUID().uuidString, event: "$old")
+        notifications.receive(old)
+        let pending = NoticeRoute(room: old.room, tag: "other", event: "$pending")
+        notifications.route = pending
+        let preview = Notice(event: "$new", room: old.room, title: "Studio", body: "New")
+        notifications.preview = preview
+        notifications.receive(old)
+        XCTAssertEqual(notifications.preview, preview)
+        XCTAssertEqual(notifications.route, pending)
     }
 }

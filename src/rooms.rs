@@ -40,7 +40,7 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn set_unread(&self, id: String, unread: bool) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
@@ -53,10 +53,7 @@ impl Session {
         }
         result
     }
-}
 
-#[uniffi::export]
-impl Session {
     pub fn set_favourite(&self, id: String, enabled: bool) -> Result<(), ChatError> {
         let room = self.joined(&id)?;
         self.runtime
@@ -118,7 +115,11 @@ impl Session {
                     )
                     .to_raw_any(),
                 );
-                self.client.create_room(request).await
+                let created = self.client.create_room(request).await;
+                if let Ok(room) = &created {
+                    crate::calls::enable_group_calls(room).await;
+                }
+                created
             } else if address.starts_with('@') {
                 let user = UserId::parse(address).map_err(|_| ChatError::Address)?;
                 if let Some(room) = self.client.get_dm_room(&user) {

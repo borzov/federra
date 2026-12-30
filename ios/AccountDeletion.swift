@@ -6,22 +6,27 @@ struct AccountDeletion: View {
     let completed: (ChatError?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var challenge: DeletionChallenge?
+    @State private var understood = false
     @State private var password = ""
     @State private var failure: String?
 
     var body: some View {
         Form {
-            Text(verbatim: session.deviceLabel())
+            SecurityMark(symbol: "trash")
+            Text(verbatim: session.deviceLabel()).font(.headline).textSelection(.enabled)
             Text("Аккаунт Matrix будет отключён навсегда, все сеансы завершатся, а локальные ключи этой сессии будут удалены. Мы попросим сервер стереть ваши данные. У других людей могут остаться копии сообщений и файлов.")
+            Toggle("Понимаю последствия", isOn: $understood)
             if challenge != nil {
                 SecureField("Пароль Matrix", text: $password).textContentType(.password)
             }
             if let failure { Text(failure).foregroundStyle(.red) }
             Button("Отмена", role: .cancel) { dismiss() }
-            Button("Удалить навсегда", role: .destructive, action: deleteAccount)
-                .disabled(challenge != nil && password.isEmpty)
+            Section {
+                Button("Удалить навсегда", role: .destructive, action: deleteAccount)
+                    .disabled(!understood || (challenge != nil && password.isEmpty))
+            }
         }
-        .navigationTitle("Удалить аккаунт")
+        .navigationTitle("Удалить аккаунт").groupedScreen()
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
         .navigationBarBackButtonHidden(busy)
@@ -30,7 +35,7 @@ struct AccountDeletion: View {
     }
 
     private func deleteAccount() {
-        guard !busy else { return }
+        guard understood, !busy else { return }
         busy = true
         failure = nil
         let secret = password

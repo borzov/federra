@@ -15,19 +15,28 @@ struct DevicesView: View {
                     Button("Повторить") { Task { await refresh() } }
                 }
             }
-            ForEach(devices, id: \.id) { device in
-                Button {
-                    selected = device
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: device.name).foregroundStyle(.primary)
-                        if device.verified { Text("Проверено").font(.caption) }
-                        else { Text("Не проверено").font(.caption).foregroundStyle(.orange) }
-                        if device.current { Text("Это устройство").font(.caption) }
-                        Text(verbatim: device.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        if let time = device.lastSeen {
-                            Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
-                                .font(.caption).foregroundStyle(.secondary)
+            ForEach([true, false], id: \.self) { current in
+                let group = devices.filter { $0.current == current }
+                if !group.isEmpty {
+                    Section(current ? String(localized: "Это устройство") : String(localized: "Другая сессия")) {
+                        ForEach(group, id: \.id) { device in
+                            Button { selected = device } label: {
+                                HStack(spacing: 12) {
+                                    RowIcon(symbol: current ? "iphone" : "desktopcomputer", color: device.verified ? .blue : .orange)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(verbatim: device.name.isEmpty ? device.id : device.name).font(.callout.weight(.semibold))
+                                        HStack {
+                                            if device.verified { Text("Проверено") }
+                                            else { Text("Не проверено").foregroundStyle(.orange) }
+                                            if let time = device.lastSeen {
+                                                Text(Date(timeIntervalSince1970: Double(time) / 1000), style: .relative)
+                                            }
+                                        }.font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -36,6 +45,7 @@ struct DevicesView: View {
                 Text("Других сессий нет").foregroundStyle(.secondary)
             }
         }
+        .groupedScreen()
         .navigationTitle("Устройства")
         .navigationDestination(item: $selected) { device in
             DeviceDetails(session: session, device: device) {
@@ -74,6 +84,7 @@ private struct DeviceDetails: View {
 
     var body: some View {
         Form {
+            SecurityMark(symbol: device.current ? "iphone" : "desktopcomputer")
             Section(device.current ? String(localized: "Это устройство") : String(localized: "Другая сессия")) {
                 Text(verbatim: device.name)
                 LabeledContent("ID", value: device.id)
@@ -113,9 +124,10 @@ private struct DeviceDetails: View {
         }
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
+        .groupedScreen()
         .navigationTitle("Сведения об устройстве")
         .navigationDestination(item: $checking) { mode in
-            VerificationScreen(session: session, device: device, mode: mode)
+            VerificationScreen(session: session, target: .device(device, mode))
         }
         .navigationBarBackButtonHidden(busy)
         .interactiveDismissDisabled(busy)
@@ -151,10 +163,31 @@ private struct DeviceDetails: View {
     }
 }
 
-private struct VerificationScreen: View {
+struct VerificationScreen: View {
+    enum Target: Sendable {
+        case device(DeviceInfo, CheckMode)
+        case contact(String)
+        case incoming(ContactRequest)
+
+        var contactID: String? {
+            switch self {
+            case .device: nil
+            case .contact(let id): id
+            case .incoming(let request): request.userId
+            }
+        }
+
+        func start(_ session: Session) throws -> DeviceCheck {
+            switch self {
+            case .device(let device, let mode): try session.verifyDevice(id: device.id, mode: mode)
+            case .contact(let user): try session.verifyUser(userId: user)
+            case .incoming(let request): try session.acceptContact(request: request)
+            }
+        }
+    }
+
     let session: Session
-    let device: DeviceInfo
-    let mode: CheckMode
+    let target: Target
     @Environment(\.scenePhase) private var phase
     @State private var check: DeviceCheck?
     @State private var state: CheckState = .waiting
@@ -162,14 +195,23 @@ private struct VerificationScreen: View {
 
     var body: some View {
         Form {
-            Section("Устройство") {
-                Text(verbatim: device.name)
-                Text(verbatim: device.id).font(.body.monospaced())
+            SecurityMark(symbol: isQR ? "qrcode" : "checkmark.shield")
+            if case .device(let device, _) = target {
+                Section("Устройство") {
+                    Text(verbatim: device.name)
+                    Text(verbatim: device.id).font(.body.monospaced())
+                }
+            } else if let id = target.contactID {
+                Text(verbatim: id).font(.body.monospaced())
             }
             Section {
                 switch state {
                 case .waiting:
-                    Text("На втором устройстве откройте «Аккаунт → Устройства» и примите запрос проверки.")
+                    if target.contactID != nil {
+                        Text("Ждём ответа собеседника…")
+                    } else {
+                        Text("На втором устройстве откройте «Настройки → Устройства» и примите запрос проверки.")
+                    }
                     ProgressView()
                 case .qr(let width, let modules):
                     Text("Отсканируйте код со своего второго устройства. Не пересылайте его.")
@@ -183,18 +225,28 @@ private struct VerificationScreen: View {
                     Button("Да, это я") { respond(.match) }
                     Button("Нет, отменить", role: .destructive) { respond(.cancel) }
                 case .compare(let symbols):
-                    Text("Сравните все семь эмодзи на обоих устройствах в том же порядке.")
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
-                        ForEach(symbols.indices, id: \.self) { i in
-                            Text(verbatim: symbols[i]).font(.largeTitle)
-                        }
-                    }.environment(\.layoutDirection, .leftToRight)
-                    Button("Все совпадают") { respond(.match) }
-                    Button("Не совпадают", role: .destructive) { respond(.mismatch) }
+                    if target.contactID != nil {
+                        Text("Сверьте с собеседником все семь эмодзи по порядку лично или по знакомому каналу связи.")
+                    } else {
+                        Text("Сравните все семь эмодзи на обоих устройствах в том же порядке.")
+                    }
+                    if phase == .active {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                            ForEach(symbols.indices, id: \.self) { i in
+                                Text(verbatim: symbols[i]).font(.largeTitle)
+                                    .frame(maxWidth: .infinity, minHeight: 58)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                            }
+                        }.environment(\.layoutDirection, .leftToRight)
+                        Button("Все совпадают") { respond(.match) }
+                        Button("Не совпадают", role: .destructive) { respond(.mismatch) }
+                    }
                 case .confirmed:
-                    Text("Ждём подтверждения второго устройства…")
+                    if target.contactID != nil { Text("Ждём ответа собеседника…") }
+                    else { Text("Ждём подтверждения второго устройства…") }
                 case .done:
-                    Label("Устройство проверено", systemImage: "checkmark.circle")
+                    if target.contactID != nil { Label("Контакт проверен", systemImage: "checkmark.circle") }
+                    else { Label("Устройство проверено", systemImage: "checkmark.circle") }
                 case .cancelled:
                     Text("Проверка отменена")
                 case .failed:
@@ -205,12 +257,11 @@ private struct VerificationScreen: View {
                 dismiss()
             }
         }
-        .navigationTitle(mode == .emoji ? String(localized: "Проверка по эмодзи") : String(localized: "Проверка по QR-коду"))
+        .groupedScreen()
+        .navigationTitle(isQR ? String(localized: "Проверка по QR-коду") : String(localized: "Проверка по эмодзи"))
         .task {
             do {
-                let flow = try await Task.detached { [session, device, mode] in
-                    try session.verifyDevice(id: device.id, mode: mode)
-                }.value
+                let flow = try await Task.detached { [session, target] in try target.start(session) }.value
                 guard !Task.isCancelled else { _ = flow.answer(choice: .cancel); return }
                 check = flow
                 while let update = await flow.next() {
@@ -220,6 +271,11 @@ private struct VerificationScreen: View {
             } catch { state = .failed }
         }
         .onDisappear { _ = check?.answer(choice: .cancel) }
+    }
+
+    private var isQR: Bool {
+        if case .device(_, let mode) = target { return mode != .emoji }
+        return false
     }
 
     private func respond(_ choice: CheckAnswer) {

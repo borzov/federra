@@ -10,7 +10,9 @@
 
 Sign in with your existing [Matrix](https://matrix.org/) account and keep your rooms and contacts. Federra works with your own homeserver, a community server or a public one.
 
-You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development. Live calls aren’t available yet.
+You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development.
+
+**Call preview in the 0.2.0 development branch.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default desktop browser or inside the foreground iOS app. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
 
 ## What you can do
 
@@ -35,7 +37,7 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 To report a vulnerability privately, follow the [security policy](SECURITY.md).
 
-Federra is a native Matrix client without Electron, Chromium, a JavaScript runtime or embedded third-party widgets. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
+Federra renders chats natively. Optional calls load Element Call in the desktop browser or in a nonpersistent WKWebView on iOS. That web client runs JavaScript and receives call data and encryption keys after confirmation. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
 - **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
 - **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
@@ -70,7 +72,9 @@ cargo run --locked --features desktop --bin federra
 
 For desktop screen lock, use a packaged build. Both packaging scripts install the FederraAuth helper next to the executable. Running the main binary alone cannot unlock an already protected profile. See the [shared rules and storage notes](docs/shared-core.ru.md) in Russian.
 
-For a local macOS app and disk image, run `bash scripts/package-macos.sh --release`. This creates an ad hoc signed build in `target/dist` without Apple notarization. To sign the app locally with Developer ID, set `MACOS_SIGN_IDENTITY` and run `bash scripts/package-macos.sh --signed-local`. This skips notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
+For an intermediate macOS build to install, set `MACOS_SIGN_IDENTITY` to the existing Developer ID Application identity, set a new `BUILD_NUMBER` and run `bash scripts/package-macos.sh --signed-local`. This creates `target/release/Federra.app` and a DMG in `target/dist` without Apple notarization. Keep the same signing team and bundle identifier across updates so Keychain can recognize the app.
+
+Reserve `--release` for ad hoc packaging tests and `--sandbox` for [isolated Sandbox tests](docs/app-sandbox.ru.md). The Sandbox build has its own profile and Keychain entries.
 
 For a public macOS image, set `BUILD_NUMBER`, `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE`, then run `bash scripts/package-macos.sh --distribution`.
 
@@ -121,17 +125,24 @@ cargo test --locked --features desktop-tests --all-targets
 cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
 ```
 
+On macOS, also run `cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings`, `bash scripts/test-package-macos.sh` and `python3 -B -m unittest discover -s tests`. The App Store tests substitute a local CLI and never modify the listing.
+
 With Docker running, run `bash scripts/test-synapse.sh` for encrypted messaging, reconnection, device verification and history recovery. Then run `bash scripts/test-federation.sh` for communication between two isolated homeservers. The second test reuses the Synapse image downloaded by the first.
 
-Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. Each image includes the native window frame and shadow. macOS may request Screen Recording permission.
+Run `bash scripts/test-matrixrtc.sh` to check transport discovery, group permissions, the widget bridge and hangup on an isolated Synapse. This test uses a placeholder media service and needs no camera or microphone.
+
+Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. When macOS presents the frame, the capture includes the native window and shadow. If the window is hidden or capture fails, Federra saves the rendered content directly. macOS may request Screen Recording permission.
 
 ```sh
-cargo run --locked --features desktop-tests --bin federra -- --screenshots
-sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,search,appearance}.png
+for lang in ru en; do
+    ELEMENT_LANGUAGE="$lang" cargo run --locked --features desktop-tests --bin federra -- --screenshots
+    sips -m "/System/Library/ColorSync/Profiles/sRGB Profile.icc" docs/screenshots/{chat,selection,search,appearance}.png
+    cp docs/screenshots/{chat,selection,search,appearance}.png "media/screenshots/macos/$lang/"
+done
 swift scripts/compose-appstore-screenshots.swift
 ```
 
-The second command converts the PNGs to sRGB for the web. Review each image at full resolution before committing.
+The loop keeps English captures in the README and uses each locale’s captures for its own store listing. Review each image at full resolution before committing.
 
 For implementation details, see the [migration notes](MIGRATION.md) and [roadmap](ROADMAP.md). The [interactive prototype](prototype/README.md) includes planned features.
 

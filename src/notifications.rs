@@ -30,6 +30,7 @@ pub struct Notice {
     pub body: String,
 }
 
+#[derive(uniffi::Enum)]
 pub enum NoticeAction {
     Reply(String),
     Read,
@@ -48,6 +49,40 @@ impl NoticeAction {
 }
 
 impl Session {
+    pub(crate) fn require_notice_tag(&self, tag: &str) -> Result<(), ChatError> {
+        let prefs = self.notice_settings()?;
+        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
+            return Err(ChatError::Notifications);
+        }
+        Ok(())
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn check_notice_target(&self, tag: String, room: String) -> Result<(), ChatError> {
+        use ruma::api::client::membership::joined_rooms::v3::Request;
+        self.require_notice_tag(&tag)?;
+        let id = RoomId::parse(room).map_err(|_| ChatError::MissingRoom)?;
+        let response = self
+            .runtime
+            .block_on(async {
+                self.client
+                    .send(Request::new())
+                    .with_request_config(
+                        matrix_sdk::config::RequestConfig::default()
+                            .timeout(std::time::Duration::from_secs(8))
+                            .disable_retry(),
+                    )
+                    .await
+            })
+            .map_err(|_| ChatError::Network)?;
+        if !response.joined_rooms.contains(&id) {
+            return Err(ChatError::MissingRoom);
+        }
+        Ok(())
+    }
+
     pub fn apply_notice(
         &self,
         tag: &str,
@@ -55,26 +90,31 @@ impl Session {
         event: String,
         action: NoticeAction,
     ) -> Result<(), ChatError> {
-        let prefs = self.notice_settings()?;
-        if !notice_matches(Some(tag.to_owned()), &prefs.tag, prefs.delivery) {
-            return Err(ChatError::Notifications);
-        }
-        match action {
-            NoticeAction::Reply(text) => {
-                let joined = self.joined(&room)?;
-                let target = EventId::parse(&event).map_err(|_| ChatError::Send)?;
-                let (original, _) = self
-                    .runtime
-                    .block_on(self.cached_events(&joined, &target))?;
-                let me = self.client.user_id().ok_or(ChatError::Login)?;
-                if post(original.event, me).is_none_or(|p| p.mine || p.undecrypted) {
+        self.require_notice_tag(tag)?;
+        let joined = self.joined(&room)?;
+        let target = EventId::parse(&event).map_err(|_| ChatError::Send)?;
+        let (original, _) = self
+            .runtime
+            .block_on(self.cached_events(&joined, &target))?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let message = post(original.event, me)
+            .filter(|p| !p.mine && !p.undecrypted)
+            .ok_or(ChatError::Send)?;
+        match (action, message.thread_root) {
+            (NoticeAction::Reply(text), root) => {
+                if text.trim().is_empty() {
                     return Err(ChatError::Send);
                 }
-                self.enqueue_message(room, text, Some(event))?;
+                if let Some(root) = root {
+                    self.enqueue_thread(room, root, Some(event), text)?;
+                } else {
+                    self.enqueue_message(room, text, Some(event))?;
+                }
                 Ok(())
             }
-            NoticeAction::Read => self.mark_read(room, event, ReadVisibility::Private),
-            NoticeAction::Mute => self.set_alerts(room, Alerts::Silent),
+            (NoticeAction::Read, Some(root)) => self.mark_thread_read(room, root, event),
+            (NoticeAction::Read, None) => self.mark_read(room, event, ReadVisibility::Private),
+            (NoticeAction::Mute, _) => self.set_alerts(room, Alerts::Silent),
         }
     }
 }
@@ -145,10 +185,10 @@ impl Inbox {
                     .find(|e| e.event_id().is_some_and(|id| id.as_str() == post.id))
                     .and_then(|event| edits::CachedEvent::read(event, true))
                     .and_then(|event| edits::Edits::default().cached(event, me))
-                    .map(|item| item.protection.preview(&item.body))
+                    .map(|item| line(&item.protection.preview(item.preview_text())))
                     .unwrap_or_else(|| tr::new_message().into())
             } else {
-                post.body
+                line(post.preview_text())
             };
             self.pending.push_back((
                 sender,
@@ -156,7 +196,7 @@ impl Inbox {
                     event: post.id,
                     room: room.to_owned(),
                     title: line(&post.sender),
-                    body: line(&body),
+                    body,
                 },
             ));
         }
@@ -179,6 +219,7 @@ impl Inbox {
 }
 
 const SETTINGS: &[u8] = b"org.element-native.notices.v1";
+const VOIP: &[u8] = b"io.federra.voip.v1";
 const PUSH: &[u8] = b"org.element-native.apns.v1";
 static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -215,31 +256,33 @@ async fn mac_settings(client: &private::Records<'_>) -> Result<NoticeSettings, C
 #[cfg(target_os = "macos")]
 impl Session {
     pub fn mac_notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(mac_settings(&self.records()))
+        self.runtime
+            .block_on(mac_settings(&self.records()))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
     }
 }
 
 async fn unregister(
     client: &private::Records<'_>,
+    key: &[u8],
     keep: Option<&PusherIds>,
 ) -> Result<(), ChatError> {
-    let Some(bytes) = client.read(PUSH).await? else {
+    let Some(bytes) = client.read(key).await? else {
         return Ok(());
     };
     let old: PusherIds = serde_json::from_slice(&bytes).map_err(|_| ChatError::Storage)?;
     if keep.is_some_and(|ids| ids.app_id == old.app_id && ids.pushkey == old.pushkey) {
         return Ok(());
     }
-    client
-        .client
-        .pusher()
-        .delete(old)
-        .await
-        .map_err(|_| ChatError::Network)?;
+    if let Err(error) = client.client.pusher().delete(old).await
+        && !matches!(error, matrix_sdk::Error::Http(ref cause) if sync::rejected(cause))
+    {
+        return Err(ChatError::Network);
+    }
     client
         .client
         .state_store()
-        .remove_custom_value(PUSH)
+        .remove_custom_value(key)
         .await
         .map_err(|_| ChatError::Storage)?;
     Ok(())
@@ -252,7 +295,8 @@ async fn configure(
     let _guard = WRITE.lock().await;
     let mut prefs = settings(client).await?;
     if delivery == Delivery::Off {
-        unregister(client, None).await?;
+        unregister(client, VOIP, None).await?;
+        unregister(client, PUSH, None).await?;
         prefs.tag.clear();
     } else if prefs.tag.is_empty() {
         prefs.tag = uuid::Uuid::new_v4().to_string();
@@ -261,15 +305,10 @@ async fn configure(
     write_settings(client, prefs).await
 }
 
-pub(super) async fn suspend(client: &private::Records<'_>) -> Result<(), ChatError> {
+pub(super) async fn unregister_on_logout(client: &private::Records<'_>) -> Result<(), ChatError> {
     let _guard = WRITE.lock().await;
-    unregister(client, None).await?;
-    let mut prefs = settings(client).await?;
-    if prefs.delivery != Delivery::Off {
-        prefs.tag = uuid::Uuid::new_v4().to_string();
-        write_settings(client, prefs).await?;
-    }
-    Ok(())
+    unregister(client, VOIP, None).await?;
+    unregister(client, PUSH, None).await
 }
 
 async fn write_settings(
@@ -295,6 +334,7 @@ fn valid_gateway(value: &str) -> bool {
 
 async fn register(
     client: &private::Records<'_>,
+    key: &[u8],
     gateway: String,
     app_id: String,
     token: String,
@@ -314,22 +354,27 @@ async fn register(
         return Err(ChatError::Notifications);
     }
     let ids = PusherIds::new(token, app_id);
-    unregister(client, Some(&ids)).await?;
+    unregister(client, key, Some(&ids)).await?;
     let mut data = HttpPusherData::new(gateway);
     data.format = Some(PushFormat::EventIdOnly);
     data.data.insert(
         "default_payload".into(),
-        serde_json::json!({
-            "element_device": tag,
-            "aps": {
-                "alert": {"title": "Federra", "body": crate::tr::new_message()},
-                "sound": "default"
-            }
-        }),
+        if key == VOIP {
+            serde_json::json!({"element_device": tag, "aps": {}})
+        } else {
+            serde_json::json!({
+                "element_device": tag,
+                "aps": {
+                    "alert": {"title": "Federra", "body": crate::tr::new_message()},
+                    "category": "FEDERRA_MESSAGE",
+                    "sound": "default"
+                }
+            })
+        },
     );
     // Persist the delete key before sending, even if the server response is lost.
     let bytes = serde_json::to_vec(&ids).map_err(|_| ChatError::Storage)?;
-    client.write(PUSH, &bytes).await?;
+    client.write(key, &bytes).await?;
     let pusher = PusherInit {
         ids,
         kind: PusherKind::Http(data),
@@ -341,12 +386,13 @@ async fn register(
     client
         .client
         .pusher()
-        .set(pusher.into(), false)
+        // All saved users on this phone share the APNs token.
+        .set(pusher.into(), true)
         .await
         .map_err(|_| ChatError::Network)
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn notification_keywords(&self) -> Result<Vec<String>, ChatError> {
         self.runtime.block_on(async {
@@ -390,15 +436,38 @@ impl Session {
             Ok(words)
         })
     }
-}
 
-#[uniffi::export]
-impl Session {
     pub fn notice_settings(&self) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(settings(&self.records()))
+        self.runtime
+            .block_on(settings(&self.records()))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
     }
     pub fn set_delivery(&self, delivery: Delivery) -> Result<NoticeSettings, ChatError> {
-        self.runtime.block_on(configure(&self.records(), delivery))
+        self.runtime
+            .block_on(configure(&self.records(), delivery))
+            .inspect(|s| self.store.remember_delivery(s.delivery))
+    }
+    pub fn register_voip(
+        &self,
+        gateway: String,
+        app_id: String,
+        token: String,
+        tag: String,
+    ) -> Result<(), ChatError> {
+        self.runtime.block_on(register(
+            &self.records(),
+            VOIP,
+            gateway,
+            app_id,
+            token,
+            &tag,
+        ))
+    }
+    pub fn remove_voip(&self) -> Result<(), ChatError> {
+        self.runtime.block_on(async {
+            let _guard = WRITE.lock().await;
+            unregister(&self.records(), VOIP, None).await
+        })
     }
     pub fn register_apns(
         &self,
@@ -407,10 +476,44 @@ impl Session {
         token: String,
         tag: String,
     ) -> Result<(), ChatError> {
-        self.runtime
-            .block_on(register(&self.records(), gateway, app_id, token, &tag))
+        self.runtime.block_on(register(
+            &self.records(),
+            PUSH,
+            gateway,
+            app_id,
+            token,
+            &tag,
+        ))
     }
 }
+
+#[uniffi::export]
+pub fn matrix_to_url(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || !matches!(trimmed.as_bytes().first(), Some(b'@' | b'#' | b'!'))
+        || !(trimmed.contains(':')
+            || trimmed.strip_prefix('!').is_some_and(|hash| {
+                hash.len() == 43
+                    && hash
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut encoded = String::with_capacity(trimmed.len() + 4);
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", b));
+        }
+    }
+    Some(format!("https://matrix.to/#/{encoded}"))
+}
+
 /// Only resolve immutable room IDs. The UI also requires current membership.
 #[uniffi::export]
 pub fn linked_room(link: String) -> Option<String> {
@@ -449,18 +552,61 @@ mod tests {
     use serde_json::json;
 
     fn message(id: &str, sender: &str) -> Notification {
+        with_content(
+            id,
+            sender,
+            json!({"body":"private\ntext","msgtype":"m.text"}),
+        )
+    }
+
+    fn with_content(id: &str, sender: &str, content: serde_json::Value) -> Notification {
         Notification {
             actions: vec![Action::Notify],
             event: Raw::<AnySyncTimelineEvent>::from_json_string(
                 json!({
                     "sender":sender,"event_id":id,"origin_server_ts":123,"type":"m.room.message",
-                    "content":{"body":"private\ntext","msgtype":"m.text"}
+                    "content":content
                 })
                 .to_string(),
             )
             .unwrap()
             .into(),
         }
+    }
+
+    #[test]
+    fn reply_previews_strip_fallback_before_flattening_and_keep_security_warnings() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        let me = user_id!("@me:host");
+        let body = format!("> <@a:test> {}\n> quote\n\nОтвет", "x".repeat(180));
+        let reply = with_content(
+            "$reply",
+            "@other:host",
+            json!({
+                "msgtype":"m.text", "body":body,
+                "m.relates_to":{"m.in_reply_to":{"event_id":"$source"}}
+            }),
+        );
+        let RawAnySyncOrStrippedTimelineEvent::Sync(raw) = &reply.event else {
+            unreachable!()
+        };
+        let timeline = [TimelineEvent::from_plaintext(raw.clone())];
+        let preview = |item: &Notification, events| {
+            let mut inbox = Inbox::default();
+            inbox.collect(me, "!room:host", std::slice::from_ref(item), false, events);
+            inbox.take(Delivery::Preview, None).remove(0).body
+        };
+        assert_eq!(preview(&reply, None), "Ответ");
+        assert_eq!(
+            preview(&reply, Some(&timeline)),
+            MessageProtection::PlainInEncryptedRoom.preview("Ответ")
+        );
+        let quote = with_content(
+            "$plain",
+            "@other:host",
+            json!({"msgtype":"m.text", "body":body}),
+        );
+        assert_eq!(preview(&quote, None), line(&body));
     }
 
     #[test]
@@ -618,24 +764,33 @@ mod tests {
             let config = configure(&client, Delivery::Hidden).await.unwrap();
             let push = |token: &str| {
                 register(
-                    &client,
+                    &client, PUSH,
                     gateway.into(),
                     app.into(),
                     token.to_owned(),
                     &config.tag,
                 )
             };
+            let voip = "org.example.dev.voip";
+            server.mock_set_pusher().body_matches_partial_json(json!({
+                "kind":"http","app_id":voip,"pushkey":"Y2FsbA==",
+                "data":{"format":"event_id_only","default_payload":{"element_device":config.tag}}
+            })).ok().expect(1).mount().await;
+            register(&client,VOIP,gateway.into(),voip.into(),"Y2FsbA==".into(),&config.tag).await.unwrap();
+            server.mock_set_pusher().body_matches_partial_json(json!({
+                "kind":null,"app_id":voip,"pushkey":"Y2FsbA=="
+            })).ok().expect(1).mount().await;
             for token in ["dGVzdA==", "bmV3"] {
                 server
                     .mock_set_pusher()
                     .body_matches_partial_json(json!({
-                        "kind": "http", "app_id": app, "pushkey": token,
+                        "kind": "http", "app_id": app, "pushkey": token, "append":true,
                         "lang": crate::desktop_language(),
                         "data": {
                             "url": gateway, "format": "event_id_only",
                             "default_payload": {
                                 "element_device": config.tag,
-                                "aps": {"alert":{"body":crate::tr::new_message()}}
+                                "aps": {"alert":{"body":crate::tr::new_message()}, "category":"FEDERRA_MESSAGE"}
                             }
                         }
                     }))
@@ -680,6 +835,7 @@ mod tests {
             server.mock_set_pusher().ok().expect(1).mount().await;
             register(
                 &client,
+                PUSH,
                 "https://push.example.org/_matrix/push/v1/notify".into(),
                 "org.example.dev".into(),
                 "dGVzdA==".into(),
@@ -704,9 +860,9 @@ mod tests {
                 .expect(1)
                 .mount()
                 .await;
-            suspend(&client).await.unwrap();
+            unregister_on_logout(&client).await.unwrap();
             let resumed = settings(&client).await.unwrap();
-            assert_ne!(resumed.tag, config.tag);
+            assert_eq!(resumed.tag, config.tag);
             assert_eq!(resumed.delivery, Delivery::Hidden);
             server.verify_and_reset().await;
         });
@@ -715,6 +871,16 @@ mod tests {
 
 #[test]
 fn room_links_never_turn_into_a_join_or_external_redirect() {
+    for room in [
+        "!room:example.org",
+        "!Fk_A8UUEIPZlnjZT-puCTmPMPukw-Y5emVrvx-jK7HU",
+    ] {
+        assert_eq!(
+            linked_room(matrix_to_url(room).unwrap()).as_deref(),
+            Some(room)
+        );
+    }
+    assert!(matrix_to_url("!bad id").is_none());
     for uri in [
         "matrix:roomid/abc:server/e/event",
         "https://matrix.to/#/!abc:server/$event",

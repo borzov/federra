@@ -5,19 +5,20 @@ mod language;
 pub mod localize;
 pub use language::{desktop_language, initialize_language, tr};
 mod verification;
-pub use verification::{CheckAnswer, CheckMode, CheckState, DeviceCheck};
+pub use verification::{CheckAnswer, CheckMode, CheckState, ContactRequest, DeviceCheck};
 mod backup;
 pub use backup::BackupDraft;
 mod drafts;
 mod edits;
-#[cfg(feature = "desktop")]
+pub mod export;
 pub use edits::{EditVersion, EventInspection};
 pub use edits::{MessageProtection, message_warning};
+pub use export::ChatExportFormat;
 mod mentions;
 pub use mentions::{InviteContact, MentionOption, complete_mention, mention_query};
 mod archive;
 mod search_index;
-pub use search_index::{SearchHit, SearchIndex, ServerPage};
+pub use search_index::{HistoryQuery, HistorySearch, SearchHit, SearchIndex, ServerPage};
 pub mod compose;
 pub mod formatting;
 mod polls;
@@ -25,12 +26,13 @@ pub use archive::ArchiveHit;
 pub use formatting::TextSpan;
 pub use polls::{Poll, PollChoice};
 mod pins;
+pub use pins::PinnedPosts;
 mod reactions;
 mod receipts;
-pub use reactions::{Reaction, reaction_choices};
+pub use reactions::{Reaction, emoji_choices, reaction_choices};
 pub use receipts::ReadVisibility;
 mod files;
-pub use files::PreparedFile;
+pub use files::{PreparedFile, check_attachment_batch, save_download};
 mod audio;
 pub use audio::{decode_opus, encode_wav, opus_to_wav};
 mod media;
@@ -44,6 +46,7 @@ mod outbox;
 mod rooms;
 pub use organize::{
     Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions,
+    room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
@@ -62,20 +65,21 @@ pub use store::{cleanup_pending, private_dir};
 mod private;
 pub use notifications::{
     Delivery, Notice, NoticeAction, NoticeSettings, linked_event, linked_room, linked_target,
-    notice_matches, protected_delivery,
+    matrix_to_url, notice_matches, protected_delivery,
 };
+mod calls;
+pub use calls::{CallInfo, CallLaunch, CallPhase};
 mod sync;
 pub use sync::{Connection, SyncFeed};
 mod text;
 mod threads;
 mod timeline;
 pub use store::{
-    DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login, forget_local_device,
-    login, resume_session, saved_accounts, select_account,
+    AccountSummary, DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login,
+    forget_local_device, login, resume_session, saved_accounts, select_account,
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
-#[cfg(feature = "desktop")]
 pub use timeline::ExportedRoom;
 pub use timeline::{History, RoomPeople, Timeline};
 
@@ -120,7 +124,6 @@ pub struct Chat {
     pub id: String,
     pub title: String,
     pub unread: u64,
-    #[cfg(feature = "desktop")]
     pub marked_unread: bool,
     pub mentioned: bool,
     pub invited: bool,
@@ -133,6 +136,7 @@ pub struct Chat {
     pub alerts: Alerts,
     pub topic: Option<String>,
     pub preview: Option<String>,
+    pub latest_event: Option<String>,
     pub latest: u64,
 }
 
@@ -225,7 +229,10 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
                     .strip_prefix("geo:")
                     .and_then(|s| media::coordinates(s.split(';').next()?).ok());
             }
-            original.content.body()
+            match original.content.msgtype {
+                MessageType::VerificationRequest(_) => tr::emoji_verification(),
+                _ => original.content.body(),
+            }
         }
         AnySyncMessageLikeEvent::Sticker(ruma::events::sticker::SyncStickerEvent::Original(
             sticker,
@@ -280,6 +287,12 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     })
 }
 
+impl Post {
+    fn preview_text(&self) -> &str {
+        preview_body(&self.body, self.reply_to.is_some())
+    }
+}
+
 // Matrix plain-text replies prepend a quoted fallback for older clients.
 fn preview_body(body: &str, reply: bool) -> &str {
     if reply && body.starts_with("> <@") {
@@ -329,6 +342,8 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
+    #[error("{}", crate::tr::call_unavailable())]
+    Call,
     #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,
     #[error("{}", crate::tr::could_not_update_the_poll_check_the())]
@@ -423,9 +438,17 @@ pub enum ChatError {
     Forward,
     #[error("{}", crate::tr::could_not_open_the_file_or_save())]
     Attachment,
+    #[error("{}", crate::tr::could_not_save_file())]
+    SaveFile,
+    #[error("{}", crate::tr::could_not_download_file())]
+    Download,
+    #[error("{} (HTTP {status})", crate::tr::could_not_download_file())]
+    DownloadHttp { status: u16 },
     #[error("{}", crate::tr::attachment_exceeds_25_mib())]
     AttachmentSize,
-    #[error("{}", crate::tr::select_up_to_10_files_totaling_at())]
+    #[error("{}", crate::tr::server_upload_limit(limit))]
+    UploadSize { limit: u64 },
+    #[error("{}", crate::tr::select_up_to_10_files())]
     AttachmentBatch,
     #[error("{}", crate::tr::enter_latitude_from_90_to_90_and())]
     Coordinates,
@@ -455,6 +478,12 @@ pub enum ChatError {
     DevicePassword,
     #[error("{}", crate::tr::could_not_start_verification_make_sure_both())]
     Verification,
+    #[error("{}", crate::tr::voice_download_error())]
+    VoiceDownload,
+    #[error("{}", crate::tr::voice_format_error())]
+    VoiceFormat,
+    #[error("{}", crate::tr::voice_output_error())]
+    VoiceOutput,
 }
 
 #[uniffi::export]
@@ -466,7 +495,7 @@ pub fn error_message(error: ChatError) -> String {
 #[derive(uniffi::Object)]
 pub struct Session {
     drafts: std::sync::OnceLock<drafts::Writer>,
-    feed: std::sync::OnceLock<Arc<SyncFeed>>,
+    feed: sync::FeedSlot,
     client: Client,
     runtime: Handle,
     store: store::Store,
@@ -505,7 +534,7 @@ impl Session {
             let mut rooms = self.client.joined_rooms();
             rooms.extend(self.client.invited_rooms());
             let me = self.client.user_id().ok_or(ChatError::Login)?;
-            let feed = self.feed.get().cloned();
+            let feed = self.feed.get();
             let blocked = organize::blocked_users(&self.client);
             let mut result = Vec::with_capacity(rooms.len());
             let mut to_load = Vec::new();
@@ -533,7 +562,6 @@ impl Session {
                         id,
                         title: meta.title,
                         unread: room.unread_notification_counts().notification_count,
-                        #[cfg(feature = "desktop")]
                         marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
@@ -543,6 +571,7 @@ impl Session {
                         favourite: room.is_favourite(),
                         alerts: meta.alerts,
                         topic: room.topic(),
+                        latest_event: meta.latest_event,
                         latest: meta.latest,
                         preview: meta.preview,
                     });
@@ -600,9 +629,10 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
+                    let latest_event = preview.as_ref().map(|p| p.id.clone());
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
-                            .preview(preview_body(&p.body, p.reply_to.is_some()))
+                            .chat_preview(p.preview_text())
                             .chars()
                             .take(140)
                             .collect()
@@ -614,6 +644,7 @@ impl Session {
                         folders: folders.clone(),
                         alerts,
                         preview: preview_text.clone(),
+                        latest_event: latest_event.clone(),
                         latest,
                     };
                     let chat = Chat {
@@ -623,7 +654,6 @@ impl Session {
                         id,
                         title,
                         unread: room.unread_notification_counts().notification_count,
-                        #[cfg(feature = "desktop")]
                         marked_unread: room.is_marked_unread(),
                         mentioned: room.num_unread_mentions() > 0
                             || room.unread_notification_counts().highlight_count > 0,
@@ -635,6 +665,7 @@ impl Session {
                         topic: room.topic(),
                         latest,
                         preview: preview_text,
+                        latest_event,
                     };
                     Ok::<_, ChatError>((chat, meta))
                 };
@@ -755,6 +786,11 @@ impl Session {
 
     /// Invalidate this device on the server before discarding the session.
     pub fn logout(&self) -> Result<(), ChatError> {
+        if let Some(feed) = self.feed.get() {
+            self.runtime.block_on(feed.stop_call());
+        }
+        self.runtime
+            .block_on(notifications::unregister_on_logout(&self.records()))?;
         let result = self.runtime.block_on(self.client.logout());
         if let Err(e) = result
             && !matches!(e, matrix_sdk::Error::Http(ref error) if sync::rejected(error))

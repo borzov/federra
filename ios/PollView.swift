@@ -1,20 +1,6 @@
 import SwiftUI
 
-struct PollComposer: View {
-    let session: Session
-    let room: String
-    @State private var presenting = false
-
-    var body: some View {
-        Button("Опрос", systemImage: "chart.bar") { presenting = true }
-            .labelStyle(.iconOnly)
-            .sheet(isPresented: $presenting) {
-                PollForm(session: session, room: room)
-            }
-    }
-}
-
-private struct PollForm: View {
+struct PollForm: View {
     let session: Session
     let room: String
     @Environment(\.dismiss) private var dismiss
@@ -34,7 +20,7 @@ private struct PollForm: View {
         NavigationStack {
             Form {
                 Section("Вопрос") {
-                    TextField("Что хотите узнать?", text: $question, axis: .vertical)
+                    TextField("Что хотите узнать?", text: $question, axis: .vertical).font(.title3.weight(.medium))
                 }
                 Section("Варианты ответа") {
                     ForEach(answers.indices, id: \.self) { i in
@@ -43,29 +29,28 @@ private struct PollForm: View {
                         if answers.count - offsets.count >= 2 { answers.remove(atOffsets: offsets) }
                     }
                     if answers.count < 20 {
-                        Button("Добавить вариант") { answers.append("") }
+                        Button("Добавить вариант", systemImage: "plus.circle.fill") { answers.append("") }
                     }
                 }
                 Toggle(String(localized: "Показать результаты только после завершения"), isOn: $hideResults)
-                Text("Один вариант ответа. Голосование не анонимное.")
+                Label("Один вариант ответа. Голосование не анонимное.", systemImage: "person.2").font(.footnote).foregroundStyle(.secondary)
+                Button("Создать") { submit() }.primaryRow().disabled(!valid || busy)
                 if failed { Text("Не удалось создать опрос. Проверьте соединение и права в комнате.").foregroundStyle(.red) }
             }
             .disabled(busy)
             .navigationTitle("Новый опрос")
-            .navigationBarTitleDisplayMode(.inline)
+            .groupedScreen()
             .interactiveDismissDisabled(busy)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") { dismiss() }.disabled(busy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Создать") { submit() }.disabled(!valid || busy)
                 }
             }
         }
     }
 
     private func submit() {
+        guard valid, !busy else { return }
         busy = true
         failed = false
         Task {

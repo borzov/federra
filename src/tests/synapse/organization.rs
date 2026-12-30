@@ -13,6 +13,24 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         assert!(condition(), "Matrix sync did not apply management change");
     }
     let id = room.to_string();
+    let plain = a.runtime.block_on(async {
+        a.client
+            .create_room(ruma::api::client::room::create_room::v3::Request::new())
+            .await
+            .unwrap()
+            .room_id()
+            .to_string()
+    });
+    until(|| a.group_permissions(&plain).is_ok_and(|p| p.name));
+    let options = a.room_options(plain.clone(), None).unwrap();
+    assert!(options.can_encrypt && !options.encrypted);
+    assert!(room_confirmation(&options, &RoomChange::EnableEncryption, "").is_some());
+    assert!(
+        a.room_options(plain.clone(), Some(RoomChange::EnableEncryption))
+            .unwrap()
+            .encrypted
+    );
+    assert!(a.room_options(plain, None).unwrap().encrypted);
     let run = |s: &Session, action: Manage, text: &str| {
         s.manage(action.clone(), text.into())
             .unwrap_or_else(|e| panic!("{action:?}: {e}"))
@@ -119,6 +137,18 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     assert!(children().rows.iter().any(|r| r.action == link(false)));
     until(|| a.local_space_rooms(&space).unwrap().contains(&id));
     assert!(b.local_space_rooms(&space).is_err());
+    let access = |allowed| {
+        a.room_options(
+            id.clone(),
+            Some(RoomChange::Space {
+                id: space.clone(),
+                allowed,
+            }),
+        )
+        .unwrap()
+    };
+    assert_eq!(access(true).allowed_spaces, std::slice::from_ref(&space));
+    assert_eq!(access(false).access, "invite");
     run(a, link(false), "");
     assert!(!children().rows.iter().any(|r| r.action == link(false)));
     until(|| !a.local_space_rooms(&space).unwrap().contains(&id));
@@ -200,6 +230,32 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         .rows
     };
     assert!(!controls().iter().any(|r| r.action == redact));
+    let report = ReportMessage {
+        id: id.clone(),
+        event: incoming.id.clone(),
+    };
+    assert!(b.manage(report.clone(), String::new()).is_err());
+    run(b, report, "test");
+    // Changing the ignore list invalidates the SDK timeline. Keep Bob's pin target cached.
+    let bob = b.client.user_id().unwrap().to_string();
+    let known = || {
+        c.chat_contacts()
+            .unwrap()
+            .iter()
+            .any(|contact| contact.id == bob)
+    };
+    until(known);
+    for blocked in [true, false] {
+        run(
+            c,
+            Block {
+                user: bob.clone(),
+                blocked,
+            },
+            "",
+        );
+        until(|| known() != blocked);
+    }
     run(a, op("bob", Moderator), "");
     until(|| has(b, "charlie", Ban));
     assert!(controls().iter().any(|r| r.action == redact));
@@ -225,6 +281,16 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     until(|| has(a, "bob", Moderator));
     until(|| !controls().iter().any(|r| r.action == redact));
     assert!(matches!(pin(true), Err(ChatError::Pin)));
+    assert!(matches!(
+        b.room_options(
+            id.clone(),
+            Some(RoomChange::Access {
+                rule: "public".into()
+            })
+        ),
+        Err(ChatError::Membership)
+    ));
+    assert_eq!(a.room_options(id.clone(), None).unwrap().access, "invite");
     assert!(matches!(
         b.manage(redact, String::new()),
         Err(ChatError::Membership)

@@ -3,6 +3,65 @@ mod polls;
 mod room;
 use super::*;
 
+fn device(
+    port: u16,
+    user: &str,
+    dir: &std::path::Path,
+    passphrase: &str,
+    saved: Option<matrix_sdk::authentication::matrix::MatrixSession>,
+) -> Session {
+    let runtime = shared_runtime().unwrap();
+    let client = runtime.block_on(async {
+        let client = backup::client_builder()
+            .handle_refresh_tokens()
+            .homeserver_url(format!("http://127.0.0.1:{port}"))
+            .sqlite_store(dir, Some(passphrase))
+            .build()
+            .await
+            .unwrap();
+        if let Some(saved) = saved {
+            client.restore_session(saved).await.unwrap();
+            return client;
+        }
+        client
+            .matrix_auth()
+            .login_username(user, &std::env::var("ELEMENT_TEST_PASSWORD").unwrap())
+            .request_refresh_token()
+            .send()
+            .await
+            .unwrap();
+        client
+    });
+    let entry =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    Session {
+        runtime,
+        client,
+        drafts: Default::default(),
+        feed: Default::default(),
+        store: store::Store::lock(dir.into(), entry).unwrap(),
+    }
+}
+
+fn wait(session: &Session) {
+    let feed = session.sync_feed();
+    session.runtime.block_on(async {
+        // A quiet /sync can take 30s while a large offline attachment is being encrypted.
+        tokio::time::timeout(Duration::from_secs(45), async {
+            // Outbox changes can publish the current offline state before /sync reconnects.
+            loop {
+                match feed.next().await {
+                    Some(Connection::Online) => break,
+                    Some(Connection::Offline) => continue,
+                    other => panic!("sync stopped: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("sync timeout");
+    });
+}
+
 /// Dedicated local Synapse with temporary users, never a production account.
 #[test]
 #[ignore = "requires an isolated local Synapse"]
@@ -62,45 +121,6 @@ fn synapse_encrypted_round_trip() {
         })
     }
 
-    fn device(
-        port: u16,
-        user: &str,
-        dir: &std::path::Path,
-        passphrase: &str,
-        saved: Option<matrix_sdk::authentication::matrix::MatrixSession>,
-    ) -> Session {
-        let runtime = shared_runtime().unwrap();
-        let client = runtime.block_on(async {
-            let client = backup::client_builder()
-                .handle_refresh_tokens()
-                .homeserver_url(format!("http://127.0.0.1:{port}"))
-                .sqlite_store(dir, Some(passphrase))
-                .build()
-                .await
-                .unwrap();
-            if let Some(saved) = saved {
-                client.restore_session(saved).await.unwrap();
-                return client;
-            }
-            client
-                .matrix_auth()
-                .login_username(user, &std::env::var("ELEMENT_TEST_PASSWORD").unwrap())
-                .request_refresh_token()
-                .send()
-                .await
-                .unwrap();
-            client
-        });
-        let entry =
-            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
-        Session {
-            runtime,
-            client,
-            drafts: Default::default(),
-            feed: Default::default(),
-            store: store::Store::lock(dir.into(), entry).unwrap(),
-        }
-    }
     fn wait_offline(session: &Session) {
         let feed = session.sync_feed();
         session.runtime.block_on(async {
@@ -115,23 +135,6 @@ fn synapse_encrypted_round_trip() {
             })
             .await
             .expect("no offline indication");
-        });
-    }
-    fn wait(session: &Session) {
-        let feed = session.sync_feed();
-        session.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(15), async {
-                // Outbox changes can publish the current offline state before /sync reconnects.
-                loop {
-                    match feed.next().await {
-                        Some(Connection::Online) => break,
-                        Some(Connection::Offline) => continue,
-                        other => panic!("sync stopped: {other:?}"),
-                    }
-                }
-            })
-            .await
-            .expect("sync timeout");
         });
     }
     fn receive(session: &Session, room: &str, body: &str) -> Post {
@@ -175,10 +178,7 @@ fn synapse_encrypted_round_trip() {
         }
         wait(&bob);
     }
-    assert!(matches!(
-        bob.avatar_thumbnail(Some(&id)),
-        Err(ChatError::MissingRoom)
-    ));
+    assert!(matches!(bob.room_avatar(&id), Err(ChatError::MissingRoom)));
     assert!(matches!(
         bob.member_thumbnail(&id, "@alice:localhost"),
         Err(ChatError::MissingRoom)
@@ -206,11 +206,15 @@ fn synapse_encrypted_round_trip() {
         msg.protection,
         MessageProtection::Signed | MessageProtection::Verified
     ));
-    let bob_room = bob.room(&id).unwrap();
+    let preview = alice
+        .cached_chats()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id)
+        .unwrap();
+    assert_eq!(preview.latest_event.as_deref(), Some(msg.id.as_str()));
     for typing in [true, false] {
-        bob.runtime
-            .block_on(bob_room.typing_notice(typing))
-            .unwrap();
+        bob.send_typing(id.clone(), typing).unwrap();
         alice.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(8), async {
                 while alice.typing_users(&id).is_empty() == typing {
@@ -225,7 +229,6 @@ fn synapse_encrypted_round_trip() {
         }
         assert!(bob.typing_users(&id).is_empty());
     }
-    drop(bob_room);
     let room_link = format!("https://matrix.to/#/{id}");
     assert_eq!(alice.start_chat(room_link, None).unwrap(), id);
     assert!(matches!(
@@ -317,19 +320,39 @@ fn synapse_encrypted_round_trip() {
             .any(|p| p.id == msg.id && p.body == "Привет")
     );
     wait(&alice);
+    let max_upload = 64 * 1024 * 1024;
+    assert_eq!(alice.upload_limit(), Some(max_upload));
+    let oversized = dir.path().join("oversized.bin");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(max_upload + 1)
+        .unwrap();
+    assert!(matches!(
+        alice.enqueue_file(id.clone(), oversized.to_str().unwrap().into()),
+        Err(ChatError::UploadSize { limit }) if limit == max_upload
+    ));
     connection.abort();
     assert!(relay.block_on(connection).unwrap_err().is_cancelled());
     wait_offline(&alice);
     let queued = alice
         .enqueue_message(id.clone(), "Из очереди".into(), None)
         .unwrap();
-    let batch = ["first.txt", "second.txt"];
+    let batch = ["Federra-0.1.10-39-x64.exe", "second.txt"];
+    let large = vec![b'A'; 63_769_042];
+    let content = |name| {
+        if name == batch[0] {
+            large.as_slice()
+        } else {
+            b"second.txt"
+        }
+    };
     for name in batch {
         let path = dir.path().join(name);
-        std::fs::write(&path, name).unwrap();
-        crate::PreparedFile::from_path(&path)
-            .unwrap()
-            .enqueue(&alice, &id, &format!("Batch {name}"))
+        std::fs::write(&path, content(name)).unwrap();
+        let file = Arc::new(crate::PreparedFile::new(path.to_str().unwrap().into()).unwrap());
+        std::fs::remove_file(path).unwrap();
+        alice
+            .enqueue_prepared(id.clone(), file, format!("Batch {name}"), None)
             .unwrap();
     }
     let cancelled = dir.path().join("cancel.txt");
@@ -380,10 +403,9 @@ fn synapse_encrypted_round_trip() {
         let caption = format!("Batch {name}");
         let post = receive(&bob, &id, &caption);
         assert_eq!(post.filename.as_deref(), Some(name));
-        assert_eq!(
-            bob.download_file(id.clone(), post.id).unwrap(),
-            name.as_bytes()
-        );
+        let bytes = bob.download_file(id.clone(), post.id).unwrap();
+        let saved = crate::save_download(&dir.path().join(name), &bytes).unwrap();
+        assert!(std::fs::read(saved).unwrap() == content(name));
         assert_eq!(
             bob.history(id.clone())
                 .unwrap()
@@ -393,6 +415,13 @@ fn synapse_encrypted_round_trip() {
             1
         );
     }
+    let history = bob.history(id.clone()).unwrap();
+    let names: Vec<_> = history
+        .iter()
+        .filter_map(|p| p.filename.as_deref())
+        .filter(|n| batch.contains(n))
+        .collect();
+    assert_eq!(names, batch);
     let source = alice.joined(&id).unwrap();
     alice.runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -493,10 +522,14 @@ fn synapse_encrypted_round_trip() {
     assert!(forwarded.reply_to.is_none() && forwarded.thread_root.is_none());
     assert_eq!(
         alice
-            .download_file(destination.clone(), forwarded.id)
+            .download_file(destination.clone(), forwarded.id.clone())
             .unwrap(),
         b"private attachment"
     );
+    forward("notes.txt", &destination).unwrap();
+    let bare = receive(&alice, &destination, "notes.txt");
+    assert_eq!(bare.filename.as_deref(), Some("notes.txt"));
+    assert_ne!(bare.id, forwarded.id);
     assert!(bob.download_file(id.clone(), file.id).unwrap() == b"private attachment");
     assert!(bob.download_file(id.clone(), msg.id.clone()).is_err());
     assert_eq!(
@@ -556,6 +589,7 @@ fn synapse_encrypted_round_trip() {
     alice
         .manage(Manage::Rename { id: id.clone() }, "Updated group".into())
         .unwrap();
+    let previous_avatar = bob.avatar_revision(&id);
     alice
         .set_group_photo(&id, &std::fs::read(&avatar).unwrap())
         .unwrap();
@@ -578,7 +612,8 @@ fn synapse_encrypted_round_trip() {
         bob.joined(&id).unwrap().topic().as_deref(),
         Some("Group topic")
     );
-    let avatar = image::load_from_memory(&bob.avatar_thumbnail(Some(&id)).unwrap()).unwrap();
+    assert!(bob.avatar_revision(&id) > previous_avatar);
+    let avatar = image::load_from_memory(&bob.room_avatar(&id).unwrap()).unwrap();
     assert!(avatar.width() <= 128 && avatar.height() <= 128);
     assert!(bob.member_thumbnail(&id, "@alice:localhost").is_err());
     let profile = dir.path().join("profile.png");
@@ -588,6 +623,22 @@ fn synapse_encrypted_round_trip() {
     alice
         .manage(Manage::Avatar, profile.to_str().unwrap().into())
         .unwrap();
+    alice
+        .manage(Manage::RenameProfile, "Alice Smith".into())
+        .unwrap();
+    let (name, thumbnail) = alice.profile_thumbnail().unwrap();
+    assert_eq!(name.as_deref(), Some("Alice Smith"));
+    let cancelled = Transfer::new();
+    cancelled.cancel();
+    assert!(matches!(
+        alice.my_profile(cancelled),
+        Err(ChatError::Cancelled)
+    ));
+    let profile = alice.my_profile(Transfer::new()).unwrap();
+    assert_eq!(profile.name, name);
+    assert!(profile.photo.is_some());
+    let thumbnail = image::load_from_memory(&thumbnail.unwrap()).unwrap();
+    assert!(thumbnail.width() <= 128 && thumbnail.height() <= 128);
     for _ in 0..10 {
         wait(&bob);
         if bob.member_thumbnail(&id, "@alice:localhost").is_ok() {
@@ -633,17 +684,15 @@ fn synapse_encrypted_round_trip() {
         receive(&bob, &id, "📍 55.75,37.61").coordinates.as_deref(),
         Some("55.75,37.61")
     );
-    let wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
-    alice
-        .enqueue_voice(id.clone(), wav.to_vec(), 1, vec![0.0])
-        .unwrap();
-    let voice = receive(&bob, &id, "voice.wav");
-    assert_eq!(voice.media, Some(MediaKind::Voice));
-    assert_eq!(voice.duration_ms, Some(1));
-    assert_eq!(bob.download_file(id.clone(), voice.id).unwrap(), wav);
     alice
         .runtime
         .block_on(alice.client.send_queue().set_enabled(false));
+    // Use the desktop recorder's actual PCM encoding through an offline send and restart.
+    let samples: Vec<i16> = (0..144_000).map(|i| (i % 960 - 480) as i16).collect();
+    let wav = crate::encode_wav(&samples, 48_000).unwrap();
+    alice
+        .enqueue_voice(id.clone(), wav.clone(), 3000, vec![0.015; 100])
+        .unwrap();
     let video = dir.path().join("movie.mp4");
     let bytes = b"\0\0\0\x18ftypisom";
     std::fs::write(&video, bytes).unwrap();
@@ -651,11 +700,24 @@ fn synapse_encrypted_round_trip() {
         .enqueue_file(id.clone(), video.to_str().unwrap().into())
         .unwrap();
     std::fs::remove_file(video).unwrap();
+    let cached = bob.media_cache_size().unwrap();
+    assert!(cached > 0);
+    bob.clear_media_cache().unwrap();
+    assert!(bob.media_cache_size().unwrap() < cached);
     alice.clear_media_cache().unwrap();
     let saved = alice.client.matrix_auth().session().unwrap();
     drop(alice);
     let alice = device(alice_port, "alice", &alice_dir, &passphrase, Some(saved));
     wait(&alice);
+    let voice = receive(&bob, &id, "voice.wav");
+    assert_eq!(voice.media, Some(MediaKind::Voice));
+    assert_eq!(voice.duration_ms, Some(3000));
+    for session in [&bob, &alice] {
+        let data = Transfer::new()
+            .fetch(session, id.clone(), voice.id.clone(), false)
+            .unwrap();
+        assert!(data == wav);
+    }
     let movie = receive(&bob, &id, "movie.mp4");
     assert_eq!(movie.media, Some(MediaKind::Video));
     assert!(matches!(
@@ -666,6 +728,14 @@ fn synapse_encrypted_round_trip() {
         bob.download_file(id.clone(), movie.id.clone()).unwrap(),
         bytes
     );
+    let recorded: Vec<_> = bob
+        .history(id.clone())
+        .unwrap()
+        .into_iter()
+        .filter_map(|post| post.filename)
+        .filter(|name| matches!(name.as_str(), "movie.mp4" | "voice.wav"))
+        .collect();
+    assert_eq!(recorded, ["voice.wav", "movie.mp4"]);
     let reopened = alice.history(id.clone()).unwrap();
     assert!(!reopened.iter().any(|p| p.id == msg.id));
     assert!(reopened.iter().any(|p| p.id == later.id));
@@ -682,14 +752,23 @@ fn synapse_encrypted_round_trip() {
             || false,
         )
         .unwrap();
-    assert_eq!(matches.len(), 2);
-    assert_ne!(matches[0].room, matches[1].room);
+    assert_eq!(matches.len(), 3);
+    assert_eq!(matches.iter().filter(|hit| hit.room == id).count(), 1);
+    assert_eq!(
+        matches.iter().filter(|hit| hit.room == destination).count(),
+        2
+    );
     for hit in matches {
         let context = Timeline::new(alice.clone(), hit.room)
             .archive_event(hit.event.clone())
             .unwrap();
         assert_eq!(context.posts[0].id, hit.event);
-        assert_eq!(context.posts[0].body, caption);
+        let expected = if hit.event == bare.id {
+            "notes.txt"
+        } else {
+            caption
+        };
+        assert_eq!(context.posts[0].body, expected);
     }
     assert!(
         index
@@ -748,8 +827,25 @@ fn synapse_encrypted_round_trip() {
     }
     let gallery = archive.gallery(None).unwrap();
     assert_eq!(gallery.len(), 7);
+    let visual = archive
+        .gallery_page(None, Some(crate::archive::GalleryFilter::Visual))
+        .unwrap();
+    assert!(visual.iter().any(|post| post.id == movie.id));
+    let documents = archive
+        .gallery_page(None, Some(crate::archive::GalleryFilter::Documents))
+        .unwrap();
+    assert!(
+        documents
+            .iter()
+            .any(|post| post.filename.as_deref() == Some("notes.txt"))
+    );
+    assert!(
+        documents
+            .iter()
+            .all(|post| matches!(post.media, Some(crate::MediaKind::Document)))
+    );
     assert_eq!(gallery[0].id, movie.id);
-    assert!(archive.gallery(Some(movie.id)).unwrap() == gallery[1..]);
+    assert!(archive.gallery(Some(movie.id.clone())).unwrap() == gallery[1..]);
     drop(archive);
     let other = device(
         port,
@@ -761,6 +857,35 @@ fn synapse_encrypted_round_trip() {
     let other_id = other.client.device_id().unwrap().to_string();
     wait(&alice);
     wait(&other);
+    let keyword = "Мастерская";
+    assert!(alice.add_notification_keyword("  ".into()).is_err());
+    assert!(alice.add_notification_keyword("x".repeat(121)).is_err());
+    for enabled in [true, false] {
+        let words = if enabled {
+            alice.add_notification_keyword(format!(" {keyword} "))
+        } else {
+            alice.remove_notification_keyword(keyword.into())
+        }
+        .unwrap();
+        assert_eq!(words.iter().any(|word| word == keyword), enabled);
+        pairing::until(|| other.notification_keywords().unwrap() == words);
+    }
+    let key_password = uuid::Uuid::new_v4().to_string();
+    assert!(alice.export_key_file(" ".into()).is_err());
+    let key_file = alice.export_key_file(key_password.clone()).unwrap();
+    assert!(key_file.starts_with(b"-----BEGIN MEGOLM SESSION DATA-----"));
+    assert!(matches!(
+        other.import_key_file(key_file.clone(), uuid::Uuid::new_v4().to_string()),
+        Err(ChatError::Recovery)
+    ));
+    assert!(other.import_key_file(vec![], key_password.clone()).is_err());
+    assert!(
+        other
+            .import_key_file(key_file.clone(), key_password.clone())
+            .unwrap()
+            > 0
+    );
+    assert_eq!(other.import_key_file(key_file, key_password).unwrap(), 0);
     verify_pair(&alice, &other);
     let devices = alice.devices().unwrap();
     assert!(devices[0].current);
@@ -940,6 +1065,49 @@ fn synapse_encrypted_round_trip() {
             break;
         }
     }
+    // Compare the cached event with a fresh SDK evaluation, as Element does.
+    use matrix_sdk::deserialized_responses::{ShieldState, ShieldStateCode, TimelineEventKind};
+    pairing::until(|| {
+        fresh.client.encryption().verification_state().get()
+            == matrix_sdk::encryption::VerificationState::Verified
+    });
+    let room = fresh.joined(&id).unwrap();
+    for event_id in [&later.id, &movie.id] {
+        let restored_post = || {
+            fresh
+                .history(id.clone())
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == *event_id && !p.undecrypted)
+        };
+        pairing::until(|| restored_post().is_some());
+        let post = restored_post().unwrap();
+        fresh.runtime.block_on(async {
+            let event = room
+                .event(&ruma::EventId::parse(event_id.as_str()).unwrap(), None)
+                .await
+                .unwrap();
+            let TimelineEventKind::Decrypted(event) = event.kind else {
+                panic!("expected a decrypted event")
+            };
+            let info = &event.encryption_info;
+            let current = room
+                .get_encryption_info(info.session_id().unwrap(), &info.sender)
+                .await
+                .unwrap();
+            assert_eq!(info.verification_state, current.verification_state);
+            assert!(matches!(
+                current.verification_state.to_shield_state_lax(),
+                ShieldState::Grey {
+                    code: ShieldStateCode::AuthenticityNotGuaranteed,
+                    ..
+                }
+            ));
+        });
+        assert_eq!(post.protection, MessageProtection::InsecureSource);
+        assert!(post.protection.warning().is_some());
+        assert_eq!(post.protection.chat_preview(&post.body), post.body);
+    }
     fresh.logout().unwrap();
 }
 
@@ -957,3 +1125,330 @@ fn backup_version(session: &Session) -> String {
 
 mod pairing;
 use pairing::{verify_pair, verify_qr};
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc.sh"]
+fn matrix_rtc() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::env::var("ELEMENT_TEST_PORT").unwrap().parse().unwrap();
+    let session = device(port, "caller", dir.path(), "fixture", None);
+    let transports = session
+        .runtime
+        .block_on(session.client.discover_rtc_transports())
+        .unwrap()
+        .unwrap();
+    assert_eq!(transports.len(), 1);
+    assert_eq!(transports[0].transport_type(), "livekit");
+    assert_eq!(
+        transports[0].data()["livekit_service_url"],
+        "https://rtc.invalid"
+    );
+
+    wait(&session);
+    let id = session
+        .start_chat(String::new(), Some("Call".into()))
+        .unwrap();
+    let room = session.joined(&id).unwrap();
+    let member = ruma::user_id!("@member:localhost");
+    pairing::until(|| {
+        session
+            .runtime
+            .block_on(room.power_levels())
+            .is_ok_and(|power| {
+                power.user_can_send_state(
+                    member,
+                    ruma::events::StateEventType::from("org.matrix.msc3401.call.member"),
+                ) && !power
+                    .user_can_send_state(member, ruma::events::StateEventType::RoomPowerLevels)
+            })
+    });
+    let url = session.start_call(id.clone(), false, None).unwrap();
+    assert!(url.url.starts_with("http://127.0.0.1:"));
+    assert!(session.start_call(id.clone(), true, None).is_err());
+    let first = session.call_info().unwrap();
+    check_call_bridge(&session, &url);
+    session.start_call(id, true, None).unwrap();
+    session.end_call(first.id);
+    let second = session.call_info().unwrap();
+    assert_eq!(second.phase, CallPhase::Outgoing);
+    assert!(second.video);
+    session.end_call(second.id);
+}
+
+fn check_call_bridge(session: &Session, launch: &CallLaunch) {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+
+    session.runtime.block_on(async {
+        let exchange = async {
+            let url = url::Url::parse(&launch.url).unwrap();
+            let host = format!("127.0.0.1:{}", url.port().unwrap());
+            let mut request = format!("ws://{host}/call").into_client_request().unwrap();
+            request.headers_mut().insert(
+                "Origin",
+                url.origin().ascii_serialization().parse().unwrap(),
+            );
+            request.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                url.fragment().unwrap().parse().unwrap(),
+            );
+            let stream = tokio::net::TcpStream::connect(host).await.unwrap();
+            let (mut socket, _) = client_async(request, stream).await.unwrap();
+            let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let hello: Value = serde_json::from_str(&raw).unwrap();
+            let widget = hello["id"].as_str().unwrap();
+            assert!(
+                hello["url"]
+                    .as_str()
+                    .unwrap()
+                    .contains("perParticipantE2EE=true")
+            );
+            for (action, data) in [
+                ("content_loaded", json!({})),
+                (
+                    "org.matrix.msc4157.update_delayed_event",
+                    json!({"delay_id":"other","action":"cancel"}),
+                ),
+            ] {
+                let packet = json!({"api":"fromWidget","action":action,"widgetId":widget,"data":data,"requestId":action});
+                socket
+                    .send(Message::Text(packet.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let mut denied = false;
+            let mut requested = false;
+            while !(denied && requested) {
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(reply["widgetId"], widget);
+                denied |= reply["response"]["error"]["message"] == "Forbidden";
+                requested |= reply["action"] == "capabilities";
+            }
+            let mute = json!({"api":"fromWidget","widgetId":widget,"action":"io.element.device_mute",
+                "requestId":"state","data":{"audio_enabled":true}});
+            socket.send(Message::Text(mute.to_string().into())).await.unwrap();
+            let mut focused = false;
+            loop {
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                if reply["requestId"] == "state" {
+                    assert_eq!(session.call_microphone(&launch.id), Some(true));
+                    session.focus_call(&launch.id);
+                    session.set_call_microphone(&launch.id, false);
+                } else if reply["focus"] == true {
+                    focused = true;
+                } else if reply["action"] == "io.element.device_mute" {
+                    assert!(focused);
+                    assert_eq!(reply["widgetId"], widget);
+                    assert_eq!(reply["data"]["audio_enabled"], false);
+                    break;
+                }
+            }
+            session.end_call(launch.id.clone());
+            assert_eq!(session.call_microphone(&launch.id), None);
+            loop {
+                let raw = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                if reply["action"] == "im.vector.hangup" {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), exchange)
+            .await
+            .expect("call bridge stalled");
+    });
+}
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-media.sh"]
+fn matrix_rtc_media() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let mut passed = [false; 2];
+    for (round, signed) in [true, false].into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = ["alex", "blair", "cleo"]
+            .map(|name| device(18708, name, &dir.path().join(name), "fixture", None));
+        for s in &sessions {
+            wait(s);
+        }
+        let id = sessions[0]
+            .start_chat(
+                "@blair:localhost:8448 @cleo:localhost:8448".into(),
+                Some("Lab".into()),
+            )
+            .unwrap();
+        for s in &sessions[1..] {
+            pairing::until(|| {
+                s.cached_chats()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c.id == id && c.invited)
+            });
+            s.respond_to_invite(id.clone(), true).unwrap();
+        }
+        for (i, s) in sessions.iter().enumerate() {
+            pairing::until(|| {
+                s.joined(&id).is_ok_and(|room| {
+                    s.runtime
+                        .block_on(room.latest_encryption_state())
+                        .is_ok_and(|state| state.is_encrypted())
+                        && s.runtime.block_on(room.power_levels()).is_ok_and(|levels| {
+                            levels.user_can_send_state(
+                                room.own_user_id(),
+                                ruma::events::StateEventType::from(
+                                    "org.matrix.msc3401.call.member",
+                                ),
+                            )
+                        })
+                })
+            });
+            let peer = &sessions[(i + 1) % 3].client;
+            pairing::until(|| {
+                s.runtime
+                    .block_on(
+                        s.client
+                            .encryption()
+                            .get_device(peer.user_id().unwrap(), peer.device_id().unwrap()),
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.is_cross_signed_by_owner() == signed)
+            });
+        }
+        let launches = sessions
+            .each_ref()
+            .map(|s| s.start_call(id.clone(), true, None).unwrap());
+        let mut probe = Command::new("node")
+            .arg("scripts/matrixrtc-media.cjs")
+            .arg(if signed { "signed" } else { "unsigned" })
+            .stdout(Stdio::piped())
+            .env_remove("ELEMENT_TEST_PASSWORD")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(
+            probe.stdin.take().unwrap(),
+            &launches.each_ref().map(|l| &l.url),
+        )
+        .unwrap();
+        let expected = if signed {
+            CallPhase::Active
+        } else {
+            CallPhase::Untrusted
+        };
+        let mut seen = [false; 3];
+        for _ in 0..450 {
+            for (i, s) in sessions.iter().enumerate() {
+                seen[i] |= s.call_info().is_some_and(|c| c.phase == expected);
+            }
+            if seen.iter().all(|ok| *ok) || probe.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if signed {
+            let mut command = String::new();
+            BufReader::new(probe.stdout.take().unwrap())
+                .read_line(&mut command)
+                .unwrap();
+            if command.trim() == "leave" {
+                sessions[2].end_call(launches[2].id.clone());
+            }
+        }
+        passed[round] = probe.wait().unwrap().success() && seen == [true; 3];
+        println!(
+            "Expected {expected:?}, observed {seen:?}, probe passed {}",
+            passed[round]
+        );
+    }
+    assert_eq!(passed, [true; 2]);
+}
+
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-media.sh and ELEMENT_WEB_DIR"]
+fn matrix_rtc_element_web() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let session = device(18708, "drew", dir.path(), "fixture", None);
+    wait(&session);
+    let id = session
+        .start_chat("@erin:localhost:8448".into(), None)
+        .unwrap();
+    let mut probe = Command::new("node")
+        .arg("scripts/matrixrtc-element.cjs")
+        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .env_remove("ELEMENT_TEST_PASSWORD")
+        .spawn()
+        .unwrap();
+    let mut input = probe.stdin.take().unwrap();
+    let mut output = BufReader::new(probe.stdout.take().unwrap()).lines();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!([id, std::env::var("ELEMENT_TEST_PASSWORD").unwrap()])
+    )
+    .unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "ready");
+    let launch = session.start_call(id.clone(), true, None).unwrap();
+    writeln!(input, "{}", serde_json::json!(launch.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "leave");
+    session.end_call(launch.id);
+
+    assert_eq!(output.next().unwrap().unwrap(), "dial");
+    pairing::until(|| {
+        session
+            .call_info()
+            .is_some_and(|c| c.phase == CallPhase::Incoming)
+    });
+    let incoming = session.call_info().unwrap();
+    let answer = session.start_call(id, true, Some(incoming.id)).unwrap();
+    writeln!(input, "{}", serde_json::json!(answer.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "leave");
+    session.end_call(answer.id);
+
+    let other = device(18708, "fran", &dir.path().join("fran"), "fixture", None);
+    wait(&other);
+    let group = session
+        .start_chat(
+            "@fran:localhost:8448 @erin:localhost:8448".into(),
+            Some("Lab".into()),
+        )
+        .unwrap();
+    pairing::until(|| {
+        other
+            .cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == group && c.invited)
+    });
+    other.respond_to_invite(group.clone(), true).unwrap();
+    writeln!(input, "{}", serde_json::json!(group)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "ready");
+    let calls = [session, other].map(|s| {
+        let launch = s.start_call(group.clone(), true, None).unwrap();
+        (s, launch)
+    });
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!(calls.each_ref().map(|(_, l)| &l.url))
+    )
+    .unwrap();
+    assert!(probe.wait().unwrap().success());
+    for (s, l) in calls {
+        s.end_call(l.id);
+    }
+}

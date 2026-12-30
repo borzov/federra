@@ -11,10 +11,10 @@ pub(super) const PAGE: usize = 50;
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
-    #[cfg(feature = "desktop")]
     pub readers: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
+    pub direct_peer: Option<String>,
     pub online: Option<u64>,
     pub trust: crate::security::RoomTrust,
     pub send_help: Option<String>,
@@ -29,11 +29,8 @@ pub struct History {
     pub has_older: bool,
     pub can_pin: bool,
     pub pin_count: u64,
-    #[cfg(feature = "desktop")]
     pub pinned_ids: Vec<String>,
-    #[cfg(feature = "desktop")]
     pub pinned_posts: Vec<Post>,
-    #[cfg(feature = "desktop")]
     pub pinned_remote: Vec<String>,
 }
 
@@ -208,7 +205,7 @@ async fn snapshot(
         })
         .await
         .map_err(|_| ChatError::Storage)?;
-    let _readers = receipts.apply(room, me, &mut posts).await;
+    let readers = receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
             .iter()
@@ -218,11 +215,8 @@ async fn snapshot(
     });
     posts.reverse();
     receipts::thread_counts(room, me, &mut posts).await;
-    #[cfg(feature = "desktop")]
     let mut pinned_posts = Vec::new();
-    #[cfg(feature = "desktop")]
     let mut pinned_remote = Vec::new();
-    #[cfg(feature = "desktop")]
     if !pinned_ids.is_empty() {
         let encrypted = room.encryption_state().is_encrypted();
         for pin_id in pinned_ids.iter().rev().take(25) {
@@ -263,8 +257,7 @@ async fn snapshot(
     Ok((
         History {
             people: RoomPeople {
-                #[cfg(feature = "desktop")]
-                readers: _readers,
+                readers,
                 ..Default::default()
             },
             first_unread,
@@ -272,11 +265,8 @@ async fn snapshot(
             has_older,
             can_pin: pins::allowed(room, me).await,
             pin_count: pinned.len() as u64,
-            #[cfg(feature = "desktop")]
             pinned_ids: pinned_ids.iter().map(ToString::to_string).collect(),
-            #[cfg(feature = "desktop")]
             pinned_posts,
-            #[cfg(feature = "desktop")]
             pinned_remote,
             pending: Vec::new(),
         },
@@ -287,15 +277,22 @@ async fn snapshot(
 impl Timeline {
     async fn people(&self, room: &Room, posts: &[Post], people: &mut RoomPeople) {
         people.joined = room.joined_members_count();
+        let targets = room.direct_targets();
+        if people.joined == 2
+            && targets.len() == 1
+            && let Some(peer) = targets.iter().next().and_then(|target| target.as_user_id())
+            && Some(peer) != self.session.client.user_id()
+            && let Ok(Some(member)) = room.get_member_no_sync(peer).await
+            && *member.membership() == ruma::events::room::member::MembershipState::Join
+        {
+            people.direct_peer = Some(peer.to_string());
+        }
         (people.trust, people.send_help) = tokio::join!(
             crate::security::inspect_room_trust(&self.session, room),
             outbox::readiness(&self.session, room)
         );
         let senders = posts.iter().map(|post| &post.sender);
-        #[cfg(feature = "desktop")]
         let readers = people.readers.iter();
-        #[cfg(not(feature = "desktop"))]
-        let readers = posts.iter().flat_map(|post| &post.readers);
         for id in senders.chain(readers) {
             if people.names.contains_key(id) {
                 continue;
@@ -332,20 +329,18 @@ impl Timeline {
             let live = feed.presence.lock().unwrap_or_else(|e| e.into_inner());
             let mut known = ids.iter().filter_map(|id| live.get(id)).peekable();
             if known.peek().is_some() {
-                people.online = Some(known.filter(|&&online| online).count() as u64);
+                people.online = Some(known.filter(|activity| activity.online).count() as u64);
             }
         }
     }
 }
 
-#[cfg(feature = "desktop")]
 pub struct ExportedRoom {
     pub posts: Vec<Post>,
     pub names: std::collections::HashMap<String, String>,
     pub has_older: bool,
 }
 
-#[cfg(feature = "desktop")]
 impl Session {
     /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
     pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {

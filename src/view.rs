@@ -4,7 +4,24 @@ use appearance::Readers;
 use component::Sizable;
 use std::rc::Rc;
 
-pub(super) struct SidebarCache {
+#[derive(Default)]
+pub(super) struct SidebarState {
+    pub(super) filter: usize,
+    pub(super) selected_folder: Option<String>,
+    pub(super) search_choice: Option<String>,
+    rooms_scroll: [UniformListScrollHandle; 5],
+    pub(super) search_scroll: UniformListScrollHandle,
+    cache: std::cell::RefCell<Option<SidebarCache>>,
+}
+
+impl SidebarState {
+    pub(super) fn select(&mut self, filter: usize, folder: Option<String>) {
+        self.filter = filter;
+        self.selected_folder = folder;
+    }
+}
+
+struct SidebarCache {
     filter: usize,
     query: String,
     indices: Rc<[usize]>,
@@ -145,11 +162,7 @@ fn grouped(a: &Post, b: &Post) -> bool {
         && b.poll.is_none()
 }
 
-pub(super) fn local_time(ms: u64) -> Option<jiff::ZonedDateTime> {
-    jiff::Timestamp::from_millisecond(ms.try_into().ok()?)
-        .ok()
-        .map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()))
-}
+pub(super) use element_native::export::local_time;
 
 pub(super) fn time(ms: u64, sidebar: bool) -> String {
     if ms == 0 {
@@ -195,15 +208,21 @@ impl Messenger {
     }
 
     pub(super) fn search_result(&self, cx: &App) -> Option<&Chat> {
-        self.filtered_chats(cx)
-            .find(|room| self.search_choice.as_ref().is_none_or(|id| id == &room.id))
+        self.filtered_chats(cx).find(|room| {
+            self.sidebar
+                .search_choice
+                .as_ref()
+                .is_none_or(|id| id == &room.id)
+        })
     }
 
     pub(super) fn room_list_scroll(&self, cx: &App) -> &UniformListScrollHandle {
-        if self.search.read(cx).value().trim().is_empty() && self.filter < self.rooms_scroll.len() {
-            &self.rooms_scroll[self.filter]
+        if self.search.read(cx).value().trim().is_empty()
+            && self.sidebar.filter < self.sidebar.rooms_scroll.len()
+        {
+            &self.sidebar.rooms_scroll[self.sidebar.filter]
         } else {
-            &self.search_scroll
+            &self.sidebar.search_scroll
         }
     }
 
@@ -229,6 +248,7 @@ impl Messenger {
         }
         let last = rooms.len() - 1;
         let current = self
+            .sidebar
             .search_choice
             .as_ref()
             .and_then(|id| rooms.iter().position(|&i| self.rooms[i].id == *id));
@@ -238,7 +258,7 @@ impl Messenger {
             (Some(i), true) => (i + 1).min(last),
             (Some(i), false) => i.saturating_sub(1),
         };
-        self.search_choice = Some(self.rooms[rooms[next]].id.clone());
+        self.sidebar.search_choice = Some(self.rooms[rooms[next]].id.clone());
         self.room_list_scroll(cx)
             .scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
@@ -246,10 +266,10 @@ impl Messenger {
 
     fn visible_rooms(&self, cx: &App) -> impl Iterator<Item = usize> {
         let query = self.search.read(cx).value();
-        let custom_folder = (self.filter >= 5)
-            .then(|| self.sidebar_folders().get(self.filter - 5).cloned())
+        let custom_folder = (self.sidebar.filter >= 5)
+            .then(|| self.sidebar_folders().get(self.sidebar.filter - 5).cloned())
             .flatten();
-        let filter = self.filter;
+        let filter = self.sidebar.filter;
         self.rooms
             .iter()
             .enumerate()
@@ -279,6 +299,7 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self
+            .sidebar
             .search_choice
             .as_ref()
             .or_else(|| self.current.as_ref().map(|c| &c.id))
@@ -312,6 +333,9 @@ impl Messenger {
         );
         let (old, t) = mode.sample(w, format!("badge-{}", chat.id), chat.unread, 110, cx);
         let count = if chat.unread == 0 { old } else { chat.unread };
+        let row = row.when(!chat.invited && !chat.space, |d| {
+            Self::room_context(d, target, cx)
+        });
         row.test_support()
             .tab_index(0)
             .role(Role::Button)
@@ -531,24 +555,6 @@ impl Messenger {
                             }),
                     ),
             )
-            .when(!chat.invited && !chat.space, |d| {
-                let key_target = target.clone();
-                d.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
-                        v.open_room_menu(key_target.clone(), w.viewport_size().center(), w, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |v, e: &MouseDownEvent, w, cx| {
-                        if v.panel == Panel::Chats && !v.busy {
-                            v.open_room_menu(target.clone(), e.position, w, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
-            })
             .on_click(cx.listener(move |view, _, w, cx| view.open(room.clone(), w, cx)))
     }
 }
@@ -656,6 +662,29 @@ impl Messenger {
                 Box::new(RoomMenuAction(id, RoomMenuCmd::Leave)),
             );
         menu.show(position, w, cx);
+    }
+
+    pub(super) fn room_context(
+        row: Stateful<Div>,
+        target: String,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let key_target = target.clone();
+        row.on_key_down(cx.listener(move |v, e: &KeyDownEvent, w, cx| {
+            if e.keystroke.key == "f10" && e.keystroke.modifiers.shift && !v.busy {
+                v.open_room_menu(key_target.clone(), w.viewport_size().center(), w, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                if v.panel == Panel::Chats && !v.busy {
+                    v.open_room_menu(target.clone(), e.position, w, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
     }
 
     fn open_room_menu(
@@ -1012,31 +1041,35 @@ impl Messenger {
             self.desktop.update_dock(&rooms);
         }
         self.rooms = rooms;
+        self.validate_folder();
+        self.sidebar.cache.take();
+    }
+
+    pub(super) fn validate_folder(&mut self) {
         let folders = self.sidebar_folders();
-        if let Some(folder) = &self.selected_folder {
+        if let Some(folder) = &self.sidebar.selected_folder {
             if let Some(pos) = folders.iter().position(|f| f == folder) {
-                self.filter = 5 + pos;
+                self.sidebar.filter = 5 + pos;
             } else {
-                self.selected_folder = None;
-                self.filter = 0;
+                self.sidebar.selected_folder = None;
+                self.sidebar.filter = 0;
             }
-        } else if self.filter >= 5 + folders.len() {
-            self.filter = 0;
+        } else if self.sidebar.filter >= 5 + folders.len() {
+            self.sidebar.filter = 0;
         }
-        self.sidebar_cache.take();
     }
 
     fn sidebar_indices(&self, cx: &App) -> Rc<[usize]> {
         let query = self.search.read(cx).value();
-        if let Some(cache) = self.sidebar_cache.borrow().as_ref()
-            && cache.filter == self.filter
+        if let Some(cache) = self.sidebar.cache.borrow().as_ref()
+            && cache.filter == self.sidebar.filter
             && cache.query == query.trim()
         {
             return cache.indices.clone();
         }
         let indices: Rc<[usize]> = self.visible_rooms(cx).collect();
-        self.sidebar_cache.replace(Some(SidebarCache {
-            filter: self.filter,
+        self.sidebar.cache.replace(Some(SidebarCache {
+            filter: self.sidebar.filter,
             query: query.trim().to_owned(),
             indices: indices.clone(),
         }));
@@ -1050,7 +1083,7 @@ impl Messenger {
         } else if !self.search.read(cx).value().trim().is_empty() {
             Some(tr::no_chats_found())
         } else if self.connection == Some(Connection::Online) {
-            Some(match self.filter {
+            Some(match self.sidebar.filter {
                 1 => tr::no_direct_chats_yet(),
                 2 => tr::no_groups_yet(),
                 3 => tr::all_caught_up(),
@@ -1075,6 +1108,13 @@ impl Messenger {
             .flex()
             .flex_col()
             .w(width)
+            .when(self.can_leave_room_info(), |d| {
+                d.capture_any_mouse_down(cx.listener(|v, _, w, cx| {
+                    if v.can_leave_room_info() {
+                        v.close_drawer(w, cx);
+                    }
+                }))
+            })
             .flex_none()
             .bg(tone(0xffffff))
             .border_r_1()
@@ -1231,20 +1271,26 @@ impl Messenger {
                     .chain(folders.iter().cloned().map(SharedString::from));
                     d.child(
                         div().id("sidebar-tabs-scroll").overflow_x_scroll().child(
-                            sidebar_tabs(self.appearance.motion, "filter-indicator", self.filter)
-                                .children(tab_labels.enumerate().map(|(i, name)| {
+                            sidebar_tabs(
+                                self.appearance.motion,
+                                "filter-indicator",
+                                self.sidebar.filter,
+                            )
+                            .children(tab_labels.enumerate().map(
+                                |(i, name)| {
                                     let folder_name = (i >= 5).then(|| folders[i - 5].clone());
-                                    sidebar_tab(("filter", i), name, self.filter == i)
+                                    sidebar_tab(("filter", i), name, self.sidebar.filter == i)
                                         .test_support()
                                         .on_click(cx.listener(move |v, _, _, cx| {
-                                            v.search_choice = None;
-                                            v.filter = i;
-                                            v.selected_folder = folder_name.clone();
-                                            v.search_scroll
+                                            v.sidebar.search_choice = None;
+                                            v.sidebar.select(i, folder_name.clone());
+                                            v.sidebar
+                                                .search_scroll
                                                 .scroll_to_item_strict(0, ScrollStrategy::Top);
                                             cx.notify()
                                         }))
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .when_some(empty, |d, message| {
@@ -1295,7 +1341,7 @@ impl Messenger {
                             .id("sidebar-profile")
                             .tab_index(0)
                             .role(Role::Button)
-                            .aria_label(tr::account())
+                            .aria_label(tr::switch_or_add_account())
                             .cursor_pointer()
                             .flex_1()
                             .min_w_0()
@@ -1307,7 +1353,7 @@ impl Messenger {
                             .rounded_lg()
                             .hover(|d| d.bg(tone(0xeff4f9)))
                             .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                            .on_click(cx.listener(|v, _, w, cx| v.open_settings(w, cx)))
+                            .on_click(cx.listener(|v, _, w, cx| v.show_profiles(w, cx)))
                             .child(self.profile_photo(initial, cx).size(px(30.)).flex_none())
                             .child(
                                 div()
@@ -1334,6 +1380,12 @@ impl Messenger {
                                                 .child(user.to_owned()),
                                         )
                                     }),
+                            )
+                            .child(
+                                svg()
+                                    .data(include_bytes!("icons/chevron-up.svg"))
+                                    .size(px(14.))
+                                    .text_color(tone(0x718196)),
                             ),
                     )
                     .child(
@@ -1512,7 +1564,7 @@ impl Messenger {
                 } else {
                     rich_text::displayed(p).chars().take(120).collect()
                 };
-                p.protection.preview(&body)
+                p.protection.chat_preview(&body)
             })
             .unwrap_or_else(|| tr::original_message().into());
         let target = target.to_owned();
@@ -1525,9 +1577,8 @@ impl Messenger {
             .border_l(px(3.))
             .border_color(rgb(if blue { 0xe2f3ff } else { 0x2584d5 }))
             .rounded_md()
-            .mb_1()
-            .px_2()
-            .py_1()
+            .px(px(6.))
+            .py(px(3.))
             .bg(rgba(if blue { 0x001d481f } else { 0x348eda14 }))
             .hover(|d| d.bg(rgba(if blue { 0xffffff24 } else { 0x348eda26 })))
             .focus_visible(|d| d.bg(rgba(if blue { 0xffffff33 } else { 0x348eda33 })))
@@ -1535,7 +1586,7 @@ impl Messenger {
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if blue { rgb(0xe2f3ff) } else { tone(0x196fb3) })
+                    .text_color(if blue { rgb(0xe2f3ff) } else { rgb(0x11609b) })
                     .truncate()
                     .child(sender),
             )
@@ -1543,33 +1594,63 @@ impl Messenger {
             .on_click(cx.listener(move |v, _, w, cx| v.jump_to_event(target.clone(), w, cx)))
     }
 
-    fn bubble(&self, mine: bool, selected: bool, found: bool) -> Div {
+    fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
+        let (bg, text) = self.appearance.bubble_colors(mine);
         self.appearance
             .message_style(div())
-            .rounded(px(18.))
-            .when(mine, |d| d.rounded_br(px(5.)))
-            .when(!mine, |d| d.rounded_bl(px(5.)))
+            .rounded(px(16.))
+            .when(mine, |d| d.rounded_br(px(4.)))
+            .when(!mine, |d| d.rounded_bl(px(4.)))
             .px(px(11.))
-            .py(px(8.))
+            .py(px(7.))
             .min_w_0()
             .max_w(px(469.))
             .flex_shrink_1()
-            .overflow_hidden()
-            .when(mine && !selected && !found, |d| d.text_color(rgb(0xffffff)))
-            .when(!mine && !selected && !found, |d| {
-                d.border_1().border_color(appearance::surface_border())
+            .relative()
+            .when(last && !selected && !found, |d| {
+                let tail = svg()
+                    .data(include_bytes!("icons/bubble-tail.svg").as_slice())
+                    .absolute()
+                    .bottom(px(0.))
+                    .size(px(12.))
+                    .text_color(bg);
+                d.child(if mine {
+                    tail.right(px(-6.))
+                        .with_transformation(Transformation::scale(size(-1., 1.)))
+                } else {
+                    tail.left(px(-6.))
+                })
+            })
+            .text_color(if selected || found {
+                tone(0x101010)
+            } else {
+                text
             })
             .when(selected, |d| d.border_2().border_color(tone(0x2484e8)))
-            .bg(tone(if selected {
-                0xb7dcff
+            .bg(if selected {
+                tone(0xb7dcff)
             } else if found {
-                0xffe6a1
-            } else if mine {
-                0x0064ce
+                tone(0xffe6a1)
             } else {
-                0xffffff
-            }))
+                bg
+            })
     }
+
+    pub(super) fn key_source_badge(
+        post: &Post,
+        id: (&'static str, usize),
+    ) -> Option<impl IntoElement + use<>> {
+        (post.protection == element_native::MessageProtection::InsecureSource).then(|| {
+            let tip = tr::unverified_key_explanation();
+            div()
+                .id(id)
+                .flex_none()
+                .aria_label(tip)
+                .tooltip(move |w, cx| component::tooltip::Tooltip::new(tip).build(w, cx))
+                .child("ⓘ")
+        })
+    }
+
     pub(super) fn unsigned_badge(
         &self,
         user: &str,
@@ -1594,13 +1675,17 @@ impl Messenger {
             })
     }
 
-    fn author_label(&self) -> Div {
+    fn author_label(&self, on_dark: bool) -> Div {
         let size = self.appearance.message_size().min(px(15.));
         div()
             .text_size(size)
             .line_height(size + px(3.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(tone(0x2479b3))
+            .text_color(if on_dark {
+                rgb(0x9edbff)
+            } else {
+                rgb(0x1568a5)
+            })
     }
     fn message_status(&self, outgoing: bool, inline: bool) -> Div {
         let size = self.appearance.message_caption();
@@ -1613,9 +1698,9 @@ impl Messenger {
             .text_size(size)
             .line_height(size + px(3.))
             .text_color(if outgoing {
-                rgb(0xffffff)
+                rgba(0xffffffd9)
             } else {
-                tone(0x718196)
+                rgba(0x192132ab)
             })
     }
     fn delivery(&self, i: usize, seen: bool, outgoing: bool, progress: f32) -> impl IntoElement {
@@ -1638,9 +1723,9 @@ impl Messenger {
                     .opacity(0.45 + 0.55 * progress)
                     .size(px(16.))
                     .text_color(if outgoing {
-                        rgb(0xffffff)
+                        rgba(0xffffffd9)
                     } else {
-                        tone(0x146fc8)
+                        rgb(0x1461ae)
                     }),
             )
     }
@@ -1993,13 +2078,14 @@ impl Messenger {
             })
         };
         let sample = |mine: bool, text: &'static str, stamp: &'static str| {
+            let on_dark = appearance::dark_fill(self.appearance.bubble_colors(mine).0);
             let status = self
-                .message_status(mine, true)
+                .message_status(on_dark, true)
                 .when(mine && self.appearance.readers == Readers::Inline, |d| {
                     d.child(stack())
                 })
                 .child(stamp)
-                .when(mine, |d| d.child(self.delivery(1, true, true, 1.)));
+                .when(mine, |d| d.child(self.delivery(1, true, on_dark, 1.)));
             let body =
                 base::SelectableText::new(if mine { "preview-out" } else { "preview-in" }, text);
             div()
@@ -2014,10 +2100,10 @@ impl Messenger {
                     d.child(self.search_portrait("preview", None, name, cx))
                 })
                 .child(
-                    self.bubble(mine, false, false)
+                    self.bubble(mine, false, false, true)
                         .id(("bubble", usize::from(mine)))
                         .test_support()
-                        .when(!mine, |d| d.child(self.author_label().child(name)))
+                        .when(!mine, |d| d.child(self.author_label(on_dark).child(name)))
                         .child(Self::inline_text(body, status)),
                 )
         };
@@ -2111,7 +2197,11 @@ impl Messenger {
         let selecting = !self.selected_posts.is_empty();
         let selected = self.selected_posts.contains(&post.id);
         let found = self.found.as_ref() == Some(&post.id);
-        let outgoing = post.mine && !selected && !found;
+        let on_dark = if selected || found {
+            appearance::dark()
+        } else {
+            appearance::dark_fill(self.appearance.bubble_colors(post.mine).0)
+        };
         let inline = !post.undecrypted
             && !post.pinned
             && post.reactions.is_empty()
@@ -2159,16 +2249,16 @@ impl Messenger {
             .gap(px(8.))
             .w_full()
             .px(px(10.))
-            .pt(px(4.))
+            .pt(px(if continued { 3. } else { 5. }))
             .when(post.mine, |d| d.flex_row_reverse())
             .when(group.is_some() && continues_next, |d| {
-                d.child(div().flex_none().w(px(34.)))
+                d.child(div().flex_none().w(px(30.)))
             })
             .when_some(group.filter(|_| !continues_next), |d, chat| {
                 let name = self.sender_name(&post.sender);
                 d.child(
-                    div().flex_none().w(px(34.)).child(
-                        self.member_photo(&chat.id, &post.sender, &name, 34., cx)
+                    div().flex_none().w(px(30.)).child(
+                        self.member_photo(&chat.id, &post.sender, &name, 30., cx)
                             .id(("author-avatar", index))
                             .cursor_pointer()
                             .role(Role::Button)
@@ -2178,17 +2268,10 @@ impl Messenger {
                 )
             })
             .child(
-                self.bubble(post.mine, selected, found)
-                    .when(continues_next && post.mine, |d| d.rounded_br(px(6.)))
-                    .when(continues_next && !post.mine, |d| d.rounded_bl(px(6.)))
+                self.bubble(post.mine, selected, found, !continues_next)
+                    .when(continues_next && post.mine, |d| d.rounded_br(px(9.)))
+                    .when(continues_next && !post.mine, |d| d.rounded_bl(px(9.)))
                     .id(("bubble", i))
-                    .when_some(
-                        self.motion
-                            .outgoing
-                            .as_ref()
-                            .filter(|(id, _)| id == &post.id),
-                        |d, (_, t)| d.relative().top(px(4. * (1. - *t))).opacity(*t),
-                    )
                     .test_support()
                     .when(selecting && !post.undecrypted, |d| {
                         let pick_id = post.id.clone();
@@ -2199,12 +2282,13 @@ impl Messenger {
                     })
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                            v.show_actions(&menu_id, e.position, cx);
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            v.open_message_menu(&menu_id, e.position, w, cx);
+                            cx.stop_propagation();
                         }),
                     )
-                    .when(continued && post.mine, |d| d.rounded_tr(px(5.)))
-                    .when(continued && !post.mine, |d| d.rounded_tl(px(5.)))
+                    .when(continued && post.mine, |d| d.rounded_tr(px(9.)))
+                    .when(continued && !post.mine, |d| d.rounded_tl(px(9.)))
                     .when(group.is_some() && !continued, |d| {
                         d.child(
                             div()
@@ -2212,7 +2296,7 @@ impl Messenger {
                                 .items_center()
                                 .gap_1()
                                 .child(
-                                    self.author_label()
+                                    self.author_label(on_dark)
                                         .truncate()
                                         .id(("author", index))
                                         .role(Role::Button)
@@ -2229,28 +2313,33 @@ impl Messenger {
                                 ),
                         )
                     })
-                    .when_some(post.protection.warning(), |d, warning| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if outgoing {
-                                    rgb(0xffe9a8)
-                                } else {
-                                    tone(0xc27803)
-                                })
-                                .child(format!("⚠ {warning}")),
-                        )
-                    })
+                    .when_some(
+                        post.protection.warning().filter(|_| {
+                            post.protection != element_native::MessageProtection::InsecureSource
+                        }),
+                        |d, warning| {
+                            d.child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if on_dark {
+                                        rgb(0xffe9a8)
+                                    } else {
+                                        appearance::light_tone(0xc27803)
+                                    })
+                                    .child(format!("⚠ {warning}")),
+                            )
+                        },
+                    )
                     .when_some(post.reply_to.as_ref(), |d, id| {
                         d.child(div().py(px(3.)).child(self.quote_card(
-                            outgoing,
+                            on_dark,
                             id,
                             ("quote", index),
                             cx,
                         )))
                     })
-                    .children(self.inline_media_on(post, outgoing, Some(w), cx))
+                    .children(self.inline_media_on(post, on_dark, Some(w), cx))
                     .when(
                         post.filename.is_some()
                             && !matches!(
@@ -2272,10 +2361,10 @@ impl Messenger {
                         },
                     )
                     .when(post.undecrypted, |d| {
-                        let fg = if outgoing {
+                        let fg = if on_dark {
                             rgb(0xffffff)
                         } else {
-                            tone(0x536980)
+                            appearance::light_tone(0x536980)
                         };
                         d.child(
                             div()
@@ -2297,10 +2386,10 @@ impl Messenger {
                                         && self.panel == Panel::Chats
                                         && !self.busy,
                                     |d| {
-                                        let hover_bg = if outgoing {
+                                        let hover_bg = if on_dark {
                                             rgba(0xffffff24)
                                         } else {
-                                            tone(0xeff4f9)
+                                            appearance::light_tone(0xeff4f9)
                                         };
                                         d.child(
                                             div()
@@ -2340,20 +2429,20 @@ impl Messenger {
                         )
                     })
                     .when_some(post.coordinates.clone(), |d, point| {
-                        let card_bg = if outgoing {
+                        let card_bg = if on_dark {
                             rgba(0xffffff1e)
                         } else {
                             appearance::subtle_fill()
                         };
-                        let card_hover = if outgoing {
+                        let card_hover = if on_dark {
                             rgba(0xffffff30)
                         } else {
                             rgba(0x2484e81a)
                         };
-                        let icon_bg = if outgoing {
+                        let icon_bg = if on_dark {
                             rgba(0x001b4438)
                         } else {
-                            tone(0x0064ce)
+                            appearance::light_tone(0x0064ce)
                         };
                         let coord_label = point.clone();
                         d.child(
@@ -2365,7 +2454,7 @@ impl Messenger {
                                 .mt(px(2.))
                                 .rounded(px(10.))
                                 .border_1()
-                                .border_color(if outgoing {
+                                .border_color(if on_dark {
                                     rgba(0xffffff30)
                                 } else {
                                     appearance::surface_border()
@@ -2409,10 +2498,10 @@ impl Messenger {
                                         .child(
                                             div()
                                                 .text_xs()
-                                                .text_color(if outgoing {
+                                                .text_color(if on_dark {
                                                     rgb(0xd8ecff)
                                                 } else {
-                                                    tone(0x146fc8)
+                                                    appearance::light_tone(0x146fc8)
                                                 })
                                                 .child(tr::map_point(&point)),
                                         ),
@@ -2433,13 +2522,13 @@ impl Messenger {
                             d.child(rich_text::body_on(
                                 post,
                                 Some(cx.weak_entity()),
-                                outgoing,
+                                on_dark,
                                 self.revealed_spoilers.contains(&post.id),
                             ))
                         },
                     )
                     .when(post.poll.is_some(), |d| {
-                        d.child(self.poll_card(post, index, outgoing, cx))
+                        d.child(self.poll_card(post, index, on_dark, cx))
                     })
                     .when(post.thread_replies > 0, |d| {
                         let root_id = post.id.clone();
@@ -2448,20 +2537,20 @@ impl Messenger {
                         } else {
                             tr::thread_reply_count(post.thread_replies)
                         };
-                        let pill_bg = if outgoing {
+                        let pill_bg = if on_dark {
                             rgba(0xffffff1f)
                         } else {
                             appearance::subtle_fill()
                         };
-                        let pill_hover = if outgoing {
+                        let pill_hover = if on_dark {
                             rgba(0xffffff32)
                         } else {
                             rgba(0x2484e81a)
                         };
-                        let pill_fg = if outgoing {
+                        let pill_fg = if on_dark {
                             rgb(0xffffff)
                         } else {
-                            tone(0x146fc8)
+                            appearance::light_tone(0x146fc8)
                         };
                         d.child(
                             div()
@@ -2513,19 +2602,26 @@ impl Messenger {
                         d.child(
                             div()
                                 .text_size(self.appearance.message_caption())
-                                .text_color(if outgoing {
+                                .text_color(if on_dark {
                                     rgb(0xd8ecff)
                                 } else {
-                                    tone(0x14689e)
+                                    appearance::light_tone(0x14689e)
                                 })
                                 .child(crate::tr::pinned()),
                         )
                     })
                     .child({
                         let status = self
-                            .message_status(outgoing, inline)
+                            .message_status(on_dark, inline)
                             .when(!post.reactions.is_empty(), |d| {
-                                d.child(self.reaction_button(post, i, outgoing, Some(&changes), cx))
+                                d.mt(px(6.))
+                                    .child(self.reaction_button(
+                                        post,
+                                        i,
+                                        on_dark,
+                                        Some(&changes),
+                                        cx,
+                                    ))
                                     .child(div().flex_1())
                             })
                             .when(post.edited, |d| {
@@ -2552,22 +2648,23 @@ impl Messenger {
                             .when(post.mine && readers == Readers::Inline, |d| {
                                 d.children(self.reader_badge(i, None, w, cx))
                             })
+                            .children(Self::key_source_badge(post, ("key-source", i)))
                             .child(time(post.timestamp, false))
                             .when(post.mine, |d| {
                                 if matches!(readers, Readers::Checks | Readers::Boundary)
                                     && let Some(trigger) =
-                                        self.reader_badge(i, Some(outgoing), w, cx)
+                                        self.reader_badge(i, Some(on_dark), w, cx)
                                 {
                                     return d.child(trigger);
                                 }
-                                d.child(self.delivery(i, post.seen, outgoing, delivery))
+                                d.child(self.delivery(i, post.seen, on_dark, delivery))
                             });
                         if inline {
                             Self::inline_text(
                                 rich_text::body_on(
                                     post,
                                     Some(cx.weak_entity()),
-                                    outgoing,
+                                    on_dark,
                                     self.revealed_spoilers.contains(&post.id),
                                 ),
                                 status,
@@ -2633,13 +2730,13 @@ impl Messenger {
                             if toggle {
                                 v.toggle_post_with_range(&id, e.modifiers().shift, w, cx)
                             } else {
-                                v.show_actions(&id, e.position(), cx)
+                                v.open_message_menu(&id, e.position(), w, cx)
                             }
                         },
                     )))
                     .when(!quick_reply, |d| d.child(div().size(px(30.))))
             });
-        div()
+        let row = div()
             .w_full()
             .when_some(date, |d, date| {
                 d.child(
@@ -2682,8 +2779,12 @@ impl Messenger {
                             .map(|badge| Self::below_readers().child(badge)),
                     )
                 },
-            )
-            .into_any_element()
+            );
+        if i + 1 == self.posts.len() && self.motion.tail.progress < 1. {
+            self.motion.tail.wrap(row).into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
     fn conversation(
@@ -2733,7 +2834,7 @@ impl Messenger {
                 d.child(self.composer_emoji_picker(cx))
             })
             .when(!self.pending.is_empty(), |d| {
-                d.child(self.pending_messages(cx))
+                d.child(self.motion.outbox.wrap(self.pending_messages(cx)))
             })
             .when_some(
                 self.reply.as_ref().filter(|_| self.editing.is_none()),
@@ -3042,6 +3143,20 @@ impl Messenger {
 
 impl Render for Messenger {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.current_call().is_none() {
+            self.call_timer = None;
+        } else if self.call_timer.is_none() && !self.in_settings && self.room_settings.is_none() {
+            self.call_timer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         if !self.in_settings {
             self.appearance.motion.apply(cx);
             self.appearance.display_options();
@@ -3061,6 +3176,14 @@ impl Render for Messenger {
             #[cfg(target_os = "macos")]
             let locked = self.menu_actions(locked, cx);
             return locked;
+        }
+        if self.changing_account {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(tr::loading());
         }
         if self.room_settings.is_some() {
             if window.focused(cx).is_none() {
@@ -3150,6 +3273,7 @@ impl Render for Messenger {
             .on_action(cx.listener(Self::toolbar_action))
             .on_action(cx.listener(Self::pick_preference))
             .on_action(cx.listener(Self::room_menu_action))
+            .on_action(cx.listener(Self::message_action))
             .on_action(cx.listener(Self::search_scope_action))
             .on_action(cx.listener(Self::privacy_menu_action))
             .on_action(cx.listener(Self::room_settings_menu_action))
@@ -3162,9 +3286,10 @@ impl Render for Messenger {
             .as_ref()
             .and_then(|s| s.sync_feed().pending_device());
         let notice = self.notice_banner(cx);
-        let error = self.error_banner().filter(|_| {
-            !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats
-        });
+        let show_errors =
+            !drawer && !restoring && self.session.is_some() && self.panel == Panel::Chats;
+        let error = self.error_banner().filter(|_| show_errors);
+        let draft_warning = self.draft_warning(cx).filter(|_| show_errors);
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
         // These screens can put controls or banners above the normal chat header.
         let separate = windowed
@@ -3172,6 +3297,7 @@ impl Render for Messenger {
                 || compact && self.thread.is_some()
                 || notice.is_some()
                 || error.is_some()
+                || draft_warning.is_some()
                 || self.transfer.is_some()
                 || matches!(
                     self.connection,
@@ -3275,6 +3401,7 @@ impl Render for Messenger {
                 |d, text| d.child(div().p_2().bg(tone(0xffefd4)).child(text)),
             )
             .children(error)
+            .children(draft_warning)
             .when_some(self.transfer.clone(), |d, request| {
                 d.child(
                     Button::new("cancel-download")
@@ -3336,7 +3463,15 @@ impl Render for Messenger {
                             .child(drawer::title_row(px(54.))),
                     )
                 })
-                .child(self.account_panel(cx));
+                .map(|d| {
+                    let panel = self.account_panel(cx);
+                    if signed_out && self.restored && self.panel == Panel::Chats {
+                        d.bg(tone(0xf5f5f7))
+                            .child(account::login::layout(panel, width))
+                    } else {
+                        d.child(panel)
+                    }
+                });
         }
         root.when(self.recovery_pending, |d| {
             d.child(
@@ -3350,6 +3485,9 @@ impl Render for Messenger {
                         }
                     })),
             )
+        })
+        .when_some(self.current_call(), |d, call| {
+            d.child(self.call_banner(call, cx))
         })
         .when_some(pending, |d, id| {
             d.child(div().p_2().child(crate::tr::verification_notification(&id)))
@@ -3455,6 +3593,7 @@ impl Render for Messenger {
             },
         )
         .children(self.room_actions(cx))
+        .children(self.profile_picker(cx))
         .when(drawer, |d| {
             d.child(self.drawer(docked, windowed, window, cx))
         })
@@ -3525,6 +3664,7 @@ pub(crate) mod tests {
             alerts: element_native::Alerts::Default,
             topic: None,
             preview: None,
+            latest_event: None,
             latest: 0,
         }
     }
@@ -3744,10 +3884,13 @@ pub(crate) mod tests {
             w.render_frame(cx);
             w.press("down", cx);
             w.press("down", cx);
-            assert_eq!(view.read(cx).search_choice.as_deref(), Some("!second:test"));
+            assert_eq!(
+                view.read(cx).sidebar.search_choice.as_deref(),
+                Some("!second:test")
+            );
             w.press("up", cx);
             assert_eq!(
-                view.read(cx).search_choice.as_deref(),
+                view.read(cx).sidebar.search_choice.as_deref(),
                 Some("!one:example.org")
             );
             w.press("end", cx);
@@ -3757,7 +3900,7 @@ pub(crate) mod tests {
         cx.update(|_, cx| {
             let view = scene.read(cx).0.clone();
             assert_eq!(view.read(cx).search.read(cx).value().as_ref(), "roo");
-            assert!(view.read(cx).search_choice.is_none());
+            assert!(view.read(cx).sidebar.search_choice.is_none());
             assert!(view.read(cx).current.is_none());
         });
     }
@@ -3803,7 +3946,7 @@ pub(crate) mod tests {
             let mut v = Messenger::new(w, cx);
             v.panel = crate::Panel::Account;
             v.rooms = vec![room()];
-            v.filter = 3;
+            v.sidebar.filter = 3;
             v
         });
         cx.update(|w, cx| {
@@ -3817,7 +3960,7 @@ pub(crate) mod tests {
             assert!(w.try_find("empty-chats").is_some());
             view.update(cx, |v, cx| {
                 v.connection = Some(crate::Connection::Offline);
-                v.filter = 0;
+                v.sidebar.filter = 0;
                 v.search.update(cx, |f, cx| f.set_value("missing", w, cx));
             });
             w.render_frame(cx);
@@ -3848,7 +3991,7 @@ pub(crate) mod tests {
                         .collect(),
                 );
                 for (i, expected) in ["ABE", "A", "BE", "B", "B"].iter().enumerate() {
-                    v.filter = i;
+                    v.sidebar.filter = i;
                     assert_eq!(
                         v.filtered_chats(cx)
                             .map(|r| r.id.as_str())
@@ -3856,8 +3999,32 @@ pub(crate) mod tests {
                         *expected
                     );
                 }
+                v.rooms[0].marked_unread = true;
+                v.sidebar.filter = 3;
+                assert_eq!(
+                    v.filtered_chats(cx)
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["A", "B"]
+                );
+                for chat in &mut v.rooms {
+                    chat.folders = vec!["Работа".into()];
+                }
+                v.sidebar.filter = 5;
+                assert_eq!(
+                    v.filtered_chats(cx)
+                        .map(|c| c.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["A", "B"]
+                );
+                v.sidebar.select(5, Some("Работа".into()));
+                v.rooms[0].folders.push("Дом".into());
+                v.validate_folder();
+                assert_eq!(v.sidebar.filter, 6);
                 v.clear_account(w, cx);
-                assert_eq!(v.filter, 0);
+                assert_eq!(v.sidebar.filter, 0);
+                assert!(v.sidebar.selected_folder.is_none());
+                assert!(v.sidebar.cache.borrow().is_none());
             })
         });
     }
@@ -3875,7 +4042,7 @@ pub(crate) mod tests {
                 direct.title = "Москва".into();
                 v.replace_rooms(vec![room(), direct.clone()]);
                 assert_eq!(&*v.sidebar_indices(cx), &[0, 1]);
-                v.filter = 1;
+                v.sidebar.filter = 1;
                 assert_eq!(&*v.sidebar_indices(cx), &[1]);
                 v.search.update(cx, |f, cx| f.set_value(" ROOM ", w, cx));
                 assert!(v.sidebar_indices(cx).is_empty());
@@ -3982,13 +4149,13 @@ pub(crate) mod tests {
             w.render_frame(cx);
             assert!(w.try_find("room-!9000:test").is_some());
             view.update(cx, |v, cx| {
-                v.filter = 2;
+                v.sidebar.filter = 2;
                 cx.notify();
             });
             w.render_frame(cx);
             assert!(w.try_find("room-!0:test").is_some());
             view.update(cx, |v, cx| {
-                v.filter = 0;
+                v.sidebar.filter = 0;
                 cx.notify();
             });
             w.render_frame(cx);

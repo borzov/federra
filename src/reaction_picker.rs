@@ -2,20 +2,7 @@ use super::*;
 
 fn picker_keys(reactions: &[element_native::Reaction]) -> Vec<String> {
     let mut keys: Vec<_> = reactions.iter().map(|r| r.key.clone()).collect();
-    for key in element_native::reaction_choices().into_iter().chain(
-        [
-            "👏", "🙏", "🎉", "😍", "🤔", "💯", "👌", "🤝", "👀", "😅", "🚀", "👎", "😀", "😃",
-            "😄", "😁", "😆", "🤣", "😊", "🙂", "🙃", "😉", "😇", "🥰", "😘", "😋", "😜", "🤪",
-            "🥳", "🤩", "😎", "🥹", "🥲", "😏", "😌", "🤗", "🤭", "🫣", "🤫", "🫡", "🧐", "🙄",
-            "😬", "😐", "😴", "🤯", "😱", "😳", "🥺", "😭", "😞", "😤", "😡", "🤬", "🤦", "🤷",
-            "🤒", "🤢", "🥶", "🥵", "👋", "✋", "✌️", "🤞", "🤟", "🤘", "💪", "🙌", "🫶", "👊",
-            "✊", "🫰", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💖", "💋", "💘",
-            "🐱", "🐶", "🦊", "🐻", "🐼", "🐸", "🙈", "🦄", "🐝", "🌹", "🌻", "🍀", "☀️", "🌙",
-            "⭐", "✨", "🌈", "⚡", "💥", "❄️", "🍕", "☕", "🍻", "🎂", "🎁", "🎈", "🏆", "🎯",
-            "💡", "💎", "✅", "❌", "❓", "❗", "⚠️", "🆗",
-        ]
-        .map(String::from),
-    ) {
+    for key in element_native::emoji_choices() {
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -48,6 +35,13 @@ impl Messenger {
         }
         let open_target = target.clone();
         let extra = post.reactions.len().saturating_sub(4);
+        let tint = |mine| match (blue, mine) {
+            (true, true) => rgba(0xffffff32),
+            (true, false) => rgba(0xffffff1c),
+            (false, true) => rgba(0x2479b32b),
+            (false, false) => rgba(0x2479b318),
+        };
+        let foreground = if blue { rgb(0xffffff) } else { rgb(0x193e5b) };
         div()
             .id(("reactions", index))
             .test_support()
@@ -56,7 +50,7 @@ impl Messenger {
             .gap_1()
             .min_w_0()
             .flex_shrink_1()
-            .h_6()
+            .h(px(28.))
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -82,7 +76,7 @@ impl Messenger {
                     })
                     .cursor_pointer()
                     .flex()
-                    .h_6()
+                    .h(px(28.))
                     .flex_none()
                     .gap_1()
                     .items_center()
@@ -90,24 +84,13 @@ impl Messenger {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .bg(if blue {
-                        if mine {
-                            rgb(0xffffff)
-                        } else {
-                            rgba(0xffffff29)
-                        }
-                    } else {
-                        tone(if mine { 0x0057ad } else { 0xe7f1fa })
-                    })
-                    .text_color(if blue {
-                        if mine { rgb(0x0057ad) } else { rgb(0xffffff) }
-                    } else if mine {
-                        rgb(0xffffff)
-                    } else {
-                        tone(0x205d92)
-                    })
+                    .bg(tint(mine))
+                    .text_color(foreground)
+                    .when(mine, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(
                         div()
+                            .text_size(px(16.))
+                            .line_height(px(20.))
                             .max_w(px(54.))
                             .truncate()
                             .when_some(changes, |d, (previous, t)| {
@@ -148,38 +131,17 @@ impl Messenger {
                 d.child(
                     div()
                         .flex()
-                        .h_6()
+                        .h(px(28.))
                         .flex_none()
                         .items_center()
                         .rounded_full()
                         .px(px(6.))
                         .text_xs()
-                        .bg(if blue {
-                            rgba(0xffffff22)
-                        } else {
-                            tone(0xe7f1fa)
-                        })
-                        .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
+                        .bg(tint(false))
+                        .text_color(foreground)
                         .child(format!("+{extra}")),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .size(px(22.))
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(if blue {
-                        rgba(0xffffff22)
-                    } else {
-                        tone(0xe7f1fa)
-                    })
-                    .text_color(if blue { rgb(0xffffff) } else { tone(0x205d92) })
-                    .text_xs()
-                    .child("+"),
-            )
             .into_any_element()
     }
 
@@ -316,19 +278,33 @@ impl Messenger {
                 if v.busy || active != Some(&target) || v.pending_delete.is_some() {
                     return;
                 }
-                let (Some(s), Some(c)) = (v.session.clone(), &v.current) else {
-                    return;
-                };
-                let (room, event, emoji) = (c.id.clone(), target.clone(), key.clone());
-                v.action_menu = None;
-                v.reaction_target = None;
-                v.run(
-                    w,
-                    cx,
-                    move || s.set_reaction(room, event, emoji, !mine),
-                    |v, _, w, cx| v.refresh(w, cx),
-                );
+                v.toggle_reaction(target.clone(), key.clone(), mine, w, cx);
             }))
+    }
+
+    pub(super) fn toggle_reaction(
+        &mut self,
+        event: String,
+        emoji: String,
+        mine: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let (Some(s), Some(c)) = (self.session.clone(), &self.current) else {
+            return;
+        };
+        let room = c.id.clone();
+        self.action_menu = None;
+        self.reaction_target = None;
+        self.run(
+            w,
+            cx,
+            move || s.set_reaction(room, event, emoji, !mine),
+            |v, _, w, cx| v.refresh(w, cx),
+        );
     }
 
     pub(super) fn reaction_picker(&self, post: &Post, cx: &Context<Self>) -> impl IntoElement {
@@ -398,6 +374,34 @@ impl Messenger {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn emoji_button_inserts_into_the_draft() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = super::Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("composer-emoji", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("composer-emoji-picker").is_some());
+            w.click(("composer-emoji-item", 0usize), cx);
+            w.render_frame(cx);
+            let v = view.read(cx);
+            assert_eq!(
+                v.draft.read(cx).value().as_ref(),
+                super::picker_keys(&[])[0]
+            );
+            assert!(!v.emoji_picker);
+        });
+    }
+
     #[test]
     fn existing_reactions_come_first_without_duplicates() {
         let reactions = ["🎉", "👍"].map(|key| element_native::Reaction {

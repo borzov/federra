@@ -60,6 +60,15 @@ impl MessageProtection {
         })
     }
 
+    // Element shows the SDK’s grey shield on the event, outside the message text.
+    pub fn chat_preview(self, body: &str) -> String {
+        if self == Self::InsecureSource {
+            body.into()
+        } else {
+            self.preview(body)
+        }
+    }
+
     pub fn preview(self, body: &str) -> String {
         match self.warning() {
             Some(warning) => format!("⚠ {warning} · {body}"),
@@ -203,6 +212,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn edit_message_rich(
         &self,
@@ -232,16 +242,14 @@ impl Session {
     }
 }
 
-#[cfg(feature = "desktop")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EditVersion {
     pub event_id: String,
     pub timestamp: u64,
     pub body: String,
 }
 
-#[cfg(feature = "desktop")]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EventInspection {
     pub event_id: String,
     pub room_id: String,
@@ -249,7 +257,6 @@ pub struct EventInspection {
     pub source_json: String,
 }
 
-#[cfg(feature = "desktop")]
 pub(super) fn pretty_event_json(raw: &str) -> String {
     const MAX_BYTES: usize = 65_536;
     let formatted = serde_json::from_str::<serde_json::Value>(raw)
@@ -266,7 +273,6 @@ pub(super) fn pretty_event_json(raw: &str) -> String {
     format!("{}\n… (truncated)", &formatted[..end])
 }
 
-#[cfg(feature = "desktop")]
 pub(super) fn collect_edit_versions(
     original: &CachedEvent,
     related: &[CachedEvent],
@@ -335,7 +341,7 @@ pub(super) fn collect_edit_versions(
     versions
 }
 
-#[cfg(feature = "desktop")]
+#[uniffi::export]
 impl Session {
     pub fn inspect_event(
         &self,
@@ -359,18 +365,16 @@ impl Session {
                 .ok_or(ChatError::MissingRoom)?;
             let encrypted = room.encryption_state().is_encrypted();
             let blocked = organize::blocked_users(&self.client);
+            let original = CachedEvent::read(&event, encrypted)
+                .filter(|item| !blocked.contains(item.event.sender()))
+                .ok_or(ChatError::MissingRoom)?;
+            let related: Vec<_> = relations
+                .iter()
+                .filter_map(|r| CachedEvent::read(r, encrypted))
+                .filter(|item| !blocked.contains(item.event.sender()))
+                .collect();
+            let versions = collect_edit_versions(&original, &related);
             let source_json = pretty_event_json(event.raw().json().get());
-            let versions = match CachedEvent::read(&event, encrypted) {
-                Some(original) if !blocked.contains(original.event.sender()) => {
-                    let related: Vec<_> = relations
-                        .iter()
-                        .filter_map(|r| CachedEvent::read(r, encrypted))
-                        .filter(|item| !blocked.contains(item.event.sender()))
-                        .collect();
-                    collect_edit_versions(&original, &related)
-                }
-                _ => Vec::new(),
-            };
             Ok(EventInspection {
                 event_id,
                 room_id,
@@ -385,6 +389,24 @@ impl Session {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chat_preview_keeps_other_security_warnings_first() {
+        use MessageProtection::*;
+        for protection in [
+            PlainInEncryptedRoom,
+            MismatchedSender,
+            IdentityChanged,
+            Unsigned,
+            UnknownDevice,
+        ] {
+            assert!(protection.chat_preview("message").starts_with("⚠ "));
+        }
+        assert_eq!(InsecureSource.chat_preview("message"), "message");
+        assert!(InsecureSource.preview("message").starts_with("⚠ "));
+        assert_eq!(Signed.chat_preview("message"), "message");
+        assert_eq!(Verified.chat_preview("message"), "message");
+    }
 
     #[test]
     fn a_replacement_must_match_the_protection_of_its_original() {
@@ -478,7 +500,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn collect_edit_versions_enforces_sender_and_protection_and_orders_chronologically() {
         let original = CachedEvent {
@@ -536,7 +557,6 @@ mod tests {
         assert_eq!(bodies, vec!["v1", "v2", "v3"]);
     }
 
-    #[cfg(feature = "desktop")]
     #[test]
     fn pretty_event_json_formats_and_truncates_safely() {
         let formatted = pretty_event_json(r#"{"type":"m.room.message","event_id":"$1"}"#);

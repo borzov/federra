@@ -1,6 +1,5 @@
-use super::{ChatError, Notice, Quick, QuickRequest, Request, Sender, Target, tr};
-use windows::UI::Notifications::ToastNotificationManager;
-const APP_ID: &str = "org.example.ElementNative";
+use super::{APP_ID, Notice, Quick, QuickRequest, Request, Sender, Target, tr};
+use windows::UI::Notifications::{NotificationSetting, ToastNotificationManager};
 
 pub(super) fn clear() {
     if let Ok(history) = ToastNotificationManager::History() {
@@ -8,20 +7,24 @@ pub(super) fn clear() {
     }
 }
 
-pub(super) fn authorize() -> Result<(), ChatError> {
+pub(super) fn authorize() -> Result<(), &'static str> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
-        .map_err(|_| ChatError::Notifications)?;
+        .map_err(|_| tr::windows_notification_registration())?;
     key.set_value("DisplayName", &"Federra")
-        .map_err(|_| ChatError::Notifications)?;
+        .map_err(|_| tr::windows_notification_registration())?;
     let setting = ToastNotificationManager::CreateToastNotifierWithId(&APP_ID.into())
         .and_then(|notifier| notifier.Setting())
-        .map_err(|_| ChatError::Notifications)?;
-    if setting != windows::UI::Notifications::NotificationSetting::Enabled {
-        return Err(ChatError::Notifications);
+        .map_err(|_| tr::windows_notification_registration())?;
+    match setting {
+        NotificationSetting::Enabled => Ok(()),
+        NotificationSetting::DisabledByGroupPolicy => Err(tr::windows_notification_policy()),
+        NotificationSetting::DisabledForApplication | NotificationSetting::DisabledForUser => {
+            Err(tr::windows_notification_disabled())
+        }
+        _ => Err(tr::windows_notification_registration()),
     }
-    Ok(())
 }
 
 pub(super) fn show(n: Notice, tag: String, tx: Sender<Request>) -> windows::core::Result<()> {

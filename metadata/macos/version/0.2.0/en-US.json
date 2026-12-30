@@ -4,5 +4,5 @@
   "marketingUrl": "https://borzov.github.io/FederraApp/",
   "promotionalText": "Fast, native Matrix messaging on macOS with E2EE, contact verification, custom folders, inline voice notes, and chat history export.",
   "supportUrl": "https://borzov.github.io/FederraApp/support.html",
-  "whatsNew": "What's new in 0.1.10:\n• Native macOS menus across chats, sidebar, search, and settings, plus a compact sidebar profile footer with custom folders.\n• Inline voice recording with waveform scrubbing, emoji picker in the composer, and double-click to reply.\n• Interactive SAS emoji verification for contacts in Member Profile and synced notification keyword rules.\n• Shift+Click range selection, bulk message deletion, message edit history, event JSON source viewer, chat history export (TXT/HTML/JSON), and manual E2EE key file export/import.\n• Privacy toggles for typing indicators and public read receipts, Mark as unread, copyable matrix.to links, and improved dark mode contrast."
+  "whatsNew": "Preview voice and video calls through Element Call. Federra now warns you when a draft cannot be saved and retries attachment downloads after renewing your session. When a filename is taken, Federra saves a numbered copy and shows it in Finder."
 }

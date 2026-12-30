@@ -78,6 +78,8 @@ jobs:
           $exe = "$dir\federra.exe"
           $profileDir = "$env:LOCALAPPDATA\ElementNative"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ElementNative'
+          $appId = 'org.example.ElementNative'
+          $identity = "HKCU:\Software\Classes\AppUserModelId\$appId"
           New-Item -ItemType Directory $profileDir
           Set-Content "$profileDir\fixture" 'saved draft'
           foreach ($step in 'install', 'upgrade') {
@@ -89,10 +91,14 @@ jobs:
             if ($result.ExitCode -or !(Get-ItemPropertyValue $key DisplayVersion)) { throw "$step failed" }
             if ((Get-FileHash $exe).Hash -ne (Get-FileHash target\dist\federra.exe).Hash) { throw 'Wrong executable' }
             if ((Get-FileHash "$dir\LUCIDE-LICENSE.txt").Hash -ne (Get-FileHash prototype\LUCIDE-LICENSE).Hash) { throw 'Wrong icon license' }
+            $programs = (New-Object -ComObject Shell.Application).NameSpace([Environment]::GetFolderPath('Programs'))
+            $link = $programs.ParseName('Federra.lnk')
+            if (!$link -or $link.ExtendedProperty('System.AppUserModel.ID') -ne $appId) { throw "$step missing shortcut identity" }
+            if ((Get-ItemPropertyValue $identity DisplayName) -ne 'Federra') { throw "$step missing notification registration" }
             if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile changed' }
           }
           $result = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait -PassThru
-          if ($result.ExitCode -or (Test-Path $exe) -or (Test-Path $key)) { throw 'Uninstall failed' }
+          if ($result.ExitCode -or (Test-Path $exe) -or (Test-Path $key) -or (Test-Path $identity)) { throw 'Uninstall failed' }
           if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile lost' }
       - if: steps.rust.outputs.cache-hit == 'false'
         run: python scripts/windows_cache.py target/release

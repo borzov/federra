@@ -200,6 +200,7 @@ impl Session {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn enqueue_message_rich(
         &self,

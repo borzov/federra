@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
+<title>Federra · Несколько аккаунтов</title>
+<link rel="stylesheet" href="accounts.css">
+<body>
+<header>
+  <div class="brand"><img alt="" src="../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"><b>Federra</b><span>Аккаунты</span></div>
+  <nav aria-label="Платформа"><button data-go="desktop">Десктоп</button><button data-go="ios">iOS</button></nav>
+  <div class="tools">
+    <select aria-label="Сценарий макета">
+      <option value="picker">Переключение</option>
+      <option value="list">Чаты</option>
+      <option value="add">Добавление</option>
+      <option value="manage">Управление</option>
+      <option value="notice">Уведомление</option>
+      <option value="call">Во время звонка</option>
+      <option value="expired">Сессия истекла</option>
+    </select>
+    <button data-go="theme" title="Сменить тему" aria-label="Сменить тему"></button>
+    <button data-go="reset" title="Сбросить макет" aria-label="Сбросить макет"></button>
+  </div>
+</header>
+<main><div id="device"><div id="screen"></div></div></main>
+<div id="status" role="status"></div>
+<script src="icons.js"></script>
+<script src="accounts.js"></script>
+</body>
+</html>

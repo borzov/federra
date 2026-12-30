@@ -1,5 +1,6 @@
 use super::*;
 use component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
+use gpui_kit::base::Disableable;
 
 #[derive(Clone)]
 pub(super) struct ChatQuery {
@@ -846,6 +847,40 @@ impl Messenger {
                             .bg(tone(0xeff4f9))
                             .px(px(4.))
                             .py(px(1.))
+                            .when(
+                                chat.encrypted
+                                    && !chat.invited
+                                    && !chat.space
+                                    && self.current_call().is_none(),
+                                |d| {
+                                    d.child(
+                                        view::toolbar_button(
+                                            "voice-call",
+                                            include_bytes!("icons/phone.svg"),
+                                            tr::voice_call(),
+                                        )
+                                        .disabled(self.busy || self.inline_recording())
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| {
+                                                v.offer_call(false, None, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        view::toolbar_button(
+                                            "video-call",
+                                            include_bytes!("icons/video.svg"),
+                                            tr::video_call(),
+                                        )
+                                        .disabled(self.busy || self.inline_recording())
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| {
+                                                v.offer_call(true, None, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
                             .child(
                                 view::toolbar_button(
                                     "find",

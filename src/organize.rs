@@ -16,7 +16,7 @@ use ruma::{
 use std::collections::BTreeSet;
 mod members;
 mod options;
-pub use options::{RoomChange, RoomOptions};
+pub use options::{RoomChange, RoomOptions, room_confirmation, rule_label};
 mod spaces;
 #[cfg(test)]
 mod tests;
@@ -147,7 +147,16 @@ pub enum Moderation {
 }
 
 #[derive(Clone, uniffi::Record)]
+pub struct MemberBadge {
+    pub name: String,
+    pub role: String,
+    pub rank: i64,
+    pub state: Option<String>,
+}
+
+#[derive(Clone, uniffi::Record)]
 pub struct Choice {
+    pub member: Option<MemberBadge>,
     pub label: String,
     pub action: Manage,
     pub prompt: Option<String>,
@@ -167,6 +176,7 @@ impl Management {
     }
     fn row(&mut self, label: impl Into<String>, action: Manage) -> &mut Choice {
         self.rows.push(Choice {
+            member: None,
             label: label.into(),
             action,
             prompt: None,
@@ -291,7 +301,7 @@ impl Session {
         result
     }
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, uniffi::Record)]
 pub struct GroupPermissions {
     pub name: bool,
     pub avatar: bool,
@@ -308,6 +318,7 @@ impl GroupPermissions {
     }
 }
 
+#[uniffi::export]
 impl Session {
     pub fn group_permissions(&self, id: &str) -> Result<GroupPermissions, ChatError> {
         let room = self.joined(id)?;
@@ -342,7 +353,9 @@ impl Session {
             .map_err(denied)?;
         Ok(())
     }
+}
 
+impl Session {
     async fn profile_page(&self) -> Result<Management, ChatError> {
         use Manage::*;
         let me = self.client.user_id().ok_or(ChatError::Login)?;

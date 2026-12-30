@@ -1,5 +1,5 @@
 use super::*;
-use files::LIMIT;
+use files::{LIMIT, SPOOL_THRESHOLD};
 use matrix_sdk::{
     attachment::{AttachmentConfig, AttachmentInfo, BaseAudioInfo, Thumbnail},
     media::MediaRetentionPolicy,
@@ -14,7 +14,7 @@ use ruma::{
         sticker::{StickerEventContent, SyncStickerEvent},
     },
 };
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, Write};
 
 #[derive(Clone, Copy, PartialEq, Debug, uniffi::Enum)]
 pub enum MediaKind {
@@ -108,8 +108,48 @@ fn resized_image(data: &[u8], edge: u32) -> Result<Thumbnail, ChatError> {
     })
 }
 
+#[derive(uniffi::Record)]
+pub struct CacheUsage {
+    pub images: u64,
+    pub video: u64,
+    pub audio: u64,
+    pub files: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ProfilePhoto {
+    pub name: Option<String>,
+    pub photo: Option<Vec<u8>>,
+}
+
 #[uniffi::export]
 impl Session {
+    pub fn my_profile(&self, request: Arc<Transfer>) -> Result<ProfilePhoto, ChatError> {
+        let (name, photo) = self
+            .runtime
+            .block_on(request.until_cancelled(self.profile_image()))?;
+        Ok(ProfilePhoto {
+            name: name
+                .map(|s| crate::security::sanitize_display_text(&s))
+                .filter(|s| !s.trim().is_empty()),
+            photo,
+        })
+    }
+
+    pub fn portrait(
+        &self,
+        room: &str,
+        user: Option<String>,
+        request: Arc<Transfer>,
+    ) -> Result<Vec<u8>, ChatError> {
+        self.runtime
+            .block_on(request.until_cancelled(self.avatar_image(Some(room), user.as_deref())))
+    }
+
+    pub fn room_avatar(&self, id: &str) -> Result<Vec<u8>, ChatError> {
+        self.avatar_thumbnail(Some(id))
+    }
+
     pub fn enqueue_location(&self, id: String, point: String) -> Result<String, ChatError> {
         let point = coordinates(&point)?;
         let message =
@@ -207,6 +247,29 @@ impl Session {
         })
     }
 
+    /// Cached representations of media events in local history, including thumbnails.
+    pub fn media_cache_size(&self) -> Result<u64, ChatError> {
+        self.runtime
+            .block_on(self.client.media_metrics())
+            .map(|metrics| metrics.total.size)
+            .map_err(|_| ChatError::Storage)
+    }
+
+    pub fn cache_usage(&self) -> Result<CacheUsage, ChatError> {
+        use matrix_sdk::MediaType;
+        let metrics = self
+            .runtime
+            .block_on(self.client.media_metrics())
+            .map_err(|_| ChatError::Storage)?;
+        let size = |kind| metrics.by_type.get(&kind).map_or(0, |usage| usage.size);
+        Ok(CacheUsage {
+            images: size(MediaType::Image),
+            video: size(MediaType::Video),
+            audio: size(MediaType::Audio),
+            files: size(MediaType::File),
+        })
+    }
+
     pub fn clear_media_cache(&self) -> Result<(), ChatError> {
         self.runtime.block_on(clear(&self.client))
     }
@@ -241,18 +304,33 @@ const SMALL_LIMIT: usize = 512 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
 enum RequestKind {
-    File,
+    File(Option<u64>),
+    Preview,
     Small,
     Avatar,
     Scaled,
 }
 
-fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), ChatError> {
-    if chunk.len() > limit.saturating_sub(data.len()) {
-        return Err(ChatError::AttachmentSize);
+fn size_error(kind: RequestKind) -> ChatError {
+    match kind {
+        RequestKind::File(_) => {
+            eprintln!("Attachment exceeds declared size");
+            ChatError::Attachment
+        }
+        _ => ChatError::AttachmentSize,
     }
-    data.extend_from_slice(chunk);
-    Ok(())
+}
+
+fn append(
+    kind: RequestKind,
+    data: &mut tempfile::SpooledTempFile,
+    chunk: &[u8],
+    remaining: &mut u64,
+) -> Result<(), ChatError> {
+    *remaining = remaining
+        .checked_sub(chunk.len() as u64)
+        .ok_or_else(|| size_error(kind))?;
+    data.write_all(chunk).map_err(|_| ChatError::Storage)
 }
 
 // The SDK's get_file buffers the complete HTTP body before returning.
@@ -261,10 +339,10 @@ async fn bounded(
     source: MediaSource,
     kind: RequestKind,
 ) -> Result<Vec<u8>, ChatError> {
-    let limit = if kind == RequestKind::File {
-        LIMIT
-    } else {
-        SMALL_LIMIT
+    let limit = match kind {
+        RequestKind::File(size) => size.unwrap_or(u64::MAX),
+        RequestKind::Preview => LIMIT as u64,
+        _ => SMALL_LIMIT as u64,
     };
     let query = match kind {
         RequestKind::Avatar => Some("method=crop&width=128&height=128&animated=false"),
@@ -300,40 +378,78 @@ async fn bounded(
     path.push(server.as_str()).push(id);
     drop(path);
     url.set_query(query);
-    let mut request = client
-        .http_client()
-        .raw()
-        .get(url)
-        .timeout(Duration::from_secs(if kind == RequestKind::File {
-            90
-        } else {
-            8
-        }));
-    if auth {
-        request = request.bearer_auth(client.access_token().ok_or(ChatError::Login)?);
+    // Large transfers may take longer than 90 seconds. Time out stalled reads separately.
+    let idle = Duration::from_secs(90);
+    let mut retried = false;
+    let mut response = loop {
+        let mut request = client.http_client().raw().get(url.clone());
+        if !matches!(kind, RequestKind::File(_)) {
+            request = request.timeout(Duration::from_secs(if kind == RequestKind::Preview {
+                90
+            } else {
+                8
+            }));
+        }
+        let token = client.access_token();
+        if auth {
+            request = request.bearer_auth(token.as_ref().ok_or(ChatError::Login)?);
+        }
+        let response = tokio::time::timeout(idle, request.send())
+            .await
+            .map_err(|_| ChatError::Network)?
+            .map_err(|_| ChatError::Network)?;
+        let status = response.status().as_u16();
+        if status == 200 {
+            break response;
+        }
+        // Raw streaming requests bypass the SDK's normal refresh-and-retry path.
+        if status == 401
+            && auth
+            && !retried
+            && matches!(kind, RequestKind::File(_))
+            && (client.access_token() != token
+                || (client
+                    .session_tokens()
+                    .is_some_and(|t| t.refresh_token.is_some())
+                    && client.refresh_access_token().await.is_ok()))
+        {
+            retried = true;
+            continue;
+        }
+        return Err(ChatError::DownloadHttp { status });
+    };
+    if response.content_length().is_some_and(|s| s > limit) {
+        return Err(size_error(kind));
     }
-    let mut response = request.send().await.map_err(|_| ChatError::Network)?;
-    if response.status().as_u16() != 200 {
-        return Err(ChatError::Attachment);
+    let mut data = tempfile::spooled_tempfile(SPOOL_THRESHOLD);
+    let mut remaining = limit;
+    while let Some(chunk) = tokio::time::timeout(idle, response.chunk())
+        .await
+        .map_err(|_| ChatError::Network)?
+        .map_err(|_| ChatError::Network)?
+    {
+        append(kind, &mut data, &chunk, &mut remaining)?;
     }
-    if response.content_length().is_some_and(|s| s > limit as u64) {
-        return Err(ChatError::AttachmentSize);
-    }
-    let mut data = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
-    while let Some(chunk) = response.chunk().await.map_err(|_| ChatError::Network)? {
-        append(&mut data, &chunk, limit)?;
-    }
+    data.rewind().map_err(|_| ChatError::Storage)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact((limit - remaining) as usize)
+        .map_err(|_| ChatError::Storage)?;
     if let MediaSource::Encrypted(file) = source {
-        let mut input = data.as_slice();
-        let mut reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut input, (*file).into())
+        let mut reader = matrix_sdk_crypto::AttachmentDecryptor::new(&mut data, (*file).into())
             .map_err(|_| ChatError::Attachment)?;
-        let mut plain = Vec::with_capacity(data.len());
-        reader
-            .read_to_end(&mut plain)
-            .map_err(|_| ChatError::Attachment)?;
-        return Ok(plain);
+        reader.read_to_end(&mut bytes).map_err(|error| {
+            eprintln!(
+                "Attachment decryption or integrity check: {:?}",
+                error.kind()
+            );
+            ChatError::Attachment
+        })?;
+    } else {
+        data.read_to_end(&mut bytes)
+            .map_err(|_| ChatError::Storage)?;
     }
-    Ok(data)
+    Ok(bytes)
 }
 
 #[derive(uniffi::Object)]
@@ -348,6 +464,15 @@ impl Transfer {
     pub fn cancel(&self) {
         self.0.notify_one();
     }
+    pub fn preview_tile(
+        &self,
+        session: Arc<Session>,
+        id: String,
+        event_id: String,
+    ) -> Result<Vec<u8>, ChatError> {
+        self.fetch_mode(&session, id, event_id, Download::Inline)
+    }
+
     pub fn download(
         &self,
         session: Arc<Session>,
@@ -359,6 +484,17 @@ impl Transfer {
     }
 }
 impl Transfer {
+    async fn until_cancelled<T>(
+        &self,
+        work: impl Future<Output = Result<T, ChatError>>,
+    ) -> Result<T, ChatError> {
+        tokio::select! {
+            biased;
+            _ = self.0.notified() => Err(ChatError::Cancelled),
+            result = work => result,
+        }
+    }
+
     pub(super) fn fetch(
         &self,
         session: &Session,
@@ -366,15 +502,34 @@ impl Transfer {
         event_id: String,
         preview: bool,
     ) -> Result<Vec<u8>, ChatError> {
+        self.fetch_mode(
+            session,
+            id,
+            event_id,
+            if preview {
+                Download::Preview
+            } else {
+                Download::Original
+            },
+        )
+    }
+
+    fn fetch_mode(
+        &self,
+        session: &Session,
+        id: String,
+        event_id: String,
+        mode: Download,
+    ) -> Result<Vec<u8>, ChatError> {
         let room = session.joined(&id)?;
-        let target = EventId::parse(event_id).map_err(|_| ChatError::Attachment)?;
-        session.runtime.block_on(async {
-            tokio::select! {
-                biased;
-                _=self.0.notified()=>Err(ChatError::Cancelled),
-                result=fetch(session,&room,&target,if preview {Download::Preview} else {Download::Original})=>result,
-            }
-        })
+        let target = EventId::parse(event_id).map_err(|_| ChatError::Download)?;
+        session
+            .runtime
+            .block_on(self.until_cancelled(fetch(session, &room, &target, mode)))
+            .map_err(|error| match error {
+                ChatError::Attachment => ChatError::Download,
+                other => other,
+            })
     }
 }
 
@@ -409,6 +564,8 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
     {
         return Ok(image.data);
     }
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+    let _slot = SLOTS.acquire().await.map_err(|_| ChatError::Attachment)?;
     let data = bounded(client, request.source.clone(), RequestKind::Avatar).await?;
     let image = resized_image(&data, 128)?.data;
     if let Ok(store) = client.media_store().lock().await {
@@ -420,6 +577,26 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
 }
 
 impl Session {
+    pub fn profile_thumbnail(&self) -> Result<(Option<String>, Option<Vec<u8>>), ChatError> {
+        self.runtime.block_on(self.profile_image())
+    }
+
+    async fn profile_image(&self) -> Result<(Option<String>, Option<Vec<u8>>), ChatError> {
+        use ruma::api::client::profile::{AvatarUrl, DisplayName};
+        let profile = self
+            .client
+            .account()
+            .fetch_user_profile()
+            .await
+            .map_err(|_| ChatError::Network)?;
+        let name = profile.get_static::<DisplayName>().ok().flatten();
+        let photo = match profile.get_static::<AvatarUrl>().ok().flatten() {
+            Some(uri) => avatar_data(&self.client, uri).await.ok(),
+            None => None,
+        };
+        Ok((name, photo))
+    }
+
     /// None selects the signed-in user's profile. Room photos require membership.
     pub fn avatar_thumbnail(&self, id: Option<&str>) -> Result<Vec<u8>, ChatError> {
         self.load_avatar(id, None)
@@ -430,53 +607,59 @@ impl Session {
     }
 
     fn load_avatar(&self, id: Option<&str>, member: Option<&str>) -> Result<Vec<u8>, ChatError> {
-        self.runtime.block_on(async {
-            let uri = match id {
-                None => self
-                    .client
-                    .account()
-                    .get_avatar_url()
-                    .await
-                    .map_err(|_| ChatError::Network)?,
-                Some(id) => {
-                    let room = self.joined(id)?;
-                    if let Some(user) = member {
-                        let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
-                        room.get_member_no_sync(&user)
+        self.runtime.block_on(self.avatar_image(id, member))
+    }
+
+    async fn avatar_image(
+        &self,
+        id: Option<&str>,
+        member: Option<&str>,
+    ) -> Result<Vec<u8>, ChatError> {
+        let uri = match id {
+            None => self
+                .client
+                .account()
+                .get_avatar_url()
+                .await
+                .map_err(|_| ChatError::Network)?,
+            Some(id) => {
+                let room = self.joined(id)?;
+                if let Some(user) = member {
+                    let user = UserId::parse(user).map_err(|_| ChatError::Address)?;
+                    room.get_member_no_sync(&user)
+                        .await
+                        .map_err(|_| ChatError::Storage)?
+                        .and_then(|m| m.avatar_url().map(ToOwned::to_owned))
+                } else if let Some(uri) = room.avatar_url() {
+                    Some(uri)
+                } else {
+                    let targets = room.direct_targets();
+                    if targets.len() != 1 {
+                        return Err(ChatError::Attachment);
+                    }
+                    let user = targets
+                        .iter()
+                        .next()
+                        .and_then(|t| t.as_user_id())
+                        .ok_or(ChatError::Attachment)?;
+                    match room
+                        .get_member_no_sync(user)
+                        .await
+                        .map_err(|_| ChatError::Storage)?
+                    {
+                        Some(member) => member.avatar_url().map(ToOwned::to_owned),
+                        None => room
+                            .heroes()
                             .await
-                            .map_err(|_| ChatError::Storage)?
-                            .and_then(|m| m.avatar_url().map(ToOwned::to_owned))
-                    } else if let Some(uri) = room.avatar_url() {
-                        Some(uri)
-                    } else {
-                        let targets = room.direct_targets();
-                        if targets.len() != 1 {
-                            return Err(ChatError::Attachment);
-                        }
-                        let user = targets
-                            .iter()
-                            .next()
-                            .and_then(|t| t.as_user_id())
-                            .ok_or(ChatError::Attachment)?;
-                        match room
-                            .get_member_no_sync(user)
-                            .await
-                            .map_err(|_| ChatError::Storage)?
-                        {
-                            Some(member) => member.avatar_url().map(ToOwned::to_owned),
-                            None => room
-                                .heroes()
-                                .await
-                                .into_iter()
-                                .find(|h| h.user_id == user)
-                                .and_then(|h| h.avatar_url),
-                        }
+                            .into_iter()
+                            .find(|h| h.user_id == user)
+                            .and_then(|h| h.avatar_url),
                     }
                 }
             }
-            .ok_or(ChatError::Attachment)?;
-            avatar_data(&self.client, uri).await
-        })
+        }
+        .ok_or(ChatError::Attachment)?;
+        avatar_data(&self.client, uri).await
     }
 
     pub fn inline_thumbnail(&self, id: &str, event: &str) -> Result<Vec<u8>, ChatError> {
@@ -548,13 +731,14 @@ async fn fetch(
             }
             _ => return Err(ChatError::Attachment),
         },
-        (Download::Preview, Some(thumb)) => (thumb, RequestKind::File),
-        _ => {
+        (Download::Preview, Some(thumb)) => (thumb, RequestKind::Preview),
+        (Download::Preview, None) => {
             if size.is_some_and(|n| u64::from(n) > LIMIT as u64) {
                 return Err(ChatError::AttachmentSize);
             }
-            (source, RequestKind::File)
+            (source, RequestKind::Preview)
         }
+        (Download::Original, _) => (source, RequestKind::File(size.map(u64::from))),
     };
     let data = bounded(&session.client, source, kind).await?;
     if mode != Download::Original {
@@ -613,7 +797,7 @@ mod limits {
     }
 
     #[test]
-    fn download_rejects_an_oversized_http_body_without_event_metadata() {
+    fn download_rejects_data_larger_than_declared() {
         use matrix_sdk::test_utils::mocks::MatrixMockServer;
         Runtime::new().unwrap().block_on(async {
             let server = MatrixMockServer::new().await;
@@ -637,21 +821,149 @@ mod limits {
                 .unwrap();
             server
                 .mock_authed_media_download()
-                .ok_bytes(vec![0; LIMIT + 1])
+                .ok_bytes(vec![0; 11])
                 .expect(1)
                 .mount()
                 .await;
             let result = bounded(
                 &client,
                 MediaSource::Plain("mxc://example.com/file".into()),
-                RequestKind::File,
+                RequestKind::File(Some(10)),
             )
             .await;
             assert!(
-                matches!(result, Err(ChatError::AttachmentSize)),
+                matches!(result, Err(ChatError::Attachment)),
                 "{:?}",
                 result.err()
             );
+        });
+    }
+
+    #[test]
+    fn corrupted_encrypted_download_does_not_return_partial_plaintext() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            let client = server.client_builder().build().await;
+            let mut input = Cursor::new(b"fixture");
+            let mut encryptor = matrix_sdk_crypto::AttachmentEncryptor::new(&mut input);
+            let mut data = vec![];
+            encryptor.read_to_end(&mut data).unwrap();
+            let mut file = serde_json::to_value(encryptor.finish()).unwrap();
+            file["url"] = "mxc://example.org/file".into();
+            data[0] ^= 1;
+            server
+                .mock_authed_media_download()
+                .ok_bytes(data)
+                .expect(1)
+                .mount()
+                .await;
+            let source = MediaSource::Encrypted(serde_json::from_value(file).unwrap());
+            assert!(matches!(
+                bounded(&client, source, RequestKind::File(None)).await,
+                Err(ChatError::Attachment)
+            ));
+        });
+    }
+
+    #[test]
+    fn download_retries_once_with_a_renewed_token() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            server
+                .mock_login()
+                .ok_with(
+                    matrix_sdk::test_utils::mocks::LoginResponseTemplate200::with_default_fields()
+                        .refresh_token("first"),
+                )
+                .mount()
+                .await;
+            let client = backup::client_builder()
+                .homeserver_url(server.uri())
+                .build()
+                .await
+                .unwrap();
+            client
+                .matrix_auth()
+                .login_username("tester", "fixture")
+                .request_refresh_token()
+                .send()
+                .await
+                .unwrap();
+            server
+                .mock_authed_media_download()
+                .error_unknown_token(false)
+                .mock_once()
+                .mount()
+                .await;
+            server
+                .mock_refresh(None::<&str>)
+                .ok_json(serde_json::json!({
+                    "access_token":"second-access","refresh_token":"second"
+                }))
+                .expect(1)
+                .mount()
+                .await;
+            server
+                .mock_authed_media_download()
+                .expect_access_token("second-access")
+                .ok_bytes(vec![42])
+                .expect(1)
+                .mount()
+                .await;
+            let data = bounded(
+                &client,
+                MediaSource::Plain("mxc://example.org/file".into()),
+                RequestKind::File(Some(1)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(data, [42]);
+        });
+    }
+
+    #[test]
+    fn download_reports_http_status_without_disclosing_server_data() {
+        use matrix_sdk::test_utils::{mocks::MatrixMockServer, wiremock::ResponseTemplate};
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            server
+                .mock_versions()
+                .with_versions(vec!["v1.11", "v1.12"])
+                .ok()
+                .mount()
+                .await;
+            let client = server.client_builder().build().await;
+            for code in [302, 401, 403, 404, 429, 503] {
+                let _mock = server
+                    .mock_authed_media_download()
+                    .respond_with(ResponseTemplate::new(code).set_body_string("private"))
+                    .expect(1)
+                    .mount_as_scoped()
+                    .await;
+                let error = bounded(
+                    &client,
+                    MediaSource::Plain("mxc://example.org/file".into()),
+                    RequestKind::File(None),
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, ChatError::DownloadHttp {status} if status == code));
+                assert!(!error.to_string().contains("private"));
+            }
         });
     }
 
@@ -751,13 +1063,14 @@ mod limits {
 
     #[test]
     fn untrusted_transfer_cannot_cross_limit() {
-        let mut data = vec![0; LIMIT - 1];
-        append(&mut data, &[1], LIMIT).unwrap();
+        let mut data = tempfile::spooled_tempfile(10);
+        let mut remaining = 1;
+        append(RequestKind::Preview, &mut data, &[1], &mut remaining).unwrap();
         assert!(matches!(
-            append(&mut data, &[2], LIMIT),
+            append(RequestKind::Preview, &mut data, &[2], &mut remaining),
             Err(ChatError::AttachmentSize)
         ));
-        assert_eq!(data.len(), LIMIT);
+        assert_eq!(data.stream_position().unwrap(), 1);
     }
     #[test]
     fn map_links_are_rebuilt_from_valid_coordinates() {
