@@ -19,6 +19,32 @@ pub(super) struct Images {
 }
 
 impl Images {
+    #[cfg(target_os = "macos")]
+    pub(super) fn call_avatar(&self, room: &str) -> Option<String> {
+        use ::image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        let image = self.cached(&Key::Avatar(Some(room.to_owned())))?.as_ref()?;
+        let size = image.size(0);
+        let mut pixels = image.as_bytes(0)?.to_vec();
+        // GPUI caches BGRA, while PNG expects RGBA.
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(
+                &pixels,
+                size.width.0 as u32,
+                size.height.0 as u32,
+                ExtendedColorType::Rgba8,
+            )
+            .ok()?;
+        let mut data = ruma::serde::Base64::<ruma::serde::base64::Standard>::new(png).encode();
+        while !data.len().is_multiple_of(4) {
+            data.push('=');
+        }
+        Some(data)
+    }
+
     #[cfg(feature = "desktop-tests")]
     pub(super) fn preview(&mut self, rooms: &[Chat], cx: &mut App) {
         let mut photo = |key, name: &str| {
@@ -568,6 +594,18 @@ mod tests {
                 Key::Member("room".into(), "user".into()),
             ] {
                 images.insert(key.clone(), Some(image.clone()), cx);
+                #[cfg(target_os = "macos")]
+                if matches!(key, Key::Avatar(_)) {
+                    let avatar = images.call_avatar("room").unwrap();
+                    assert!(avatar.len().is_multiple_of(4));
+                    let png: ruma::serde::Base64 = ruma::serde::Base64::parse(avatar).unwrap();
+                    let decoded =
+                        super::Image::from_bytes(super::ImageFormat::Png, png.as_bytes().to_vec())
+                            .to_image_data(cx.svg_renderer())
+                            .unwrap();
+                    assert_eq!(decoded.as_bytes(0), image.as_bytes(0));
+                    assert!(images.call_avatar("other").is_none());
+                }
                 images.ready.get_mut(&key).unwrap().0 = Instant::now() - Duration::from_secs(301);
                 assert!(images.fresh(&key).is_none());
                 assert!(matches!(images.cached(&key), Some(Some(_))));

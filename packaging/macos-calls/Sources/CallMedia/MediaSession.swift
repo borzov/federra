@@ -72,6 +72,11 @@ public final class MediaSession {
         events(event)
     }
 
+    func stopShare(_ id: UInt64) {
+        guard last == id, window?.shareState == .active else { return }
+        (room as? LiveRoom)?.share?.stop()
+    }
+
     // Present before activating the first key. Subsequent requests only restore this window.
     package func present(_ id: UInt64, title: String, labels: CallWindow.Labels) {
         guard id == last, room != nil else { return }
@@ -301,21 +306,38 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
             guard let id = $0.identity?.stringValue else { return false }
             return peers[id] != nil
         }.sorted { ($0.identity?.stringValue ?? "") < ($1.identity?.stringValue ?? "") }
-        let cameras = participants.compactMap {
-            $0.videoTracks.first { $0.source == .camera && !$0.isMuted }?.track as? RemoteVideoTrack
+        var cameras = [String: RemoteVideoTrack]()
+        var shared: RemoteVideoTrack?
+        var presenter: String?
+        for participant in participants {
+            guard let id = participant.identity?.stringValue else { continue }
+            cameras[id] = participant.videoTracks.first { $0.source == .camera && !$0.isMuted }?.track as? RemoteVideoTrack
+            if shared == nil, let track = participant.videoTracks.first(where: {
+                $0.source == .screenShareVideo && !$0.isMuted
+            })?.track as? RemoteVideoTrack {
+                shared = track
+                presenter = id
+            }
         }
-        let shared = participants.compactMap {
-            $0.videoTracks.first { $0.source == .screenShareVideo && !$0.isMuted }?.track as? RemoteVideoTrack
-        }.first
-        panel.video(remote: cameras.first, local: localCamera, shared: shared, others: Array(cameras.dropFirst()))
+        panel.video(cameras: cameras, local: localCamera, shared: shared, presenter: presenter)
         #if DEBUG && CallLab
         if let lab {
             let microphone = participants.first?.audioTracks.first { $0.source == .microphone }?.track as? RemoteAudioTrack
-            lab.receive(microphone, cameras.first, shared)
+            lab.receive(microphone, cameras.keys.sorted().first.flatMap { cameras[$0] }, shared)
             lab.memberCount = peers.count
             lab.measure(participants)
         }
         #endif
+    }
+
+    nonisolated func room(_ room: Room, didUpdateSpeakingParticipants speakers: [Participant]) {
+        Task { @MainActor [weak self] in
+            guard let self, self.room === room else { return }
+            let speaker = room.activeSpeakers.compactMap { $0.identity?.stringValue }.first {
+                $0 == room.localParticipant.identity?.stringValue || self.peers[$0] != nil
+            }
+            self.panel?.stage.speaking(speaker.map { $0 == room.localParticipant.identity?.stringValue ? "" : $0 })
+        }
     }
 
     private weak var publishedCamera: LocalVideoTrack?

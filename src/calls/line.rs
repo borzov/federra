@@ -58,6 +58,10 @@ pub(crate) struct Line {
     pub(super) media: Option<federra_macos_calls::Call>,
     #[cfg(all(feature = "desktop", target_os = "macos"))]
     pub(super) problem: Option<&'static str>,
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) sharing: bool,
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub(super) remote_video: bool,
     #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
     pub(super) native_invitation: Option<String>,
     #[cfg(all(any(test, feature = "desktop"), target_os = "macos"))]
@@ -146,6 +150,11 @@ impl Line {
             call.video = enabled;
             self.problem = None;
         }
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    fn sharing(&self, id: &str) -> bool {
+        self.sharing && self.live(id)
     }
 
     pub(super) fn microphone(&self, id: &str) -> Option<bool> {
@@ -288,6 +297,8 @@ impl Line {
             {
                 self.early_keys.clear();
                 self.media = None;
+                self.sharing = false;
+                self.remote_video = false;
             }
         }
         self.stop.take();
@@ -304,6 +315,8 @@ impl Line {
             {
                 self.early_keys.clear();
                 self.media = None;
+                self.sharing = false;
+                self.remote_video = false;
             }
         }
         self.stop.take();
@@ -418,6 +431,50 @@ impl SyncFeed {
     }
 }
 
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+impl Session {
+    pub fn call_sharing(&self, id: &str) -> bool {
+        self.feed.get().is_some_and(|feed| feed.line().sharing(id))
+    }
+
+    pub fn call_remote_video(&self, id: &str) -> bool {
+        self.feed.get().is_some_and(|feed| {
+            let line = feed.line();
+            line.live(id) && line.remote_video
+        })
+    }
+
+    pub fn stop_call_share(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            let line = feed.line();
+            if line.sharing(id)
+                && let Some(media) = &line.media
+            {
+                media.stop_share();
+            }
+        }
+    }
+
+    pub fn take_call_chat(&self) -> Option<(String, String)> {
+        let feed = self.feed.get()?;
+        let line = feed.line();
+        let call = line.current.as_ref()?;
+        (!call.phase.terminal() && line.media.as_ref()?.take_chat())
+            .then(|| (call.id.clone(), call.room.clone()))
+    }
+
+    pub fn minimize_call(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            let line = feed.line();
+            if line.live(id)
+                && let Some(media) = &line.media
+            {
+                media.minimize();
+            }
+        }
+    }
+}
+
 impl Session {
     pub fn call_microphone(&self, id: &str) -> Option<bool> {
         self.feed.get()?.line().microphone(id)
@@ -512,6 +569,26 @@ mod tests {
             line.report_camera(&next, false);
             assert!(!line.info(5).unwrap().video);
         }
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    #[test]
+    fn sharing_and_remote_video_belong_to_the_live_call() {
+        let mut line = Line::default();
+        let (first, _stop) = line.begin("!r:x", false, None, 1).unwrap();
+        assert!(!line.sharing);
+        line.sharing = true;
+        line.remote_video = true;
+        line.report_camera(&first, false);
+        assert!(!line.info(1).unwrap().video);
+        assert!(line.remote_video);
+        line.finish(&first, CallPhase::Ended, 2);
+        let (next, _stop) = line.begin("!other:x", true, None, 3).unwrap();
+        assert!(!line.sharing);
+        assert!(!line.remote_video);
+        line.sharing = true;
+        assert!(!line.sharing(&first));
+        assert!(line.sharing(&next));
     }
 
     #[test]

@@ -274,7 +274,7 @@ public func rtc_window(attempt: UInt64) -> Int32 {
             unexpected = true
         }
         defer { panel.receive(.ended(attempt)) }
-        panel.updateParticipants(attempt, names: ["Native", "Peer"])
+        panel.updateParticipants(attempt, names: ["peer": "Peer"])
         panel.receive(.connected(attempt))
         panel.receive(.changed(attempt, .microphone, true))
         panel.show(attempt)

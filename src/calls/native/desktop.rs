@@ -45,6 +45,7 @@ impl Session {
         self: &Arc<Self>,
         room_id: String,
         title: String,
+        avatar: Option<String>,
         video: bool,
         answer: Option<String>,
     ) -> Result<(), ChatError> {
@@ -83,6 +84,7 @@ impl Session {
                     id,
                     member,
                     service,
+                    avatar,
                 };
                 drop(session);
                 let result = call.run(title, video, caller, grant, events).await;
@@ -110,6 +112,7 @@ struct Desktop {
     id: String,
     member: String,
     service: Url,
+    avatar: Option<String>,
 }
 
 impl Desktop {
@@ -126,6 +129,15 @@ impl Desktop {
         let own = client.device_id().ok_or_else(tr::native_call_denied)?;
         let local = format!("{}:{own}", room.own_user_id());
         let config = serde_json::json!({
+            "avatar":self.avatar,"group":room.joined_members_count() > 2 || room.direct_targets_length() != 1,
+            "focus":{
+                "me":tr::focus_me(),"chat":tr::focus_chat(),"people":tr::focus_people(),
+                "share":tr::focus_share(),"stop":tr::focus_stop(),"sharing":tr::focus_sharing(),
+                "retry":tr::focus_retry(),"pin":tr::focus_pin(),"unpin":tr::focus_unpin(),
+                "expand":tr::focus_expand(),"collapse":tr::focus_collapse(),"move":tr::focus_move(),
+                "end":tr::focus_end(),"muted":tr::focus_muted(),"showing":tr::focus_showing(),
+                "info":tr::focus_info(),"count":tr::focus_count(),"finish":tr::stop()
+            },
             "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
             "stopShare":tr::stop_screen_share(),"shareFailed":tr::native_call_share_failed(),"cancel":tr::cancel(),
             "devices":tr::devices(),"output":tr::call_audio_output(),"system":tr::default(),
@@ -154,6 +166,8 @@ impl Desktop {
                 Some(Event::Failed) => return Err(tr::native_call_media()),
                 Some(Event::Connected) => connected.set(true),
                 Some(Event::Roster) => displayed.set(displayed.get() + 1),
+                Some(Event::Sharing(enabled)) => line.sharing = enabled,
+                Some(Event::RemoteVideo(enabled)) => line.remote_video = enabled,
                 Some(Event::Muted) => line.report_microphone(&self.id, false),
                 Some(Event::Speaking) => {
                     line.report_microphone(&self.id, true);
@@ -306,16 +320,6 @@ impl Desktop {
                         line.native_inboxes.push(inbox);
                         peers.insert(id.clone(), (generation.clone(), rx));
                     }
-                    let names: std::collections::BTreeMap<_, _> = members
-                        .iter()
-                        .map(|(id, (user, _, _))| (id, user.as_str()))
-                        .collect();
-                    let data = serde_json::to_vec(&names).map_err(|_| tr::native_call_media())?;
-                    announced += 1;
-                    line.media
-                        .as_ref()
-                        .ok_or_else(tr::native_call_denied)?
-                        .roster(&data);
                     if !published {
                         line.transition(&self.id, CallPhase::Connecting, now());
                     }
@@ -330,6 +334,32 @@ impl Desktop {
                             .any(|inbox| !inbox.active())
                 };
                 {
+                    // The previous sender key is retired. Only consult cached Matrix profiles.
+                    let mut names = std::collections::BTreeMap::new();
+                    let lookup = async {
+                        for (id, (user, _, _)) in &members {
+                            if let Ok(Some(member)) = room.get_member_no_sync(user).await
+                                && !member.name_ambiguous()
+                                && let Some(name) = member.display_name()
+                            {
+                                let name = crate::security::sanitize_display_text(name);
+                                if !name.trim().is_empty() {
+                                    names.insert(id, name);
+                                }
+                            }
+                        }
+                    };
+                    let _ = timeout(Duration::from_millis(75), lookup).await;
+                    for (id, (user, _, _)) in &members {
+                        names.entry(id).or_insert_with(|| user.to_string());
+                    }
+                    let data = serde_json::to_vec(&names).map_err(|_| tr::native_call_media())?;
+                    if stale() {
+                        interrupted = true;
+                        continue 'poll;
+                    }
+                    announced += 1;
+                    self.media(|media| media.roster(&data))?;
                     let distribute = async {
                         // Wait for AppKit to list every listener, including a receive-only client.
                         while displayed.get() != announced {

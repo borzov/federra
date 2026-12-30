@@ -65,7 +65,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
             $0.isOnScreen && $0.windowID == selected.windowID &&
             $0.owningApplication?.processID == selected.owningApplication?.processID
         }) else { return stop(failed: true) }
-        select(SCContentFilter(desktopIndependentWindow: current), size: current.frame.size)
+        select(SCContentFilter(desktopIndependentWindow: current), size: current.frame.size, title: current.title)
     }
 
     private func presentWindows(_ windows: [SCWindow]) {
@@ -119,7 +119,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
         return config
     }
 
-    func select(_ filter: SCContentFilter, size: CGSize) {
+    func select(_ filter: SCContentFilter, size: CGSize, title: String? = nil) {
         guard cleanup == nil, !selected else { return }
         selected = true
         guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else {
@@ -154,7 +154,7 @@ final class WindowShare: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard participant.localVideoTracks.contains(where: { $0 === published }) else {
                     return stop(failed: true)
                 }
-                panel.sharing(.active)
+                panel.sharing(.active, title: title)
             } catch { stop(failed: true) }
         }
     }
@@ -268,7 +268,11 @@ extension WindowShare: SCContentSharingPickerObserver {
                                           for stream: SCStream?) {
         Task { @MainActor in
             guard observing, stream == nil, !selected else { return }
-            select(filter, size: filter.contentRect.size)
+            var title: String?
+            if #available(macOS 15.2, *), let window = filter.includedWindows.first {
+                title = window.title ?? window.owningApplication?.applicationName
+            }
+            select(filter, size: filter.contentRect.size, title: title)
         }
     }
 

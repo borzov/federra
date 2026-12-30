@@ -2804,6 +2804,7 @@ impl Messenger {
         chat: &Chat,
         viewport: Size<Pixels>,
         lights: bool,
+        banner: Option<Div>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -2820,6 +2821,7 @@ impl Messenger {
                 )
             }))
             .child(self.chat_header(chat, viewport.width, lights, cx))
+            .children(banner)
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
             .child(
@@ -3216,12 +3218,19 @@ impl Render for Messenger {
         if self.current_call().is_none() {
             self.call_timer = None;
         } else if self.call_timer.is_none() && !self.in_settings && self.room_settings.is_none() {
-            self.call_timer = Some(cx.spawn(async move |this, cx| {
+            self.call_timer = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(1))
                         .await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    if this
+                        .update_in(cx, |_v, _w, cx| {
+                            #[cfg(target_os = "macos")]
+                            _v.follow_call_chat(_w, cx);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -3543,6 +3552,20 @@ impl Render for Messenger {
                     }
                 });
         }
+        let inline = cfg!(target_os = "macos")
+            && !list_only
+            && self.current.is_some()
+            && self.thread.is_none();
+        let mut banner = self.current_call().map(|call| {
+            let mut available = width;
+            if inline && !compact {
+                available -= sidebar;
+            }
+            if inline && docked {
+                available -= drawer::WIDTH;
+            }
+            self.call_banner(call, available, cx)
+        });
         root.when(self.recovery_pending, |d| {
             d.child(
                 Button::new("restore-history")
@@ -3556,9 +3579,7 @@ impl Render for Messenger {
                     })),
             )
         })
-        .when_some(self.current_call(), |d, call| {
-            d.child(self.call_banner(call, cx))
-        })
+        .when(!inline, |d| d.children(banner.take()))
         .when_some(pending, |d, id| {
             d.child(div().p_2().child(crate::tr::verification_notification(&id)))
         })
@@ -3588,6 +3609,7 @@ impl Render for Messenger {
                         chat,
                         window.viewport_size(),
                         lights && compact,
+                        banner,
                         cx,
                     )),
                     None => d.child(
@@ -3738,6 +3760,54 @@ pub(crate) mod tests {
             latest: 0,
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn incoming_video_keeps_all_actions_visible_in_narrow_chat() {
+        use element_native::{CallInfo, CallPhase};
+        use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Window, px, size};
+        struct Banner(Entity<Messenger>);
+        impl Render for Banner {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |v, cx| {
+                    let call = CallInfo {
+                        id: "call".into(),
+                        room: v.rooms[0].id.clone(),
+                        phase: CallPhase::Incoming,
+                        video: true,
+                        seconds: 0,
+                    };
+                    v.call_banner(call, w.viewport_size().width.into(), cx)
+                })
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            Banner(cx.new(|cx| {
+                let mut view = Messenger::new(w, cx);
+                view.rooms.push(element_native::Chat {
+                    title: "Очень длинное название группы ".repeat(6),
+                    ..room()
+                });
+                view
+            }))
+        });
+        for width in [660., 434., 375.] {
+            cx.simulate_resize(size(px(width), px(360.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                for name in ["accept-audio", "accept-call", "end-call"] {
+                    let bounds = w.find(name).bounds();
+                    assert!(
+                        bounds.left() >= px(0.) && bounds.right() <= px(width),
+                        "{name} {bounds:?}"
+                    );
+                    assert!(bounds.size.width >= px(35.) && bounds.size.height >= px(35.));
+                }
+            });
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn unified_header_keeps_controls_clear_of_traffic_lights() {

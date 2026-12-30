@@ -33,15 +33,34 @@ pub enum Event {
     MicrophoneDenied,
     Reconnecting,
     Restored,
+    Sharing(bool),
+    RemoteVideo(bool),
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static ACTIVE: Mutex<Option<(u64, UnboundedSender<Event>)>> = Mutex::new(None);
+struct Active {
+    id: u64,
+    sender: UnboundedSender<Event>,
+    chat: bool,
+}
+static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 
 extern "C" fn notify(id: u64, code: i32) {
+    let Ok(mut active) = ACTIVE.lock() else {
+        return;
+    };
+    let Some(call) = active.as_mut().filter(|call| call.id == id) else {
+        return;
+    };
     let event = match code {
         1 => Event::Connected,
         12 => Event::Roster,
+        13 | 14 => Event::Sharing(code == 13),
+        15 => {
+            call.chat = true;
+            return;
+        }
+        16 | 17 => Event::RemoteVideo(code == 16),
         2 => Event::Muted,
         3 => Event::Speaking,
         4 => Event::Hangup,
@@ -52,12 +71,7 @@ extern "C" fn notify(id: u64, code: i32) {
         10 | 11 => Event::Camera(code == 10),
         _ => Event::Failed,
     };
-    if let Ok(active) = ACTIVE.lock()
-        && let Some((attempt, sender)) = active.as_ref()
-        && *attempt == id
-    {
-        let _ = sender.send(event);
-    }
+    let _ = call.sender.send(event);
 }
 
 pub struct Call(u64);
@@ -70,7 +84,11 @@ impl Call {
         }
         let (tx, rx) = unbounded_channel();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        *active = Some((id, tx));
+        *active = Some(Active {
+            id,
+            sender: tx,
+            chat: false,
+        });
         Some((Self(id), rx))
     }
 
@@ -104,7 +122,21 @@ impl Call {
     pub fn remove_peer(&self, identity: &str) {
         self.command(6, identity.as_bytes(), &[]);
     }
+    pub fn stop_share(&self) {
+        self.command(8, &[], &[]);
+    }
+    pub fn take_chat(&self) -> bool {
+        ACTIVE.lock().is_ok_and(|mut active| {
+            active
+                .as_mut()
+                .is_some_and(|call| call.id == self.0 && std::mem::take(&mut call.chat))
+        })
+    }
+    pub fn minimize(&self) {
+        self.command(9, &[], &[]);
+    }
     pub fn focus(&self) {
+        self.take_chat();
         self.command(3, &[], &[]);
     }
     pub fn microphone(&self, on: bool) {
@@ -133,9 +165,29 @@ mod tests {
         let (new, mut rx) = Call::reserve().unwrap();
         notify(id, 3);
         notify(id, 4);
+        notify(id, 13);
+        notify(id, 14);
+        notify(id, 15);
+        assert!(!new.take_chat());
         assert!(rx.try_recv().is_err());
         notify(new.0, 2);
         assert_eq!(rx.try_recv(), Ok(Event::Muted));
+        notify(new.0, 13);
+        assert_eq!(rx.try_recv(), Ok(Event::Sharing(true)));
+        new.stop_share();
+        new.stop_share();
+        notify(new.0, 14);
+        notify(new.0, 15);
+        assert_eq!(rx.try_recv(), Ok(Event::Sharing(false)));
+        assert!(new.take_chat());
+        assert!(!new.take_chat());
+        notify(new.0, 15);
+        new.focus();
+        assert!(!new.take_chat());
+        notify(new.0, 16);
+        notify(new.0, 17);
+        assert_eq!(rx.try_recv(), Ok(Event::RemoteVideo(true)));
+        assert_eq!(rx.try_recv(), Ok(Event::RemoteVideo(false)));
     }
 }
 

@@ -5,6 +5,9 @@ final class DesktopCall {
     struct Config: Decodable {
         let url, participant, room, title: String
         let connecting, microphone, camera, share, end, reconnecting: String
+        let focus: [String:String]?
+        let group: Bool?
+        let avatar: String?
         let video: Bool
         let devices, output, system, stopShare, shareFailed, cancel: String
     }
@@ -41,6 +44,19 @@ final class DesktopCall {
                 camera: config.camera, share: config.share, end: config.end,
                 devices: config.devices, output: config.output, system: config.system,
                 stopShare: config.stopShare, shareFailed: config.shareFailed, cancel: config.cancel))
+            session.window?.configure(group: config.group ?? false, focus: config.focus ?? [:], portrait: config.avatar)
+            session.window?.openChat = { [weak self] in
+                guard let self, !self.stopped else { return }
+                self.notify(15)
+            }
+            session.window?.remoteVideoChanged = { [weak self] enabled in
+                guard let self, !self.stopped else { return }
+                self.notify(enabled ? 16 : 17)
+            }
+            session.window?.sharingChanged = { [weak self] running in
+                guard let self, !self.stopped else { return }
+                self.notify(running ? 13 : 14)
+            }
         case .connected(id): notify(1)
         case .changed(id, .microphone, let enabled): notify(enabled ? 3 : 2)
         case .changed(id, .camera, let enabled): notify(enabled ? 10 : 11)
@@ -49,7 +65,7 @@ final class DesktopCall {
         case .trackFailed(id, .camera): notify(6)
         case .trackFailed(id, .microphone): notify(9)
         case .reconnecting(id, let reconnecting):
-            session.window?.status.stringValue = reconnecting ? config.reconnecting : ""
+            session.window?.reconnecting(reconnecting ? config.reconnecting : nil)
             notify(reconnecting ? 7 : 8)
         default: break
         }
@@ -66,7 +82,7 @@ final class DesktopCall {
         guard !stopped, let window = session.window else { throw MediaError.invalidAttempt }
         let names = try JSONDecoder().decode([String: String].self, from: data)
         members = Set(names.keys)
-        window.updateParticipants(id, names: names.values.sorted())
+        window.updateParticipants(id, names: names)
         notify(12)
     }
 
@@ -83,8 +99,13 @@ final class DesktopCall {
     }
 
     func remove(_ participant: String) throws {
-        members.remove(participant)
-        guard !stopped, remotes.remove(participant) != nil else { return }
+        guard !stopped else { return }
+        if members.remove(participant) != nil, let panel = session.window {
+            var names = panel.stage.names
+            names.removeValue(forKey: participant)
+            panel.updateParticipants(id, names: names)
+        }
+        guard remotes.remove(participant) != nil else { return }
         try session.remove(id, participant: participant)
     }
 
@@ -111,6 +132,8 @@ final class DesktopCall {
             try await start(JSONDecoder().decode(Config.self, from: data), token: String(decoding: secret, as: UTF8.self))
         case 2: try await publish()
         case 3: session.window?.show(id)
+        case 8: session.stopShare(id)
+        case 9: session.window?.window.miniaturize(nil)
         case 4, 5: try await session.set(id, track: .microphone, enabled: code == 5)
         default: throw MediaError.invalidAttempt
         }

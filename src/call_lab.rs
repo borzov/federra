@@ -130,7 +130,7 @@ pub(super) fn run() {
                     continue;
                 }
                 assert!(
-                    s.start_macos_call(room.clone(), String::new(), false, None)
+                    s.start_macos_call(room.clone(), String::new(), None, false, None)
                         .is_err()
                 );
             }
@@ -144,6 +144,8 @@ pub(super) fn run() {
             "restore" => {
                 let id = call().id;
                 window(1);
+                // The GPUI test clock doesn't advance the desktop timer.
+                cx.update(|w, cx| view.update(cx, |v, cx| v.follow_call_chat(w, cx)));
                 until(|| window(0) == 2);
                 cx.update(|w, cx| {
                     view.update(cx, |v, cx| {
@@ -191,11 +193,16 @@ pub(super) fn run() {
                 } else {
                     assert_eq!(window(12), 1);
                 }
-                assert_eq!(window(if command == "close-source" { 17 } else { 11 }), 0);
+                if command == "stop-share" {
+                    until(|| s.call_sharing(&call().id));
+                    click!("stop-share");
+                } else {
+                    assert_eq!(window(if command == "close-source" { 17 } else { 11 }), 0);
+                }
                 until(|| {
                     let state = window(12);
                     assert!(state >= 0);
-                    state == i32::from(starting)
+                    state == i32::from(starting) && s.call_sharing(&call().id) == starting
                 });
             }
             "shared" => {
@@ -236,7 +243,12 @@ pub(super) fn run() {
             }
             "remote-only" => {
                 let initial = window(4);
-                until(|| window(4) >= initial + 10 && window(7) == 3 && !call().video);
+                until(|| {
+                    window(4) >= initial + 10
+                        && window(7) == 3
+                        && !call().video
+                        && s.call_remote_video(&call().id)
+                });
             }
             "reconnect" | "end-reconnecting" => {
                 let end = command == "end-reconnecting";

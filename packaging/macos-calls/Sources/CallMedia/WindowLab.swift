@@ -203,7 +203,7 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
         let window = panel.window
         switch command {
         case 24:
-            let views = ([panel.peer] + panel.additional).filter { $0.track != nil }
+            let views = panel.remoteViews
             guard views.count == lab.memberCount, views.allSatisfy({ $0.isRendering && !$0.isHiddenOrHasHiddenAncestor }) else { return -1 }
             return Int32(views.count)
         case 25: return lab.senderIndex
@@ -261,12 +261,12 @@ public func federra_lab_window(_ command: Int32) -> Int32 {
         case 5: return lab.pattern.count
         case 6: return lab.heard.count
         case 7:
-            if panel.peer.track == nil { return 0 }
-            if panel.peer.isRendering && panel.preview.track == nil { return 3 }
-            return panel.peer.isRendering && panel.preview.isRendering ? 1 : 2
+            guard let peer = panel.remoteViews.first else { return 0 }
+            if peer.isRendering && panel.preview.track == nil { return 3 }
+            return peer.isRendering && panel.preview.isRendering ? 1 : 2
         default: break
         }
-        if command == 1 { window.miniaturize(nil) }
+        if command == 1 { panel.chat.performClick(nil) }
         if command == 2 { window.performClose(nil) }
         if window.isMiniaturized { return 2 }
         return window.isVisible ? 1 : 0

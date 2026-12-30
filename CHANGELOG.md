@@ -6,7 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Added
 
-- On macOS, make and answer direct calls or join group calls in a native window on compatible Matrix 2.0 servers. Return from another chat without losing your draft. Press ⌘⇧M to toggle the microphone or ⌘⇧V to toggle the camera. See the other person and your own preview, answer video calls with audio only, and switch devices during a call. Share a single window with or without your camera. System audio stays private.
+- On macOS, make and answer direct calls or join group calls in a native window on compatible Matrix 2.0 servers. Return from another chat without losing your draft. Press ⌘⇧M to toggle the microphone or ⌘⇧V to toggle the camera. See the other person and your own preview, answer video calls with audio only, and switch devices during a call. Share a single window with or without your camera. System audio stays private. Move your preview with a click, pin a participant, expand a shared window and stop sharing directly from chat.
 - Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call. Use a compatible browser on Windows or keep Federra open on iOS. The experimental iOS sharing control shows only the Federra window.
 - Open the chat, mute or unmute the microphone, and request focus for the existing browser tab from the Windows call bar.
 - Register a separate optional iOS VoIP channel and match CallKit answers to encrypted invitations from the active account.

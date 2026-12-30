@@ -32,17 +32,13 @@ final class Devices: NSObject {
     private let labels: CallWindow.Labels
     private let selectCamera: (AVCaptureDevice) -> Void
     private var camera: CameraCapturer?
-    let button = NSButton()
+    let button = CallButton()
 
     init(_ labels: CallWindow.Labels, selectCamera: @escaping (AVCaptureDevice) -> Void) {
         self.labels = labels
         self.selectCamera = selectCamera
         super.init()
-        button.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
-        button.bezelStyle = .rounded
-        button.controlSize = .large
-        button.toolTip = labels.devices
-        button.setAccessibilityLabel(labels.devices)
+        button.configure("slider.horizontal.3", labels.devices)
         button.target = self
         button.action = #selector(show)
         button.isEnabled = false
