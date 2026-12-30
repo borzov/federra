@@ -173,6 +173,7 @@ impl Session {
             .line()
             .begin(&room_id, video, answering.as_deref(), now())
             .ok_or(AuthError::Forbidden)?;
+        let member_id = (format == Format::Sticky).then(|| uuid::Uuid::new_v4().to_string());
         let prepare = async {
             let guard = feed.call_guard.clone().lock_owned().await;
             self.check_call_room(&room)
@@ -213,9 +214,9 @@ impl Session {
                 result = timeout(Duration::from_secs(30),prepare) => result.unwrap_or(Err(AuthError::Transport))?,
             };
             // Finish the bounded state writes even when stop arrives during join.
-            let membership=match format{
-             Format::Legacy=>Membership::join(room.clone(),&service,video).await?,
-             Format::Sticky=>sticky::join(room.clone(),&service,video,&uuid::Uuid::new_v4().to_string()).await?
+            let membership = match member_id.as_deref() {
+                None => Membership::join(room.clone(), &service, video).await?,
+                Some(member) => sticky::join(room.clone(), &service, video, member).await?,
             };
             if ring && !feed.line().live(&id) {
                 membership.leave().await;

@@ -9,6 +9,16 @@ if [[ ${1:-} == --native-sticky ]]; then
 elif [[ ${1:-} == --native-membership ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     users=(native peer third)
+elif [[ ${1:-} == --native-element ]]; then
+    [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} ]] || exit 2
+    archive=${ELEMENT_CALL_STANDALONE_ARCHIVE:?Set ELEMENT_CALL_STANDALONE_ARCHIVE to element-call-0.30.2.tar.gz}
+    digest=$(shasum -a 256 < "$archive")
+    [[ ${digest%% *} == 86cca05e360da8028a9261c788b641272b3dda227a2748ebf72042d952dac8f3 ]] || {
+        echo "Unexpected standalone Element Call archive" >&2
+        exit 2
+    }
+    node -e 'require("playwright-core")'
+    users=(native erin)
 elif [[ ${1:-} == --native-audio ]]; then
     [[ $(uname -s) == Darwin && -x ${FEDERRA_AUDIO_PROBE:-} && -d ${ELEMENT_WEB_DIR:-} ]] || exit 2
     node -e 'require("playwright-core")'
@@ -45,7 +55,8 @@ cleanup() {
     for id in $ids; do
         docker network rm "$id" >/dev/null || status=1
     done
-    rm -f "$work/live.env" "$work/live.yaml" || status=1
+    rm -f "$work/live.env" "$work/live.yaml" "$work/input.wav" || status=1
+    rm -rf "$work/element" || status=1
     rmdir "$work" || status=1
     exit "$status"
 }
@@ -100,7 +111,7 @@ run_media_test() {
         /^thread .* panicked at src\/tests\/synapse.rs:[0-9:]+:$/ {print "failure at", $NF; fflush()}
         /^called .* value: (Forbidden|OpenId|Transport|Sfu)$/ {print "failure", $NF}
         /^test result: ok. [0-9]+ passed/ {print "passed", $4}
-        /^audio (start|local|remote|publish|heard|sample|changes|screen|share|unshare|reconnect|cancel|stop|member|key|sent) -?[0-9]+$/ {print; fflush()}
+        /^audio (auth|start|local|remote|publish|heard|sample|changes|screen|share|unshare|reconnect|cancel|stop|member|key|sent) -?[0-9]+$/ {print; fflush()}
         /^stopped receiver 1 video 0$/ {print}
     ') 2>&1 &
     test_pid=$!
@@ -118,6 +129,18 @@ if [[ ${1:-} == --native-membership ]]; then
     exit 0
 elif [[ ${1:-} == --native-sticky ]]; then
     run_media_test matrix_rtc_native_sticky
+    exit 0
+elif [[ ${1:-} == --native-element ]]; then
+    export ELEMENT_CALL_DIR="$work/element" ELEMENT_TONE="$work/input.wav"
+    mkdir "$ELEMENT_CALL_DIR"
+    tar -xzf "$archive" -C "$ELEMENT_CALL_DIR" --strip-components 1
+    python3 - "$ELEMENT_TONE" <<'PYTHON'
+import math, struct, sys, wave
+with wave.open(sys.argv[1], "wb") as tone:
+    tone.setparams((1, 2, 48000, 0, "NONE", ""))
+    tone.writeframes(b"".join(struct.pack("<h", round(8000 * math.sin(2 * math.pi * 700 * i / 48000))) for i in range(48000)))
+PYTHON
+    run_media_test matrix_rtc_native_element
     exit 0
 elif [[ ${1:-} == --native-audio ]]; then
     run_media_test matrix_rtc_native_audio

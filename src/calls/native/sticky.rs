@@ -8,7 +8,7 @@ use tokio::time::timeout;
 use url::Url;
 
 const TYPE: &str = "m.rtc.member";
-const SLOT: &str = "m.call#";
+const SLOT: &str = "m.call#ROOM";
 const TTL: Duration = Duration::from_secs(3600);
 
 pub(super) async fn subscribe(room: &Room) -> Result<SlidingSync, AuthError> {
@@ -53,7 +53,7 @@ pub(super) fn members(room: &Room) -> impl Iterator<Item = (String, String, Stri
         let c = &ev["content"];
         let m = &c["member"];
         let device = info.sender_device.as_ref()?;
-        if !super::keys::trusted(info)
+        if !super::keys::trusted(&info.verification_state)
             || item.key.sender != info.sender
             || c["slot_id"] != SLOT
             || c["application"]["type"] != "m.call"
@@ -125,4 +125,22 @@ pub(super) async fn join(
         return Err(AuthError::Transport);
     }
     Ok(joined)
+}
+
+pub(crate) fn room_name(room: &Room) -> String {
+    use sha2::{Digest, Sha256};
+    let input = format!("{}|{SLOT}", room.room_id());
+    ruma::serde::Base64::<ruma::serde::base64::Standard>::new(Sha256::digest(input).to_vec())
+        .encode()
+}
+
+// A livekit_service_url publisher uses user:device even in Matrix 2.0.
+// The UUID in the authenticated membership binds the key to this specific join.
+pub(crate) fn identity(
+    room: &Room,
+    user: &ruma::UserId,
+    device: &ruma::DeviceId,
+) -> Option<String> {
+    active(room, user, device)?;
+    Some(format!("{user}:{device}"))
 }

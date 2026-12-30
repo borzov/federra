@@ -15,7 +15,7 @@ public enum MediaError: Error {
 
 @MainActor
 protocol MediaRoom: AnyObject {
-    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> String
+    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> (String, String)
     func install(_ key: Data, participant: String, index: UInt8)
     func activate(_ index: UInt8)
     func set(_ track: MediaTrack, enabled: Bool) async throws
@@ -48,8 +48,8 @@ public final class MediaSession {
     }
 
     /// Use a strictly increasing attempt number and a short-lived SFU credential.
-    public func connect(_ id: UInt64, url: String, token: String) async throws {
-        guard room == nil, !closing, last.map({ id > $0 }) ?? true else {
+    public func connect(_ id: UInt64, url: String, token: String, roomName: String, participant: String) async throws {
+        guard room == nil, !closing, !roomName.isEmpty, !participant.isEmpty, last.map({ id > $0 }) ?? true else {
             throw MediaError.invalidAttempt
         }
         last = id
@@ -57,11 +57,13 @@ public final class MediaSession {
         room = next
         emit(.connecting(id))
         do {
-            let identity = try await next.connect(url: url, token: token) { [weak self] in
+            let (name, identity) = try await next.connect(url: url, token: token) { [weak self] in
                 Task { @MainActor in await self?.finish(id, failed: true) }
             }
             try Task.checkCancellation()
-            guard room === next, !identity.isEmpty else { throw MediaError.unavailable }
+            guard room === next, name == roomName, identity == participant else {
+                throw MediaError.unavailable
+            }
             local = identity
             emit(.connected(id))
         } catch {
@@ -77,7 +79,7 @@ public final class MediaSession {
 
     public func install(_ id: UInt64, key: Data, participant: String, index: UInt8) throws {
         let room = try connected(id)
-        guard key.count == 16, !participant.isEmpty else { throw MediaError.invalidKey }
+        guard key.count == 16 || key.count == 32, !participant.isEmpty else { throw MediaError.invalidKey }
         room.install(key, participant: participant, index: index)
         if participant == local { installed.insert(index) }
         emit(.installed(id, participant, index))
@@ -136,10 +138,10 @@ private final class LiveRoom: NSObject, MediaRoom, RoomDelegate {
     private var closed: (() -> Void)?
     private var operation: Task<Void, Error>?
 
-    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> String {
+    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> (String, String) {
         self.closed = closed
         try await perform { [room] in try await room.connect(url: url, token: token) }
-        return room.localParticipant.identity?.stringValue ?? ""
+        return (room.name ?? "", room.localParticipant.identity?.stringValue ?? "")
     }
 
     // Drain pending publication or connection before releasing the room.
@@ -191,7 +193,7 @@ public func federra_calls_self_test() -> Int32 {
           options.discardFrameWhenCryptorNotReady, options.keyDerivationAlgorithm == .hkdf,
           options.keySize == .bits128 else { return 1 }
     let local = Data(repeating: 1, count: 16)
-    let remote = Data(repeating: 2, count: 16)
+    let remote = Data(repeating: 2, count: 32)
     provider.setKey(keyData: local, participantId: "local", index: 255)
     guard provider.getCurrentKeyIndex() == 0 else { return 2 }
     provider.setCurrentKeyIndex(255)

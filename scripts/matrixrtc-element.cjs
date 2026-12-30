@@ -37,18 +37,85 @@ async function enter(page, id) {
     process.stdout.write("ready\n");
 }
 
+// Standalone Element Call, with its own Matrix session and per-participant keys.
+async function standalone(browser, password, port, room, read) {
+    const page = await newPage(browser);
+    const base = "http://localhost:" + port;
+    await page.route(base + "/**", route => {
+        const { pathname } = new URL(route.request().url());
+        if (pathname === "/config.json") return route.fulfill({ json: {
+            default_server_config: { "m.homeserver": { base_url: "http://localhost:18708", server_name: "localhost:8448" } },
+            livekit: { livekit_service_url: "http://localhost:18709" },
+            matrix_rtc_mode: "matrix_2_0"
+        }});
+        if (route.request().isNavigationRequest()) return route.continue({ url: base + "/index.html" });
+        return route.continue();
+    });
+    page.on("response", r => {
+        if (new URL(r.url()).pathname.endsWith("/sfu/get")) console.error("audio auth", r.status());
+    });
+    await page.goto(base + "/login");
+    await page.getByTestId("login_username").fill("erin");
+    await page.getByTestId("login_password").fill(password);
+    await page.getByTestId("login_login").click();
+    await page.waitForFunction(() => window.matrixclient?.getCrypto());
+    const device = await page.evaluate(async password => {
+        const client = window.matrixclient;
+        await client.getCrypto().bootstrapCrossSigning({
+            authUploadDeviceSigningKeys: async upload => {
+                try { await upload({}); }
+                catch (e) {
+                    if (!e.data?.session) throw e;
+                    await upload({ type: "m.login.password", identifier: { type: "m.id.user", user: "erin" },
+                        password, session: e.data.session });
+                }
+            }
+        });
+        return client.getDeviceId();
+    }, password);
+    await page.waitForFunction(id => window.matrixclient.getRoom(id)?.getMyMembership() === "invite", room);
+    await page.evaluate(async id => { await window.matrixclient.joinRoom(id); }, room);
+    await page.waitForFunction(id => window.matrixclient.getRoom(id)?.hasEncryptionStateEvent(), room);
+    process.stdout.write("ready\n" + device + "\n");
+    for (const first of [false, true]) {
+        assert.equal(await read(), true);
+        await page.goto(base + "/room?roomId=" + encodeURIComponent(room) + (first ? "&sendNotificationType=ring" : ""));
+        await page.getByTestId("lobby_joinCall").click();
+        await page.getByTestId("incall_leave").waitFor();
+        if (first) process.stdout.write("dial\n");
+        for (;;) {
+            const command = await read();
+            if (command === "leave") {
+                await page.getByTestId("incall_leave").click();
+                await page.getByTestId("incall_leave").waitFor({ state: "hidden" });
+                process.stdout.write("leave\n");
+                break;
+            }
+            if (command === "silence") {
+                await page.getByTestId("incall_mute").click();
+                process.stdout.write("silent\n");
+                continue;
+            }
+            assert.equal(command, "sample");
+            process.stdout.write(await page.evaluate(sampleAudio) + "\n");
+        }
+    }
+}
+
 async function main() {
+    const modern = process.argv[2] === "standalone";
     const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
     const read = async () => JSON.parse((await lines.next()).value);
-    const browser = await launch();
+    const browser = await launch(modern ? process.env.ELEMENT_TONE : undefined);
     const server = spawn("python3", [
-        "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", process.env.ELEMENT_WEB_DIR
+        "-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", modern ? process.env.ELEMENT_CALL_DIR : process.env.ELEMENT_WEB_DIR
     ], { stdio: ["ignore", "pipe", "ignore"] });
     try {
         const [room, password] = await read();
         const output = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
         const port = (await output.next()).value?.match(/port (\d+)/)?.[1];
         assert.ok(port, "Element Web server did not start");
+        if (modern) return await standalone(browser, password, port, room, read);
         const page = await element(browser, password, port);
         const video = page.getByRole("button", { name: "Video call", exact: true }).first();
         const join = page.getByRole("button", { name: /^Join/ }).first();
@@ -225,11 +292,18 @@ function syntheticAudio() {
 
 async function sampleAudio() {
     const tracks = [];
+    const snapshots = new Map();
     let inbound;
     for (let i = 0; i < 20 && !tracks.length; i++) {
         for (const connection of pc) {
-            for (const stat of (await connection.getStats()).values()) {
-                if (stat.type !== "inbound-rtp" || stat.kind !== "audio" || !stat.bytesReceived) continue;
+            if (connection.connectionState !== "connected") continue;
+            // A full reconnect can leave a live receiver with frozen counters.
+            const previous = snapshots.get(connection);
+            const stats = await connection.getStats();
+            snapshots.set(connection, stats);
+            for (const stat of stats.values()) {
+                if (stat.type !== "inbound-rtp" || stat.kind !== "audio" ||
+                    !(stat.bytesReceived > previous?.get(stat.id)?.bytesReceived)) continue;
                 const receiver = connection.getReceivers().find(r => r.track?.id === stat.trackIdentifier);
                 if (receiver?.track.readyState === "live") {
                     tracks.push(receiver.track);

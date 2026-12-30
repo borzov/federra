@@ -10,11 +10,11 @@ private final class FakeRoom: MediaRoom {
     var suspend = false
     var disconnected: XCTestExpectation?
 
-    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> String {
+    func connect(url: String, token: String, closed: @escaping () -> Void) async throws -> (String, String) {
         self.closed = closed
         if suspend { await withCheckedContinuation { pending = $0 } }
         if fail { throw CancellationError() }
-        return "local"
+        return ("room", "local")
     }
     func install(_ key: Data, participant: String, index: UInt8) {
         operations.append("\(participant):\(index)")
@@ -34,11 +34,37 @@ private final class FakeRoom: MediaRoom {
 final class MediaSessionTests: XCTestCase {
     private let key = Data(repeating: 1, count: 16)
 
+    func testMismatchedRoomOrParticipantClosesBeforePublishing() async {
+        for (name, identity) in [("other", "local"), ("room", "other")] {
+            let room = FakeRoom()
+            var events = [MediaEvent]()
+            let session = MediaSession(makeRoom: { room }) { events.append($0) }
+            do {
+                try await session.connect(1, url: "", token: "", roomName: name, participant: identity)
+                XCTFail()
+            } catch {}
+            XCTAssertEqual(events, [.connecting(1), .failed(1)])
+            XCTAssertEqual(room.operations, ["close"])
+            XCTAssertThrowsError(try session.install(1, key: key, participant: "local", index: 0))
+        }
+    }
+
+    func testMatrixRTCKeyLengths() async throws {
+        let room = FakeRoom()
+        let session = MediaSession(makeRoom: { room }) { _ in }
+        try await session.connect(1, url: "", token: "", roomName: "room", participant: "local")
+        for length in [15, 17, 31, 33] {
+            XCTAssertThrowsError(try session.install(1, key: Data(count: length), participant: "remote", index: 0))
+        }
+        try session.install(1, key: Data(count: 32), participant: "remote", index: 0)
+        await session.disconnect(1)
+    }
+
     func testRemoteKeysNeverSelectSenderIndex() async throws {
         let room = FakeRoom()
         var events = [MediaEvent]()
         let session = MediaSession(makeRoom: { room }) { events.append($0) }
-        try await session.connect(1, url: "", token: "")
+        try await session.connect(1, url: "", token: "", roomName: "room", participant: "local")
         try session.install(1, key: key, participant: "remote", index: 255)
         XCTAssertThrowsError(try session.activate(1, index: 255))
         XCTAssertThrowsError(try session.install(1, key: Data(), participant: "local", index: 2))
@@ -64,11 +90,11 @@ final class MediaSessionTests: XCTestCase {
         var events = [MediaEvent]()
         let session = MediaSession(makeRoom: { rooms.removeFirst() }) { events.append($0) }
         do {
-            try await session.connect(1, url: "", token: "")
+            try await session.connect(1, url: "", token: "", roomName: "room", participant: "local")
             XCTFail()
         } catch {}
         XCTAssertEqual(first.operations, ["close"])
-        try await session.connect(2, url: "", token: "")
+        try await session.connect(2, url: "", token: "", roomName: "room", participant: "local")
         first.closed?()
         await Task.yield()
         await session.disconnect(1)
@@ -83,7 +109,7 @@ final class MediaSessionTests: XCTestCase {
         room.suspend = true
         var events = [MediaEvent]()
         let session = MediaSession(makeRoom: { room }) { events.append($0) }
-        let connection = Task { try await session.connect(1, url: "", token: "") }
+        let connection = Task { try await session.connect(1, url: "", token: "", roomName: "room", participant: "local") }
         while room.pending == nil { await Task.yield() }
         await session.disconnect(1)
         room.pending?.resume()
@@ -97,7 +123,7 @@ final class MediaSessionTests: XCTestCase {
         var rooms = [first, second]
         var events = [MediaEvent]()
         let session = MediaSession(makeRoom: { rooms.removeFirst() }) { events.append($0) }
-        try await session.connect(7, url: "", token: "")
+        try await session.connect(7, url: "", token: "", roomName: "room", participant: "local")
         try session.install(7, key: key, participant: "local", index: 0)
         try session.activate(7, index: 0)
         first.suspend = true
@@ -105,10 +131,10 @@ final class MediaSessionTests: XCTestCase {
         while first.pending == nil { await Task.yield() }
         await session.disconnect(7)
         do {
-            try await session.connect(7, url: "", token: "")
+            try await session.connect(7, url: "", token: "", roomName: "room", participant: "local")
             XCTFail()
         } catch {}
-        try await session.connect(8, url: "", token: "")
+        try await session.connect(8, url: "", token: "", roomName: "room", participant: "local")
         first.pending?.resume()
         _ = await track.result
         XCTAssertThrowsError(try session.activate(8, index: 0))
@@ -120,7 +146,7 @@ final class MediaSessionTests: XCTestCase {
     func testReleasingSessionClosesRoom() async throws {
         let room = FakeRoom()
         var session: MediaSession? = MediaSession(makeRoom: { room }) { _ in }
-        try await session?.connect(1, url: "", token: "")
+        try await session?.connect(1, url: "", token: "", roomName: "room", participant: "local")
         let done = expectation(description: "Disconnect after releasing the session")
         room.disconnected = done
         session = nil

@@ -22,13 +22,16 @@ rustc --edition 2021 Tests/smoke.rs -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "
 Первый аргумент каждой команды и события — UInt64. Для каждого подключения увеличивайте
 номер, в том числе после неудачи. События не содержат ключей и токенов.
 
-1. `try await connect(id, url: url, token: token)` принимает адрес и краткоживущий
-   токен SFU. После connecting приходит connected или failed. При неожиданном
+1. `try await connect(id, url: url, token: token, roomName: name, participant: identity)`
+   сверяет имя комнаты и локального участника с ожидаемыми значениями из Rust.
+   Несовпадение прерывает подключение до установки ключей и публикации.
+   После connecting приходит connected или failed. При неожиданном
    отключении сессия освобождает комнату и сообщает failed.
 2. `try install(id, key: bytes, participant: identity, index: index)` принимает
-   16 байт и UInt8. Передавайте проверенные Rust идентификаторы SFU и ключи.
-   Событие installed подтверждает вызов провайдера. Локальная identity берётся
-   из комнаты после подключения.
+   материал ключа и индекс UInt8. Rust проверяет длину по формату события.
+   Для Element Call 0.30.2 она составляет 32 байта, для старого стенда
+   Element Web — 16. Вызов передаёт весь массив без усечения.
+   Событие installed подтверждает вызов провайдера.
 3. `try activate(id, index: index)` выбирает только установленный локальный индекс
    и сообщает activated. При ротации повторите установку и активацию отдельно.
 4. `try await set(id, track: .microphone, enabled: true)` или `.camera` сообщает

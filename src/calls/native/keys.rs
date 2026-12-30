@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 const STABLE: &str = "m.rtc.encryption_key";
 const LEGACY: &str = "io.element.call.encryption_keys";
-pub(crate) type Key = Zeroizing<[u8; 16]>;
+pub(crate) type Key = Zeroizing<Vec<u8>>;
 
 fn decode(
     event: &Value,
@@ -36,7 +36,7 @@ fn decode(
         {
             return None;
         }
-        return material(&c["media_key"]);
+        return material(&c["media_key"], 32);
     }
     let identity = format!("{user}:{device}");
     if event["type"] != LEGACY
@@ -59,24 +59,24 @@ fn decode(
     {
         return None;
     }
-    material(&c["keys"])
+    material(&c["keys"], 16)
 }
 
-fn material(key: &Value) -> Option<(u8, Key)> {
+fn material(key: &Value, length: usize) -> Option<(u8, Key)> {
     let index = u8::try_from(key["index"].as_u64()?).ok()?;
     let bytes: Base64 = Base64::parse(key["key"].as_str()?).ok()?;
-    Some((index, Zeroizing::new(bytes.as_bytes().try_into().ok()?)))
+    (bytes.as_bytes().len() == length).then(|| (index, Zeroizing::new(bytes.as_bytes().to_vec())))
 }
 
-pub(super) fn trusted(info: &matrix_sdk::deserialized_responses::EncryptionInfo) -> bool {
+pub(super) fn trusted(state: &VerificationState) -> bool {
     matches!(
-        info.verification_state,
+        state,
         VerificationState::Verified
             | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity)
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Binding {
     local: String,
     remote: String,
@@ -170,7 +170,7 @@ impl Inbox {
         };
         if info.sender != self.user
             || info.sender_device.as_ref() != Some(&self.device)
-            || !trusted(info)
+            || !trusted(&info.verification_state)
             || !self.active()
         {
             return;
@@ -231,8 +231,12 @@ impl crate::Session {
         let generation = current()?;
         self.check_call_room(room).await?;
         let own = self.client.device_id()?;
+        let expected = if generation.is_some() { 32 } else { 16 };
+        if key.len() != expected {
+            return None;
+        }
         let media = json!({"index":index,"key":Base64::<ruma::serde::base64::Standard>::new(key.to_vec()).encode()});
-        let (kind, body) = if let Some(binding) = generation {
+        let (kind, body) = if let Some(binding) = &generation {
             let identity = room
                 .user_identity(user)
                 .await
@@ -265,7 +269,9 @@ impl crate::Session {
             }
             (LEGACY, body)
         };
-        current()?;
+        if current()? != generation {
+            return None;
+        }
         let recipients =
             std::collections::BTreeMap::from([(user.to_owned(), vec![device.to_owned().into()])]);
         let failures = self
@@ -278,6 +284,17 @@ impl crate::Session {
             .await
             .ok()?;
         failures.is_empty().then_some(())
+    }
+}
+
+#[test]
+fn reject_unsigned_devices_changed_identities_and_mismatched_senders() {
+    for level in [
+        VerificationLevel::UnsignedDevice,
+        VerificationLevel::VerificationViolation,
+        VerificationLevel::MismatchedSender,
+    ] {
+        assert!(!trusted(&VerificationState::Unverified(level)));
     }
 }
 
@@ -321,7 +338,7 @@ fn legacy_event_is_bound_to_the_expected_device_and_room() {
 fn sticky_key_requires_exact_membership_and_device() {
     let event = json!({"type":STABLE,"sender":"@peer:lab","content":{
         "room_id":"!test:lab","member_id":"join-b","member":{"claimed_device_id":"B"},
-        "media_key":{"index":0,"key":Base64::<ruma::serde::base64::Standard>::new(vec![7;16]).encode()}
+        "media_key":{"index":0,"key":Base64::<ruma::serde::base64::Standard>::new(vec![7;32]).encode()}
     }});
     let parse = |e: &Value, id: &str| decode(e, "!test:lab", "@peer:lab", "B", Some(id));
     assert!(parse(&event, "join-b").is_some());
@@ -334,6 +351,10 @@ fn sticky_key_requires_exact_membership_and_device() {
         ("/content/member/claimed_device_id", json!("C")),
         ("/content/media_key/index", json!(256)),
         ("/content/media_key/key", json!("AA")),
+        (
+            "/content/media_key/key",
+            json!(Base64::<ruma::serde::base64::Standard>::new(vec![7; 16]).encode()),
+        ),
     ] {
         let mut bad = event.clone();
         *bad.pointer_mut(path).unwrap() = value;

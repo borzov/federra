@@ -109,9 +109,10 @@ async function main() {
 }
 if (require.main === module) main().catch(error => { console.error(error.name, error.stack?.match(/matrixrtc-media.cjs:\d+/)?.[0]); process.exitCode = 1; });
 
-function launch() {
+function launch(tone) {
     const { chromium } = require("playwright-core");
     return chromium.launch({ executablePath: process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", args: [
+        ...(tone ? ["--use-file-for-fake-audio-capture=" + tone] : []),
         "--allow-loopback-in-peer-connection", "--use-fake-device-for-media-stream",
         "--use-fake-ui-for-media-stream", "--disable-background-timer-throttling"
     ]});

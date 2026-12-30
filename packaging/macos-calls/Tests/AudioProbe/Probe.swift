@@ -37,6 +37,7 @@ private final class Probe: NSObject, RoomDelegate {
     static var current: Probe?
     static var last: UInt64?
     let id: UInt64
+    let expectedRoom: String
     let local: String
     let remote: String
     let share = TestShare()
@@ -74,7 +75,7 @@ private final class Probe: NSObject, RoomDelegate {
     nonisolated func roomDidReconnect(_ room: Room) {
         Task { @MainActor [weak self] in
             guard let self, self.ready, Probe.current === self,
-                  room.localParticipant.identity?.stringValue == self.local else { return }
+                  room.name == self.expectedRoom, room.localParticipant.identity?.stringValue == self.local else { return }
             self.recovered = true
         }
     }
@@ -94,12 +95,11 @@ private final class Probe: NSObject, RoomDelegate {
 
     private var keyed = false
 
-    init(_ id: UInt64, local: String, remote: String) {
+    init(_ id: UInt64, expectedRoom: String, local: String, remote: String, peer: Bool) {
+        self.expectedRoom = expectedRoom
         self.id = id
         self.local = local
         self.remote = remote
-        // The second native fixture takes the role of Element Web.
-        let peer = local.hasPrefix("@peer:localhost:8448:")
         frequency = peer ? 700 : 1100
         detector = Detector(frequency: peer ? 1100 : 700)
     }
@@ -181,7 +181,7 @@ private final class Probe: NSObject, RoomDelegate {
     func connect(url: String, token: String) async -> Int32 {
         guard !Task.isCancelled, AudioManager.shared.isManualRenderingMode else { return -3 }
         do { try await room.connect(url: url, token: token) } catch { return -4 }
-        guard !Task.isCancelled, room.localParticipant.identity?.stringValue == local else { return -4 }
+        guard !Task.isCancelled, room.name == expectedRoom, room.localParticipant.identity?.stringValue == local else { return -4 }
         connected = true
         return 0
     }
@@ -269,15 +269,17 @@ private func call(_ id: UInt64, _ body: @escaping @MainActor @Sendable () async 
 
 @_cdecl("rtc_start")
 public func rtc_start(attempt: UInt64, url: UnsafePointer<CChar>, token: UnsafePointer<CChar>,
-                      local: UnsafePointer<CChar>, remote: UnsafePointer<CChar>) -> Int32 {
+                      room: UnsafePointer<CChar>, local: UnsafePointer<CChar>, remote: UnsafePointer<CChar>,
+                      peer: Int32) -> Int32 {
     guard let url = String(validatingCString: url), let token = String(validatingCString: token),
+          let room = String(validatingCString: room), !room.isEmpty,
           let local = String(validatingCString: local), let remote = String(validatingCString: remote),
           !url.isEmpty, !token.isEmpty, !local.isEmpty, !remote.isEmpty, local != remote else { return -1 }
     return call(attempt) {
         guard Probe.current == nil, Probe.last.map({ attempt > $0 }) ?? true else { return -2 }
         do { try AudioManager.shared.setManualRenderingMode(true) } catch { return -3 }
         guard AudioManager.shared.isManualRenderingMode, !Task.isCancelled else { return -3 }
-        let probe = Probe(attempt, local: local, remote: remote)
+        let probe = Probe(attempt, expectedRoom: room, local: local, remote: remote, peer: peer == 1)
         Probe.current = probe
         Probe.last = attempt
         return await probe.run { await probe.connect(url: url, token: token) }
@@ -285,9 +287,9 @@ public func rtc_start(attempt: UInt64, url: UnsafePointer<CChar>, token: UnsafeP
 }
 
 @_cdecl("rtc_key")
-public func rtc_key(attempt: UInt64, local: Int32, index: Int32, bytes: UnsafePointer<UInt8>) -> Int32 {
-    guard (0...255).contains(index) else { return -1 }
-    let data = Data(bytes: bytes, count: 16)
+public func rtc_key(attempt: UInt64, local: Int32, index: Int32, bytes: UnsafePointer<UInt8>, count: Int32) -> Int32 {
+    guard count == 16 || count == 32, (0...255).contains(index) else { return -1 }
+    let data = Data(bytes: bytes, count: Int(count))
     return call(attempt) {
         guard let probe = Probe.current, probe.id == attempt else { return -2 }
         return probe.install(data, local: local == 1, index: index)

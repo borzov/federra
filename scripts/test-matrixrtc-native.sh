@@ -8,7 +8,7 @@ swift test --disable-automatic-resolution --package-path "$package"
 bin=$(swift build --package-path "$package" --show-bin-path)
 rustc --edition 2024 "$package/Tests/smoke.rs" -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "$bin/rust-smoke"
 "$bin/rust-smoke"
-if [[ ${1:-} == --audio || ${1:-} == --sticky ]]; then
+if [[ ${1:-} == --audio || ${1:-} == --sticky || ${1:-} == --element ]]; then
     swift build --disable-automatic-resolution --package-path "$package" --product AudioProbe
     rustc --edition 2024 "$package/Tests/audio.rs" -L "$bin" -C link-arg=-Wl,-rpath,"$bin" -o "$bin/audio-probe"
     export FEDERRA_AUDIO_PROBE="$bin/audio-probe"

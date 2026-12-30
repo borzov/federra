@@ -28,13 +28,26 @@ impl Probe {
             stream,
         }
     }
-    pub(super) fn connect(&mut self, url: &str, jwt: &str, local: &str, remote: &str) {
+    pub(super) fn connect(
+        &mut self,
+        url: &str,
+        jwt: &str,
+        room: &matrix_sdk::Room,
+        local: &str,
+        remote: &str,
+    ) {
         assert!(
             [url, jwt, local, remote]
                 .iter()
                 .all(|s| !s.chars().any(|c| c.is_control() || c.is_whitespace()))
         );
-        writeln!(self.pipe, "start {url} {jwt} {local} {remote}").unwrap();
+        let name = crate::calls::native::sticky::room_name(room);
+        let peer = u8::from(room.own_user_id().localpart() == "peer");
+        writeln!(
+            self.pipe,
+            "start {url} {jwt} {name} {local} {remote} {peer}"
+        )
+        .unwrap();
         assert_eq!(self.result("start"), 0);
     }
     fn result(&mut self, action: &str) -> i32 {
@@ -51,7 +64,7 @@ impl Probe {
         self.result(action)
     }
     pub(super) fn install(&mut self, action: &str, index: u8, bytes: &Key) {
-        writeln!(self.pipe, "{action} {index}").unwrap();
+        writeln!(self.pipe, "{action} {index} {}", bytes.len()).unwrap();
         self.pipe.write_all(bytes.as_slice()).unwrap();
         assert_eq!(self.result(action), 0);
     }

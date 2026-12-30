@@ -8,10 +8,12 @@ unsafe extern "C" {
         id: u64,
         url: *const c_char,
         jwt: *const c_char,
+        room: *const c_char,
         local: *const c_char,
         remote: *const c_char,
+        peer: i32,
     ) -> i32;
-    fn rtc_key(id: u64, local: i32, index: i32, bytes: *const u8) -> i32;
+    fn rtc_key(id: u64, local: i32, index: i32, bytes: *const u8, count: i32) -> i32;
     fn rtc_publish(id: u64) -> i32;
     fn rtc_share(id: u64, enabled: i32) -> i32;
     fn rtc_reconnect(id: u64, end: i32) -> i32;
@@ -33,29 +35,34 @@ fn run() -> Option<()> {
         let mut line = String::new();
         (&mut input).take(70000).read_line(&mut line).ok()?;
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        // SAFETY: All strings live through the call. rtc_key copies exactly 16 bytes.
+        // SAFETY: All strings live through the call. rtc_key copies the checked byte count.
         let result = unsafe {
             match fields.as_slice() {
-                ["start", url, token, local, remote] if *url == "ws://localhost:18710" => {
+                ["start", url, token, room, local, remote, peer @ ("0" | "1")]
+                    if *url == "ws://localhost:18710" =>
+                {
                     id += 1;
-                    let [url, jwt, local, remote] =
-                        [url, token, local, remote].map(|s| CString::new(*s).ok());
+                    let [url, jwt, room, local, remote] =
+                        [url, token, room, local, remote].map(|s| CString::new(*s).ok());
                     rtc_start(
                         id,
                         url?.as_ptr(),
                         jwt?.as_ptr(),
+                        room?.as_ptr(),
                         local?.as_ptr(),
                         remote?.as_ptr(),
+                        i32::from(*peer == "1"),
                     )
                 }
-                [kind @ ("local" | "remote"), index] => {
-                    let mut bytes = [0; 16];
+                [kind @ ("local" | "remote"), index, len @ ("16" | "32")] => {
+                    let mut bytes = vec![0; len.parse().ok()?];
                     input.read_exact(&mut bytes).ok()?;
                     rtc_key(
                         id,
                         i32::from(*kind == "local"),
                         index.parse::<u8>().ok()?.into(),
                         bytes.as_ptr(),
+                        bytes.len() as i32,
                     )
                 }
                 ["publish"] => rtc_publish(id),
