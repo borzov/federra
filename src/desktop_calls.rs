@@ -197,11 +197,11 @@ impl Messenger {
                 .session
                 .as_ref()
                 .and_then(|s| s.call_problem(&id))
-                .unwrap_or(label);
+                .unwrap_or_else(|| label.to_owned());
             let label = if sharing {
                 format!("{} · {}", tr::focus_share(), label)
             } else {
-                label.to_owned()
+                label
             };
             let narrow = _width < 550.;
             let mut banner = div()

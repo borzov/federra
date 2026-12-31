@@ -16,12 +16,13 @@ pub(crate) struct Grant {
     pub(crate) jwt: Zeroizing<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AuthError {
     OpenId,
     Forbidden,
     Sfu,
     Connection,
+    Certificate { host: String, expired: bool },
     Transport,
 }
 
@@ -98,7 +99,40 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, AuthError> {
-    request.send().await.map_err(|_| AuthError::Connection)
+    request
+        .send()
+        .await
+        .map_err(|error| connection_error(error.url(), &error))
+}
+
+fn connection_error(url: Option<&Url>, error: &(dyn std::error::Error + 'static)) -> AuthError {
+    use rustls::CertificateError;
+
+    // Only the host is safe to display. Never keep the request or the underlying error.
+    let Some(host) = url.and_then(Url::host_str) else {
+        return AuthError::Connection;
+    };
+    let mut cause = Some(error);
+    while let Some(err) = cause {
+        if let Some(rustls::Error::InvalidCertificate(reason)) = err.downcast_ref() {
+            let expired = match reason {
+                CertificateError::Expired | CertificateError::ExpiredContext { .. } => true,
+                // rustls-platform-verifier 0.7 on Apple appends the OSStatus (errSecCertificateExpired).
+                CertificateError::Other(other) => other.0.to_string().ends_with(": -67818"),
+                _ => false,
+            };
+            return AuthError::Certificate {
+                host: host.to_owned(),
+                expired,
+            };
+        }
+        // io::Error::source skips the wrapped TLS error itself.
+        cause = match err.downcast_ref::<std::io::Error>() {
+            Some(io) => io.get_ref().map(|inner| inner as &dyn std::error::Error),
+            None => err.source(),
+        };
+    }
+    AuthError::Connection
 }
 
 // Only a locally announced service or an approved, verified federated service may receive OpenID.
@@ -271,6 +305,36 @@ mod tests {
             "https://rtc.example.org/livekit/jwt/sfu/get"
         );
         assert!(super::super::select_service(&list, Some(&url.join("/other").unwrap())).is_err());
+    }
+
+    #[test]
+    fn certificate_errors_only_expose_the_host() {
+        use rustls::CertificateError as Cert;
+        let url = Url::parse("https://rtc.example.org/private?token=hidden").unwrap();
+        let apple = |message: &'static str| {
+            Cert::Other(rustls::OtherError(std::sync::Arc::new(
+                std::io::Error::other(message),
+            )))
+        };
+        for (reason, expired) in [
+            (Cert::Expired, true),
+            (apple("fixture: -67818"), true),
+            (apple("fixture: -67819"), false),
+            (Cert::UnknownIssuer, false),
+        ] {
+            let error = std::io::Error::other(rustls::Error::InvalidCertificate(reason));
+            assert_eq!(
+                connection_error(Some(&url), &error),
+                AuthError::Certificate {
+                    host: "rtc.example.org".into(),
+                    expired,
+                }
+            );
+        }
+        assert_eq!(
+            connection_error(Some(&url), &std::io::Error::other("fixture: -67818")),
+            AuthError::Connection
+        );
     }
 
     #[tokio::test]

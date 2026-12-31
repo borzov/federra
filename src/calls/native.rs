@@ -312,7 +312,7 @@ impl Session {
                 if line.live(&id) {
                     #[cfg(native_calls)]
                     {
-                        line.problem = Some(desktop::auth_message(*error));
+                        line.problem = Some(desktop::auth_message(error));
                     }
                     #[cfg(not(native_calls))]
                     let _ = error;

@@ -2617,6 +2617,7 @@ dependencies = [
  "proptest",
  "reqwest 0.13.5",
  "ruma",
+ "rustls",
  "security-framework 3.7.0",
  "serde",
  "serde_json",

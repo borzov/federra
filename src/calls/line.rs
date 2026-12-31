@@ -59,7 +59,7 @@ pub(crate) struct Line {
     #[cfg(native_calls)]
     pub(super) media: Option<federra_macos_calls::Call>,
     #[cfg(native_calls)]
-    pub(super) problem: Option<&'static str>,
+    pub(super) problem: Option<String>,
     #[cfg(native_calls)]
     pub(super) sharing: bool,
     #[cfg(native_calls)]

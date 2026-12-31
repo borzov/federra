@@ -21,21 +21,30 @@ use tokio::{
 };
 use url::Url;
 
-pub(super) fn auth_message(error: AuthError) -> &'static str {
+pub(super) fn auth_message(error: &AuthError) -> String {
     match error {
         AuthError::OpenId => tr::native_call_auth(),
         AuthError::Forbidden => tr::native_call_denied(),
+        AuthError::Certificate {
+            host,
+            expired: true,
+        } => return tr::native_call_expired_certificate(host),
+        AuthError::Certificate {
+            host,
+            expired: false,
+        } => return tr::native_call_certificate(host),
         AuthError::Connection => tr::native_call_connection(),
         AuthError::Transport => tr::native_call_transport(),
         AuthError::Sfu => tr::native_call_media(),
     }
+    .to_owned()
 }
 
 #[cfg(target_os = "ios")]
 #[uniffi::export]
 impl Session {
     pub fn ios_call_problem(&self, id: String) -> Option<String> {
-        self.call_problem(&id).map(str::to_owned)
+        self.call_problem(&id)
     }
 
     pub fn start_ios_call(
@@ -50,12 +59,12 @@ impl Session {
 }
 
 impl Session {
-    pub fn call_problem(&self, id: &str) -> Option<&'static str> {
+    pub fn call_problem(&self, id: &str) -> Option<String> {
         let feed = self.feed.get()?;
         let mut line = feed.line();
         let info = line.info(now())?;
         (info.id == id && matches!(info.phase, CallPhase::Failed | CallPhase::Active))
-            .then_some(line.problem)
+            .then(|| line.problem.clone())
             .flatten()
     }
 
@@ -125,7 +134,7 @@ impl Session {
                     let phase = match result {
                         Ok(phase) => phase,
                         Err(message) => {
-                            line.problem = Some(message);
+                            line.problem = Some(message.to_owned());
                             CallPhase::Failed
                         }
                     };
@@ -219,7 +228,7 @@ impl Desktop {
                 Some(Event::Camera(enabled)) => line.report_camera(&self.id, enabled),
                 Some(Event::CameraDenied) => {
                     line.report_camera(&self.id, false);
-                    line.problem = Some(tr::native_call_camera());
+                    line.problem = Some(tr::native_call_camera().to_owned());
                 }
                 Some(Event::Reconnecting) => {
                     line.transition(&self.id, CallPhase::Reconnecting, now())
