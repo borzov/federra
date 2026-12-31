@@ -1142,9 +1142,10 @@ Federra проверит доступ к чату на сервере. Если 
 cargo test --locked --all-targets
 cargo test --locked --doc
 cargo test --locked --features desktop-tests --all-targets
-cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+cargo clippy --locked -p federra-bindgen --all-targets -- -D warnings
+cargo clippy --locked --features desktop-tests --all-targets -- -D warnings
 cargo deny --locked --features desktop check
-cargo deny --locked --all-features check
+cargo deny --locked --workspace --all-features check
 ```
 
 Тесты с `desktop-tests` запускают GPUI без видимого окна и без входа в аккаунт.

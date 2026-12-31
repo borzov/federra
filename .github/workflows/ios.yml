@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'ios/**'
+      - 'tools/bindgen/**'
+      - 'packaging/macos-calls/**'
       - 'src/**'
       - 'locales/**'
       - 'Cargo.toml'

@@ -13,8 +13,8 @@ case "$profile" in
   *) echo "Expected debug or release" >&2; exit 2 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-cargo build --locked --lib --target "$target" --target-dir target/mobile "$@"
-cargo run --locked --features bindings --bin bindgen -- generate --metadata-no-deps \
+cargo build --locked --timings --lib --target "$target" --target-dir target/mobile "$@"
+cargo run --locked --timings -p federra-bindgen -- generate --metadata-no-deps \
   "target/mobile/$target/$profile/libelement_native.a" -l swift -o target/ios --no-format
 version=$(cargo pkgid --locked)
 version=${version##*#}

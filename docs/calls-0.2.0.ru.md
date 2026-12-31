@@ -232,7 +232,8 @@ cargo fmt --all -- --check
 cargo test --locked --lib
 cargo test --locked --features desktop-tests --all-targets
 cargo test --locked --doc
-cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+cargo clippy --locked -p federra-bindgen --all-targets -- -D warnings
+cargo clippy --locked --features desktop-tests --all-targets -- -D warnings
 bash scripts/test-matrixrtc.sh
 bash scripts/test-synapse.sh
 bash scripts/test-federation.sh

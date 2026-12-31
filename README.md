@@ -52,7 +52,7 @@ Federra renders chats natively. On macOS and iOS, Federra handles media keys and
 - **App Lock.** Desktop supports system authentication, a six-digit PIN or an 8–128 character passphrase. Both input formats count toward an enabled erasure limit. A successful legacy PIN unlock upgrades its verifier to Argon2id (`m=64 MiB, t=3, p=1`). Keep a verified device and recovery key available before upgrading. Version 0.1.8 may fail to read migrated records. iOS uses device authentication and a privacy cover.
 - **Recovery keys.** The Copy button requests a local-only pasteboard on Apple platforms and disables Windows clipboard history and roaming. iOS expires the item after 60 seconds. Keep the desktop app running for one minute so it can clear matching text. Other clipboard tools may retain copies.
 - **External content.** Federra strips directional controls from display names, mentions, device names, filenames and notifications. It checks link schemes and warns about internationalized domains. Photos, stickers and Opus voice clips play inside Federra. Packaged macOS builds also play MP4 videos. iOS uses QuickLook. Opening a downloaded file in an external desktop app requires confirmation.
-- **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --all-features check`. The optional macOS `--distribution` workflow requires notarization and Gatekeeper acceptance of the app mounted from the final DMG. Check the release notes for the signing status of each download.
+- **Release checks.** The shared Rust library uses `#![forbid(unsafe_code)]`. CI runs `cargo deny --locked --features desktop check` and `cargo deny --locked --workspace --all-features check`. The optional macOS `--distribution` workflow requires notarization and Gatekeeper acceptance of the app mounted from the final DMG. Check the release notes for the signing status of each download.
 
 ## Getting started
 
@@ -128,7 +128,8 @@ See the [contribution guide](CONTRIBUTING.md), [changelog](CHANGELOG.md) and [re
 cargo fmt --all -- --check
 cargo test --locked --lib
 cargo test --locked --features desktop-tests --all-targets
-cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+cargo clippy --locked -p federra-bindgen --all-targets -- -D warnings
+cargo clippy --locked --features desktop-tests --all-targets -- -D warnings
 ```
 
 On macOS, also run `cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings`, `bash scripts/test-package-macos.sh` and `python3 -B -m unittest discover -s tests`. The App Store tests substitute a local CLI and never modify the listing.

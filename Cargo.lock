@@ -2642,6 +2642,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "federra-bindgen"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "federra-macos-calls"
 version = "0.1.0"
 dependencies = [

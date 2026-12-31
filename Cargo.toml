@@ -1,5 +1,8 @@
 [workspace]
-members = ["packaging/macos-menu", "packaging/macos-calls"]
+members = ["packaging/macos-menu", "packaging/macos-calls", "tools/bindgen"]
+
+[workspace.dependencies]
+uniffi = "0.33"
 
 [package]
 name = "federra"
@@ -20,11 +23,6 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [[bin]]
-name = "bindgen"
-path = "src/bindgen.rs"
-required-features = ["bindings"]
-
-[[bin]]
 name = "FederraAuth"
 path = "packaging/windows-auth.rs"
 required-features = ["desktop"]
@@ -33,7 +31,6 @@ test = false
 [features]
 desktop = ["dep:federra-macos-calls", "dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support", "objc2-app-kit?/NSWindow"]
-bindings = ["uniffi/cli"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }
@@ -71,7 +68,7 @@ sys-locale = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-uniffi = "0.33"
+uniffi.workspace = true
 url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

@@ -18,7 +18,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings
-      - run: cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
+      - run: cargo clippy --locked -p federra-bindgen --all-targets -- -D warnings
+      - run: cargo clippy --locked --features desktop-tests --all-targets -- -D warnings
       - run: cargo build --locked --features desktop --bin federra
       - run: cargo test --locked --features desktop-tests --all-targets
       - run: python3 -B -m unittest discover -s tests
