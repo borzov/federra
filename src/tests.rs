@@ -53,6 +53,10 @@ fn mention_insertion_preserves_the_draft() {
 
 #[test]
 fn sync_read_and_send() {
+    let source = format!(
+        "[Анна](https://matrix.to/#/@{}:test)давай подпишем",
+        "a".repeat(150)
+    );
     let runtime = shared_runtime().unwrap();
     let (server, client, id) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
@@ -70,7 +74,7 @@ fn sync_read_and_send() {
                     "event_id":"$bob","origin_server_ts":111,"content":{"displayname":"Борис","membership":"join"}}
                 ]},"timeline":{"prev_batch":"before","limited":true,"events":[{
                     "event_id":"$new", "sender":"@bob:localhost", "origin_server_ts":123,
-                    "type":"m.room.message", "content":{"body":"Встреча в пятницу","msgtype":"m.text"}
+                    "type":"m.room.message", "content":{"body":source,"msgtype":"m.text"}
                 }]}}
             }}}))
             .mount()
@@ -99,7 +103,7 @@ fn sync_read_and_send() {
             .mount()
             .await;
         server.mock_room_messages().match_from("before").ok_json(json!({
-            "start":"before","chunk":[message("$new","Встреча в пятницу"),message("$old","один"),message("$first","ноль")]
+            "start":"before","chunk":[message("$new",&source),message("$old","один"),message("$first","ноль")]
         })).expect(1).mount().await;
         server.mock_room_messages().match_limit(50).ok_json(json!({"start":"unexpected","chunk":[]})).expect(0).mount().await;
         server.mock_create_room().body_matches_partial_json(json!({
@@ -127,7 +131,8 @@ fn sync_read_and_send() {
     );
     let chats = session.cached_chats().unwrap();
     assert_eq!(chats[0].id, id);
-    assert_eq!(chats[0].preview.as_deref(), Some("Встреча в пятницу"));
+    assert_eq!(chats[0].preview.as_deref(), Some("Анна давай подпишем"));
+    assert_eq!(session.cached_chats().unwrap()[0].preview, chats[0].preview);
     let timeline = Timeline::new(session.clone(), id.clone());
     let page = timeline.load(false).unwrap();
     assert_eq!(page.people.names["@bob:localhost"], "Борис");
@@ -171,7 +176,7 @@ fn sync_read_and_send() {
     ));
     assert_eq!(
         posts.iter().map(|p| p.body.as_str()).collect::<Vec<_>>(),
-        ["Встреча в пятницу"]
+        [source.as_str()]
     );
     assert!(matches!(
         session.send(id.clone(), " ".into()),
@@ -733,7 +738,7 @@ fn check_thread_pages(session: &Arc<Session>, server: &MatrixMockServer, id: &st
         "$b"
     );
     let root = archive
-        .archive_search("пятницу".into(), Some("$new".into()), true)
+        .archive_search("подпишем".into(), Some("$new".into()), true)
         .unwrap()
         .unwrap();
     assert_eq!(root.target, "$new");

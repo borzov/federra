@@ -448,10 +448,11 @@ mod tests {
     fn only_latest_text_edit_from_original_sender_changes_the_post() {
         let me = UserId::parse("@me:localhost").unwrap();
         let mut edits = Edits::default();
+        let latest = "[Анна](https://matrix.to/#/@a:test)давай";
         for (id, sender, ts, text) in [
             ("$bad", "@other:localhost", 9, "forged"),
             ("$older", "@me:localhost", 4, "older"),
-            ("$new", "@me:localhost", 6, "new"),
+            ("$new", "@me:localhost", 6, latest),
             ("$late", "@me:localhost", 5, "late"),
         ] {
             let event = serde_json::from_value(json!({
@@ -468,7 +469,8 @@ mod tests {
             "content":{"body":"before","msgtype":"m.text","m.relates_to":{"m.in_reply_to":{"event_id":"$reply"}}}
         })).unwrap();
         let item = edits.project(event, &me).unwrap();
-        assert_eq!(item.body, "new");
+        assert_eq!(item.body, latest);
+        assert_eq!(item.preview_text(), "Анна давай");
         assert!(item.edited && item.editable);
         assert_eq!(item.reply_to.as_deref(), Some("$reply"));
         assert_eq!(item.timestamp, 1);

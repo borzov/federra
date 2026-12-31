@@ -344,9 +344,62 @@ impl Post {
         }
     }
 
-    fn preview_text(&self) -> &str {
-        preview_body(&self.body, self.reply_to.is_some())
+    fn preview_text(&self) -> String {
+        let mut preview = String::new();
+        let mut after_mention = false;
+        let mut append = |text: &str, mention: bool| {
+            if !text.is_empty() {
+                if (after_mention || mention)
+                    && preview.ends_with(char::is_alphanumeric)
+                    && text.starts_with(char::is_alphanumeric)
+                {
+                    preview.push(' ');
+                }
+                preview.push_str(text);
+                after_mention = mention;
+            }
+        };
+
+        if self.spans.is_empty() {
+            let mut body = preview_body(&self.body, self.reply_to.is_some());
+            while let Some(end) = body.find("](https://matrix.to/#/") {
+                let (head, tail) = body.split_at(end);
+                let Some((url, rest)) = tail[2..].split_once(')') else {
+                    break;
+                };
+                if let Some((before, label)) = head.rsplit_once('[')
+                    && !label.trim().is_empty()
+                    && !label.contains([']', '\n', '\r'])
+                    && mention_link(url)
+                {
+                    append(before, false);
+                    append(label, true);
+                    body = rest;
+                } else {
+                    append(head, false);
+                    append("](", false);
+                    body = &tail[2..];
+                }
+            }
+            append(body, false);
+        } else {
+            // HTML parsing already removed the reply fallback. Keep nested styles together.
+            for spans in self.spans.chunk_by(|a, b| a.link == b.link) {
+                append(
+                    &formatting::masked(spans),
+                    spans[0].link.as_deref().is_some_and(mention_link),
+                );
+            }
+        }
+        preview
     }
+}
+
+fn mention_link(url: &str) -> bool {
+    url.starts_with("https://matrix.to/#/")
+        && ruma::MatrixToUri::parse(url).is_ok_and(|uri| {
+            matches!(uri.id(), ruma::matrix_uri::MatrixId::User(id) if id.validate_strict().is_ok())
+        })
 }
 
 // Matrix plain-text replies prepend a quoted fallback for older clients.
@@ -382,6 +435,54 @@ fn preview_skips_only_matrix_reply_quotes_before_truncation() {
     for plain in ["> quote\n\ntext", "> <@a:test> line", "2 > 1"] {
         assert_eq!(preview_body(plain, true), plain);
     }
+}
+
+#[test]
+fn preview_mention_labels_preserve_punctuation_and_non_mentions() {
+    let message = |text: &str| {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"m.room.message", "event_id":"$message", "sender":"@a:test", "origin_server_ts":1,
+            "content":{"msgtype":"m.text", "body":text}
+        })).unwrap();
+        post(event, ruma::user_id!("@me:test")).unwrap()
+    };
+    let link = "[Анна](https://matrix.to/#/@anna:example.org)";
+    assert_eq!(
+        message("[Анна (QA)](https://matrix.to/#/@anna:test), привет").preview_text(),
+        "Анна (QA), привет"
+    );
+    let mut reply = message(&format!("> <@a:test> quote\n\n{link}давай подпишем"));
+    reply.reply_to = Some("$original".into());
+    assert_eq!(reply.preview_text(), "Анна давай подпишем");
+    assert_eq!(
+        message(&format!("{link}, [Zoë](https://matrix.to/#/@z:test).")).preview_text(),
+        "Анна, Zoë."
+    );
+    assert_eq!(
+        message(&format!("Привет{link}{link}")).preview_text(),
+        "Привет Анна Анна"
+    );
+    for plain in [
+        "https://matrix.to/#/@anna:example.org",
+        "[сайт](https://example.org/)",
+        "[Анна](https://matrix.to.example/#/@anna:test)",
+        "[Анна](https://matrix.to/#/!room:test)",
+        "[Анна](https://matrix.to/#/@anna)",
+        "[Анна](https://matrix.to/#/@:test)",
+        "[Анна](https://matrix.to/#/@anna:test",
+    ] {
+        assert_eq!(message(plain).preview_text(), plain);
+    }
+    let mut rich = message(link);
+    rich.spans = formatting::from_html(
+        "<a href='https://matrix.to/#/@anna:test'><b>Ан</b>на</a>давай <span data-mx-spoiler>secret</span>",
+    );
+    assert_eq!(rich.preview_text(), "Анна давай ░░░░░░");
+    assert_eq!(rich.body, link);
+    assert_eq!(
+        rich.spans[0].link.as_deref(),
+        Some("https://matrix.to/#/@anna:test")
+    );
 }
 
 /// Insert a standalone Matrix ID without trimming whitespace from the draft.
@@ -697,7 +798,7 @@ impl Session {
                     let latest_event = preview.as_ref().map(|p| p.id.clone());
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
-                            .chat_preview(p.preview_text())
+                            .chat_preview(&p.preview_text())
                             .chars()
                             .take(140)
                             .collect()
