@@ -229,6 +229,18 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(readingPosition(nil, old: [], new: items, older: false), "4")
     }
 
+    func testViewportFollowsOnlyAPreviouslyVisibleTailDuringResize() {
+        let short = ChatViewport(height: 640, atEnd: true)
+        let keyboard = ChatViewport(height: 300, atEnd: false)
+        let dictation = ChatViewport(height: 240, atEnd: false)
+        XCTAssertTrue(keyboard.shouldFollow(from: short, dragging: false))
+        XCTAssertTrue(dictation.shouldFollow(from: ChatViewport(height: 300, atEnd: true), dragging: false))
+        XCTAssertFalse(keyboard.shouldFollow(from: short, dragging: true))
+        XCTAssertFalse(dictation.shouldFollow(from: keyboard, dragging: false))
+        XCTAssertFalse(keyboard.shouldFollow(from: ChatViewport(height: 300, atEnd: true), dragging: false))
+        XCTAssertFalse(short.shouldFollow(from: dictation, dragging: false))
+    }
+
     func testPinsRejectResponsesForDifferentRoomsAndHiddenMessages() {
         let request = PinRequest(room: "a", ids: ["blocked", "deleted", "old", "new"], missing: ["old"], blocked: ["x"])
         let result = PinnedPosts(posts: [post("old", 1), post("deleted", 2), post("new", 3), post("removed", 4)], incomplete: false)

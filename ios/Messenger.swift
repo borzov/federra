@@ -1604,7 +1604,7 @@ struct Conversation: View {
         let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
         let away = visibleBottom != nil && visibleBottom != posts.last?.id
         ScrollViewReader { reader in
-            ScrollView {
+            ChatScrollView(reader: reader, bottom: $visibleBottom, last: posts.last?.id) {
                 LazyVStack(spacing: 0) {
                     if hasOlder {
                         Group {
@@ -1708,17 +1708,7 @@ struct Conversation: View {
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 if !loading { await load(older: true) }
             }
-            .scrollDismissesKeyboard(.immediately)
-            .defaultScrollAnchor(.bottom)
-            .scrollPosition(id: $visibleBottom, anchor: .bottom)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                followEnd(reader)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if composing { followEnd(reader) }
-            }
             .onChange(of: posts.last?.reactions.isEmpty) { _, _ in followEnd(reader) }
-            .onChange(of: visibleBottom) { _, _ in followEnd(reader) }
             .onChange(of: posts.first?.id) { old, _ in
                 if old != nil, !seekingUnread, let visibleBottom {
                     reader.scrollTo(visibleBottom, anchor: .bottom)
@@ -1878,8 +1868,8 @@ struct Conversation: View {
     }
 
     private var chatContent: some View {
-        chatWithDialogs
-        .safeAreaInset(edge: .bottom) {
+        VStack(spacing: 0) {
+            chatWithDialogs
             VStack {
                 if let transfer {
                     Button("Отменить загрузку") { transfer.cancel() }

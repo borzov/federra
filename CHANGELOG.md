@@ -58,6 +58,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 - Match LiveKit room aliases across call service versions and distinguish authorization, connection and media key failures on Mac and iPhone.
 - Keep the saved Matrix device locked during reauthentication and distinguish temporary failures from revoked sessions on iPhone.
+- Keep the last message visible above the iPhone keyboard in chats and threads as the editor grows, without jumping to the end while reading earlier messages.
 - On Mac and iPhone, identify the host when a call server certificate fails validation and distinguish expired certificates from network failures and incompatible call settings.
 - Restore history from Settings on iPhone after choosing Later. On iPhone and desktop, distinguish the Matrix recovery key from the password for a key file and confirm the password before exporting.
 - Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.

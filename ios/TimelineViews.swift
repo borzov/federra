@@ -4,6 +4,44 @@ func showAuthor(sender: String, direct: Bool, peer: String?, joined: UInt64) -> 
     !direct || joined != 2 || sender != peer
 }
 
+struct ChatViewport: Equatable {
+    let height: CGFloat
+    let atEnd: Bool
+
+    func shouldFollow(from previous: Self, dragging: Bool) -> Bool {
+        !dragging && previous.atEnd && previous.height > height && height > 0 && !atEnd
+    }
+}
+
+struct ChatScrollView<Content: View>: View {
+    let reader: ScrollViewProxy
+    @Binding var bottom: String?
+    let last: String?
+    @ViewBuilder let content: () -> Content
+    @State private var viewport: ChatViewport?
+    @GestureState private var dragging = false
+
+    var body: some View {
+        ScrollView {
+            content()
+                .onGeometryChange(for: ChatViewport?.self) { proxy in
+                    guard let bounds = proxy.bounds(of: .scrollView) else { return nil }
+                    return ChatViewport(height: bounds.height, atEnd: proxy.size.height <= bounds.maxY + 1)
+                } action: { current in
+                    defer { viewport = current }
+                    // The bottom ID may already have changed by the time the viewport shrinks.
+                    if let current, let viewport, let last, current.shouldFollow(from: viewport, dragging: dragging) {
+                        reader.scrollTo(last, anchor: .bottom)
+                    }
+                }
+        }
+        .simultaneousGesture(DragGesture().updating($dragging) { _, active, _ in active = true })
+        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(bottom == nil || bottom == last ? .bottom : nil)
+        .scrollPosition(id: $bottom, anchor: .bottom)
+    }
+}
+
 enum HistoryEdge {
     static func needsPage(top: CGFloat, viewport: CGFloat) -> Bool {
         viewport > 0 && top >= -viewport / 2

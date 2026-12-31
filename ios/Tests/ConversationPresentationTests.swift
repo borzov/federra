@@ -366,6 +366,60 @@ final class ConversationPresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testChatViewportKeepsTheTailAboveTheEditorAndHistoryInPlace() async throws {
+        struct ChatFixture: View {
+            let count: Int
+            var editorHeight: CGFloat
+            @State var bottom: String?
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollViewReader { reader in
+                        ChatScrollView(reader: reader, bottom: $bottom, last: String(count - 1)) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(0..<count, id: \.self) { index in
+                                    Text(String(index)).frame(height: 64).id(String(index))
+                                }
+                            }.scrollTargetLayout()
+                        }
+                    }
+                    Color.gray.frame(height: editorHeight)
+                }
+            }
+        }
+        func scrollView(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView($0) }.first
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        for count in [6, 80] {
+            let host = UIHostingController(rootView: ChatFixture(count: count, editorHeight: 48))
+            window.rootViewController = host
+            window.isHidden = false
+            try await Task.sleep(for: .milliseconds(250))
+            let scroll = try XCTUnwrap(scrollView(host.view))
+            let height = scroll.bounds.height
+            for editor in [48, height - 210, height - 150, 48] {
+                host.rootView.editorHeight = editor
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(scroll.bounds.height, height - (editor - 48), accuracy: 1)
+                XCTAssertLessThanOrEqual(scroll.contentSize.height - scroll.contentOffset.y, scroll.bounds.height + 1)
+            }
+            if count == 80 {
+                scroll.contentOffset.y = 1207
+                try await Task.sleep(for: .milliseconds(200))
+                for editor in [height - 210, height - 150, 48] {
+                    host.rootView.editorHeight = editor
+                    try await Task.sleep(for: .milliseconds(200))
+                    XCTAssertEqual(scroll.contentOffset.y, 1207, accuracy: 1)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testShortConversationRequestsHistoryOnScreen() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
