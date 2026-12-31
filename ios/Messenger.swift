@@ -13,6 +13,33 @@ struct Raven: View {
     }
 }
 
+struct OpeningChats: View {
+    let reduceMotion: Bool
+    @State private var appeared = false
+    @State private var waiting = false
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Raven(size: 76)
+                .opacity(reduceMotion || appeared ? 1 : 0.65)
+            if !reduceMotion { ProgressView() }
+            Text("Открываем чаты…").font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal, 24)
+                .opacity(reduceMotion || waiting ? 1 : 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Открываем чаты…")
+        .task {
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 0.18)) { appeared = true }
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            waiting = true
+        }
+    }
+}
+
 enum SessionIssue: Equatable {
     case retry, signIn, revoked
 
@@ -192,6 +219,7 @@ struct CallHandoff {
 }
 
 struct Inbox: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var phase
     @ObservedObject var notifications: Notifications
@@ -488,8 +516,8 @@ struct Inbox: View {
         .task { if !checked { await restore() } }
         .task(id: session.map(ObjectIdentifier.init)) { await observeSession() }
         .overlay(alignment: .top) {
-            if busy { ProgressView() }
-            else if phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
+            if busy && checked { ProgressView() }
+            else if !busy, phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
                 Button {
                     notifications.receive(NoticeRoute(room: notice.room, tag: tag, event: notice.event))
                 } label: {
@@ -681,7 +709,7 @@ struct Inbox: View {
             if session != nil && connection == .expired {
                 sessionNotice(.signIn)
             } else if !checked {
-                if !busy, let issue { sessionNotice(issue) }
+                if !busy, let issue { sessionNotice(issue) } else { OpeningChats(reduceMotion: reduceMotion) }
             } else if !started && returnSlot == nil && target == nil {
                 welcome.disabled(busy)
             } else {

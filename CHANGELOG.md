@@ -57,6 +57,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Center the iPhone startup indicator and respect Reduce Motion while opening chats.
 - Match LiveKit room aliases across call service versions and distinguish authorization, connection and media key failures on Mac and iPhone.
 - Keep the saved Matrix device locked during reauthentication and distinguish temporary failures from revoked sessions on iPhone.
 - Show names in chat previews for Matrix mentions, with a space before the next word.

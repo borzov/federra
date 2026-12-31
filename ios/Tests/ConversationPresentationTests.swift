@@ -158,6 +158,20 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
 }
 
 final class ConversationPresentationTests: XCTestCase {
+    @MainActor
+    func testStartupFitsCompactScreenWithReducedMotion() {
+        XCTAssertNotNil(Raven.artwork)
+        for reduce in [false, true] {
+            let content = OpeningChats(reduceMotion: reduce)
+                .environment(\.dynamicTypeSize, .accessibility3)
+            let host = UIHostingController(rootView: content)
+            let available = CGSize(width: 320, height: 480)
+            let size = host.sizeThatFits(in: available)
+            XCTAssertEqual(size.width, available.width, accuracy: 1)
+            XCTAssertEqual(size.height, available.height, accuracy: 1)
+        }
+    }
+
     func testCountHandlesRussianTeensAndSingular() {
         XCTAssertEqual(RoomCounts.label(1, language: "ru"), "1 участник")
         XCTAssertEqual(RoomCounts.label(12, language: "ru"), "12 участников")
