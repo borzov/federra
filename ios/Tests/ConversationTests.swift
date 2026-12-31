@@ -29,7 +29,7 @@ final class ConversationTests: XCTestCase {
     }
 
     private func post(_ id: String, _ ms: UInt64, _ sender: String = "a") -> Post {
-        Post(protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
+        Post(system: nil, protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
              seen: false, readers: [], readerCount: 0, pinned: false, edited: false, reactions: [],
              editable: false, forwardable: false, media: nil, durationMs: nil, coordinates: nil,
              filename: nil, fileSize: nil, timestamp: ms, replyTo: nil, threadRoot: nil,
@@ -157,6 +157,19 @@ final class ConversationTests: XCTestCase {
         XCTAssertTrue(retry.own.isEmpty)
         ids.insert(third.id)
         XCTAssertFalse(MessageBatch(posts: timeline, selected: ids).canForward)
+    }
+
+    func testSystemRowBreaksGroupsAndDoesNotAdvanceReadReceipts() {
+        let message = post("text", 100)
+        var call = post("ring", 101)
+        call.system = .call
+        XCTAssertFalse(MessageLayout(previous: message, post: call, unread: false).continued)
+        XCTAssertFalse(MessageLayout(previous: call, post: message, unread: false).continued)
+        let posts = [message, call]
+        XCTAssertEqual(UnreadJump(posts: posts, first: "text", badge: 1, hasOlder: false)?.count, 1)
+        let activity = ChatActivity(active: true, locked: false, online: true, searching: false, covered: false)
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "text", visible: "ring"))
+        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "text", visible: "text"), "text")
     }
 
     func testMessageGroupsUseLocalDaysAndStrictInterval() {

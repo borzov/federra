@@ -174,7 +174,7 @@ impl Messenger {
         {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
             for post in &self.posts[start..=end] {
-                if !post.undecrypted {
+                if post.system.is_none() && !post.undecrypted {
                     self.selected_posts.insert(post.id.clone());
                 }
             }
@@ -1191,7 +1191,11 @@ impl Messenger {
         {
             return;
         }
-        let Some(post) = self.posts.iter().find(|p| p.id == cmd.event) else {
+        let Some(post) = self
+            .posts
+            .iter()
+            .find(|p| p.id == cmd.event && p.system.is_none())
+        else {
             return;
         };
         if self.quick_allowed(post) && matches!(cmd.key, "react" | "picker") {

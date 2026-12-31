@@ -141,7 +141,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
             let (sender, text, minute) = lines[index]
             let photo = index == (direct ? 3 : 5)
             let reactions = photo && !direct ? [Reaction(key: "❤️", count: 3, mine: false)] : []
-            return Post(protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
+            return Post(system: nil, protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
                  body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, pinned: false,
                  edited: false, reactions: reactions, editable: false, forwardable: true, media: photo ? .photo : nil,
                  durationMs: nil, coordinates: nil, filename: photo ? "lake.jpg" : nil, fileSize: nil,

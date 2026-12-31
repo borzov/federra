@@ -227,6 +227,80 @@ fn sync_read_and_send() {
 }
 
 #[test]
+fn timeline_keeps_membership_changes_and_one_row_per_call() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server.sync_default_joined_room(&client).await;
+        let me = client.user_id().unwrap();
+        let other = "@other:localhost";
+        let member = |id, sender: &str, before, after| json!({
+            "type":"m.room.member","event_id":id,"sender":sender,"state_key":other,
+            "origin_server_ts":100,"content":{"membership":after,"displayname":"private"},
+            "unsigned":{"prev_content":{"membership":before}}
+        });
+        let event = |id, kind, content: serde_json::Value| json!({
+            "type":kind,"event_id":id,"sender":other,"origin_server_ts":110,"content":content
+        });
+        let ring = json!({"sender_ts":110,"lifetime":60000,"notification_type":"ring","m.call.intent":"video"});
+        let mut quiet = ring.clone();
+        quiet["notification_type"] = json!("notification");
+        let mut foreign = ring.clone();
+        foreign["m.mentions"] = json!({"user_ids":["@someone:localhost"]});
+        let mut deleted = event("$deleted", "m.rtc.notification", json!({}));
+        deleted["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$redact","redacts":"$deleted","sender":other,"origin_server_ts":115,"content":{}}});
+        let mut avatar = member("$avatar",other,"join","join");
+        avatar["content"]["avatar_url"] = json!("mxc://localhost/private");
+        let events = vec![
+            member("$invite",me.as_str(),"leave","invite"),
+            member("$join",other,"invite","join"),
+            avatar,
+            member("$left",other,"join","leave"),
+            member("$kick",me.as_str(),"join","leave"),
+            member("$ban",me.as_str(),"join","ban"),
+            event("$quiet","m.rtc.notification",quiet),
+            event("$foreign","m.rtc.notification",foreign),
+            event("$ring","m.rtc.notification",ring.clone()),
+            event("$end","m.rtc.decline",json!({"m.relates_to":{"rel_type":"m.reference","event_id":"$ring"}})),
+            event("$again","org.matrix.msc4075.rtc.notification",ring),
+            event("$legacy","m.call.invite",json!({"call_id":"private","version":0,"lifetime":60000,"offer":{"type":"offer","sdp":"m=audio 9 RTP/AVP 0"}})),
+            event("$hangup","m.call.hangup",json!({"version":0,"call_id":"private"})),
+            deleted,
+            event("$message","m.room.message",json!({"msgtype":"m.text","body":"before"})),
+            event("$edit","m.room.message",json!({"msgtype":"m.text","body":"* after","m.new_content":{"msgtype":"m.text","body":"after"},"m.relates_to":{"rel_type":"m.replace","event_id":"$message"}})),
+            event("$reaction","m.reaction",json!({"m.relates_to":{"rel_type":"m.annotation","event_id":"$message","key":"🔥"}})),
+            event("$locked","m.room.encrypted",json!({"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"opaque","device_id":"TEST","sender_key":"test","session_id":"fixture"})),
+        ];
+        server.mock_sync().ok_json(json!({"next_batch":"events","rooms":{"join":{
+            (room.room_id().as_str()):{
+                "state":{"events":[member("$state",other,"leave","join")]},
+                "timeline":{"events":events},
+                "ephemeral":{"events":[{"type":"m.receipt","content":{"$invite":{"m.read":{(me.as_str()):{"ts":101}}}}}]}
+            }
+        }}})).mount().await;
+        client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
+        for (limit, older) in [(50, false), (2, true), (50, false)] {
+            let page = timeline::read(&client,room.room_id().as_str(),limit,older,None,&mut Default::default()).await.unwrap();
+            let posts = page.posts;
+            assert_eq!(posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                ["$invite","$join","$left","$kick","$ban","$ring","$again","$legacy","$message","$locked"]);
+            assert_eq!(page.first_unread.as_deref(), Some("$message"));
+            assert_eq!(posts[0].system, Some(SystemEvent::Membership {target: Some(other.into())}));
+            assert_eq!(posts[1].system, Some(SystemEvent::Membership {target: None}));
+            assert_eq!(posts[2].body, tr::history_left());
+            assert_eq!(posts[3].body, tr::history_kicked());
+            assert_eq!(posts[4].body, tr::history_banned());
+            assert_eq!(posts[5].system, Some(SystemEvent::Call));
+            assert_eq!(posts[5].body, tr::video_call());
+            assert_eq!(posts[7].body, tr::voice_call());
+            assert!(posts[..8].iter().all(|p| !p.editable && !p.forwardable && !p.body.contains("private")));
+            assert!(posts[8].edited && posts[8].body == "after" && posts[8].reactions.len() == 1);
+            assert!(posts[9].undecrypted);
+        }
+    });
+}
+
+#[test]
 fn encrypted_event_stays_visible_without_keys() {
     let event = serde_json::from_value(json!({
         "event_id":"$locked","sender":"@bob:localhost","origin_server_ts":123,

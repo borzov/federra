@@ -114,7 +114,7 @@ pub use store::{
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
 pub use timeline::ExportedRoom;
-pub use timeline::{History, RoomPeople, Timeline};
+pub use timeline::{History, RoomPeople, SystemEvent, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::{
@@ -176,6 +176,7 @@ pub struct Chat {
 /// Plain content for display without executing event HTML.
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct Post {
+    pub system: Option<SystemEvent>,
     pub protection: MessageProtection,
     pub undecrypted: bool,
     pub id: String,
@@ -206,11 +207,11 @@ pub struct Post {
 }
 
 fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
-    let AnySyncTimelineEvent::MessageLike(msg) = event else {
+    let AnySyncTimelineEvent::MessageLike(msg) = &event else {
         return None;
     };
     let mut spans = Vec::new();
-    let poll = polls::start(&msg);
+    let poll = polls::start(msg);
     let mut mentions_me = false;
     let mut reply_to = None;
     let mut thread_root = None;
@@ -220,7 +221,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     let mut media = None;
     let mut duration_ms = None;
     let mut coordinates = None;
-    let body = match &msg {
+    let body = match msg {
         AnySyncMessageLikeEvent::RoomMessage(SyncRoomMessageEvent::Original(original)) => {
             if matches!(original.content.relates_to, Some(Relation::Replacement(_))) {
                 return None;
@@ -280,7 +281,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         _ if poll.is_some() => &poll.as_ref()?.question,
         _ => return None,
     };
-    let undecrypted = matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
+    let undecrypted = matches!(msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
     Some(Post {
         protection: if undecrypted {
             MessageProtection::Undecrypted
@@ -288,8 +289,6 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
             MessageProtection::Plain
         },
         undecrypted,
-        id: msg.event_id().to_string(),
-        sender: msg.sender().to_string(),
         body: if spans.iter().any(|span| span.spoiler) {
             formatting::masked(&spans)
         } else {
@@ -297,18 +296,9 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         },
         reply_to,
         thread_root,
-        thread_replies: 0,
-        thread_unread: 0,
         mentions_me,
         spans,
         poll,
-        mine: msg.sender() == me,
-        seen: false,
-        readers: Vec::new(),
-        reader_count: 0,
-        pinned: false,
-        edited: false,
-        reactions: Vec::new(),
         filename,
         file_size,
         media,
@@ -316,11 +306,44 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         coordinates,
         editable: forwardable && msg.sender() == me,
         forwardable,
-        timestamp: msg.origin_server_ts().0.into(),
+        ..Post::new(&event, me)
     })
 }
 
 impl Post {
+    fn new(event: &AnySyncTimelineEvent, me: &UserId) -> Self {
+        Self {
+            id: event.event_id().to_string(),
+            sender: event.sender().to_string(),
+            timestamp: event.origin_server_ts().0.into(),
+            mine: event.sender() == me,
+            system: None,
+            body: String::new(),
+            protection: MessageProtection::Plain,
+            undecrypted: false,
+            seen: false,
+            readers: Vec::new(),
+            reader_count: 0,
+            pinned: false,
+            edited: false,
+            reactions: Vec::new(),
+            editable: false,
+            forwardable: false,
+            media: None,
+            duration_ms: None,
+            coordinates: None,
+            filename: None,
+            file_size: None,
+            reply_to: None,
+            thread_root: None,
+            thread_replies: 0,
+            thread_unread: 0,
+            mentions_me: false,
+            spans: Vec::new(),
+            poll: None,
+        }
+    }
+
     fn preview_text(&self) -> &str {
         preview_body(&self.body, self.reply_to.is_some())
     }

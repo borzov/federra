@@ -908,7 +908,7 @@ impl Messenger {
             let index = page.posts.iter().rposition(|post| &post.id == id)?;
             let count = page.posts[index..]
                 .iter()
-                .filter(|post| !post.mine && post.thread_root.is_none())
+                .filter(|post| post.system.is_none() && !post.mine && post.thread_root.is_none())
                 .count();
             Some(Unread { index, count })
         });
@@ -953,7 +953,9 @@ impl Messenger {
             self.selected_posts = page
                 .posts
                 .iter()
-                .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
+                .filter(|p| {
+                    p.system.is_none() && !p.undecrypted && self.selected_posts.contains(&p.id)
+                })
                 .map(|p| p.id.clone())
                 .collect();
             if self.selected_posts.is_empty() {

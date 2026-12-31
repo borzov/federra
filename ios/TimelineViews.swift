@@ -47,7 +47,7 @@ struct MessageLayout {
         }
         let prior = Date(timeIntervalSince1970: Double(previous.timestamp) / 1000)
         showDate = !calendar.isDate(prior, inSameDayAs: date)
-        continued = !showDate && !unread && post.sender == previous.sender && post.mine == previous.mine
+        continued = previous.system == nil && post.system == nil && !showDate && !unread && post.sender == previous.sender && post.mine == previous.mine
             && post.timestamp >= previous.timestamp && post.timestamp - previous.timestamp < 300_000
             && previous.reactions.isEmpty && post.replyTo == nil && previous.threadRoot == post.threadRoot
             && previous.threadReplies == 0 && post.threadReplies == 0 && previous.poll == nil && post.poll == nil
@@ -129,7 +129,7 @@ enum UnreadJump: Equatable {
 
     init?(posts: [Post], first: String?, badge: UInt64, hasOlder: Bool) {
         if let first, let start = posts.firstIndex(where: { $0.id == first }) {
-            self = .message(first, posts[start...].filter { !$0.mine && $0.threadRoot == nil }.count)
+            self = .message(first, posts[start...].filter { $0.system == nil && !$0.mine && $0.threadRoot == nil }.count)
         } else if hasOlder && badge > 0 {
             self = .earlier(Int(clamping: badge))
         } else {
@@ -371,7 +371,7 @@ struct ChatActivity {
 
     func readTarget(posts: [Post], firstUnread: String?, unread: UInt64, marked: Bool,
                     latest: String?, visible: String?) -> String? {
-        guard canPublish, !marked, let last = posts.last?.id, last == latest, last == visible else { return nil }
+        guard canPublish, !marked, let last = posts.last(where: { $0.system == nil })?.id, last == latest, last == visible else { return nil }
         let start: Int
         if let firstUnread {
             guard let index = posts.firstIndex(where: { $0.id == firstUnread }) else { return nil }

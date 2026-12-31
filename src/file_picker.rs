@@ -309,6 +309,7 @@ mod paste_tests {
             edited: true,
             editable: false,
             forwardable: true,
+            system: None,
             undecrypted: false,
             protection: element_native::MessageProtection::Verified,
             reply_to: None,

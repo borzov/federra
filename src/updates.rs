@@ -135,7 +135,16 @@ impl Messenger {
             return None;
         }
         let chat = self.reading_latest(active)?;
-        let last = self.posts.last()?;
+        let index = self.posts.iter().rposition(|p| p.system.is_none())?;
+        if index + 1 < self.posts.len()
+            && self
+                .scroll
+                .bounds_for_item(index + usize::from(self.older))
+                .is_none_or(|bounds| !bounds.intersects(&self.scroll.viewport_bounds()))
+        {
+            return None;
+        }
+        let last = &self.posts[index];
         // The server can count notifications even without a loaded receipt boundary.
         let start = if let Some(unread) = &self.first_unread {
             unread.index
@@ -519,6 +528,9 @@ mod tests {
                 v.scroll.scroll_to(ListOffset::default());
                 assert_eq!(v.auto_read_target(true), None);
                 v.scroll.set_follow_mode(FollowMode::Tail);
+                v.posts[2].system = Some(element_native::SystemEvent::Call);
+                assert_eq!(v.auto_read_target(true), None);
+                v.posts[2].system = None;
                 v.posts[2].mine = true;
                 assert_eq!(v.auto_read_target(true), Some("$2"));
                 v.posts[1].undecrypted = true;

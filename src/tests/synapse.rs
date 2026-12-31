@@ -869,6 +869,38 @@ fn synapse_encrypted_round_trip() {
     wait(&phone);
     verify_qr(&alice, &phone);
     phone.logout().unwrap();
+    // An expired invitation and its end marker share the same encrypted history as the messages.
+    let (ring, end) = alice.runtime.block_on(async {
+        let room = alice.joined(&id).unwrap();
+        let invitation = json!({
+            "notification_type":"ring", "sender_ts":1, "lifetime":0, "m.call.intent":"video"
+        });
+        let ring = room
+            .send_raw("m.rtc.notification", invitation)
+            .await
+            .unwrap()
+            .response
+            .event_id;
+        let decline = json!({"m.relates_to":{"rel_type":"m.reference","event_id":ring}});
+        let end = room
+            .send_raw("m.rtc.decline", decline)
+            .await
+            .unwrap()
+            .response
+            .event_id;
+        (ring.to_string(), end.to_string())
+    });
+    let one_call = |session: &Session| {
+        let posts = session.history(id.clone()).unwrap();
+        posts
+            .iter()
+            .filter(|p| p.id == ring && p.system == Some(SystemEvent::Call))
+            .count()
+            == 1
+            && !posts.iter().any(|p| p.id == end)
+    };
+    pairing::until(|| one_call(&bob));
+    assert!(bob.call_info().is_none());
     // Keep the normal setup path covered alongside the interrupted setup below.
     let first = alice.clone().prepare_backup().unwrap();
     let outdated = alice.clone().prepare_backup().unwrap();
@@ -913,6 +945,7 @@ fn synapse_encrypted_round_trip() {
         Some(saved),
     ));
     wait(&bob);
+    pairing::until(|| one_call(&bob));
     assert!(matches!(
         bob.clone().prepare_backup(),
         Err(ChatError::BackupPending)
@@ -964,6 +997,9 @@ fn synapse_encrypted_round_trip() {
         page = timeline.load(true).unwrap();
     }
     assert!(page.posts.iter().any(|p| p.id == later.id && p.undecrypted));
+    for event in [&ring, &end] {
+        assert!(page.posts.iter().any(|p| p.id == *event && p.undecrypted));
+    }
     drop(timeline);
     let restored = || {
         fresh
@@ -1010,6 +1046,13 @@ fn synapse_encrypted_round_trip() {
             break;
         }
     }
+    pairing::until(|| one_call(&fresh));
+    assert!(fresh.call_info().is_none());
+    assert!(
+        feed.take_notices(Delivery::Preview, None)
+            .iter()
+            .all(|n| n.event != ring && n.event != end)
+    );
     // Compare the cached event with a fresh SDK evaluation, as Element does.
     use matrix_sdk::deserialized_responses::{ShieldState, ShieldStateCode, TimelineEventKind};
     pairing::until(|| {

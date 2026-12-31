@@ -197,7 +197,7 @@ impl Boundaries {
     }
 
     pub(super) async fn apply(self, room: &Room, me: &UserId, posts: &mut [Post]) -> Vec<String> {
-        let Some(oldest) = posts.iter().rposition(|p| p.mine) else {
+        let Some(oldest) = posts.iter().rposition(|p| p.system.is_none() && p.mine) else {
             return Vec::new();
         };
         let found = match self {
@@ -229,7 +229,11 @@ impl Boundaries {
         let mut found = found.into_iter().peekable();
         let mut seen = std::collections::HashSet::new();
         let mut readers = Vec::new();
-        for (index, post) in posts.iter_mut().enumerate().filter(|(_, p)| p.mine) {
+        for (index, post) in posts
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, p)| p.system.is_none() && p.mine)
+        {
             while found.peek().is_some_and(|(at, _)| *at <= index) {
                 let (_, id) = found.next().unwrap();
                 if seen.insert(id.clone()) {

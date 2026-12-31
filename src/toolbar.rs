@@ -166,10 +166,15 @@ impl Messenger {
                     );
                 }
             }
-            Read => self.read_target = self.posts.last().map(|p| p.id.clone()),
-            MarkRead(private) => {
-                if let Some(event) = self.posts.last().map(|p| p.id.clone()) {
-                    self.read_target = Some(event);
+            Read | MarkRead(_) => {
+                self.read_target = self
+                    .posts
+                    .iter()
+                    .rfind(|p| p.system.is_none())
+                    .map(|p| p.id.clone());
+                if let MarkRead(private) = *command
+                    && self.read_target.is_some()
+                {
                     let visibility = if private {
                         element_native::ReadVisibility::Private
                     } else {

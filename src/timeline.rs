@@ -8,6 +8,109 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const PAGE: usize = 50;
 
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum SystemEvent {
+    Membership { target: Option<String> },
+    Call,
+}
+
+// Only project invitations from history. Reading the cache must never ring or notify.
+#[allow(deprecated)] // Older clients sent m.call.notify before m.rtc.notification.
+fn system_post(
+    event: &AnySyncTimelineEvent,
+    me: &UserId,
+    protection: MessageProtection,
+    edits: &edits::Edits<'_>,
+) -> Option<Post> {
+    use ruma::events::{
+        AnySyncMessageLikeEvent as Message,
+        AnySyncStateEvent::RoomMember,
+        AnySyncTimelineEvent::{MessageLike, State},
+        room::member::MembershipChange as Change,
+        rtc::notification::{CallIntent, NotificationType},
+    };
+
+    let addressed_elsewhere = |m: &ruma::events::Mentions| {
+        event.sender() != me && !m.room && !m.user_ids.is_empty() && !m.user_ids.contains(me)
+    };
+    let label = match event {
+        State(RoomMember(member)) => {
+            let member = member.as_original()?;
+            if edits.blocked(&member.state_key) {
+                return None;
+            }
+            let action = match member.membership_change() {
+                Change::Invited | Change::KnockAccepted => tr::history_invited(),
+                Change::Joined | Change::InvitationAccepted => tr::history_joined(),
+                Change::Left => tr::history_left(),
+                // A paginated leave without prev_content cannot distinguish a kick from a withdrawn invite.
+                Change::None
+                    if member.prev_content().is_none()
+                        && member.content.membership
+                            == ruma::events::room::member::MembershipState::Leave =>
+                {
+                    tr::history_departure()
+                }
+                Change::Kicked => tr::history_kicked(),
+                Change::Banned | Change::KickedAndBanned => tr::history_banned(),
+                Change::Unbanned => tr::history_unbanned(),
+                Change::InvitationRejected => tr::history_declined(),
+                Change::InvitationRevoked => tr::history_revoked(),
+                _ => return None,
+            };
+            let target = (member.sender != member.state_key).then(|| member.state_key.to_string());
+            return Some(Post {
+                system: Some(SystemEvent::Membership { target }),
+                body: action.into(),
+                ..Post::new(event, me)
+            });
+        }
+        MessageLike(Message::RtcNotification(notification)) => {
+            let content = &notification.as_original()?.content;
+            if content.notification_type != NotificationType::Ring
+                || content.mentions.as_ref().is_some_and(addressed_elsewhere)
+            {
+                return None;
+            }
+            match content.call_intent {
+                Some(CallIntent::Video) => tr::video_call(),
+                Some(CallIntent::Audio) => tr::voice_call(),
+                _ => tr::room_call(),
+            }
+        }
+        MessageLike(Message::CallNotify(notification)) => {
+            let content = &notification.as_original()?.content;
+            if content.notify_type != NotificationType::Ring
+                || addressed_elsewhere(&content.mentions)
+            {
+                return None;
+            }
+            tr::room_call()
+        }
+        MessageLike(Message::CallInvite(invite)) => {
+            let content = &invite.as_original()?.content;
+            if event.sender() != me && content.invitee.as_deref().is_some_and(|id| id != me) {
+                return None;
+            }
+            let sdp = &content.offer.sdp;
+            if sdp.lines().any(|line| line.starts_with("m=video ")) {
+                tr::video_call()
+            } else if sdp.lines().any(|line| line.starts_with("m=audio ")) {
+                tr::voice_call()
+            } else {
+                tr::room_call()
+            }
+        }
+        _ => return None,
+    };
+    Some(Post {
+        system: Some(SystemEvent::Call),
+        body: label.into(),
+        protection,
+        ..Post::new(event, me)
+    })
+}
+
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
@@ -88,6 +191,13 @@ impl Timeline {
                 outbox::pending(&room)
             )
         });
+        for post in &mut page.posts {
+            if let Some(SystemEvent::Membership { target: Some(id) }) = &post.system
+                && let Some(name) = page.people.names.get(id)
+            {
+                post.body = format!("{} · {name}", post.body);
+            }
+        }
         page.pending = pending?;
         page.pending
             .retain(|item| !delivered.contains_key(&item.id));
@@ -197,10 +307,15 @@ async fn snapshot(
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
             let transaction = event.transaction_id().map(ToString::to_string);
-            let mut item = edits.apply(event, me, protection)?;
-            polls.apply(&mut item, me);
-            item.pinned = is_pinned;
-            item.reactions = reactions.take(&item.id, me);
+            let item = if let Some(item) = system_post(&event, me, protection, &edits) {
+                item
+            } else {
+                let mut item = edits.apply(event, me, protection)?;
+                polls.apply(&mut item, me);
+                item.pinned = is_pinned;
+                item.reactions = reactions.take(&item.id, me);
+                item
+            };
             if required {
                 limit = limit.max(posts.len() + 1);
             }
@@ -209,6 +324,7 @@ async fn snapshot(
             }
             // Sync may arrive before the send response removes the local echo.
             if item.mine
+                && item.system.is_none()
                 && let Some(id) = transaction
             {
                 delivered.insert(id, item.id.clone());
@@ -223,7 +339,7 @@ async fn snapshot(
         posts[..count]
             .iter()
             .rev()
-            .find(|p| !p.mine && p.thread_root.is_none())
+            .find(|p| p.system.is_none() && !p.mine && p.thread_root.is_none())
             .map(|p| p.id.clone())
     });
     posts.reverse();
@@ -305,8 +421,12 @@ impl Timeline {
             outbox::readiness(&self.session, room)
         );
         let senders = posts.iter().map(|post| &post.sender);
+        let targets = posts.iter().filter_map(|post| match &post.system {
+            Some(SystemEvent::Membership { target }) => target.as_ref(),
+            _ => None,
+        });
         let readers = people.readers.iter();
-        for id in senders.chain(readers) {
+        for id in senders.chain(targets).chain(readers) {
             if people.names.contains_key(id) {
                 continue;
             }
@@ -358,7 +478,7 @@ impl Session {
     /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
     pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {
         let mut delivered = std::collections::HashMap::new();
-        let page = self.runtime.block_on(read(
+        let mut page = self.runtime.block_on(read(
             &self.client,
             &id,
             usize::MAX / 2,
@@ -366,6 +486,7 @@ impl Session {
             None,
             &mut delivered,
         ))?;
+        page.posts.retain(|p| p.system.is_none());
         let room = self.room(&id)?;
         let names = self.runtime.block_on(async {
             let mut map = std::collections::HashMap::new();
@@ -393,4 +514,36 @@ impl Session {
             has_older: page.has_older,
         })
     }
+}
+
+#[test]
+fn membership_does_not_expose_blocked_targets_or_redacted_invites() {
+    use serde_json::json;
+    let me = ruma::user_id!("@me:example.org");
+    let target = ruma::user_id!("@other:example.org");
+    let blocked = std::collections::BTreeSet::from([target.to_owned()]);
+    let mut raw = json!({
+        "type":"m.room.member","event_id":"$invite","sender":me,"state_key":target,
+        "origin_server_ts":1,"content":{"membership":"invite"}
+    });
+    let event = serde_json::from_value(raw.clone()).unwrap();
+    let plain = MessageProtection::Plain;
+    let edits = edits::Edits::default();
+    assert!(system_post(&event, me, plain, &edits).is_some());
+    assert!(system_post(&event, me, plain, &edits::Edits::new(&blocked)).is_none());
+    raw["unsigned"] = json!({"redacted_because":{
+        "event_id":"$removed","type":"m.room.redaction","redacts":"$invite","sender":me,"origin_server_ts":2,"content":{}
+    }});
+    let mut left = raw.clone();
+    left["content"] = json!({"membership":"leave"});
+    left.as_object_mut().unwrap().remove("unsigned");
+    let event = serde_json::from_value(left.clone()).unwrap();
+    assert_eq!(
+        system_post(&event, me, plain, &edits).unwrap().body,
+        tr::history_departure()
+    );
+    left["unsigned"] = json!({"prev_content":{"membership":"leave"}});
+    assert!(system_post(&serde_json::from_value(left).unwrap(), me, plain, &edits).is_none());
+    let removed = serde_json::from_value(raw).unwrap();
+    assert!(system_post(&removed, me, plain, &edits).is_none());
 }

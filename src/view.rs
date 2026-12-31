@@ -147,7 +147,9 @@ fn draft_preview(draft: &Draft) -> Option<&str> {
 }
 
 fn grouped(a: &Post, b: &Post) -> bool {
-    a.sender == b.sender
+    a.system.is_none()
+        && b.system.is_none()
+        && a.sender == b.sender
         && a.mine == b.mine
         && a.timestamp != 0
         && b.timestamp
@@ -2175,6 +2177,65 @@ impl Messenger {
         let date = day(post.timestamp)
             .filter(|date| i == 0 || day(self.posts[i - 1].timestamp) != Some(*date));
         let unread = self.first_unread.as_ref().is_some_and(|u| u.index == i);
+        let header = div()
+            .w_full()
+            .when_some(date, |d, date| {
+                d.child(
+                    div().flex().justify_center().py_2().child(
+                        div()
+                            .rounded_full()
+                            .bg(rgb(0x546a86))
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(0xffffff))
+                            .child(if date == jiff::ZonedDateTime::now().date() {
+                                tr::today().to_owned()
+                            } else {
+                                date.strftime(element_native::localize::date_formats().0)
+                                    .to_string()
+                            }),
+                    ),
+                )
+            })
+            .when(unread, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .mt_2()
+                        .py_1()
+                        .bg(tone(0xffffff))
+                        .text_sm()
+                        .text_color(tone(0x146fc8))
+                        .child(tr::unread_messages_title()),
+                )
+            });
+        if post.system.is_some() {
+            let label = format!(
+                "{} · {} · {}",
+                self.sender_name(&post.sender),
+                post.protection.preview(&post.body),
+                time(post.timestamp, false)
+            );
+            return header
+                .child(
+                    div().flex().justify_center().py_1().px_3().child(
+                        div()
+                            .id(("system-event", i))
+                            .aria_label(label.clone())
+                            .text_center()
+                            .text_xs()
+                            .text_color(rgb(0xffffff))
+                            .bg(rgb(0x546a86))
+                            .rounded_lg()
+                            .px_3()
+                            .py_1()
+                            .child(label),
+                    ),
+                )
+                .into_any_element();
+        }
         let continued = i > 0 && date.is_none() && !unread && grouped(&self.posts[i - 1], post);
         let continues_next = i + 1 < self.posts.len()
             && day(self.posts[i + 1].timestamp) == day(post.timestamp)
@@ -2748,50 +2809,15 @@ impl Messenger {
                     )))
                     .when(!quick_reply, |d| d.child(div().size(px(30.))))
             });
-        let row = div()
-            .w_full()
-            .when_some(date, |d, date| {
-                d.child(
-                    div().flex().justify_center().py_2().child(
-                        div()
-                            .rounded_full()
-                            .bg(rgb(0x546a86))
-                            .px_3()
-                            .py_1()
-                            .text_xs()
-                            .text_color(rgb(0xffffff))
-                            .child(if date == jiff::ZonedDateTime::now().date() {
-                                tr::today().to_owned()
-                            } else {
-                                date.strftime(element_native::localize::date_formats().0)
-                                    .to_string()
-                            }),
-                    ),
+        let row = header.child(bubble).when(
+            post.mine && matches!(readers, Readers::Below | Readers::Boundary),
+            |d| {
+                d.children(
+                    self.reader_badge(i, None, w, cx)
+                        .map(|badge| Self::below_readers().child(badge)),
                 )
-            })
-            .when(unread, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .mt_2()
-                        .py_1()
-                        .bg(tone(0xffffff))
-                        .text_sm()
-                        .text_color(tone(0x146fc8))
-                        .child(tr::unread_messages_title()),
-                )
-            })
-            .child(bubble)
-            .when(
-                post.mine && matches!(readers, Readers::Below | Readers::Boundary),
-                |d| {
-                    d.children(
-                        self.reader_badge(i, None, w, cx)
-                            .map(|badge| Self::below_readers().child(badge)),
-                    )
-                },
-            );
+            },
+        );
         if i + 1 == self.posts.len() && self.motion.tail.progress < 1. {
             self.motion.tail.wrap(row).into_any_element()
         } else {
@@ -4348,6 +4374,10 @@ pub(crate) mod tests {
         let mut next = posts[1].clone();
         next.timestamp += 299_999;
         assert!(grouped(&previous, &next));
+        next.system = Some(element_native::SystemEvent::Call);
+        assert!(!grouped(&previous, &next));
+        assert!(!grouped(&next, &previous));
+        next.system = None;
         next.timestamp += 1;
         assert!(!grouped(&previous, &next));
         next.timestamp = previous.timestamp;
