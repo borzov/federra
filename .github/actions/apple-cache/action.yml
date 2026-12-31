@@ -10,10 +10,6 @@ runs:
     - id: apple
       shell: bash
       run: |
-        rustc -Vv
-        swift --version
-        xcodebuild -version
-        xcrun --show-sdk-version
         echo "xcode=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
         echo "swiftpm=$HOME/Library/Caches/org.swift.swiftpm" >> "$GITHUB_OUTPUT"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
