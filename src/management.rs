@@ -397,6 +397,22 @@ impl Messenger {
         )
     }
 
+    fn open_managed_chat(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(c) = self
+            .rooms
+            .iter()
+            .find(|c| c.id == id && !c.invited && !c.space)
+            .cloned()
+        {
+            self.manager = Default::default();
+            self.panel = Panel::Chats;
+            self.open(c, w, cx);
+        } else {
+            self.error = Some(ChatError::MissingRoom);
+        }
+        cx.notify();
+    }
+
     pub(super) fn manage(
         &mut self,
         action: Manage,
@@ -456,20 +472,20 @@ impl Messenger {
             cx.notify();
             return;
         }
+        if let Manage::Direct { user } = action {
+            self.run(
+                w,
+                cx,
+                move || Ok((s.start_chat(user, None)?, s.cached_chats()?)),
+                |v, (id, rooms), w, cx| {
+                    v.replace_rooms(rooms);
+                    v.open_managed_chat(&id, w, cx);
+                },
+            );
+            return;
+        }
         if let Manage::Open { id } = action {
-            if let Some(c) = self
-                .rooms
-                .iter()
-                .find(|c| c.id == id && !c.invited && !c.space)
-                .cloned()
-            {
-                self.manager = Default::default();
-                self.panel = Panel::Chats;
-                self.open(c, w, cx);
-            } else {
-                self.error = Some(ChatError::MissingRoom);
-            }
-            cx.notify();
+            self.open_managed_chat(&id, w, cx);
             return;
         }
         let route = action.clone();
@@ -1613,7 +1629,9 @@ impl Messenger {
                         return;
                     }
                     v.manager.selected_row = Some(i);
-                    if item.prompt.is_none() && item.confirmation.is_none() {
+                    if matches!(item.action, Direct { .. })
+                        || (item.prompt.is_none() && item.confirmation.is_none())
+                    {
                         v.manage(item.action.clone(), String::new(), w, cx);
                     } else {
                         let field = item.prompt.clone().map(|hint| {
@@ -2033,6 +2051,59 @@ mod tests {
                     .as_deref(),
                 Some("@alex:bridge.test")
             );
+        });
+    }
+
+    #[test]
+    fn member_direct_action_skips_confirmation_and_closes_only_for_a_ready_chat() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let group = crate::view::tests::room();
+            let user = "@alex:example.org".to_string();
+            v.current = Some(group.clone());
+            v.panel = Panel::Manage;
+            let info = Choice {
+                member: None,
+                action: Manage::Info,
+                label: user.clone(),
+                prompt: None,
+                confirmation: None,
+            };
+            let direct = Choice {
+                action: Manage::Direct { user: user.clone() },
+                label: "Message".into(),
+                confirmation: Some("Confirm".into()),
+                ..info.clone()
+            };
+            v.manager.pages.push((
+                Manage::Member { id: group.id, user },
+                Management {
+                    title: "Alex".into(),
+                    rows: vec![info, direct],
+                },
+            ));
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click(("manage", 1usize), cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.manager.selected_row, Some(1));
+                assert!(v.manager.pending.is_none());
+                // Simulate the result of resolving the member's DM without a live session.
+                let mut direct = crate::view::tests::room();
+                direct.id = "!direct:example.org".into();
+                direct.direct = true;
+                v.open_managed_chat(&direct.id, w, cx);
+                assert!(v.chat_info_open() && v.panel == Panel::Manage);
+                v.rooms.push(direct.clone());
+                v.open_managed_chat(&direct.id, w, cx);
+                assert!(v.panel == Panel::Chats && v.manager.pages.is_empty());
+            });
         });
     }
 
