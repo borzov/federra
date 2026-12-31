@@ -3677,12 +3677,16 @@ impl Render for Messenger {
             },
         )
         .when(
-            (self.is_copied("toast-copy") || self.is_copied("toast-export"))
+            (self.is_copied("toast-copy")
+                || self.is_copied("toast-export")
+                || self.is_copied("toast-recovery"))
                 && self.manager.invite_sent.is_none()
                 && self.panel == Panel::Chats,
             |d| {
                 let label = if self.is_copied("toast-export") {
                     tr::chat_exported()
+                } else if self.is_copied("toast-recovery") {
+                    tr::key_accepted_decrypting_history_may_take_time()
                 } else {
                     tr::copy()
                 };

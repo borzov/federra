@@ -166,6 +166,46 @@ final class ConversationPresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsOpenRecoveryAfterDeferringAndRelaunchingWithoutAChat() async throws {
+        func secureField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField, field.isSecureTextEntry { return field }
+            for child in view.subviews {
+                if let field = secureField(in: child) { return field }
+            }
+            return nil
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; previous?.makeKey() }
+        let session = PreviewAccount(noHandle: .init())
+        let relaunched = PreviewAccount(noHandle: .init())
+        let prompt = BackupView(session: session, restoring: true, prompting: true)
+        let settings = KeySettings(session: session).recovery
+        let reopened = KeySettings(session: relaunched).recovery
+        XCTAssertFalse(settings.prompting)
+        XCTAssertFalse(reopened.prompting)
+        XCTAssertTrue(reopened.session === relaunched)
+        for recovery in [prompt, settings, reopened] {
+            let host = UIHostingController(rootView: NavigationStack { recovery })
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            for _ in 0..<20 {
+                if secureField(in: host.view) != nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let input = try XCTUnwrap(secureField(in: host.view))
+            XCTAssertEqual(input.text ?? "", "")
+            XCTAssertTrue(input.becomeFirstResponder())
+            input.insertText("fixture")
+            XCTAssertEqual(input.text, "fixture")
+            input.resignFirstResponder()
+            window.rootViewController = nil
+        }
+    }
+
+    @MainActor
     func testMentionFromActiveEditorReleasesKeyboard() async throws {
         struct Field: View {
             @State var draft = Draft()
@@ -314,6 +354,8 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Details", MessageDetails(session: session, room: chat.id, post: item, revision: 0, people: page.people, rooms: [chat]))
         try await capture("Pinned", NavigationStack { RoomPins(session: session, timeline: history, room: chat.id) })
         try await capture("Devices", NavigationStack { DevicesView(session: session) })
+        try await capture("RecoveryPrompt", NavigationStack { BackupView(session: session, restoring: true, prompting: true) })
+        try await capture("KeySettings", NavigationStack { Form { KeySettings(session: session) }.groupedScreen() })
         try await capture("Backup", NavigationStack { BackupView(session: session) })
         try await capture("Restore", NavigationStack { BackupView(session: session, restoring: true) })
         try await capture("Keys", NavigationStack { KeyFileView(session: session) })

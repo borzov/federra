@@ -124,6 +124,7 @@ struct Messenger {
     restored: bool,
     recovery: Entity<InputState>,
     key_passphrase: Entity<InputState>,
+    key_confirmation: Entity<InputState>,
     key_file_note: Option<String>,
     backup_draft: Option<Arc<element_native::BackupDraft>>,
     recovery_pending: bool,
@@ -292,20 +293,16 @@ impl Messenger {
                 .masked(true)
                 .placeholder(tr::key_file_passphrase())
         });
-        cx.subscribe_in(
-            &key_passphrase,
-            window,
-            |_, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
+        let key_confirmation = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr::repeat_key_password())
+        });
         let view = Self {
             pin,
             keyword_input,
             key_passphrase,
+            key_confirmation,
             key_file_note: None,
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -458,6 +455,8 @@ impl Messenger {
             &view.address,
             &view.group_name,
             &view.recovery,
+            &view.key_passphrase,
+            &view.key_confirmation,
         ] {
             Self::form_input(field, window, cx);
         }
@@ -468,6 +467,9 @@ impl Messenger {
         cx.subscribe_in(field, w, |v, source, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change)
                 && (*source == v.address
+                    || *source == v.recovery
+                    || *source == v.key_passphrase
+                    || *source == v.key_confirmation
                     || (*source == v.password && v.session.is_none())
                     || *source == v.group_name
                     || v.group_members.contains(source))
@@ -582,9 +584,13 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
+        let key = self.recovery.read(cx).value().to_string();
+        if key.trim().is_empty() {
+            return;
+        }
         self.clear_typing(cx);
         self.backup_note = None;
-        let key = self.recovery.read(cx).value().to_string();
+        self.clear_key_file(w, cx);
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.run(
@@ -599,6 +605,7 @@ impl Messenger {
                 v.show_recovery = false;
                 if v.panel == Panel::Recover {
                     v.panel = Panel::Chats;
+                    v.mark_copied("toast-recovery", cx);
                 } else if v.panel == Panel::Backup {
                     v.check_backup_status(w, cx);
                 }
@@ -723,9 +730,7 @@ impl Messenger {
         self.backup_draft = None;
         self.backup_status = None;
         self.backup_note = None;
-        self.key_file_note = None;
-        self.key_passphrase
-            .update(cx, |f, cx| f.set_value("", w, cx));
+        self.clear_key_file(w, cx);
         self.recovery_pending = false;
         self.recovery_deferred = false;
         self.show_recovery = false;

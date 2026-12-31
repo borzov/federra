@@ -151,6 +151,23 @@ struct AppearanceSettings: View {
     }
 }
 
+struct KeySettings: View {
+    let session: Session
+    var recovery: BackupView { BackupView(session: session, restoring: true) }
+
+    var body: some View {
+        NavigationLink { recovery } label: {
+            SettingsLabel(title: "Восстановить историю", icon: "key", color: .blue)
+        }
+        NavigationLink { BackupView(session: session) } label: {
+            SettingsLabel(title: "Резервная копия ключей", icon: "icloud.and.arrow.up", color: .orange)
+        }
+        NavigationLink { KeyFileView(session: session) } label: {
+            SettingsLabel(title: "Импорт и экспорт ключей", icon: "doc.badge.gearshape", color: .blue)
+        }
+    }
+}
+
 struct PrivacySettings: View {
     let session: Session
     @Bindable var privacy: ChatPrivacy
@@ -178,9 +195,7 @@ struct PrivacySettings: View {
                 NavigationLink { DevicesView(session: session) } label: {
                     SettingsLabel(title: "Устройства", icon: "checkmark.shield", color: .blue)
                 }
-                NavigationLink { KeyFileView(session: session) } label: {
-                    SettingsLabel(title: "Файл ключей E2EE", icon: "key", color: .blue)
-                }
+                KeySettings(session: session)
             }
         }.navigationTitle("Конфиденциальность").groupedScreen()
     }

@@ -4,17 +4,81 @@ import UniformTypeIdentifiers
 struct BackupView: View {
     let session: Session
     var restoring = false
+    var prompting = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var draft: BackupDraft?
     @State private var key = ""
-    @State private var busy = false
+    @State private var operation: Task<Void, Never>?
     @State private var status: String?
     @State private var failure: String?
 
+    private var busy: Bool { operation != nil }
+    private var canRestore: Bool { !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
     var body: some View {
+        Group {
+            if restoring { recoveryForm } else { backupForm }
+        }
+        .navigationTitle(restoring ? String(localized: "Восстановить историю") : String(localized: "Резервная копия"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(busy)
+        .interactiveDismissDisabled(busy)
+        .disabled(busy)
+        .toolbar {
+            if prompting && !busy && status == nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Позже") { dismiss() }
+                }
+            }
+        }
+        .onDisappear { operation?.cancel(); key = ""; draft = nil }
+    }
+
+    private var recoveryForm: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                SecurityMark(symbol: status == nil ? "key.fill" : "checkmark", color: status == nil ? .blue : .green)
+                if let status {
+                    Text(status).multilineTextAlignment(.center)
+                    Button("Готово") { dismiss() }.buttonStyle(PrimaryActionStyle())
+                } else if busy {
+                    ProgressView(String(localized: "Обмен с сервером…"))
+                } else {
+                    Text("Введите ключ восстановления Matrix, чтобы прочитать зашифрованные сообщения на этом устройстве.")
+                        .multilineTextAlignment(.center)
+                    SecureField("Ключ восстановления", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(restore)
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                    Button("Восстановить", action: restore)
+                        .buttonStyle(PrimaryActionStyle())
+                        .disabled(!canRestore)
+                    if prompting {
+                        Text("Позже откройте «Настройки» → «Восстановить историю».")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                }
+            }
+            .font(.callout).padding(.horizontal, 20).padding(.vertical, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func restore() {
+        guard canRestore else { return }
+        run(.restore(key))
+    }
+
+    private var backupForm: some View {
         Form {
-            SecurityMark(symbol: draft != nil ? "key.fill" : restoring ? "icloud.and.arrow.down" : "icloud.and.arrow.up")
+            SecurityMark(symbol: draft != nil ? "key.fill" : "icloud.and.arrow.up")
+                .listRowSeparator(.hidden)
             if let draft, !busy {
                 Section("Сохраните ключ") {
                     Text("Запишите ключ целиком и храните отдельно от устройства. Не отправляйте его в чат.")
@@ -37,37 +101,20 @@ struct BackupView: View {
                     Button("Назад", role: .cancel) { self.draft = nil; failure = nil }
                 }
             } else if !busy {
-                if restoring {
-                    Text("Введите ключ восстановления Matrix, чтобы прочитать зашифрованные сообщения на этом устройстве.")
-                } else {
-                    Section("Ключи комнат") {
-                        Text("Создайте первую зашифрованную копию ключей комнат на сервере Matrix.")
-                        Button { run(.prepare) } label: {
-                            SettingsLabel(title: "Создать резервную копию…", icon: "plus", color: .blue)
-                        }.buttonStyle(.plain)
-                        Button("Проверить загрузку ключей") { run(.check) }
-                    }
+                Section("Ключи комнат") {
+                    Text("Создайте первую зашифрованную копию ключей комнат на сервере Matrix.")
+                    Button { run(.prepare) } label: {
+                        SettingsLabel(title: "Создать резервную копию…", icon: "plus", color: .blue)
+                    }.buttonStyle(.plain)
+                    Button("Проверить загрузку ключей") { run(.check) }
                 }
-                Section {
-                    SecureField("Ключ восстановления", text: $key)
-                    Button(restoring ? String(localized: "Восстановить") : String(localized: "Восстановить или продолжить")) {
-                        run(.restore(key))
-                    }.primaryRow().disabled(key.isEmpty)
-                }
-                Section {
-                    NavigationLink { KeyFileView(session: session) } label: { SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue) }
-                }
+                NavigationLink("Восстановить историю") { BackupView(session: session, restoring: true) }
             }
             if busy { ProgressView(String(localized: "Обмен с сервером…")) }
             if let failure { Text(failure).foregroundStyle(.red) }
             if let status { Text(status) }
         }
-        .navigationTitle(restoring ? String(localized: "Восстановить историю") : String(localized: "Резервная копия"))
         .groupedScreen()
-        .navigationBarBackButtonHidden(busy)
-        .interactiveDismissDisabled(busy)
-        .disabled(busy)
-        .onDisappear { key = ""; draft = nil }
     }
 
     private enum Action: Sendable {
@@ -76,16 +123,17 @@ struct BackupView: View {
 
     private func run(_ action: Action) {
         guard !busy else { return }
-        busy = true
         status = nil
         failure = nil
         key = ""
-        Task {
-            defer { busy = false }
+        operation = Task {
+            defer { operation = nil }
             do {
                 switch action {
                 case .prepare:
-                    draft = try await Task.detached { [session] in try session.prepareBackup() }.value
+                    let prepared = try await Task.detached { [session] in try session.prepareBackup() }.value
+                    guard !Task.isCancelled else { return }
+                    draft = prepared
                 case .enable, .check:
                     if case let .enable(prepared) = action {
                         try await Task.detached { try prepared.enable() }.value
@@ -95,7 +143,6 @@ struct BackupView: View {
                     status = String(localized: "Загрузка доступных ключей завершена.")
                 case .restore(let recovery):
                     try await Task.detached { [session] in try session.recoverKeys(key: recovery) }.value
-                    if restoring { dismiss() }
                     status = String(localized: "Ключ принят. Расшифровка истории может занять время.")
                 }
             } catch ChatError.BackupExists {
@@ -117,11 +164,22 @@ struct BackupView: View {
     }
 }
 
+struct KeyFilePassword {
+    var password = ""
+    var confirmation = ""
+
+    var mismatch: Bool { !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8) }
+
+    func valid(export: Bool) -> Bool {
+        !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            (!export || (!confirmation.isEmpty && !mismatch))
+    }
+}
+
 struct KeyFileView: View {
     let session: Session
     @State private var export = true
-    @State private var password = ""
-    @State private var confirmation = ""
+    @State private var secret = KeyFilePassword()
     @State private var importing = false
     @State private var exporting = false
     @State private var operation: Task<Void, Never>?
@@ -129,31 +187,39 @@ struct KeyFileView: View {
 
     var body: some View {
         Form {
-            SecurityMark(symbol: "doc.badge.gearshape")
-            Section {
-                Picker("Файл ключей E2EE", selection: $export) {
-                    Text("Экспорт").tag(true)
-                    Text("Импорт").tag(false)
-                }.pickerStyle(.segmented)
-                SecureField("Парольная фраза для файла ключей", text: $password)
-                if export { SecureField("Повторите парольную фразу", text: $confirmation) }
-            } footer: {
-                Text("Экспортируйте или импортируйте зашифрованные ключи комнат в файл с защитой парольной фразой.")
+            VStack(spacing: 12) {
+                SecurityMark(symbol: "doc.badge.gearshape")
+                Text("Для импорта введите пароль от файла. Для экспорта придумайте пароль и повторите его.")
+                    .multilineTextAlignment(.center)
             }
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            Picker("Импорт и экспорт ключей", selection: $export) {
+                Text("Экспорт").tag(true)
+                Text("Импорт").tag(false)
+            }.pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            Section {
+                SecureField("Пароль файла", text: $secret.password)
+                if export { SecureField("Повторите пароль файла", text: $secret.confirmation) }
+            } footer: {
+                if export && secret.mismatch { Text("Пароли не совпадают.").foregroundStyle(.red) }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             if operation != nil {
                 ProgressView()
             } else {
-                Button(export ? String(localized: "Экспорт ключей…") : String(localized: "Импорт ключей…")) {
+                Button(export ? String(localized: "Экспорт ключей…") : String(localized: "Выбрать файл…")) {
                     message = nil
                     if export { run(file: nil) } else { importing = true }
                 }
                 .primaryRow()
-                .disabled(password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          (export && !password.utf8.elementsEqual(confirmation.utf8)))
+                .disabled(!secret.valid(export: export))
             }
             if let message { Text(message) }
         }
-        .navigationTitle("Файл ключей E2EE")
+        .navigationTitle("Импорт и экспорт ключей")
         .groupedScreen()
         .disabled(operation != nil)
         .navigationBarBackButtonHidden(operation != nil)
@@ -171,19 +237,19 @@ struct KeyFileView: View {
                 run(file: file)
             } else {
                 reset()
-                message = String(localized: "Проверьте файл ключей и парольную фразу.")
+                message = String(localized: "Проверьте файл ключей и пароль от него.")
             }
         } onCancellation: { reset() }
     }
 
     private func reset() {
-        password = ""
-        confirmation = ""
+        secret = KeyFilePassword()
         message = nil
     }
 
     private func run(file: URL?) {
-        let secret = password
+        guard operation == nil, secret.valid(export: file == nil) else { return }
+        let secret = self.secret.password
         reset()
         operation = Task {
             defer { operation = nil }
@@ -207,8 +273,10 @@ struct KeyFileView: View {
             } catch ChatError.AttachmentSize {
                 message = String(localized: "Вложение превышает 25 МиБ.")
             } catch {
+                guard !Task.isCancelled else { return }
+                if export { KeyFilePicker.cleanUp() }
                 message = export ? String(localized: "Не удалось сохранить файл.")
-                                 : String(localized: "Проверьте файл ключей и парольную фразу.")
+                                 : String(localized: "Проверьте файл ключей и пароль от него.")
             }
         }
     }

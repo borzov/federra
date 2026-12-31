@@ -304,12 +304,7 @@ struct Inbox: View {
                                 }.disabled(busy)
                                 Section {
                                     NavigationLink { DevicesView(session: session) } label: { SettingsLabel(title: "Устройства", icon: "desktopcomputer", color: .purple) }
-                                    NavigationLink { BackupView(session: session) } label: {
-                                        SettingsLabel(title: "Резервная копия ключей", icon: "key", color: .orange)
-                                    }
-                                    NavigationLink { KeyFileView(session: session) } label: {
-                                        SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue)
-                                    }
+                                    KeySettings(session: session)
                                 }.disabled(busy)
                                 Section {
                                     LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
@@ -480,12 +475,8 @@ struct Inbox: View {
         .sheet(isPresented: $showRecovery) {
             if let session {
                 NavigationStack {
-                    BackupView(session: session, restoring: true)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Позже") { showRecovery = false }
-                            }
-                        }
+                    BackupView(session: session, restoring: true, prompting: true)
+                        .id(ObjectIdentifier(session))
                 }
             }
         }
