@@ -757,6 +757,7 @@ impl Session {
                             .map(|name| name.to_string())
                             .unwrap_or_else(|_| id.clone()),
                     );
+                    let mut latest_call = None;
                     let preview = if room.state() == matrix_sdk::RoomState::Joined
                         && let Some(cache) = self.client.event_cache()
                         && let Ok((events, _)) = cache.room(room.room_id()).await
@@ -764,13 +765,17 @@ impl Session {
                         let mut edits = edits::Edits::new(&blocked);
                         events
                             .rfind_map_event_in_memory_by(|event| {
-                                edits.cached(
-                                    edits::CachedEvent::read(
-                                        event,
-                                        room.encryption_state().is_encrypted(),
-                                    )?,
-                                    me,
-                                )
+                                let item = edits::CachedEvent::read(
+                                    event,
+                                    room.encryption_state().is_encrypted(),
+                                )?;
+                                if latest_call.is_none()
+                                    && !edits.blocked(item.event.sender())
+                                    && timeline::call_receipt(&item.event, me)
+                                {
+                                    latest_call = Some(item.event.event_id().to_string());
+                                }
+                                edits.cached(item, me)
                             })
                             .await
                             .ok()
@@ -795,7 +800,8 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
-                    let latest_event = preview.as_ref().map(|p| p.id.clone());
+                    let latest_event =
+                        latest_call.or_else(|| preview.as_ref().map(|p| p.id.clone()));
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
                             .chat_preview(&p.preview_text())

@@ -167,11 +167,7 @@ impl Messenger {
                 }
             }
             Read | MarkRead(_) => {
-                self.read_target = self
-                    .posts
-                    .iter()
-                    .rfind(|p| p.system.is_none())
-                    .map(|p| p.id.clone());
+                self.read_target = self.receipt_target().map(|(_, id)| id.to_owned());
                 if let MarkRead(private) = *command
                     && self.read_target.is_some()
                 {

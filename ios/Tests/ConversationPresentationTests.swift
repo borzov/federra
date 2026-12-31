@@ -152,7 +152,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
         let people = RoomPeople(readers: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
                                 joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
                                 trust: RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
-        return History(people: people, posts: posts, firstUnread: nil, pending: [], hasOlder: !older, canPin: false,
+        return History(people: people, posts: posts, firstUnread: nil, callEnd: nil, pending: [], hasOlder: !older, canPin: false,
                        pinCount: 0, pinnedIds: [], pinnedPosts: [], pinnedRemote: [])
     }
 }

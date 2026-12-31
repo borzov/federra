@@ -93,6 +93,11 @@ struct MessageLayout {
 }
 
 extension Post {
+    var acceptsReadReceipt: Bool {
+        if case .membership = system { return false }
+        return true
+    }
+
     func readBy(_ readers: [String]) -> ArraySlice<String> {
         readers.prefix(Int(clamping: readerCount))
     }
@@ -408,8 +413,9 @@ struct ChatActivity {
     var canPublish: Bool { canNavigate && online }
 
     func readTarget(posts: [Post], firstUnread: String?, unread: UInt64, marked: Bool,
-                    latest: String?, visible: String?) -> String? {
-        guard canPublish, !marked, let last = posts.last(where: { $0.system == nil })?.id, last == latest, last == visible else { return nil }
+                    latest: String?, visible: String?, callEnd: String? = nil) -> String? {
+        guard canPublish, !marked, let last = posts.last(where: \.acceptsReadReceipt)?.id,
+              last == visible, (callEnd ?? last) == latest else { return nil }
         let start: Int
         if let firstUnread {
             guard let index = posts.firstIndex(where: { $0.id == firstUnread }) else { return nil }
@@ -418,7 +424,7 @@ struct ChatActivity {
             guard unread > 0 else { return nil }
             start = 0
         }
-        return posts[start...].contains(where: \.undecrypted) ? nil : last
+        return posts[start...].contains(where: \.undecrypted) ? nil : latest
     }
 }
 

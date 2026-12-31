@@ -59,7 +59,11 @@ impl Session {
                 .map_err(|_| ChatError::Storage)?;
             let latest = cache
                 .rfind_map_event_in_memory_by(|event| {
-                    post(event.raw().deserialize().ok()?, me).map(|p| p.id)
+                    let event = event.raw().deserialize().ok()?;
+                    if timeline::call_receipt(&event, me) {
+                        return Some(event.event_id().to_string());
+                    }
+                    post(event, me).map(|p| p.id)
                 })
                 .await
                 .map_err(|_| ChatError::Storage)?;
@@ -313,6 +317,107 @@ mod tests {
             assert_eq!(page.posts[1].reader_count, 1);
             assert_eq!(page.posts[2].reader_count, 0);
         });
+    }
+
+    #[test]
+    fn call_receipts_cover_the_hidden_end_but_never_a_newer_message() {
+        let runtime = shared_runtime().unwrap();
+        let (server, client, id) = runtime.block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room = server.sync_default_joined_room(&client).await;
+            (server, client, room.room_id().to_string())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let entry =
+            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let session = Session {
+            runtime,
+            client,
+            drafts: Default::default(),
+            feed: Default::default(),
+            store: store::Store::lock(dir.path().into(), entry).unwrap(),
+        };
+        let sync = |event: &str, kind: &str, content: serde_json::Value| {
+            session.runtime.block_on(async {
+                let _sync = server
+                    .mock_sync()
+                    .ok_json(json!({"next_batch":event,"rooms":{"join":{
+                        (&id):{"timeline":{"events":[{
+                            "type":kind,"event_id":event,"sender":"@reader:localhost",
+                            "origin_server_ts":123,"content":content
+                        }]}}
+                    }}}))
+                    .mount_as_scoped()
+                    .await;
+                session
+                    .client
+                    .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+                    .await
+                    .unwrap();
+            });
+        };
+        let message = json!({"msgtype":"m.text","body":"text"});
+        sync("$text", "m.room.message", message.clone());
+        sync(
+            "$ring",
+            "m.rtc.notification",
+            json!({"sender_ts":123,"lifetime":60000,"notification_type":"ring"}),
+        );
+        let read =
+            |event: &str| session.mark_read(id.clone(), event.into(), ReadVisibility::Private);
+        session.runtime.block_on(async {
+            for target in [event_id!("$ring"), event_id!("$end")] {
+                server
+                    .mock_send_receipt(SendType::ReadPrivate)
+                    .match_event_id(target)
+                    .ok()
+                    .expect(1)
+                    .mount()
+                    .await;
+            }
+            server
+                .mock_send_receipt(SendType::Read)
+                .ok()
+                .expect(0)
+                .mount()
+                .await;
+        });
+        assert!(matches!(read("$text"), Err(ChatError::Receipt)));
+        read("$ring").unwrap();
+        sync("$end", "org.federra.rtc.leave", json!({"id":"session"}));
+        let chat = session
+            .cached_chats()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap();
+        assert_eq!(chat.latest_event.as_deref(), Some("$end"));
+        assert_eq!(chat.preview.as_deref(), Some("text"));
+        let load = |limit| {
+            session
+                .runtime
+                .block_on(timeline::read(
+                    &session.client,
+                    &id,
+                    limit,
+                    false,
+                    None,
+                    &mut Default::default(),
+                ))
+                .unwrap()
+        };
+        for limit in [1, 50] {
+            let page = load(limit);
+            assert_eq!(page.posts.last().unwrap().id, "$ring");
+            assert_eq!(page.call_end.as_deref(), Some("$end"));
+        }
+        assert!(matches!(read("$ring"), Err(ChatError::Receipt)));
+        read("$end").unwrap();
+        sync("$new", "m.room.message", message);
+        assert!(matches!(read("$end"), Err(ChatError::Receipt)));
+        assert!(load(50).call_end.is_none());
+        session.runtime.block_on(server.verify_and_reset());
     }
 
     #[test]

@@ -159,7 +159,7 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(MessageBatch(posts: timeline, selected: ids).canForward)
     }
 
-    func testSystemRowBreaksGroupsAndDoesNotAdvanceReadReceipts() {
+    func testCallReceiptRequiresVisibleInvitationAndTracksHiddenEnd() {
         let message = post("text", 100)
         var call = post("ring", 101)
         call.system = .call
@@ -169,7 +169,11 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(UnreadJump(posts: posts, first: "text", badge: 1, hasOlder: false)?.count, 1)
         let activity = ChatActivity(active: true, locked: false, online: true, searching: false, covered: false)
         XCTAssertNil(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "text", visible: "ring"))
-        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "text", visible: "text"), "text")
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "ring", visible: "text"))
+        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: nil, unread: 1, marked: false, latest: "ring", visible: "ring"), "ring")
+        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: nil, unread: 2, marked: false, latest: "end", visible: "ring", callEnd: "end"), "end")
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: nil, unread: 2, marked: false, latest: "new", visible: "ring", callEnd: "end"))
+        XCTAssertNil(activity.readTarget(posts: [], firstUnread: nil, unread: 2, marked: false, latest: "end", visible: nil, callEnd: "end"))
     }
 
     func testMessageGroupsUseLocalDaysAndStrictInterval() {

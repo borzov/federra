@@ -165,6 +165,7 @@ struct Messenger {
     first_unread: Option<Unread>,
     read_target: Option<String>,
     auto_read: Option<String>,
+    call_end: Option<String>,
     typing_sent: Option<(String, std::time::Instant)>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
@@ -383,6 +384,7 @@ impl Messenger {
             first_unread: None,
             read_target: None,
             auto_read: None,
+            call_end: None,
             typing_sent: None,
             pins: Default::default(),
             forward: None,
@@ -743,6 +745,7 @@ impl Messenger {
         self.first_unread = None;
         self.read_target = None;
         self.auto_read = None;
+        self.call_end = None;
         self.pins = Default::default();
         self.forward = None;
         self.editing = None;
@@ -925,6 +928,7 @@ impl Messenger {
         }
         self.people = page.people;
         self.first_unread = unread;
+        self.call_end = page.call_end;
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
@@ -1155,6 +1159,7 @@ impl Messenger {
             self.motion = Default::default();
             self.people = Default::default();
             self.first_unread = None;
+            self.call_end = None;
             self.pins = Default::default();
             self.posts.clear();
             self.pending.clear();

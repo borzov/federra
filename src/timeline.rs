@@ -111,6 +111,29 @@ fn system_post(
     })
 }
 
+// The homeserver can count encrypted hangups as new messages. Keep their
+// exact IDs for receipts without showing a second row for the same call.
+fn call_end(event: &AnySyncTimelineEvent) -> bool {
+    matches!(event, AnySyncTimelineEvent::MessageLike(_))
+        && !event.is_redacted()
+        && matches!(
+            event.event_type().to_string().as_str(),
+            "org.federra.rtc.leave" | "m.rtc.decline" | "m.call.hangup" | "m.call.reject"
+        )
+}
+
+pub(super) fn call_receipt(event: &AnySyncTimelineEvent, me: &UserId) -> bool {
+    matches!(event, AnySyncTimelineEvent::MessageLike(_))
+        && (call_end(event)
+            || system_post(
+                event,
+                me,
+                MessageProtection::Plain,
+                &edits::Edits::default(),
+            )
+            .is_some())
+}
+
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
@@ -128,6 +151,7 @@ pub struct History {
     pub people: RoomPeople,
     pub posts: Vec<Post>,
     pub first_unread: Option<String>,
+    pub call_end: Option<String>,
     pub pending: Vec<PendingMessage>,
     pub has_older: bool,
     pub can_pin: bool,
@@ -279,6 +303,8 @@ async fn snapshot(
         own.extend(receipts::own_receipts(room, me, thread).await);
     }
     let mut newer = None;
+    let mut trailing_end = None;
+    let mut at_tail = true;
     let mut receipts = receipts::Boundaries::load(room, me).await;
     let mut polls = polls::Polls::default();
     let mut reactions = reactions::Reactions::default();
@@ -303,6 +329,10 @@ async fn snapshot(
             if edits.blocked(event.sender()) {
                 return None;
             }
+            if at_tail && call_end(&event) {
+                trailing_end = Some(id.to_string());
+                at_tail = false;
+            }
             reactions.collect(&event);
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
@@ -316,6 +346,9 @@ async fn snapshot(
                 item.reactions = reactions.take(&item.id, me);
                 item
             };
+            if !matches!(item.system, Some(SystemEvent::Membership { .. })) {
+                at_tail = false;
+            }
             if required {
                 limit = limit.max(posts.len() + 1);
             }
@@ -390,6 +423,7 @@ async fn snapshot(
                 ..Default::default()
             },
             first_unread,
+            call_end: trailing_end,
             posts,
             has_older,
             can_pin: pins::allowed(room, me).await,

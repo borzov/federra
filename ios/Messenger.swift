@@ -1594,9 +1594,9 @@ struct Conversation: View {
 
     private var readTargetID: String? {
         guard privacy.available, let chat = rooms.first(where: { $0.id == room.id }),
-              visibleBottom == posts.last?.id, visibleTail != lastRead else { return nil }
+              visibleBottom == posts.last?.id, chat.latestEvent != lastRead else { return nil }
         return activity.readTarget(posts: posts, firstUnread: firstUnread, unread: chat.unread,
-                                   marked: chat.markedUnread, latest: chat.latestEvent, visible: visibleTail)
+                                   marked: chat.markedUnread, latest: chat.latestEvent, visible: visibleTail, callEnd: history?.callEnd)
     }
 
     private var canType: Bool {
@@ -1648,7 +1648,7 @@ struct Conversation: View {
                         }
                     }
                     let snapshot = posts
-                    let lastMessage = snapshot.last(where: { $0.system == nil })?.id
+                    let lastMessage = snapshot.last(where: \.acceptsReadReceipt)?.id
                     ForEach(loaded?.rows ?? [], id: \.id) { index, _ in
                         let post = snapshot[index]
                         let unread = post.id == firstUnread
@@ -1996,9 +1996,9 @@ struct Conversation: View {
             }.disabled(!online || calls.recording || calls.starting || calls.info != nil)
         }
         Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
-            readTarget = posts.last(where: { $0.system == nil })?.id
+            readTarget = history?.callEnd ?? posts.last(where: \.acceptsReadReceipt)?.id
             confirmRead = readTarget != nil
-        }.disabled(!posts.contains(where: { $0.system == nil }) || sending)
+        }.disabled(!posts.contains(where: \.acceptsReadReceipt) || sending)
         Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
             .disabled(sending || history == nil)
     }

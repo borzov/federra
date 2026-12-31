@@ -57,6 +57,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Clear unread call invitations and hangups at the visible end of a chat on Mac and iPhone without advancing past new messages.
 - Audit macOS notification icons and refresh stale registrations of archived copies without deleting apps.
 - On iPhone, find history recovery, backups and key file transfer together under Settings → Encryption.
 - Center the iPhone startup indicator and respect Reduce Motion while opening chats.

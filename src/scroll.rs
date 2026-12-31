@@ -92,6 +92,7 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
     History {
         people: Default::default(),
         first_unread: None,
+        call_end: None,
         posts,
         has_older,
         can_pin: false,
