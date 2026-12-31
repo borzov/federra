@@ -892,6 +892,7 @@
   "reaction": "表情回应",
   "reaction_privacy_note": "服务器可以看到表情回应和消息 ID。",
   "read": "已读",
+  "wrote_later": "随后发言",
   "read_by": "已读成员",
   "read_up_to_here": "已读到这里",
   "reading_position": "阅读位置",

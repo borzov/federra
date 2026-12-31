@@ -30,7 +30,7 @@ final class ConversationTests: XCTestCase {
 
     private func post(_ id: String, _ ms: UInt64, _ sender: String = "a") -> Post {
         Post(system: nil, protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
-             seen: false, readers: [], readerCount: 0, pinned: false, edited: false, reactions: [],
+             seen: false, readers: [], readerCount: 0, activityCount: 0, pinned: false, edited: false, reactions: [],
              editable: false, forwardable: false, media: nil, durationMs: nil, coordinates: nil,
              filename: nil, fileSize: nil, timestamp: ms, replyTo: nil, threadRoot: nil,
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
@@ -208,6 +208,8 @@ final class ConversationTests: XCTestCase {
         item.mine = true
         item.readerCount = 20
         XCTAssertEqual(Array(item.readBy(readers)), Array(readers.prefix(20)))
+        item.activityCount = 21
+        XCTAssertEqual(item.wroteLater(readers, readers: readers), [readers[20]])
         item.readerCount = 0
         XCTAssertTrue(item.readBy(readers).isEmpty)
     }

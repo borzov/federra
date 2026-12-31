@@ -138,6 +138,8 @@ pub(super) fn call_receipt(event: &AnySyncTimelineEvent, me: &UserId) -> bool {
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
     pub readers: Vec<String>,
+    /// Group activity also includes people who wrote later without a public receipt.
+    pub activity: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
     pub direct_peer: Option<String>,
@@ -367,7 +369,7 @@ async fn snapshot(
         })
         .await
         .map_err(|_| ChatError::Storage)?;
-    let readers = receipts.apply(room, me, &mut posts).await;
+    let (readers, activity) = receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
             .iter()
@@ -420,6 +422,7 @@ async fn snapshot(
         History {
             people: RoomPeople {
                 readers,
+                activity,
                 ..Default::default()
             },
             first_unread,

@@ -411,6 +411,7 @@
     "reaction": "Реакция",
     "reaction_privacy_note": "Сервер видит реакцию и ID сообщения.",
     "read": "Прочитано",
+    "wrote_later": "Написали позже",
     "read_by": "Прочитали",
     "recipient": "Получатель",
     "record_voice_message": "Записать голосовое",

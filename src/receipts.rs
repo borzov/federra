@@ -200,9 +200,14 @@ impl Boundaries {
         }
     }
 
-    pub(super) async fn apply(self, room: &Room, me: &UserId, posts: &mut [Post]) -> Vec<String> {
+    pub(super) async fn apply(
+        self,
+        room: &Room,
+        me: &UserId,
+        posts: &mut [Post],
+    ) -> (Vec<String>, Vec<String>) {
         let Some(oldest) = posts.iter().rposition(|p| p.system.is_none() && p.mine) else {
-            return Vec::new();
+            return Default::default();
         };
         let found = match self {
             Self::Users { found, .. } => found,
@@ -233,23 +238,48 @@ impl Boundaries {
         let mut found = found.into_iter().peekable();
         let mut seen = std::collections::HashSet::new();
         let mut readers = Vec::new();
-        for (index, post) in posts
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, p)| p.system.is_none() && p.mine)
-        {
+        let group = room.joined_members_count() > 2 && room.direct_targets_length() == 0;
+        let mut active = std::collections::HashSet::new();
+        let mut activity = Vec::new();
+        for (index, post) in posts.iter_mut().enumerate() {
+            if post.system.is_some() {
+                continue;
+            }
+            if !post.mine {
+                // An ordinary message is evidence of activity, never a public read.
+                if group
+                    && post.thread_root.is_none()
+                    && !post.undecrypted
+                    && matches!(
+                        post.protection,
+                        MessageProtection::Plain
+                            | MessageProtection::Verified
+                            | MessageProtection::Signed
+                    )
+                    && active.insert(post.sender.clone())
+                {
+                    activity.push(post.sender.clone());
+                }
+                continue;
+            }
             while found.peek().is_some_and(|(at, _)| *at <= index) {
                 let (_, id) = found.next().unwrap();
                 if seen.insert(id.clone()) {
+                    if group && active.insert(id.clone()) {
+                        activity.push(id.clone());
+                    }
                     readers.push(id);
                 }
+            }
+            if post.thread_root.is_none() {
+                post.activity_count = activity.len() as u64;
             }
             post.seen = !readers.is_empty();
             post.reader_count = readers.len() as u64;
             // Keep the per-message preview bounded. Full lists share one prefix per page.
             post.readers = readers.iter().take(16).cloned().collect();
         }
-        readers
+        (readers, activity)
     }
 }
 
@@ -316,6 +346,33 @@ mod tests {
             assert_eq!(page.posts[0].readers.len(), 16);
             assert_eq!(page.posts[1].reader_count, 1);
             assert_eq!(page.posts[2].reader_count, 0);
+        });
+    }
+
+    #[test]
+    fn group_activity_distinguishes_later_senders_from_confirmed_readers() {
+        Runtime::new().unwrap().block_on(async {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room = server.sync_default_joined_room(&client).await;
+            let me = client.user_id().unwrap().as_str();
+            let events = [("$sent",me), ("$reply","@b:test"), ("$again","@b:test"), ("$latest",me)]
+                .map(|(id,sender)| json!({"type":"m.room.message","event_id":id,"sender":sender,
+                    "origin_server_ts":123,"content":{"body":"test","msgtype":"m.text"}}));
+            server.mock_sync().ok_json(json!({"next_batch":"activity","rooms":{"join":{
+                (room.room_id().as_str()):{"summary":{"m.joined_member_count":3},
+                  "timeline":{"events":events},"ephemeral":{"events":[{"type":"m.receipt","content":{
+                    "$sent":{"m.read":{"@a:test":{"ts":124}}}
+                  }}]}}
+            }}})).mount().await;
+            client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
+            let page = timeline::read(&client, room.room_id().as_str(), 50, false, None, &mut Default::default()).await.unwrap();
+            assert_eq!(page.people.readers, ["@a:test"]);
+            assert_eq!(page.people.activity, ["@b:test","@a:test"]);
+            assert_eq!(page.posts[0].reader_count, 1);
+            assert_eq!(page.posts[0].activity_count, 2);
+            assert_eq!(page.posts[3].activity_count, 0);
+            assert!(!page.posts[3].seen);
         });
     }
 

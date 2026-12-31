@@ -1797,7 +1797,15 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let post = &self.posts[i];
-        let count = post.reader_count as usize;
+        // Keep delivery checks tied to public receipts. Avatars can also
+        // show who wrote later, explicitly labelled in the popover.
+        let activity = checks.is_none() && post.activity_count > 0;
+        let count = if activity {
+            post.activity_count
+        } else {
+            post.reader_count
+        } as usize;
+        let mixed = activity && post.activity_count > post.reader_count;
         let chat = self
             .current
             .as_ref()
@@ -1807,12 +1815,17 @@ impl Messenger {
         let start = if boundary {
             self.posts[i + 1..]
                 .iter()
-                .find(|p| p.mine)
-                .map_or(0, |p| p.reader_count as usize)
+                .find(|p| p.mine && p.system.is_none() && p.thread_root.is_none())
+                .map_or(0, |p| if activity { p.activity_count } else { p.reader_count } as usize)
         } else {
             0
         };
-        let readers = self.people.readers.get(start..count)?;
+        let people = if activity {
+            &self.people.activity
+        } else {
+            &self.people.readers
+        };
+        let readers = people.get(start..count)?;
         let count = readers.len();
         let visible = if self.appearance.readers == Readers::Inline {
             1
@@ -1865,7 +1878,9 @@ impl Messenger {
         let (focus, scroll, bounds) = state.read(cx).clone();
         let title = format!(
             "{} · {count}",
-            if boundary {
+            if mixed {
+                tr::activity()
+            } else if boundary {
                 tr::read_up_to_here()
             } else {
                 tr::read_by()
@@ -1882,7 +1897,19 @@ impl Messenger {
                 cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|index| {
-                            let user = v.people.readers.get(start + index)?;
+                            let people = if activity {
+                                &v.people.activity
+                            } else {
+                                &v.people.readers
+                            };
+                            let user = people.get(start + index)?;
+                            let later = mixed
+                                && !v
+                                    .people
+                                    .readers
+                                    .iter()
+                                    .take(v.posts.get(i)?.reader_count as usize)
+                                    .any(|id| id == user);
                             let name = v.sender_name(user);
                             let full = (name.chars().count() > 23 || user.chars().count() > 30)
                                 .then(|| format!("{name} · {user}"));
@@ -1921,7 +1948,11 @@ impl Messenger {
                                                     .truncate()
                                                     .text_size(px(11.))
                                                     .text_color(tone(0x536980))
-                                                    .child(user.clone()),
+                                                    .child(if later {
+                                                        format!("{} · {user}", tr::wrote_later())
+                                                    } else {
+                                                        user.clone()
+                                                    }),
                                             ),
                                     )
                                     .when_some(full, |d, full| {
@@ -3892,7 +3923,10 @@ pub(crate) mod tests {
             v.current = Some(room());
             let mut history = crate::scroll::page(0..4, false);
             history.people.readers = (0..3).map(|i| format!("@reader{i}:test")).collect();
+            history.people.activity = history.people.readers.clone();
+            history.people.activity.push("@later:test".into());
             for (post, count) in history.posts.iter_mut().zip([3, 0, 3, 1]) {
+                post.activity_count = if count == 3 { 4 } else { count };
                 post.mine = count > 0;
                 post.seen = post.mine;
                 post.reader_count = count;
@@ -3926,13 +3960,14 @@ pub(crate) mod tests {
             }
             w.hover(("reader-boundary", 2usize), cx);
             w.render_frame(cx);
-            assert!(w.try_find(("reader", 1usize)).is_some());
-            assert!(w.try_find(("reader", 2usize)).is_none());
+            assert!(w.try_find(("reader", 2usize)).is_some());
+            assert!(w.try_find(("reader", 3usize)).is_none());
             w.press("escape", cx);
             w.render_frame(cx);
             w.hover(("readers", 2usize), cx);
             w.render_frame(cx);
             assert!(w.try_find(("reader", 2usize)).is_some());
+            assert!(w.try_find(("reader", 3usize)).is_none());
         });
     }
 

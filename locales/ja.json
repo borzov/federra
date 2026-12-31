@@ -892,6 +892,7 @@
   "reaction": "リアクション",
   "reaction_privacy_note": "サーバーにはリアクションとメッセージIDが表示されます。",
   "read": "既読",
+  "wrote_later": "その後に投稿",
   "read_by": "既読者",
   "read_up_to_here": "ここまで既読",
   "reading_position": "既読位置",

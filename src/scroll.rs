@@ -70,6 +70,7 @@ pub(crate) fn page(ids: impl IntoIterator<Item = usize>, has_older: bool) -> His
             seen: false,
             readers: Vec::new(),
             reader_count: 0,
+            activity_count: 0,
             pinned: false,
             edited: false,
             reactions: Vec::new(),

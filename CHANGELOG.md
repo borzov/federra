@@ -57,6 +57,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Show later group senders alongside confirmed readers without inferring a public read receipt.
 - Open a direct conversation from a member profile in one click on desktop and close the profile when the chat is ready.
 - Clear unread call invitations and hangups at the visible end of a chat on Mac and iPhone without advancing past new messages.
 - Audit macOS notification icons and refresh stale registrations of archived copies without deleting apps.

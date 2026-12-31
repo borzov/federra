@@ -101,6 +101,12 @@ extension Post {
     func readBy(_ readers: [String]) -> ArraySlice<String> {
         readers.prefix(Int(clamping: readerCount))
     }
+
+    func wroteLater(_ activity: [String], readers: [String]) -> [String] {
+        guard activityCount > readerCount else { return [] }
+        let confirmed = Set(readBy(readers))
+        return activity.prefix(Int(clamping: activityCount)).filter { !confirmed.contains($0) }
+    }
 }
 
 struct ReaderList: View {
@@ -112,12 +118,27 @@ struct ReaderList: View {
 
     var body: some View {
         NavigationStack {
-            List(post.readBy(people?.readers ?? []), id: \.self) { id in
-                PersonRow(session: session, room: room, id: id, name: people?.names[id] ?? id)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+            let readers = people?.readers ?? []
+            let later = post.wroteLater(people?.activity ?? [], readers: readers)
+            List {
+                if later.isEmpty {
+                    rows(post.readBy(readers))
+                } else {
+                    if post.readerCount > 0 {
+                        Section("Прочитали") { rows(post.readBy(readers)) }
+                    }
+                    Section("Написали позже") { rows(later[...]) }
+                }
             }
-            .navigationTitle("Прочитали").groupedScreen()
+            .navigationTitle(later.isEmpty ? String(localized: "Прочитали") : String(localized: "Активность")).groupedScreen()
             .toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+
+    private func rows(_ ids: ArraySlice<String>) -> some View {
+        ForEach(ids, id: \.self) { id in
+            PersonRow(session: session, room: room, id: id, name: people?.names[id] ?? id)
+                .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
         }
     }
 }
@@ -139,19 +160,19 @@ struct MessageStatus: View {
             post.keySourceBadge
             Text(date, style: .time)
             if post.mine {
-                if post.seen && readers {
+                if (post.seen || post.activityCount > 0) && readers {
                     Button {
                         showingReaders = true
                     } label: {
                         HStack(spacing: -6) {
                             Image(systemName: "checkmark")
-                            Image(systemName: "checkmark")
+                            if post.seen { Image(systemName: "checkmark") }
                         }
                         .padding(10).contentShape(Rectangle()).padding(-10)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Прочитали")
-                    .accessibilityValue(String(post.readerCount))
+                    .accessibilityLabel(post.activityCount > post.readerCount ? Text("Активность") : Text("Прочитали"))
+                    .accessibilityValue(String(max(post.readerCount, post.activityCount)))
                     .sheet(isPresented: $showingReaders) {
                         ReaderList(session: session, room: room, post: post, people: people)
                             .presentationDetents([.medium, .large])

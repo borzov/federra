@@ -892,6 +892,7 @@
   "reaction": "Réaction",
   "reaction_privacy_note": "Le serveur voit la réaction et l’identifiant du message.",
   "read": "Lu",
+  "wrote_later": "Ont écrit plus tard",
   "read_by": "Lu par",
   "read_up_to_here": "Lu jusqu’ici",
   "reading_position": "Position de lecture",

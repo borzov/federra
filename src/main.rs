@@ -982,7 +982,7 @@ impl Messenger {
             && !page
                 .posts
                 .iter()
-                .any(|post| &post.id == id && post.reader_count > 0)
+                .any(|post| &post.id == id && (post.reader_count > 0 || post.activity_count > 0))
         {
             self.reader_list = None;
         }

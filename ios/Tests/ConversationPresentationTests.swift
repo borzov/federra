@@ -142,14 +142,14 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
             let photo = index == (direct ? 3 : 5)
             let reactions = photo && !direct ? [Reaction(key: "❤️", count: 3, mine: false)] : []
             return Post(system: nil, protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
-                 body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, pinned: false,
+                 body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, activityCount: 0, pinned: false,
                  edited: false, reactions: reactions, editable: false, forwardable: true, media: photo ? .photo : nil,
                  durationMs: nil, coordinates: nil, filename: photo ? "lake.jpg" : nil, fileSize: nil,
                  timestamp: UInt64(morning + Double(minute * 60)) * 1000,
                  replyTo: index == lines.count - 2 ? (direct ? "5" : "4") : nil, threadRoot: nil, threadReplies: 0,
                  threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
         }
-        let people = RoomPeople(readers: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
+        let people = RoomPeople(readers: [], activity: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
                                 joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
                                 trust: RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
         return History(people: people, posts: posts, firstUnread: nil, callEnd: nil, pending: [], hasOlder: !older, canPin: false,

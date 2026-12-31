@@ -328,6 +328,7 @@ mod paste_tests {
             mentions_me: false,
             readers: Vec::new(),
             reader_count: 0,
+            activity_count: 0,
         };
         let txt = super::format_chat_export(
             "Team / Chat",
