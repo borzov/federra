@@ -13,6 +13,8 @@ struct BackupView: View {
     @State private var status: String?
     @State private var failure: String?
 
+    var recovery: BackupView { BackupView(session: session, restoring: true) }
+
     private var busy: Bool { operation != nil }
     private var canRestore: Bool { !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -20,7 +22,7 @@ struct BackupView: View {
         Group {
             if restoring { recoveryForm } else { backupForm }
         }
-        .navigationTitle(restoring ? String(localized: "Восстановить историю") : String(localized: "Резервная копия"))
+        .navigationTitle(restoring ? String(localized: "Восстановить историю") : String(localized: "Шифрование"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy)
         .interactiveDismissDisabled(busy)
@@ -59,7 +61,7 @@ struct BackupView: View {
                         .buttonStyle(PrimaryActionStyle())
                         .disabled(!canRestore)
                     if prompting {
-                        Text("Позже откройте «Настройки» → «Восстановить историю».")
+                        Text("Позже откройте «Настройки» → «Шифрование» → «Восстановить историю».")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }
@@ -77,9 +79,8 @@ struct BackupView: View {
 
     private var backupForm: some View {
         Form {
-            SecurityMark(symbol: draft != nil ? "key.fill" : "icloud.and.arrow.up")
-                .listRowSeparator(.hidden)
             if let draft, !busy {
+                SecurityMark(symbol: "key.fill").listRowSeparator(.hidden)
                 Section("Сохраните ключ") {
                     Text("Запишите ключ целиком и храните отдельно от устройства. Не отправляйте его в чат.")
                     if phase == .active {
@@ -101,18 +102,34 @@ struct BackupView: View {
                     Button("Назад", role: .cancel) { self.draft = nil; failure = nil }
                 }
             } else if !busy {
-                Section("Ключи комнат") {
-                    Text("Создайте первую зашифрованную копию ключей комнат на сервере Matrix.")
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Резервная копия ключей").font(.headline)
+                        Text("Зашифрованная копия ключей на сервере Matrix поможет восстановить историю на новом устройстве.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
                     Button { run(.prepare) } label: {
                         SettingsLabel(title: "Создать резервную копию…", icon: "plus", color: .blue)
                     }.buttonStyle(.plain)
-                    Button("Проверить загрузку ключей") { run(.check) }
+                    Button { run(.check) } label: {
+                        SettingsLabel(title: "Проверить загрузку ключей", icon: "icloud.and.arrow.up", color: .blue)
+                    }.buttonStyle(.plain)
+                    if let status { Text(status) }
                 }
-                NavigationLink("Восстановить историю") { BackupView(session: session, restoring: true) }
             }
             if busy { ProgressView(String(localized: "Обмен с сервером…")) }
             if let failure { Text(failure).foregroundStyle(.red) }
-            if let status { Text(status) }
+            if draft == nil && !busy {
+                Section {
+                    NavigationLink { recovery } label: {
+                        SettingsLabel(title: "Восстановить историю", icon: "key", color: .blue)
+                    }
+                    NavigationLink { KeyFileView(session: session) } label: {
+                        SettingsLabel(title: "Импорт и экспорт ключей", icon: "doc.badge.gearshape", color: .blue)
+                    }
+                }
+            }
         }
         .groupedScreen()
     }

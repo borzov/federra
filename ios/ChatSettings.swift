@@ -153,17 +153,11 @@ struct AppearanceSettings: View {
 
 struct KeySettings: View {
     let session: Session
-    var recovery: BackupView { BackupView(session: session, restoring: true) }
+    var encryption: BackupView { BackupView(session: session) }
 
     var body: some View {
-        NavigationLink { recovery } label: {
-            SettingsLabel(title: "Восстановить историю", icon: "key", color: .blue)
-        }
-        NavigationLink { BackupView(session: session) } label: {
-            SettingsLabel(title: "Резервная копия ключей", icon: "icloud.and.arrow.up", color: .orange)
-        }
-        NavigationLink { KeyFileView(session: session) } label: {
-            SettingsLabel(title: "Импорт и экспорт ключей", icon: "doc.badge.gearshape", color: .blue)
+        NavigationLink { encryption } label: {
+            SettingsLabel(title: "Шифрование", icon: "key", color: .blue)
         }
     }
 }
@@ -195,7 +189,6 @@ struct PrivacySettings: View {
                 NavigationLink { DevicesView(session: session) } label: {
                     SettingsLabel(title: "Устройства", icon: "checkmark.shield", color: .blue)
                 }
-                KeySettings(session: session)
             }
         }.navigationTitle("Конфиденциальность").groupedScreen()
     }

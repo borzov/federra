@@ -18,7 +18,8 @@ final class LocalizationTests: XCTestCase {
                     "Оформление", "Конфиденциальность", "Данные и хранилище", "%@ печатает…",
                     "Показывать отметки о прочтении", "Отправлять публичные отметки о прочтении", "Ключевые слова",
                     "Проверить контакт", "Контакт проверен", "Запрос проверки от %@",
-                    "Восстановить историю", "Позже откройте «Настройки» → «Восстановить историю».",
+                    "Шифрование", "Восстановить историю", "Позже откройте «Настройки» → «Шифрование» → «Восстановить историю».",
+                    "Зашифрованная копия ключей на сервере Matrix поможет восстановить историю на новом устройстве.",
                     "Импорт и экспорт ключей", "Пароль файла", "Повторите пароль файла", "Пароли не совпадают.",
                     "Выбрать файл…", "Импортировано ключей: %llu", "Проверьте файл ключей и пароль от него.",
                     "Информация о чате", "Участники и роли", "Кто может читать историю?", "Включить шифрование",
@@ -39,6 +40,9 @@ final class LocalizationTests: XCTestCase {
                     XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "\(language) · \(key)")
                 }
             }
+            let hint = String(localized: "Позже откройте «Настройки» → «Шифрование» → «Восстановить историю».", bundle: bundle)
+            XCTAssertTrue(hint.contains(String(localized: "Шифрование", bundle: bundle)), language)
+            XCTAssertTrue(hint.contains(String(localized: "Восстановить историю", bundle: bundle)), language)
             let title = "Иван 100% {name}"
             let label = String(localized: "Отправить файл в «\(title)»?", bundle: bundle)
             XCTAssertTrue(label.contains(title))

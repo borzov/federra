@@ -195,8 +195,11 @@ final class ConversationPresentationTests: XCTestCase {
         let session = PreviewAccount(noHandle: .init())
         let relaunched = PreviewAccount(noHandle: .init())
         let prompt = BackupView(session: session, restoring: true, prompting: true)
-        let settings = KeySettings(session: session).recovery
-        let reopened = KeySettings(session: relaunched).recovery
+        let encryption = KeySettings(session: session).encryption
+        XCTAssertFalse(encryption.restoring)
+        XCTAssertFalse(encryption.prompting)
+        let settings = encryption.recovery
+        let reopened = KeySettings(session: relaunched).encryption.recovery
         XCTAssertFalse(settings.prompting)
         XCTAssertFalse(reopened.prompting)
         XCTAssertTrue(reopened.session === relaunched)
@@ -370,7 +373,7 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Devices", NavigationStack { DevicesView(session: session) })
         try await capture("RecoveryPrompt", NavigationStack { BackupView(session: session, restoring: true, prompting: true) })
         try await capture("KeySettings", NavigationStack { Form { KeySettings(session: session) }.groupedScreen() })
-        try await capture("Backup", NavigationStack { BackupView(session: session) })
+        try await capture("Backup", NavigationStack { KeySettings(session: session).encryption })
         try await capture("Restore", NavigationStack { BackupView(session: session, restoring: true) })
         try await capture("Keys", NavigationStack { KeyFileView(session: session) })
         try await capture("Privacy", NavigationStack { PrivacySettings(session: session, privacy: ChatPrivacy(tag: nil)) })
