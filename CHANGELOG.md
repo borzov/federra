@@ -4,6 +4,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
 ### Added
 
 - See membership changes and call invitations in chat history on Mac and iPhone. Each invitation appears once, even after restoring encrypted history.
@@ -261,7 +263,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/borzov/federra/compare/v0.1.9...v0.2.1
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7
