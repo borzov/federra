@@ -34,6 +34,13 @@ Keep local release branches until the published files have been verified.
 
 ## Checks
 
+For ordinary pull requests, mark a draft ready for review to start the builds.
+CI skips heavy jobs for changes limited to Markdown under `docs/` and the root
+README, CONTRIBUTING and CHANGELOG. Known desktop-only paths skip iOS.
+Each workflow records its decision in the PR scope summary. Unknown changes,
+pull requests from `release/*` (including drafts) and manual runs use all
+jobs in the requested workflows.
+
 - Run the [development checks](README.md#development) before submitting code.
   CI checks formatting, dependency policy, localization, the Windows installer,
   desktop builds and tests on Windows and macOS, Clippy and macOS packaging.

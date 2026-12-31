@@ -1,6 +1,7 @@
 name: macOS
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,7 +9,12 @@ concurrency:
   group: macos-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
+  scope:
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
+    uses: ./.github/workflows/ci-scope.yml
   macos-desktop:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.scope != 'docs' && needs.scope.outputs.scope != 'draft' }}
     runs-on: macos-26
     timeout-minutes: 60
     env:
