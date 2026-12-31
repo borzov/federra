@@ -224,9 +224,8 @@ impl Session {
                             .map_err(|_| AuthError::Transport)?
                 })
             {
-                let (local, service) =
+                let (local, service, grant) =
                     direct::prepare(&feed, &room, &id, answering, &transports).await?;
-                let grant = auth::authorize(&room, &service).await?;
                 return Ok((guard, service, grant, !answering, None, Some(local)));
             }
             let subscription = if format == Format::Sticky {
@@ -250,7 +249,7 @@ impl Session {
             let service = select_service(&transports, existing.as_ref())?;
             let grant = auth::authorize(&room, &service).await?;
             let ring = existing.is_none() && room.direct_targets_length() > 0;
-            Ok((guard, service, grant, ring, subscription, member_id))
+            Ok((guard, service, Some(grant), ring, subscription, member_id))
         };
         let result = async {
             let (guard, service, grant, ring, subscription, member_id) = tokio::select! {
@@ -300,6 +299,23 @@ impl Session {
                     }
                 }
             }
+            let grant = match grant {
+                Some(grant) => grant,
+                #[cfg(native_calls)]
+                None => {
+                    let guest = tokio::select! {
+                        _ = &mut stop => Err(AuthError::Forbidden),
+                        result = timeout(Duration::from_secs(60), direct::guest_grant(&feed, &room, &id, &service)) =>
+                            result.unwrap_or(Err(AuthError::Connection)),
+                    };
+                    if guest.is_err() {
+                        let _ = timeout(RENEW, room.send_raw(direct::LEAVE, json!({"id":member_id}))).await;
+                    }
+                    guest?
+                }
+                #[cfg(not(native_calls))]
+                None => return Err(AuthError::Transport),
+            };
             if !feed.line().live(&id) {
                 if let Some(m) = &membership { m.leave().await; }
                 return Err(AuthError::Forbidden);

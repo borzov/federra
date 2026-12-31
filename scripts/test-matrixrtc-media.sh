@@ -117,8 +117,11 @@ for name in "$@"; do
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$hs" register_new_matrix_user \
         -c /data/homeserver.yaml -u "$name" --password-file /dev/stdin --no-admin http://localhost:8008 >/dev/null 2>&1
 done
-if [[ $mode == --native-openid ]]; then
+if [[ $mode == --native-openid || ( $mode == --native-federated && $server == bob.test && ${FEDERRA_TEST_SFU_FAILURE:-} == 1 ) ]]; then
+    status=401
+    if [[ $mode == --native-federated ]]; then status=503; fi
     docker exec -d "$hs" python3 -c '
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class Refuse(BaseHTTPRequestHandler):
@@ -127,10 +130,10 @@ class Refuse(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
-        self.send_response(401 if self.path == "/sfu/get" else 404)
+        self.send_response(int(sys.argv[1]) if self.path == "/sfu/get" else 404)
         self.end_headers()
 
-HTTPServer(("", 8080), Refuse).serve_forever()'
+HTTPServer(("", 8080), Refuse).serve_forever()' "$status"
 else
     key=$(openssl rand -hex 10)
     secret=$(openssl rand -hex 28)

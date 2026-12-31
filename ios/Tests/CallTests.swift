@@ -26,6 +26,9 @@ final class CallTests: XCTestCase {
         account.service = "https://rtc.example.org/"
         calls.refresh(account)
         XCTAssertEqual(calls.service, account.service)
+        account.call?.phase = .outgoing
+        calls.refresh(account)
+        XCTAssertEqual(calls.service, account.service)
         account.call?.phase = .failed
         calls.refresh(account)
         XCTAssertNil(calls.service)

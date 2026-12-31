@@ -143,7 +143,14 @@ pub(super) fn run() {
                     "dial-video" => "video-call",
                     _ => "voice-call",
                 });
-                if federated && command.starts_with("answer") {
+                let fallback = std::env::var("FEDERRA_TEST_SFU_FAILURE").as_deref() == Ok("1");
+                if federated
+                    && (if fallback {
+                        user == "peer"
+                    } else {
+                        command.starts_with("answer")
+                    })
+                {
                     until(|| s.call_service_request(call().id).is_some());
                     let expected = if user == "peer" { 18709 } else { 18719 };
                     assert_eq!(

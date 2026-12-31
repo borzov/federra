@@ -74,7 +74,7 @@ final class Calls: ObservableObject {
 
     func refresh(_ session: Session) {
         let current = session.callInfo()
-        let pending = current.flatMap { $0.phase == .connecting ? session.callServiceRequest(id: $0.id) : nil }
+        let pending = current.flatMap { ($0.phase == .connecting || $0.phase == .outgoing) ? session.callServiceRequest(id: $0.id) : nil }
         if pending != service { service = pending }
         if current != info {
             problem = current.flatMap { $0.phase == .failed ? session.iosCallProblem(id: $0.id) : nil }

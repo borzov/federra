@@ -170,19 +170,14 @@ impl Desktop {
         let client = room.client();
         let own = client.device_id().ok_or_else(tr::native_call_denied)?;
         let local = format!("{}:{own}", room.own_user_id());
-        let remote = if self.feed.line().direct.is_some() {
-            caller
-                .as_deref()
-                .map(ruma::UserId::parse)
-                .transpose()
-                .map_err(|_| tr::native_call_denied())?
-        } else {
-            None
-        };
-        let publisher = remote
-            .as_deref()
-            .unwrap_or(room.own_user_id())
-            .server_name();
+        let publisher = self
+            .feed
+            .line()
+            .direct
+            .as_ref()
+            .and_then(|direct| direct.remote_publisher())
+            .unwrap_or_else(|| room.own_user_id().server_name())
+            .to_owned();
         let name = sticky::granted_room(
             &grant.jwt,
             room.room_id().as_str(),

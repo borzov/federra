@@ -299,7 +299,7 @@ pub(super) async fn verify_federated(
 }
 
 #[cfg(native_calls)]
-fn validate_domain(server: &ruma::ServerName, service: &Url) -> Result<(), AuthError> {
+pub(super) fn validate_domain(server: &ruma::ServerName, service: &Url) -> Result<(), AuthError> {
     endpoint(service)?;
     #[cfg(all(feature = "desktop-tests", debug_assertions))]
     if federation_lab()

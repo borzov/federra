@@ -36,6 +36,7 @@ pub(in crate::calls) struct Direct {
     peer: Option<Peer>,
     seen: Option<Instant>,
     expected: OwnedUserId,
+    remote_host: bool,
     approval: Option<oneshot::Sender<()>>,
 }
 
@@ -48,6 +49,7 @@ impl Direct {
             peer: None,
             seen: None,
             expected,
+            remote_host: false,
             approval: None,
         }
     }
@@ -71,6 +73,10 @@ impl Direct {
             member: generation(offer)?,
         });
         Some(direct)
+    }
+
+    pub(super) fn remote_publisher(&self) -> Option<&ruma::ServerName> {
+        self.remote_host.then(|| self.expected.server_name())
     }
 
     pub(super) fn offer(&self) -> Value {
@@ -197,7 +203,7 @@ pub(super) async fn prepare(
     id: &str,
     answering: bool,
     transports: &[ruma::api::client::rtc::RtcTransport],
-) -> Result<(String, Url), AuthError> {
+) -> Result<(String, Url, Option<auth::Grant>), AuthError> {
     if room.has_active_room_call() {
         return Err(AuthError::Transport);
     }
@@ -230,20 +236,80 @@ pub(super) async fn prepare(
         if peer.user != expected {
             return Err(AuthError::Forbidden);
         }
-        if select_service(transports, Some(&service)).is_err() {
+        if select_service(transports, Some(&service)).is_err()
+            && auth::verify_federated(room.own_user_id().server_name(), &service)
+                .await
+                .is_err()
+        {
             auth::verify_federated(peer.user.server_name(), &service).await?;
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut line = feed.line();
-                if !line.live(id) {
-                    return Err(AuthError::Forbidden);
-                }
-                line.direct.as_mut().ok_or(AuthError::Forbidden)?.approval = Some(tx);
-            }
-            rx.await.map_err(|_| AuthError::Forbidden)?;
+            approve(feed, id, &service).await?;
         }
     }
-    Ok((local, service))
+    match auth::authorize(room, &service).await {
+        Ok(grant) => Ok((local, service, Some(grant))),
+        Err(AuthError::Sfu)
+            if !answering && expected.server_name() != room.own_user_id().server_name() =>
+        {
+            // Only the other joined user's independently advertised focus is eligible.
+            let server = expected.server_name();
+            let advertised = auth::advertised(server).await.map_err(|_| AuthError::Sfu)?;
+            let remote = select_service(&advertised, None).map_err(|_| AuthError::Sfu)?;
+            if remote == service || auth::validate_domain(server, &remote).is_err() {
+                return Err(AuthError::Sfu);
+            }
+            approve(feed, id, &remote).await?;
+            if other_member(room).await? != expected {
+                return Err(AuthError::Forbidden);
+            }
+            Ok((local, remote, None))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn approve(feed: &SyncFeed, id: &str, service: &Url) -> Result<(), AuthError> {
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut line = feed.line();
+        if !line.live(id) {
+            return Err(AuthError::Forbidden);
+        }
+        let direct = line.direct.as_mut().ok_or(AuthError::Forbidden)?;
+        direct.remote_host = true;
+        direct.service = service.clone();
+        direct.approval = Some(tx);
+    }
+    rx.await.map_err(|_| AuthError::Forbidden)
+}
+
+// The host may only create LiveKit rooms for its local users. Wait for the
+// callee's authenticated response before requesting a guest grant.
+pub(super) async fn guest_grant(
+    feed: &SyncFeed,
+    room: &Room,
+    id: &str,
+    service: &Url,
+) -> Result<auth::Grant, AuthError> {
+    loop {
+        let peer = {
+            let line = feed.line();
+            if !line.live(id) {
+                return Err(AuthError::Forbidden);
+            }
+            line.direct.as_ref().and_then(|d| d.participant()).cloned()
+        };
+        if let Some(peer) = peer {
+            if other_member(room).await? != peer.user
+                || room.state() != RoomState::Joined
+                || !room.encryption_state().is_encrypted()
+                || room.has_active_room_call()
+            {
+                return Err(AuthError::Forbidden);
+            }
+            return auth::authorize(room, service).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 // A normal /sync can omit the summary count even when both members have joined.
@@ -323,6 +389,7 @@ fn only_the_other_member_can_confirm_this_attempt_and_first_device_wins() {
         local: Uuid::new_v4().to_string(),
         service: Url::parse("https://rtc.example.org/").unwrap(),
         expected: user.clone(),
+        remote_host: false,
         peer: None,
         seen: None,
         approval: None,
