@@ -41,11 +41,23 @@ jobs:
         with:
           # The runner evaluates save-if again when the post step runs.
           save-if: ${{ github.event_name != 'pull_request' && env.SKIP_RUST_CACHE_SAVE != 'true' }}
+      - name: Record inputs for comparing PR and main builds
+        shell: pwsh
+        env:
+          CACHE_HIT: ${{ steps.rust.outputs.cache-hit }}
+        run: |
+          @(
+            "Event: $env:GITHUB_EVENT_NAME / attempt $env:GITHUB_RUN_ATTEMPT"
+            "Commit and tree: $(git show -s --format='%H %T' HEAD)"
+            "Image: $env:ImageOS $env:ImageVersion"
+            "Compiler: $(rustc -V)"
+            "Exact debug cache hit: $env:CACHE_HIT"
+          ) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
       - run: |
           New-Item -ItemType File "$env:RUNNER_TEMP/cargo-start"
-          cargo build --locked --features desktop --bin federra
-      - run: cargo test --locked --lib
-      - run: cargo test --locked --features desktop-tests --all-targets
+          cargo build --locked --timings --features desktop --bin federra
+      - run: cargo test --locked --timings --lib
+      - run: cargo test --locked --timings --features desktop-tests --all-targets
       - if: github.event_name != 'pull_request' && steps.rust.outputs.cache-hit == 'false'
         run: python scripts/windows_cache.py target/debug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -53,6 +65,12 @@ jobs:
           name: federra-windows-debug
           path: target/debug/federra.exe
           if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: federra-windows-debug-timings
+          path: target/cargo-timings/cargo-timing-*.html
           retention-days: 7
   installer:
     runs-on: windows-latest
@@ -63,7 +81,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
         with:
-          save-if: ${{ env.SKIP_RUST_CACHE_SAVE != 'true' }}
+          save-if: ${{ github.event_name != 'pull_request' && env.SKIP_RUST_CACHE_SAVE != 'true' }}
       - name: Build and verify the per-user installer
         shell: pwsh
         run: |
@@ -100,7 +118,7 @@ jobs:
           $result = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S', "_?=$dir" -Wait -PassThru
           if ($result.ExitCode -or (Test-Path $exe) -or (Test-Path $key) -or (Test-Path $identity)) { throw 'Uninstall failed' }
           if ((Get-Content "$profileDir\fixture") -ne 'saved draft') { throw 'Profile lost' }
-      - if: steps.rust.outputs.cache-hit == 'false'
+      - if: github.event_name != 'pull_request' && steps.rust.outputs.cache-hit == 'false'
         run: python scripts/windows_cache.py target/release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

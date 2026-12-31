@@ -42,6 +42,15 @@ Keep local release branches until the published files have been verified.
 - Matrix integration tests run on Mondays, on pull requests, and on manual dispatch.
   Run the Synapse, federation and MatrixRTC scripts locally for changes to sync, encryption, federation or calls.
 
+To prime the macOS dependency cache, run the macOS workflow manually on
+`main`. Both Apple jobs can restore the same Cargo and SwiftPM downloads. Leave the Actions
+variable `CI_MACOS_CACHE_TARGETS` unset unless measuring compiled Rust
+dependencies. Check cache usage before enabling it with `true` and compare
+restore, build and save times against the download-only run. The Apple and
+Windows workflows keep Cargo timing reports for seven days. The Windows
+desktop summary records the Git tree, runner image, Rust version and cache
+hit for comparison across PR and push runs. Both runs still execute the tests.
+
 Pin Actions to full commit hashes and keep the release version in a comment.
 Review the repository allowlist before adding another action. Dependabot checks
 Cargo and GitHub Actions weekly. Review dependency changes and their tests before merging.

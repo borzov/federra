@@ -1,0 +1,27 @@
+name: Apple build dependencies
+description: Share Cargo and SwiftPM downloads across Apple jobs on the same toolchain.
+inputs:
+  cache-targets:
+    description: Include compiled macOS dependencies in a separate cache.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: apple
+      shell: bash
+      run: |
+        rustc -Vv
+        swift --version
+        xcodebuild -version
+        xcrun --show-sdk-version
+        echo "xcode=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        echo "swiftpm=$HOME/Library/Caches/org.swift.swiftpm" >> "$GITHUB_OUTPUT"
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.job == 'macos-desktop' }}
+        cache-bin: false
+        cache-targets: ${{ inputs.cache-targets }}
+        shared-key: apple-${{ steps.apple.outputs.xcode }}-${{ inputs.cache-targets }}-${{ hashFiles('packaging/macos-calls/Package.swift', 'packaging/macos-calls/Package.resolved') }}
+        cache-directories: |
+          ${{ steps.apple.outputs.swiftpm }}/repositories
+          ${{ steps.apple.outputs.swiftpm }}/artifacts
