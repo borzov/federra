@@ -13,6 +13,18 @@ struct Raven: View {
     }
 }
 
+enum SessionIssue: Equatable {
+    case retry, signIn, revoked
+
+    init(_ error: ChatError) {
+        switch error {
+        case .Reauthenticate: self = .signIn
+        case .Revoked: self = .revoked
+        default: self = .retry
+        }
+    }
+}
+
 private struct EntryButton: ButtonStyle {
     var secondary = false
     @Environment(\.isEnabled) private var enabled
@@ -192,6 +204,7 @@ struct Inbox: View {
     @State private var profiles: [String: ProfilePhoto] = [:]
     @State private var locations: [String: AccountLocation] = [:]
     @State private var checked = false
+    @State private var issue: SessionIssue?
     @State private var confirmForget = false
     @State private var showStart = false
     @State private var showSearch = false
@@ -311,6 +324,7 @@ struct Inbox: View {
                                         clearAccount()
                                         if let error {
                                             checked = false
+                                            issue = SessionIssue(error)
                                             failure = errorMessage(error: error)
                                         }
                                     }
@@ -402,7 +416,9 @@ struct Inbox: View {
                     }
                 }
             } else {
-                login.safeAreaInset(edge: .bottom) { statusMessages }
+                login.safeAreaInset(edge: .bottom) {
+                    if checked && connection != .expired { statusMessages }
+                }
             }
         }
     }
@@ -603,21 +619,78 @@ struct Inbox: View {
         ], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
     }
 
+    private func sessionNotice(_ issue: SessionIssue) -> some View {
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: issue == .retry ? "arrow.clockwise.circle" : "lock.shield")
+                        .font(.system(size: 42, weight: .medium)).foregroundStyle(.tint)
+                        .frame(width: 88, height: 88).background(.tint.opacity(0.1), in: Circle())
+                        .accessibilityHidden(true)
+                    Text(issue == .revoked ? String(localized: "Сессия завершена") :
+                            String(localized: "Вход в Matrix"))
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(failure ?? String(localized: "На выбранном устройстве потребуется повторный вход."))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(issue == .retry ? String(localized: "Повторить") : String(localized: "Войти снова")) {
+                        if let session {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do {
+                                    let soft = try await Task.detached { try session.requiresReauthentication() }.value
+                                    clearAccount()
+                                    checked = false
+                                    self.issue = soft ? .signIn : .revoked
+                                } catch { failure = errorMessage(error: .Storage) }
+                            }
+                        } else if issue == .retry {
+                            Task { await restore() }
+                        } else {
+                            beginSignIn(park: issue == .revoked)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 8)
+                    if session == nil && issue != .signIn {
+                        Button("Забыть локальную сессию…", role: .destructive) { confirmForget = true }
+                            .frame(minHeight: 44)
+                            .confirmationDialog("Локальные ключи станут недоступны. Это действие не завершает активную сессию на сервере.", isPresented: $confirmForget, titleVisibility: .visible) {
+                                Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
+                            }
+                    }
+                }
+                .multilineTextAlignment(.center).frame(maxWidth: 400)
+                .padding(28).frame(maxWidth: .infinity, minHeight: bounds.size.height)
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .disabled(busy)
+    }
+
+    private func beginSignIn(park: Bool) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if park { try await Task.detached { try parkRevokedAccount() }.value }
+                issue = park ? nil : .signIn
+                failure = nil
+                target = nil
+                password = ""
+                registering = false
+                checked = true
+                started = true
+            } catch { failure = errorMessage(error: .Storage) }
+        }
+    }
+
     private var login: some View {
         NavigationStack {
-            if let session, connection == .expired {
-                VStack(spacing: 16) {
-                    Text("Сессия завершена. Для повторного входа выйдите из аккаунта.")
-                    logoutButton(session)
-                }.padding()
+            if session != nil && connection == .expired {
+                sessionNotice(.signIn)
             } else if !checked {
-                if !busy {
-                    Button("Повторить восстановление") { Task { await restore() } }
-                    Button("Забыть локальную сессию…", role: .destructive) { confirmForget = true }
-                        .confirmationDialog("Локальные ключи станут недоступны. Это действие не завершает активную сессию на сервере.", isPresented: $confirmForget, titleVisibility: .visible) {
-                            Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
-                        }
-                }
+                if !busy, let issue { sessionNotice(issue) }
             } else if !started && returnSlot == nil && target == nil {
                 welcome.disabled(busy)
             } else {
@@ -675,7 +748,7 @@ struct Inbox: View {
                             } else if !target.ssoAvailable() {
                                 Text("Сервер не предлагает поддерживаемых способов входа.")
                             }
-                            if target.passwordAvailable() {
+                            if issue != .signIn && target.passwordAvailable() {
                                 Button("Создать аккаунт…") {
                                     password = ""
                                     failure = nil
@@ -690,7 +763,9 @@ struct Inbox: View {
                             }
                         }
                     } else {
-                        SavedAccounts { slot in Task { await restore(slot: slot) } }
+                        if issue != .signIn {
+                            SavedAccounts { slot in Task { await restore(slot: slot) } }
+                        }
                         Section {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: "Matrix ID").font(.footnote).foregroundStyle(.secondary)
@@ -723,10 +798,12 @@ struct Inbox: View {
                             Button("Продолжить", action: checkServer)
                                 .primaryRow(branded: true).disabled(account.isEmpty)
                         }
-                        Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
-                            registering.toggle()
-                            failure = nil
-                        }.frame(maxWidth: .infinity)
+                        if issue != .signIn {
+                            Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
+                                registering.toggle()
+                                failure = nil
+                            }.frame(maxWidth: .infinity)
+                        }
                     }
                 }
                 .groupedScreen().listSectionSpacing(12).contentMargins(.top, 10, for: .scrollContent)
@@ -735,7 +812,10 @@ struct Inbox: View {
                     if target != nil || returnSlot == nil {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("Назад", systemImage: "chevron.left") {
-                                if target == nil { started = false; registering = false; server = ""; account = "" }
+                                if target == nil {
+                                    if issue == .signIn { checked = false }
+                                    started = false; registering = false; server = ""; account = ""
+                                }
                                 password = ""
                                 registrationToken = ""
                                 termsAccepted = false
@@ -893,9 +973,12 @@ struct Inbox: View {
             }
             if client == nil { await notifications.attach(nil) }
             checked = true
+            issue = nil
         } catch let error as ChatError {
-            failure = errorMessage(error: error)
+            issue = SessionIssue(error)
+            failure = issue == .revoked ? nil : errorMessage(error: error)
         } catch {
+            issue = .retry
             failure = errorMessage(error: .Storage)
         }
     }
@@ -945,9 +1028,15 @@ struct Inbox: View {
                 returnSlot = nil
                 account = ""
                 server = ""
+                issue = nil
             } catch ChatError.Existing {
-                checked = false
-                failure = errorMessage(error: .Existing)
+                if issue == .signIn {
+                    failure = errorMessage(error: .AccountMismatch)
+                } else {
+                    checked = false
+                    issue = .retry
+                    failure = errorMessage(error: .Existing)
+                }
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 failure = nil
             } catch let error as ChatError {

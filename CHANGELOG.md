@@ -55,6 +55,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Keep the saved Matrix device locked during reauthentication and distinguish temporary failures from revoked sessions on iPhone.
 - On Mac and iPhone, identify the host when a call server certificate fails validation and distinguish expired certificates from network failures and incompatible call settings.
 - Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.
 

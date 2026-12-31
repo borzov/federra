@@ -86,6 +86,14 @@ impl Saved {
     }
 
     async fn restore(self, store: &Store) -> Result<Client, ChatError> {
+        self.open_session(store, None).await
+    }
+
+    async fn open_session(
+        mut self,
+        store: &Store,
+        credential: Option<Credential<'_>>,
+    ) -> Result<Client, ChatError> {
         let path = store.root.join(self.folder.to_string());
         if store
             .bind_revocation_marker(self.folder)
@@ -106,16 +114,66 @@ impl Saved {
             .build()
             .await
             .map_err(|_| ChatError::Storage)?;
-        if (private::Records {
+        let records = private::Records {
             client: &client,
             store,
-        })
-        .read_flag(sync::REVOKED)
-        .await?
-        {
+        };
+        if records.read_flag(sync::REVOKED).await? {
             // Release SQLite handles before the locked device can be forgotten on Windows.
             let _ = client.pause().await;
             return Err(ChatError::Revoked);
+        }
+        let marker = store
+            .bind_revocation_marker(self.folder)
+            .with_file_name("reauth");
+        let on_disk = marker.try_exists().map_err(|_| ChatError::Storage)?;
+        if on_disk || records.read_flag(sync::REAUTH).await? {
+            let Some(credential) = credential else {
+                let _ = client.pause().await;
+                return Err(ChatError::Reauthenticate);
+            };
+            // A normal SDK login would initialize crypto before checking the returned device.
+            use matrix_sdk::ruma::api::client::{
+                session::login::v3,
+                uiaa::{MatrixUserIdentifier, UserIdentifier},
+            };
+            let meta = &self.session.meta;
+            let info = match credential {
+                Credential::Password(password) => v3::LoginInfo::Password(v3::Password::new(
+                    UserIdentifier::Matrix(MatrixUserIdentifier::new(
+                        meta.user_id.localpart().to_owned(),
+                    )),
+                    password.to_owned(),
+                )),
+                Credential::Token(token) => v3::LoginInfo::Token(v3::Token::new(token.to_owned())),
+                Credential::Register(..) => return Err(ChatError::Existing),
+            };
+            let mut request = v3::Request::new(info);
+            request.device_id = Some(meta.device_id.clone());
+            request.refresh_token = true;
+            let response = client.send(request).await.map_err(|_| ChatError::Login)?;
+            if response.user_id != meta.user_id || response.device_id != meta.device_id {
+                // Revoke only the unexpected login, without attaching it to this device's store.
+                let other = server::session_builder(&self.homeserver, store.danger)?
+                    .build()
+                    .await
+                    .map_err(|_| ChatError::Orphaned)?;
+                other
+                    .restore_session(MatrixSession::from(&response))
+                    .await
+                    .map_err(|_| ChatError::Orphaned)?;
+                other.logout().await.map_err(|_| ChatError::Orphaned)?;
+                return Err(ChatError::AccountMismatch);
+            }
+            self.session.tokens.access_token = response.access_token;
+            self.session.tokens.refresh_token = response.refresh_token;
+            store.save(&self)?;
+            records.remove(sync::REAUTH).await?;
+            if on_disk {
+                fs::remove_file(marker).map_err(|_| ChatError::Storage)?;
+            }
+        } else if credential.is_some() {
+            return Err(ChatError::Existing);
         }
         store.track_tokens(&client, self.folder)?;
         let session = match self.oauth_client_id {
@@ -387,6 +445,16 @@ impl Store {
         target: &LoginTarget,
         credential: Credential<'_>,
     ) -> Result<Client, ChatError> {
+        if let Some(saved) = self.saved()? {
+            if saved.session.meta.user_id != target.user
+                || saved.homeserver != target.server()
+                || saved.oauth_client_id.is_some()
+                || matches!(credential, Credential::Register(..))
+            {
+                return Err(ChatError::Existing);
+            }
+            return saved.open_session(self, Some(credential)).await;
+        }
         let pending = self.prepare(target).await?;
         credential.login(&pending.client, target).await?;
         pending.finish(self, target).await
@@ -493,7 +561,11 @@ fn restore_device(store: Store) -> Result<Option<Arc<Session>>, ChatError> {
     match load_profile(store)? {
         Some(Profile::Active(session)) => Ok(Some(session)),
         #[cfg(any(feature = "desktop", test))]
-        Some(Profile::Locked(_)) => Err(ChatError::Revoked),
+        Some(Profile::Locked(device)) => Err(if device.reauth {
+            ChatError::Reauthenticate
+        } else {
+            ChatError::Revoked
+        }),
         None => Ok(None),
     }
 }
@@ -507,6 +579,7 @@ pub enum Profile {
 // Keep the process lock through the user's decision, including after a restart.
 #[cfg(any(feature = "desktop", test))]
 pub struct LockedDevice {
+    reauth: bool,
     store: Store,
     pub label: String,
 }
@@ -528,8 +601,9 @@ fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
     );
     let client = match runtime.block_on(saved.restore(&store)) {
         #[cfg(any(feature = "desktop", test))]
-        Err(ChatError::Revoked) => {
+        Err(reason @ (ChatError::Revoked | ChatError::Reauthenticate)) => {
             return Ok(Some(Profile::Locked(Arc::new(LockedDevice {
+                reauth: matches!(reason, ChatError::Reauthenticate),
                 store,
                 label,
             }))));
@@ -543,6 +617,17 @@ fn load_profile(store: Store) -> Result<Option<Profile>, ChatError> {
         runtime,
         store,
     }))))
+}
+
+/// Keep the locked device separate when starting a new sign-in.
+#[uniffi::export]
+pub fn park_revoked_account() -> Result<(), ChatError> {
+    let store = Store::open()?;
+    let saved = store.saved()?.ok_or(ChatError::Storage)?;
+    match shared_runtime()?.block_on(saved.restore(&store)) {
+        Err(ChatError::Revoked) => store.handle_expired(&accounts::index()?, false).map(|_| ()),
+        _ => Err(ChatError::Existing),
+    }
 }
 
 /// Local-only escape hatch for a missing store. Requires confirmation in the UI.

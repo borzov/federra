@@ -256,3 +256,74 @@ fn logout_discards_local_session_only_after_refresh_rejection_is_confirmed() {
     assert!(session.store.saved().unwrap().is_none());
     session.runtime.block_on(server.verify_and_reset());
 }
+
+#[test]
+fn soft_logout_resumes_only_the_same_device() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let client = renewable(&server, &store).await;
+        let saved = store.saved().unwrap().unwrap();
+        server.verify_and_reset().await;
+        server.mock_get_login_types().ok().mount().await;
+        server
+            .mock_logout()
+            .expect_access_token("other")
+            .ok()
+            .expect(1)
+            .mount()
+            .await;
+        let folder = saved.folder;
+        let device = saved.session.meta.device_id.clone();
+        let records = private::Records {
+            client: &client,
+            store: &store,
+        };
+        records.write_flag(sync::REAUTH).await.unwrap();
+        drop(client);
+        assert!(matches!(
+            saved.restore(&store).await,
+            Err(ChatError::Reauthenticate)
+        ));
+        let target = target(&server, "@example:localhost").await;
+        server
+            .mock_login()
+            .ok_json(serde_json::json!({
+                "user_id":"@example:localhost", "device_id":"WRONG", "access_token":"other"
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        assert!(matches!(
+            store
+                .sign_in(&target, Credential::Password("fixture"))
+                .await,
+            Err(ChatError::AccountMismatch)
+        ));
+        assert!(matches!(
+            store.saved().unwrap().unwrap().restore(&store).await,
+            Err(ChatError::Reauthenticate)
+        ));
+        server
+            .mock_login()
+            .body_matches_partial_json(serde_json::json!({"device_id":device}))
+            .ok_with(LoginResponseTemplate200::with_default_fields().refresh_token("replacement"))
+            .mock_once()
+            .mount()
+            .await;
+        let restored = store
+            .sign_in(&target, Credential::Password("fixture"))
+            .await
+            .unwrap();
+        assert_eq!(restored.device_id(), Some(device.as_ref()));
+        drop(restored);
+        let saved = store.saved().unwrap().unwrap();
+        assert_eq!(saved.folder, folder);
+        assert_eq!(
+            saved.session.tokens.refresh_token.as_deref(),
+            Some("replacement")
+        );
+        assert!(saved.restore(&store).await.is_ok());
+    });
+}

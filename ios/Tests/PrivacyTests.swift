@@ -5,6 +5,13 @@ import LocalAuthentication
 @testable import Federra
 
 final class PrivacyTests: XCTestCase {
+    func testSessionRecoveryOffersRetryOnlyForTemporaryErrors() {
+        XCTAssertEqual(SessionIssue(.Storage), .retry)
+        XCTAssertEqual(SessionIssue(.InUse), .retry)
+        XCTAssertEqual(SessionIssue(.Revoked), .revoked)
+        XCTAssertEqual(SessionIssue(.Reauthenticate), .signIn)
+    }
+
     func testStorageChartHandlesEmptyCacheAndKeepsMediaSeparate() {
         let empty = CacheUsage(images: 0, video: 0, audio: 0, files: 0)
         XCTAssertTrue(empty.segments.isEmpty)

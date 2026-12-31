@@ -952,3 +952,40 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
     assert!(stopped.hits.is_empty() && !stopped.more);
     session.runtime.block_on(server.verify_and_reset());
 }
+
+#[test]
+fn soft_logout_locks_sync_without_revoking_device() {
+    shared_runtime().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server
+            .mock_sync()
+            .error_unknown_token(true)
+            .mock_once()
+            .mount()
+            .await;
+        let feed = sync::SyncFeed::start(client.clone());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), feed.next())
+                .await
+                .unwrap(),
+            Some(Connection::Expired)
+        );
+        assert!(
+            client
+                .state_store()
+                .get_custom_value(sync::REVOKED)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .state_store()
+                .get_custom_value(sync::REAUTH)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    });
+}

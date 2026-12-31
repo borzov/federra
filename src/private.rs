@@ -47,12 +47,21 @@ impl OwnedRecords {
     }
 
     pub async fn persist_revocation(&self) -> Result<(), ChatError> {
-        if self.write_flag(sync::REVOKED).await.is_ok() {
+        self.persist_lock(sync::REVOKED).await
+    }
+
+    pub async fn persist_lock(&self, marker: &[u8]) -> Result<(), ChatError> {
+        if self.write_flag(marker).await.is_ok() {
             return Ok(());
         }
         // No keychain or SQLite access needed. The empty file belongs to this
         // device directory only and is removed with it on explicit deletion.
         let path = self.revocation_marker.as_ref().ok_or(ChatError::Storage)?;
+        let path = if marker == sync::REAUTH {
+            path.with_file_name("reauth")
+        } else {
+            path.clone()
+        };
         match std::fs::File::create_new(path) {
             Ok(file) => file.sync_all().map_err(|_| ChatError::Storage),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),

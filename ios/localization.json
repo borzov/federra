@@ -53,6 +53,8 @@
     "chat_menu": "Меню чата",
     "contact_online": "В сети",
     "federra_welcome": "Ваши люди, ваши разговоры. На любом сервере Matrix.",
+    "session_ended": "Сессия завершена",
+    "you_will_need_to_sign_in_again": "На выбранном устройстве потребуется повторный вход.",
     "sign_in_again": "Войти снова",
     "profile_notices": "Перейти к уведомлениям аккаунта",
     "profile_down": "Ниже",

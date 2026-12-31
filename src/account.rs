@@ -122,10 +122,10 @@ impl Messenger {
                 (_, Some(device)) => device.handle_expired(forget),
                 _ => Err(ChatError::Storage),
             },
-            move |v, account, w, cx| {
+            move |v, (account, parked), w, cx| {
                 v.clear_account(w, cx);
                 if !forget {
-                    v.parked_slot = Some(account.slot);
+                    v.parked_slot = parked.then_some(account.slot);
                     v.account
                         .update(cx, |f, cx| f.set_value(account.label, w, cx));
                 }

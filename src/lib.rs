@@ -102,7 +102,8 @@ mod threads;
 mod timeline;
 pub use store::{
     AccountSummary, DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login,
-    forget_local_device, login, resume_session, saved_accounts, select_account,
+    forget_local_device, login, park_revoked_account, resume_session, saved_accounts,
+    select_account,
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
@@ -385,6 +386,8 @@ pub enum ChatError {
     Storage,
     #[error("{}", crate::tr::session_ended_forget_this_local_session_to())]
     Revoked,
+    #[error("{}", crate::tr::you_will_need_to_sign_in_again())]
+    Reauthenticate,
     #[error("{}", crate::tr::this_session_is_open_in_another_window())]
     InUse,
     #[error("{}", crate::tr::a_saved_session_already_exists_restore_it())]
