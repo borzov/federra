@@ -52,6 +52,5 @@ Before running `scripts/asc-configure-appstore.sh`, check the Cargo version and 
    installation and upgrade instructions, signing status and known limitations.
 7. Attach verified installers, the source archive, third-party notices and SHA256SUMS.
    Compare uploaded digests with local files. Publish after release approval. Verify each
-   download and the changelog links while signed in with repository access. Releases in
-   this private repository require authentication. Check any separate public distribution
-   channel while signed out. Then retire the merged local branch. Ship fixes in a new version.
+   download and the changelog links while signed out. Check any separate public
+   distribution channel the same way. Then retire the merged local branch. Ship fixes in a new version.

@@ -56,7 +56,7 @@ Federra renders chats natively. On macOS and iOS, Federra handles media keys and
 
 ## Getting started
 
-Sign in with a GitHub account that has access to this private repository to [download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
+[Download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
 
 ### Build from source
 
