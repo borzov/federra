@@ -7,6 +7,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Added
 
 - See membership changes and call invitations in chat history on Mac and iPhone. Each invitation appears once, even after restoring encrypted history.
+- Check the small macOS app icons against the current Federra artwork during packaging tests.
 - On macOS, make and answer direct calls or join group calls in a native window on compatible Matrix 2.0 servers. Return from another chat without losing your draft. Press ⌘⇧M to toggle the microphone or ⌘⇧V to toggle the camera. See the other person and your own preview, answer video calls with audio only, and switch devices during a call. Share a single window with or without your camera. System audio stays private. Move your preview with a click, pin a participant, expand a shared window and stop sharing directly from chat.
 - On iPhone, make encrypted native voice, video and group calls on compatible Matrix 2.0 servers. Answer with or without the camera, move the preview, pin participants, expand a shared screen and return from chat. Share only Federra without app audio.
 - Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call in a compatible browser on Windows.

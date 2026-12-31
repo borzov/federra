@@ -25,7 +25,7 @@ touch "$sdk/checkouts/"{client-sdk-swift,livekit-ffi-xcframework,webrtc-xcframew
 touch "$sdk/checkouts/client-sdk-swift/"{NOTICE,Sources/CLiveKitProto/LICENSE-nanopb.txt}
 touch "$sdk/artifacts/webrtc-xcframework/LiveKitWebRTC/LiveKitWebRTC.xcframework/LICENSE"
 touch prototype/LUCIDE-LICENSE
-for cmd in codesign sips iconutil plutil grep; do ln -s /usr/bin/true "bin/$cmd"; done
+for cmd in codesign grep; do ln -s /usr/bin/true "bin/$cmd"; done
 cat >bin/xcrun <<'EOF'
 #!/bin/bash
 case $1 in
@@ -58,7 +58,7 @@ exit "$ASSESS_STATUS"
 EOF
 chmod +x bin/{cargo,hdiutil,spctl,xcrun}
 export PATH="$tmp/bin:$PATH" MACOS_SIGN_IDENTITY=test MACOS_NOTARY_PROFILE=test
-unset CARGO_TARGET_DIR BUILD_NUMBER
+unset CARGO_TARGET_DIR BUILD_NUMBER MACOS_BUNDLE_ID
 if ASSESS_STATUS=0 bash scripts/package-macos.sh --distribution; then
     echo 'Distribution reused the default build number' >&2
     exit 1
@@ -105,6 +105,26 @@ bash scripts/package-macos.sh
 cmp target/debug/federra target/debug/Federra.app/Contents/MacOS/federra
 ASSESS_STATUS=3 bash scripts/package-macos.sh --signed-local
 [[ $(wc -l <assessed) -eq 2 ]]
+bundle=target/release/Federra.app/Contents
+test "$(plutil -extract CFBundleIdentifier raw "$bundle/Info.plist")" = org.example.ElementNative
+file=$(plutil -extract CFBundleIconFile raw "$bundle/Info.plist")
+test "$file" = "Federra-$(shasum -a 256 "$icon" | cut -c1-12).icns" || {
+    echo "Unexpected CFBundleIconFile: $file" >&2
+    exit 1
+}
+iconutil -c iconset "$bundle/Resources/$file" -o packaged.iconset
+# Round-trip the reference through ICNS too. The small 1x images change during encoding.
+mkdir reference.iconset
+for size in 16 32; do
+    base="reference.iconset/icon_${size}x$size"
+    sips -Z "$size" "$icon" --out "$base.png" >/dev/null
+    sips -Z "$((size*2))" "$icon" --out "$base@2x.png" >/dev/null
+done
+iconutil -c icns reference.iconset -o reference.icns
+iconutil -c iconset reference.icns -o expected.iconset
+for image in reference.iconset/*.png; do
+    cmp "expected.iconset/${image##*/}" "packaged.iconset/${image##*/}"
+done
 mkdir -p target/sandbox/release
 cp target/release/federra target/sandbox/release/
 touch target/sandbox/GPUI-LICENSE.txt
