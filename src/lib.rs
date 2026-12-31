@@ -79,11 +79,17 @@ mod synapse_fixture;
 #[doc(hidden)]
 pub fn call_lab_session(
     user: &str,
+    federated: bool,
     dir: &std::path::Path,
     password: &str,
 ) -> (Arc<Session>, String) {
     assert!(matches!(user, "native" | "peer" | "third"));
-    let s = synapse_fixture::device_with_password(18708, user, dir, "fixture", None, password);
+    let port = if user == "peer" && federated {
+        18718
+    } else {
+        18708
+    };
+    let s = synapse_fixture::device_with_password(port, user, dir, "fixture", None, password);
     synapse_fixture::wait(&s);
     let room = s
         .runtime

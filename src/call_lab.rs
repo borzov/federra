@@ -17,16 +17,36 @@ fn until(mut condition: impl FnMut() -> bool) {
 }
 
 pub(super) fn run() {
+    let federated = std::env::args().nth(2).as_deref() == Some("--native-federated");
+    let user = std::env::args().next_back().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut password = zeroize::Zeroizing::new(String::new());
     io::stdin().read_line(&mut password).unwrap();
-    let (s, mut room) = element_native::call_lab_session(
-        &std::env::args().nth(2).unwrap(),
-        dir.path(),
-        password.trim_end(),
-    );
+    let (s, mut room) =
+        element_native::call_lab_session(&user, federated, dir.path(), password.trim_end());
     drop(password);
-    let call = || s.call_info().unwrap();
+    let call = || {
+        let info = s.call_info().unwrap();
+        if info.phase == CallPhase::Failed {
+            let problem = s.call_problem(&info.id);
+            let reason = [
+                ("auth", tr::native_call_auth()),
+                ("grant", tr::native_call_grant()),
+                ("microphone", tr::allow_microphone_access_in_settings()),
+                ("binding", tr::native_call_binding()),
+                ("connection", tr::native_call_connection()),
+                ("access", tr::native_call_denied()),
+                ("transport", tr::native_call_transport()),
+                ("keys", tr::native_call_keys()),
+                ("media", tr::native_call_media()),
+            ]
+            .into_iter()
+            .find(|(_, msg)| Some(*msg) == problem.as_deref())
+            .map_or("other", |(label, _)| label);
+            println!("failure {reason}");
+        }
+        info
+    };
     let mut app = TestAppContext::single();
     app.update(gpui_kit::init);
     let (view, cx) = app.add_window_view(|w, cx| {
@@ -59,7 +79,14 @@ pub(super) fn run() {
                     )
                     .unwrap()
             }
-            "create" => room = s.start_chat("@peer:localhost:8448".into(), None).unwrap(),
+            "create" => {
+                let peer = if federated {
+                    "@peer:bob.test"
+                } else {
+                    "@peer:localhost:8448"
+                };
+                room = s.start_chat(peer.into(), None).unwrap();
+            }
             "join" => {
                 until(|| s.cached_chats().unwrap().iter().any(|c| c.invited));
                 room = s
@@ -101,8 +128,11 @@ pub(super) fn run() {
                         assert!(w.try_find("voice-call").is_none());
                         view.update(cx, |v, cx| v.offer_call(false, None, w, cx));
                     });
-                    until(|| call().phase == CallPhase::Failed);
-                    assert_eq!(s.call_problem(&call().id), Some(tr::native_call_denied()));
+                    until(|| s.call_info().unwrap().phase == CallPhase::Failed);
+                    assert_eq!(
+                        s.call_problem(&s.call_info().unwrap().id).as_deref(),
+                        Some(tr::native_call_denied())
+                    );
                     assert_eq!(window(0), 0);
                     println!("lab ok");
                     continue;
@@ -113,9 +143,21 @@ pub(super) fn run() {
                     "dial-video" => "video-call",
                     _ => "voice-call",
                 });
+                if federated && command.starts_with("answer") {
+                    until(|| s.call_service_request(call().id).is_some());
+                    let expected = if user == "peer" { 18709 } else { 18719 };
+                    assert_eq!(
+                        s.call_service_request(call().id),
+                        Some(format!("http://localhost:{expected}/"))
+                    );
+                    click!("approve-service");
+                }
                 if command == "openid" {
-                    until(|| call().phase == CallPhase::Failed);
-                    assert_eq!(s.call_problem(&call().id), Some(tr::native_call_auth()));
+                    until(|| s.call_info().unwrap().phase == CallPhase::Failed);
+                    assert_eq!(
+                        s.call_problem(&s.call_info().unwrap().id).as_deref(),
+                        Some(tr::native_call_auth())
+                    );
                     assert_eq!(window(0), 0);
                     assert_eq!(window(18), 0);
                     println!("lab ok");

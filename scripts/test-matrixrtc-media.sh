@@ -3,7 +3,7 @@ set +x +a
 set -euo pipefail
 unset ELEMENT_TEST_PASSWORD key secret
 umask 077
-if [[ ${1:-} == --native-direct || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
+if [[ ${1:-} == --native-direct || ${1:-} == --native-federated || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     [[ $(uname -s) == Darwin ]] || exit 2
     cargo build --locked --features desktop-tests --bin federra
     users=(native peer)
@@ -60,7 +60,7 @@ cleanup() {
     for id in $ids; do
         docker network rm "$id" >/dev/null || status=1
     done
-    rm -f "$work/live.env" "$work/live.yaml" "$work/input.wav" || status=1
+    rm -f "$work/live.env" "$work/live.yaml" "$work/live2.yaml" "$work/input.wav" || status=1
     rm -rf "$work/element" || status=1
     rmdir "$work" || status=1
     exit "$status"
@@ -73,8 +73,28 @@ chmod 700 "$work"
 network=$(docker network create --label "$label" "federra-rtc-${work##*/}")
 sticky=true
 if [[ ${1:-} == --native-direct ]]; then sticky=false; fi
-hs=$(docker run --label "$label" --log-driver none --network "$network" --rm -d --tmpfs /data:rw,mode=1777 -p 127.0.0.1:18708:8008 -p 127.0.0.1:18709:8080 -p 127.0.0.1:18710:18710 -p 127.0.0.1:18711:18711 -p 127.0.0.1:18712:18712/udp -e SYNAPSE_SERVER_NAME=localhost:8448 -e SYNAPSE_REPORT_STATS=no --entrypoint sh matrixdotorg/synapse@sha256:51cd87504ab4e6816d5587f2c75f5a3f7da3af348fa74feaf5003c01906e0d2e -c 'cd /data && /start.py generate >/dev/null && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.pem -days 1 2>/dev/null && cat >>homeserver.yaml <<EOF
+ELEMENT_TEST_PASSWORD=$(openssl rand -hex 22)
+start_rtc_server() {
+local server=$1 port=$2 config=$3 mode=$4
+shift 4
+local jwt=$((port+1)) ws=$((port+2)) tcp=$((port+3)) udp=$((port+4))
+local federation="" alias=()
+if [[ $mode == --native-federated ]]; then
+    alias=(--network-alias "$server")
+    federation="federation_verify_certificates: false
+federation_domain_whitelist: [alice.test, bob.test]
+ip_range_blacklist: []
+trusted_key_servers: []
+public_baseurl: http://127.0.0.1:$port/
+extra_well_known_client_content:
+  m.rtc_foci:
+    - {type: livekit, livekit_service_url: http://localhost:$jwt}"
+fi
+hs=$(docker run --label "$label" --log-driver none --network "$network" --rm -d --tmpfs /data:rw,mode=1777 ${alias[@]+"${alias[@]}"} \
+    -p "127.0.0.1:$port:8008" -p "127.0.0.1:$jwt:8080" -p "127.0.0.1:$ws:$ws" \
+    -p "127.0.0.1:$tcp:$tcp" -p "127.0.0.1:$udp:$udp/udp" -e SYNAPSE_SERVER_NAME="$server" -e SYNAPSE_REPORT_STATS=no --entrypoint sh matrixdotorg/synapse@sha256:51cd87504ab4e6816d5587f2c75f5a3f7da3af348fa74feaf5003c01906e0d2e -c 'cd /data && /start.py generate >/dev/null && openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -keyout key.pem -out cert.pem -days 1 2>/dev/null && cat >>homeserver.yaml <<EOF
 
+'"$federation"'
 tls_certificate_path: /data/cert.pem
 tls_private_key_path: /data/key.pem
 listeners:
@@ -88,17 +108,16 @@ rc_login:
   address: {per_second: 2, burst_count: 50}
 matrix_rtc:
   transports:
-    - {type: livekit, livekit_service_url: "http://localhost:18709"}
+    - {type: livekit, livekit_service_url: "http://localhost:'"$jwt"'"}
 EOF
 chown -R 991:991 /data && exec /start.py run')
-for i in {1..35};do if curl -sf http://localhost:18708/health >/dev/null;then break;fi;sleep 1;done
-curl -fsS http://localhost:18708/health >/dev/null
-ELEMENT_TEST_PASSWORD=$(openssl rand -hex 22)
-for name in "${users[@]}"; do
+for i in {1..35};do if curl -sf "http://localhost:$port/health" >/dev/null;then break;fi;sleep 1;done
+curl -fsS "http://localhost:$port/health" >/dev/null
+for name in "$@"; do
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | docker exec -i "$hs" register_new_matrix_user \
         -c /data/homeserver.yaml -u "$name" --password-file /dev/stdin --no-admin http://localhost:8008 >/dev/null 2>&1
 done
-if [[ ${1:-} == --native-openid ]]; then
+if [[ $mode == --native-openid ]]; then
     docker exec -d "$hs" python3 -c '
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -116,11 +135,20 @@ else
     key=$(openssl rand -hex 10)
     secret=$(openssl rand -hex 28)
     printf 'LIVEKIT_KEY=%s\nLIVEKIT_SECRET=%s\n' "$key" "$secret" >"$work/live.env"
-    printf 'port: 18710\nrtc:\n  node_ip: 127.0.0.1\n  tcp_port: 18711\n  udp_port: 18712\n  use_external_ip: false\n  enable_loopback_candidate: false\nroom:\n  auto_create: false\nkeys:\n  %s: %s\n' "$key" "$secret" >"$work/live.yaml"
-    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" -v "$work/live.yaml:/etc/live.yaml:ro" livekit/livekit-server@sha256:d8b1107d9234af8c84f5f219e02401fc176023a3564dab1550c6d14befa596de --config /etc/live.yaml >/dev/null 2>&1
-    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" --env-file "$work/live.env" -e LIVEKIT_URL=ws://localhost:18710 -e LIVEKIT_FULL_ACCESS_HOMESERVERS=localhost:8448 -e LIVEKIT_INSECURE_SKIP_VERIFY_TLS=YES_I_KNOW_WHAT_I_AM_DOING ghcr.io/element-hq/lk-jwt-service@sha256:6beec945a59b9b8b02161d29884abc2c1e5af9a376c1a2ccabbec3e26b07cf0c >/dev/null 2>&1
+    printf 'port: %s\nrtc:\n  node_ip: 127.0.0.1\n  tcp_port: %s\n  udp_port: %s\n  use_external_ip: false\n  enable_loopback_candidate: false\nroom:\n  auto_create: false\nkeys:\n  %s: %s\n' "$ws" "$tcp" "$udp" "$key" "$secret" >"$work/$config"
+    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" -v "$work/$config:/etc/live.yaml:ro" livekit/livekit-server@sha256:d8b1107d9234af8c84f5f219e02401fc176023a3564dab1550c6d14befa596de --config /etc/live.yaml >/dev/null 2>&1
+    docker run --label "$label" --log-driver none -d --rm --network "container:$hs" --env-file "$work/live.env" -e LIVEKIT_URL="ws://localhost:$ws" -e LIVEKIT_FULL_ACCESS_HOMESERVERS="$server" -e LIVEKIT_INSECURE_SKIP_VERIFY_TLS=YES_I_KNOW_WHAT_I_AM_DOING ghcr.io/element-hq/lk-jwt-service@sha256:6beec945a59b9b8b02161d29884abc2c1e5af9a376c1a2ccabbec3e26b07cf0c >/dev/null 2>&1
     unset key secret
     rm -f "$work/live.env"
+fi
+
+}
+if [[ ${1:-} == --native-federated ]]; then
+    sticky=false
+    start_rtc_server alice.test 18708 live.yaml "$1" native
+    start_rtc_server bob.test 18718 live2.yaml "$1" peer
+else
+    start_rtc_server localhost:8448 18708 live.yaml "${1:-}" "${users[@]}"
 fi
 
 # Run each test in its own process group so TERM also stops its children.
@@ -147,7 +175,7 @@ run_media_test() {
     fi
     echo "$1 completed"
 }
-if [[ ${1:-} == --native-direct || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
+if [[ ${1:-} == --native-direct || ${1:-} == --native-federated || ${1:-} == --native-desktop || ${1:-} == --native-group || ${1:-} == --native-openid ]]; then
     set -m
     printf '%s\n' "$ELEMENT_TEST_PASSWORD" | python3 scripts/matrixrtc-window.py "${CARGO_TARGET_DIR:-target}/debug/federra" "$1" &
     test_pid=$!

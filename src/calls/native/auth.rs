@@ -51,7 +51,10 @@ fn clean_url(url: &Url) -> bool {
 
 fn endpoint(service: &Url) -> Result<Url, AuthError> {
     #[cfg(any(test, all(feature = "desktop-tests", debug_assertions)))]
-    if service.as_str() == "http://localhost:18709/" {
+    if matches!(
+        service.as_str(),
+        "http://localhost:18709/" | "http://localhost:18719/"
+    ) {
         return service.join("/sfu/get").map_err(|_| AuthError::Transport);
     }
     if !clean_url(service) || service.scheme() != "https" {
@@ -86,7 +89,10 @@ fn parse_grant(body: &[u8]) -> Result<Grant, AuthError> {
     #[cfg(any(test, all(feature = "desktop-tests", debug_assertions)))]
     if matches!(
         grant.url.as_str(),
-        "ws://localhost:18710" | "ws://localhost:18710/"
+        "ws://localhost:18710"
+            | "ws://localhost:18710/"
+            | "ws://localhost:18720"
+            | "ws://localhost:18720/"
     ) {
         return Ok(grant);
     }
@@ -140,7 +146,10 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
     let endpoint = endpoint(service)?;
     #[cfg(all(feature = "desktop-tests", debug_assertions))]
     if endpoint.scheme() != "https"
-        && room.client().homeserver().as_str() != "http://127.0.0.1:18708/"
+        && !matches!(
+            room.client().homeserver().as_str(),
+            "http://127.0.0.1:18708/" | "http://127.0.0.1:18718/"
+        )
     {
         return Err(AuthError::Transport);
     }
@@ -208,6 +217,14 @@ pub(super) async fn authorize(room: &Room, service: &Url) -> Result<Grant, AuthE
     Ok(grant)
 }
 
+#[cfg(all(feature = "desktop-tests", debug_assertions, native_calls))]
+fn federation_lab() -> bool {
+    std::env::args()
+        .skip(1)
+        .take(2)
+        .eq(["--matrixrtc-window-test", "--native-federated"])
+}
+
 #[cfg(native_calls)]
 pub(super) async fn advertised(
     server: &ruma::ServerName,
@@ -220,6 +237,20 @@ pub(super) async fn advertised(
     {
         return Err(AuthError::Transport);
     }
+    #[cfg(all(feature = "desktop-tests", debug_assertions))]
+    let url = if federation_lab() {
+        let port = match server.as_str() {
+            "alice.test" => 18708,
+            "bob.test" => 18718,
+            _ => return Err(AuthError::Transport),
+        };
+        Url::parse(&format!(
+            "http://127.0.0.1:{port}/.well-known/matrix/client"
+        ))
+        .unwrap()
+    } else {
+        url
+    };
     let mut response = send(
         Client::builder()
             .redirect(Policy::none())
@@ -270,6 +301,15 @@ pub(super) async fn verify_federated(
 #[cfg(native_calls)]
 fn validate_domain(server: &ruma::ServerName, service: &Url) -> Result<(), AuthError> {
     endpoint(service)?;
+    #[cfg(all(feature = "desktop-tests", debug_assertions))]
+    if federation_lab()
+        && matches!(
+            (server.as_str(), service.as_str()),
+            ("alice.test", "http://localhost:18709/") | ("bob.test", "http://localhost:18719/")
+        )
+    {
+        return Ok(());
+    }
     if service.port().is_some()
         || service
             .domain()

@@ -35,7 +35,7 @@ pub(super) fn auth_message(error: &AuthError) -> String {
         } => return tr::native_call_certificate(host),
         AuthError::Connection => tr::native_call_connection(),
         AuthError::Transport => tr::native_call_transport(),
-        AuthError::Sfu => tr::native_call_media(),
+        AuthError::Sfu => tr::native_call_grant(),
     }
     .to_owned()
 }
@@ -170,11 +170,31 @@ impl Desktop {
         let client = room.client();
         let own = client.device_id().ok_or_else(tr::native_call_denied)?;
         let local = format!("{}:{own}", room.own_user_id());
+        let remote = if self.feed.line().direct.is_some() {
+            caller
+                .as_deref()
+                .map(ruma::UserId::parse)
+                .transpose()
+                .map_err(|_| tr::native_call_denied())?
+        } else {
+            None
+        };
+        let publisher = remote
+            .as_deref()
+            .unwrap_or(room.own_user_id())
+            .server_name();
+        let name = sticky::granted_room(
+            &grant.jwt,
+            room.room_id().as_str(),
+            &local,
+            publisher.as_str(),
+        )
+        .ok_or_else(tr::native_call_binding)?;
         let group = room.joined_members_count() > 2 || room.direct_targets_length() != 1;
         #[cfg(target_os = "ios")]
         let config = serde_json::json!({
             "callId":self.id,"roomId":room.room_id(),"group":group,
-            "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
+            "title":title,"video":video,"url":grant.url,"room":name,"participant":local,
         });
         #[cfg(target_os = "macos")]
         let config = serde_json::json!({
@@ -187,7 +207,7 @@ impl Desktop {
                 "end":tr::focus_end(),"muted":tr::focus_muted(),"showing":tr::focus_showing(),
                 "info":tr::focus_info(),"count":tr::focus_count(),"finish":tr::stop()
             },
-            "title":title,"video":video,"url":grant.url,"room":sticky::room_name(room),"participant":local,
+            "title":title,"video":video,"url":grant.url,"room":name,"participant":local,
             "stopShare":tr::stop_screen_share(),"shareFailed":tr::native_call_share_failed(),"cancel":tr::cancel(),
             "devices":tr::devices(),"output":tr::call_audio_output(),"system":tr::default(),
             "connecting":tr::call_connecting(),"reconnecting":tr::call_reconnecting(),
@@ -212,6 +232,7 @@ impl Desktop {
             }
             match event {
                 None | Some(Event::Hangup) => return Ok(CallPhase::Ended),
+                Some(Event::Failed) if !connected.get() => return Err(tr::native_call_connection()),
                 Some(Event::Failed) => return Err(tr::native_call_media()),
                 Some(Event::Connected) => connected.set(true),
                 Some(Event::Roster) => displayed.set(displayed.get() + 1),
@@ -270,8 +291,10 @@ impl Desktop {
                 return Ok(CallPhase::Ended);
             }
             if !published && Instant::now() > deadline {
-                return if !peers.is_empty() || !connected.get() {
-                    Err(tr::native_call_media())
+                return if !connected.get() {
+                    Err(tr::native_call_connection())
+                } else if !peers.is_empty() || caller.is_some() {
+                    Err(tr::native_call_keys())
                 } else {
                     Ok(CallPhase::Missed)
                 };
@@ -460,7 +483,7 @@ impl Desktop {
                         tokio::select! {
                             result = &mut delivery => {
                                 if stale() { interrupted = true; continue 'poll; }
-                                result.map_err(|_| tr::native_call_media())??;
+                                result.map_err(|_| tr::native_call_keys())??;
                                 interrupted = false;
                                 break;
                             }

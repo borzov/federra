@@ -331,7 +331,13 @@ impl Session {
                         _ = &mut stop => CallPhase::Ended,
                         phase = direct::watch(feed.clone(), &room, &attempt, &local) => phase,
                     };
-                    feed.line().finish(&attempt, phase, now());
+                    {
+                        let mut line = feed.line();
+                        if phase == CallPhase::Failed && line.live(&attempt) {
+                            line.problem = Some(crate::tr::native_call_keys().to_owned());
+                        }
+                        line.finish(&attempt, phase, now());
+                    }
                     let _ = timeout(RENEW, room.send_raw(direct::LEAVE, json!({"id":local}))).await;
                 }
                 return;
