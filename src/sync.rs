@@ -8,6 +8,7 @@ use tokio::{
     time::timeout,
 };
 
+pub(super) const REAUTH: &[u8] = b"org.federra.reauth.v1";
 pub(super) const REVOKED: &[u8] = b"org.element-native.revoked.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -358,15 +359,19 @@ impl Session {
 
 // The SDK wraps errors from /refresh separately from the original request.
 pub(super) fn rejected(error: &matrix_sdk::HttpError) -> bool {
+    rejection(error).is_some()
+}
+
+fn rejection(error: &matrix_sdk::HttpError) -> Option<&'static [u8]> {
     use matrix_sdk::{HttpError, RefreshTokenError};
     let cause = match error {
         HttpError::RefreshToken(RefreshTokenError::MatrixAuth(inner)) => inner.as_ref(),
         other => other,
     };
-    matches!(
-        cause.client_api_error_kind(),
-        Some(ErrorKind::UnknownToken { .. })
-    )
+    match cause.client_api_error_kind()? {
+        ErrorKind::UnknownToken(data) => Some(if data.soft_logout { REAUTH } else { REVOKED }),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,7 +421,7 @@ async fn listen(
     let mut offline = false;
     let mut resume = true;
     let mut initial = true;
-    'sync: loop {
+    let marker = 'sync: loop {
         let request = client.sync_once(SyncSettings::new().timeout(wait));
         tokio::pin!(request);
         let result = loop {
@@ -432,7 +437,7 @@ async fn listen(
                     room_cache.lock().unwrap_or_else(|e| e.into_inner()).expire_typing(tokio::time::Instant::now());
                     updates.send_modify(|_| {});
                 }
-                Ok(matrix_sdk::SessionChange::UnknownToken(_)) = auth.recv() => break 'sync,
+                Ok(matrix_sdk::SessionChange::UnknownToken(data)) = auth.recv() => break 'sync if data.soft_logout { REAUTH } else { REVOKED },
                 result = &mut request => break result,
                 update = async { identities.as_mut().unwrap().next().await }, if identities.is_some() => {
                     if update.is_none() { identities = None; }
@@ -485,8 +490,8 @@ async fn listen(
         };
         // An OAuth invalid_grant can be broadcast while polling the same sync request.
         while let Ok(change) = auth.try_recv() {
-            if matches!(change, matrix_sdk::SessionChange::UnknownToken(_)) {
-                break 'sync;
+            if let matrix_sdk::SessionChange::UnknownToken(data) = change {
+                break 'sync if data.soft_logout { REAUTH } else { REVOKED };
             }
         }
         let (state, pause, publish) = match result {
@@ -520,6 +525,11 @@ async fn listen(
                     }
                 }
                 for event in &response.to_device {
+                    #[cfg(any(native_calls, all(test, target_os = "macos")))]
+                    calls
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .receive_key(event);
                     if let Ok(AnyToDeviceEvent::KeyVerificationRequest(event)) =
                         event.as_raw().deserialize()
                         && Some(event.sender.as_ref()) == client.user_id()
@@ -536,6 +546,17 @@ async fn listen(
                     for (room_id, room) in &response.rooms.joined {
                         let joined = client.get_room(room_id);
                         for item in &room.timeline.events {
+                            #[cfg(native_calls)]
+                            if item.raw().get_field::<&str>("type").ok().flatten()
+                                == Some(calls::native::direct::LEAVE)
+                                && let Some(joined) = &joined
+                            {
+                                calls
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .direct_leave(joined, item);
+                                continue;
+                            }
                             let Ok(AnySyncTimelineEvent::MessageLike(event)) =
                                 item.raw().deserialize()
                             else {
@@ -551,7 +572,7 @@ async fn listen(
                                 calls
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .observe(joined, &event);
+                                    .observe(joined, &event, item);
                             }
                             if let AnySyncMessageLikeEvent::RoomMessage(
                                 SyncRoomMessageEvent::Original(ev),
@@ -664,8 +685,12 @@ async fn listen(
                 // Bound request rate even on servers returning empty responses immediately.
                 (Connection::Online, Duration::from_millis(250), changed)
             }
-            Err(matrix_sdk::Error::Http(e)) if rejected(&e) => break,
-            Err(_) => {
+            Err(error) => {
+                if let matrix_sdk::Error::Http(e) = &error
+                    && let Some(reason) = rejection(e)
+                {
+                    break reason;
+                }
                 presence.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 room_cache
                     .lock()
@@ -688,16 +713,16 @@ async fn listen(
         } else {
             let _ = timeout(pause, wake.notified()).await;
         }
-    }
+    };
     calls.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
     queue.set_enabled(false).await;
     // Lock the running UI even when the device store is unavailable.
     let saved_revoked = if let Some(records) = &records {
-        records.persist_revocation().await.is_ok()
+        records.persist_lock(marker).await.is_ok()
     } else {
         client
             .state_store()
-            .set_custom_value(REVOKED, vec![1])
+            .set_custom_value(marker, vec![1])
             .await
             .is_ok()
     };

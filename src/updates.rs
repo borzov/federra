@@ -127,6 +127,17 @@ impl Messenger {
         })
     }
 
+    pub(super) fn receipt_target(&self) -> Option<(usize, &str)> {
+        let index = self
+            .posts
+            .iter()
+            .rposition(|p| matches!(p.system, None | Some(element_native::SystemEvent::Call)))?;
+        Some((
+            index,
+            self.call_end.as_deref().unwrap_or(&self.posts[index].id),
+        ))
+    }
+
     fn auto_read_target(&self, active: bool) -> Option<&str> {
         if self.connection != Some(Connection::Online)
             || self.query.is_some()
@@ -135,7 +146,15 @@ impl Messenger {
             return None;
         }
         let chat = self.reading_latest(active)?;
-        let last = self.posts.last()?;
+        let (index, target) = self.receipt_target()?;
+        if index + 1 < self.posts.len()
+            && self
+                .scroll
+                .bounds_for_item(index + usize::from(self.older))
+                .is_none_or(|bounds| !bounds.intersects(&self.scroll.viewport_bounds()))
+        {
+            return None;
+        }
         // The server can count notifications even without a loaded receipt boundary.
         let start = if let Some(unread) = &self.first_unread {
             unread.index
@@ -145,7 +164,7 @@ impl Messenger {
             }
             0
         };
-        (!self.posts.get(start..)?.iter().any(|p| p.undecrypted)).then_some(last.id.as_str())
+        (!self.posts.get(start..)?.iter().any(|p| p.undecrypted)).then_some(target)
     }
 
     fn should_load_older(&mut self) -> bool {
@@ -374,7 +393,7 @@ impl Messenger {
             .as_ref()
             .map(|t| (t.room.clone(), t.root.clone()));
         let task = cx.background_spawn(async move {
-            let history = timeline.load_anchored(false, anchor);
+            let history = timeline.load_with_transactions(false, anchor);
             let replies = discussion.map(|(room, root)| {
                 let posts = session.thread_history(room, root.clone());
                 (root, posts)
@@ -411,7 +430,12 @@ impl Messenger {
                     }
                 }
                 match history {
-                    Ok(page) => {
+                    Ok((page, delivered)) => {
+                        if let Some(send) = &mut view.motion.outgoing
+                            && let Some(event) = delivered.get(&send.id)
+                        {
+                            send.id = event.clone();
+                        }
                         view.show(page);
                         view.maybe_fetch_pinned(cx);
                         if let Some((id, offset)) = saved {
@@ -514,6 +538,17 @@ mod tests {
                 v.scroll.scroll_to(ListOffset::default());
                 assert_eq!(v.auto_read_target(true), None);
                 v.scroll.set_follow_mode(FollowMode::Tail);
+                v.posts[2].system = Some(element_native::SystemEvent::Call);
+                assert_eq!(v.auto_read_target(true), Some("$2"));
+                v.call_end = Some("$end".into());
+                assert_eq!(v.auto_read_target(true), Some("$end"));
+                v.posts[1].undecrypted = true;
+                assert_eq!(v.auto_read_target(true), None);
+                v.posts[1].undecrypted = false;
+                v.call_end = None;
+                v.posts[2].system = Some(element_native::SystemEvent::Membership { target: None });
+                assert_eq!(v.auto_read_target(true), None);
+                v.posts[2].system = None;
                 v.posts[2].mine = true;
                 assert_eq!(v.auto_read_target(true), Some("$2"));
                 v.posts[1].undecrypted = true;

@@ -53,7 +53,23 @@ pub struct CallInfo {
 pub(crate) struct Line {
     pub(crate) background: bool,
     current: Option<CallInfo>,
-    caller: String,
+    pub(super) caller: String,
+    #[cfg(native_calls)]
+    pub(super) direct: Option<super::native::direct::Direct>,
+    #[cfg(native_calls)]
+    pub(super) media: Option<federra_macos_calls::Call>,
+    #[cfg(native_calls)]
+    pub(super) problem: Option<String>,
+    #[cfg(native_calls)]
+    pub(super) sharing: bool,
+    #[cfg(native_calls)]
+    pub(super) remote_video: bool,
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
+    pub(super) native_invitation: Option<String>,
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
+    pub(crate) native_inboxes: Vec<super::native::keys::Inbox>,
+    #[cfg(native_calls)]
+    pub(super) early_keys: VecDeque<super::native::keys::EarlyKey>,
     seen_caller: bool,
     answering: bool,
     recent: VecDeque<String>,
@@ -65,7 +81,37 @@ pub(crate) struct Line {
 }
 
 impl Line {
-    fn live(&self, id: &str) -> bool {
+    #[cfg(any(native_calls, all(test, target_os = "macos")))]
+    pub(crate) fn receive_key(
+        &mut self,
+        event: &matrix_sdk::deserialized_responses::ProcessedToDeviceEvent,
+    ) {
+        #[cfg(native_calls)]
+        if self.media.is_some()
+            && let Some(d) = &mut self.direct
+        {
+            d.receive(event);
+        }
+        if self
+            .native_inboxes
+            .iter_mut()
+            .any(|entry| entry.receive(event))
+        {
+            return;
+        }
+        #[cfg(native_calls)]
+        if self.media.is_some()
+            && let Some(call) = &self.current
+            && let Some(packet) = super::native::keys::EarlyKey::parse(event, &call.room)
+        {
+            if self.early_keys.len() == 32 {
+                self.early_keys.pop_front();
+            }
+            self.early_keys.push_back(packet);
+        }
+    }
+
+    pub(super) fn live(&self, id: &str) -> bool {
         self.current
             .as_ref()
             .is_some_and(|c| c.id == id && !c.phase.terminal())
@@ -80,6 +126,16 @@ impl Line {
     }
 
     fn control(&self, id: &str, command: Control) {
+        #[cfg(native_calls)]
+        if self.live(id)
+            && let Some(media) = &self.media
+        {
+            match command {
+                Control::Focus => media.focus(),
+                Control::Microphone(enabled) => media.microphone(enabled),
+            }
+            return;
+        }
         if self.live(id)
             && let Some(tx) = &self.controls
         {
@@ -93,7 +149,23 @@ impl Line {
         }
     }
 
-    fn microphone(&self, id: &str) -> Option<bool> {
+    #[cfg(native_calls)]
+    pub(super) fn report_camera(&mut self, id: &str, enabled: bool) {
+        if let Some(call) = &mut self.current
+            && call.id == id
+            && !call.phase.terminal()
+        {
+            call.video = enabled;
+            self.problem = None;
+        }
+    }
+
+    #[cfg(native_calls)]
+    fn sharing(&self, id: &str) -> bool {
+        self.sharing && self.live(id)
+    }
+
+    pub(super) fn microphone(&self, id: &str) -> Option<bool> {
         self.live(id).then_some(self.microphone).flatten()
     }
 
@@ -130,6 +202,10 @@ impl Line {
         self.remember(call.id.clone());
         if self.info(at).is_some_and(|c| !c.phase.terminal()) {
             return false;
+        }
+        #[cfg(native_calls)]
+        {
+            self.problem = None;
         }
         self.caller = caller;
         self.seen_caller = false;
@@ -174,6 +250,18 @@ impl Line {
             uuid::Uuid::new_v4().to_string()
         };
         let (tx, rx) = oneshot::channel();
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
+        {
+            self.native_invitation = None;
+        }
+        #[cfg(native_calls)]
+        {
+            self.problem = None;
+        }
+        #[cfg(native_calls)]
+        if answering.is_none() {
+            self.direct = None;
+        }
         self.stop = Some(tx);
         self.started = None;
         self.answering = answering.is_some();
@@ -214,6 +302,18 @@ impl Line {
         self.until = at + 5000;
         self.controls = None;
         self.microphone = None;
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
+        {
+            self.native_inboxes.clear();
+            #[cfg(native_calls)]
+            {
+                self.direct = None;
+                self.early_keys.clear();
+                self.media = None;
+                self.sharing = false;
+                self.remote_video = false;
+            }
+        }
         self.stop.take();
         true
     }
@@ -221,11 +321,28 @@ impl Line {
     pub(crate) fn shutdown(&mut self) {
         self.controls = None;
         self.microphone = None;
+        #[cfg(any(native_calls, all(test, target_os = "macos")))]
+        {
+            self.native_inboxes.clear();
+            #[cfg(native_calls)]
+            {
+                self.direct = None;
+                self.early_keys.clear();
+                self.media = None;
+                self.sharing = false;
+                self.remote_video = false;
+            }
+        }
         self.stop.take();
         self.current = None;
     }
 
-    pub(crate) fn observe(&mut self, room: &Room, event: &AnySyncMessageLikeEvent) {
+    pub(crate) fn observe(
+        &mut self,
+        room: &Room,
+        event: &AnySyncMessageLikeEvent,
+        _item: &matrix_sdk::deserialized_responses::TimelineEvent,
+    ) {
         let me = room.own_user_id();
         let at = now();
         match event {
@@ -251,7 +368,7 @@ impl Line {
                     .expiration_ts(ev.origin_server_ts, None)
                     .get()
                     .into();
-                self.ring(
+                if self.ring(
                     CallInfo {
                         id: ev.event_id.to_string(),
                         room: room.room_id().to_string(),
@@ -262,7 +379,24 @@ impl Line {
                     ev.sender.to_string(),
                     expires,
                     at,
-                );
+                ) {
+                    #[cfg(native_calls)]
+                    {
+                        self.direct = super::native::direct::Direct::incoming(room, _item);
+                    }
+                }
+            }
+            #[cfg(any(native_calls, all(test, target_os = "macos")))]
+            AnySyncMessageLikeEvent::RtcDecline(event)
+                if let Some(ev) = event.as_original()
+                    && ev.sender != me
+                    && self.native_invitation.as_deref()
+                        == Some(ev.content.relates_to.event_id.as_str())
+                    && let Some(call) = self.info(at)
+                    && call.room == room.room_id().as_str()
+                    && call.phase == CallPhase::Outgoing =>
+            {
+                self.finish(&call.id, CallPhase::Declined, at);
             }
             AnySyncMessageLikeEvent::RtcDecline(event)
                 if let Some(ev) = event.as_original()
@@ -321,6 +455,50 @@ impl SyncFeed {
     }
 }
 
+#[cfg(native_calls)]
+impl Session {
+    pub fn call_sharing(&self, id: &str) -> bool {
+        self.feed.get().is_some_and(|feed| feed.line().sharing(id))
+    }
+
+    pub fn call_remote_video(&self, id: &str) -> bool {
+        self.feed.get().is_some_and(|feed| {
+            let line = feed.line();
+            line.live(id) && line.remote_video
+        })
+    }
+
+    pub fn stop_call_share(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            let line = feed.line();
+            if line.sharing(id)
+                && let Some(media) = &line.media
+            {
+                media.stop_share();
+            }
+        }
+    }
+
+    pub fn take_call_chat(&self) -> Option<(String, String)> {
+        let feed = self.feed.get()?;
+        let line = feed.line();
+        let call = line.current.as_ref()?;
+        (!call.phase.terminal() && line.media.as_ref()?.take_chat())
+            .then(|| (call.id.clone(), call.room.clone()))
+    }
+
+    pub fn minimize_call(&self, id: &str) {
+        if let Some(feed) = self.feed.get() {
+            let line = feed.line();
+            if line.live(id)
+                && let Some(media) = &line.media
+            {
+                media.minimize();
+            }
+        }
+    }
+}
+
 impl Session {
     pub fn call_microphone(&self, id: &str) -> Option<bool> {
         self.feed.get()?.line().microphone(id)
@@ -355,6 +533,10 @@ impl Session {
             return;
         };
         let reject = call.phase == CallPhase::Incoming;
+        #[cfg(native_calls)]
+        let reject = reject
+            || (call.phase == CallPhase::Connecting
+                && self.call_service_request(id.clone()).is_some());
         let phase = if reject {
             CallPhase::Declined
         } else {
@@ -408,6 +590,33 @@ mod tests {
         line.control(&first, Control::Focus);
         assert!(controls.try_recv().is_err());
         assert_eq!(line.microphone(&next), None);
+        #[cfg(native_calls)]
+        {
+            line.report_camera(&first, false);
+            assert!(line.info(4).unwrap().video);
+            line.report_camera(&next, false);
+            assert!(!line.info(5).unwrap().video);
+        }
+    }
+
+    #[cfg(native_calls)]
+    #[test]
+    fn sharing_and_remote_video_belong_to_the_live_call() {
+        let mut line = Line::default();
+        let (first, _stop) = line.begin("!r:x", false, None, 1).unwrap();
+        assert!(!line.sharing);
+        line.sharing = true;
+        line.remote_video = true;
+        line.report_camera(&first, false);
+        assert!(!line.info(1).unwrap().video);
+        assert!(line.remote_video);
+        line.finish(&first, CallPhase::Ended, 2);
+        let (next, _stop) = line.begin("!other:x", true, None, 3).unwrap();
+        assert!(!line.sharing);
+        assert!(!line.remote_video);
+        line.sharing = true;
+        assert!(!line.sharing(&first));
+        assert!(line.sharing(&next));
     }
 
     #[test]
@@ -458,8 +667,17 @@ mod tests {
         assert!(ring(&mut line, "three", 24));
         assert!(!line.finish("one", CallPhase::Ended, 25));
         assert!(line.begin("!other:x", false, Some("three"), 26).is_none());
-        assert!(line.begin("!r:x", false, Some("three"), 27).is_some());
+        let (id, mut stop) = line.begin("!r:x", true, Some("three"), 27).unwrap();
+        let info = line.info(27).unwrap();
+        assert_eq!(id, "three");
+        assert_eq!(info.id, id);
+        assert_eq!(info.room, "!r:x");
+        assert_eq!(info.phase, CallPhase::Connecting);
+        assert!(info.video);
         assert!(line.begin("!r:x", false, None, 28).is_none());
+        line.shutdown();
+        assert_eq!(stop.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert!(line.info(29).is_none());
     }
 
     #[test]

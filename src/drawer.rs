@@ -208,6 +208,45 @@ pub(super) fn settings_sidebar(search: &Entity<InputState>, cx: &App) -> Div {
         )
 }
 
+pub(super) fn settings_list(
+    mode: motion::Mode,
+    items: Vec<AnyElement>,
+    selected: Option<usize>,
+) -> Div {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+    let measured = bounds.clone();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .on_children_prepainted(move |children, _, _| {
+            measured.set(selected.and_then(|i| children.get(i + 1).copied()));
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |area, _, w, cx| {
+                    let Some(mut row) = bounds.get() else { return };
+                    // Track local coordinates so scrolling never leaves the highlight behind.
+                    let y = row.top() - area.top();
+                    row.origin.y = area.top() + px(mode.scalar(w, "section-y", y.into(), 145, cx));
+                    row.size.height =
+                        px(mode.scalar(w, "section-h", row.size.height.into(), 145, cx));
+                    let color = rgb(if appearance::dark() {
+                        0x36383e
+                    } else {
+                        0xe5e6e9
+                    });
+                    w.paint_quad(fill(row, color).corner_radii(px(10.)));
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .children(items)
+}
+
 pub(super) fn settings_item(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -229,14 +268,7 @@ pub(super) fn settings_item(
         .border_1()
         .border_color(rgba(0))
         .focus_visible(|d| d.border_color(tone(0x2484e8)))
-        .when(active, |d| {
-            d.bg(rgb(if appearance::dark() {
-                0x36383e
-            } else {
-                0xe5e6e9
-            }))
-            .font_weight(FontWeight::SEMIBOLD)
-        })
+        .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
         .when(!active, |d| d.hover(|d| d.bg(appearance::subtle_fill())))
 }
 
@@ -808,11 +840,8 @@ impl Messenger {
         } else {
             String::new()
         };
-        let mut sections = div()
-            .flex()
-            .flex_col()
-            .when(self.in_settings, |d| d.gap(px(2.)));
-        let mut found = false;
+        let mut sections = Vec::new();
+        let mut selected = None;
         for (panel, id, icon, label, keywords) in [
             (
                 Panel::Account,
@@ -877,7 +906,6 @@ impl Messenger {
             {
                 continue;
             }
-            found = true;
             let item = if self.in_settings {
                 let active = self.panel == panel
                     || self.panel == Panel::Manage && self.manager.from_settings == Some(panel);
@@ -891,6 +919,9 @@ impl Messenger {
                     Panel::Backup => 0xe59a25,
                     _ => 0x308be9,
                 };
+                if active {
+                    selected = Some(sections.len());
+                }
                 let item = settings_item(id, label, active);
                 if panel == Panel::Account {
                     let account = self
@@ -913,36 +944,38 @@ impl Messenger {
                 }
             } else {
                 if panel == Panel::Appearance {
-                    sections = sections.child(heading(tr::application()));
+                    sections.push(heading(tr::application()).into_any_element());
                 }
                 if panel == Panel::Devices {
-                    sections = sections.child(heading(tr::security()));
+                    sections.push(heading(tr::security()).into_any_element());
                 }
                 row(id, icon, label, false)
             };
-            sections = sections.child(
+            sections.push(
                 item.test_support()
-                    .on_click(cx.listener(move |v, _, w, cx| v.select_section(panel, w, cx))),
+                    .on_click(cx.listener(move |v, _, w, cx| v.select_section(panel, w, cx)))
+                    .into_any_element(),
             );
         }
-        let sections = sections.when(!found, |d| {
-            d.child(
+        if sections.is_empty() {
+            sections.push(
                 div()
                     .px_2()
                     .text_color(tone(0x536980))
-                    .child(tr::no_search_results()),
-            )
-        });
+                    .child(tr::no_search_results())
+                    .into_any_element(),
+            );
+        }
         if self.in_settings {
             settings_sidebar(&self.search, cx).child(
                 div()
                     .id("settings-list")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(sections),
+                    .child(settings_list(self.appearance.motion, sections, selected)),
             )
         } else {
-            sections
+            div().flex().flex_col().children(sections)
         }
     }
 

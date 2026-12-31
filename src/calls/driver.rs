@@ -80,12 +80,18 @@ impl Session {
 }
 
 impl Session {
-    async fn prepare_call(&self, room: &Room, video: bool, answer: bool) -> Option<(Bridge, Call)> {
+    pub(crate) async fn check_call_room(&self, room: &Room) -> Option<()> {
+        if !room.power_levels().await.ok()?.user_can_send_state(
+            room.own_user_id(),
+            ruma::events::StateEventType::from(super::MEMBERS),
+        ) {
+            return None;
+        }
+        self.check_call_security(room).await
+    }
+
+    pub(crate) async fn check_call_security(&self, room: &Room) -> Option<()> {
         if room.is_space()
-            || !room.power_levels().await.ok()?.user_can_send_state(
-                room.own_user_id(),
-                ruma::events::StateEventType::from(super::MEMBERS),
-            )
             || !room.latest_encryption_state().await.ok()?.is_encrypted()
             || matches!(
                 crate::security::inspect_room_trust(self, room).await.shield,
@@ -94,6 +100,11 @@ impl Session {
         {
             return None;
         }
+        Some(())
+    }
+
+    async fn prepare_call(&self, room: &Room, video: bool, answer: bool) -> Option<(Bridge, Call)> {
+        self.check_call_room(room).await?;
         let ongoing = room.has_active_room_call() || answer;
         let transports = self
             .client
@@ -155,7 +166,7 @@ struct Call {
     strict: bool,
 }
 
-fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
+pub(super) fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
     match identity {
         Some(IdentityState::PinViolation | IdentityState::VerificationViolation) => false,
         None => !strict,
@@ -163,7 +174,7 @@ fn trusted_identity(identity: Option<IdentityState>, strict: bool) -> bool {
     }
 }
 
-async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
+pub(super) async fn trusted_recipients(body: &Value, room: &Room, strict: bool) -> bool {
     let Some(users) = body["messages"].as_object() else {
         return false;
     };

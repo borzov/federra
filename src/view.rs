@@ -147,7 +147,9 @@ fn draft_preview(draft: &Draft) -> Option<&str> {
 }
 
 fn grouped(a: &Post, b: &Post) -> bool {
-    a.sender == b.sender
+    a.system.is_none()
+        && b.system.is_none()
+        && a.sender == b.sender
         && a.mine == b.mine
         && a.timestamp != 0
         && b.timestamp
@@ -331,6 +333,13 @@ impl Messenger {
             format!("hover-room-{}", chat.id),
             div().id(format!("room-{}", chat.id)),
         );
+        let selected = mode.scalar(
+            w,
+            format!("selected-room-{}", chat.id),
+            f32::from(active),
+            160,
+            cx,
+        );
         let (old, t) = mode.sample(w, format!("badge-{}", chat.id), chat.unread, 110, cx);
         let count = if chat.unread == 0 { old } else { chat.unread };
         let row = row.when(!chat.invited && !chat.space, |d| {
@@ -358,9 +367,10 @@ impl Messenger {
             .line_height(line)
             .cursor_pointer()
             .bg(if active {
-                tone(0x1976d2)
+                // Keep white labels legible from the first selected frame.
+                tone(0x1976d2).blend(rgb(0x101e38).alpha(0.36 * (1. - selected)))
             } else {
-                tone(0xffffff).blend(tone(0xeef5fa).alpha(hover))
+                tone(0xffffff).blend(tone(0xeef5fa).alpha((hover * 0.75).max(selected)))
             })
             .text_color(if active {
                 rgb(0xffffff)
@@ -1594,7 +1604,7 @@ impl Messenger {
             .on_click(cx.listener(move |v, _, w, cx| v.jump_to_event(target.clone(), w, cx)))
     }
 
-    fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
+    pub(super) fn bubble(&self, mine: bool, selected: bool, found: bool, last: bool) -> Div {
         let (bg, text) = self.appearance.bubble_colors(mine);
         self.appearance
             .message_style(div())
@@ -1687,7 +1697,7 @@ impl Messenger {
                 rgb(0x1568a5)
             })
     }
-    fn message_status(&self, outgoing: bool, inline: bool) -> Div {
+    pub(super) fn message_status(&self, outgoing: bool, inline: bool) -> Div {
         let size = self.appearance.message_caption();
         div()
             .flex()
@@ -1787,7 +1797,15 @@ impl Messenger {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let post = &self.posts[i];
-        let count = post.reader_count as usize;
+        // Keep delivery checks tied to public receipts. Avatars can also
+        // show who wrote later, explicitly labelled in the popover.
+        let activity = checks.is_none() && post.activity_count > 0;
+        let count = if activity {
+            post.activity_count
+        } else {
+            post.reader_count
+        } as usize;
+        let mixed = activity && post.activity_count > post.reader_count;
         let chat = self
             .current
             .as_ref()
@@ -1797,12 +1815,17 @@ impl Messenger {
         let start = if boundary {
             self.posts[i + 1..]
                 .iter()
-                .find(|p| p.mine)
-                .map_or(0, |p| p.reader_count as usize)
+                .find(|p| p.mine && p.system.is_none() && p.thread_root.is_none())
+                .map_or(0, |p| if activity { p.activity_count } else { p.reader_count } as usize)
         } else {
             0
         };
-        let readers = self.people.readers.get(start..count)?;
+        let people = if activity {
+            &self.people.activity
+        } else {
+            &self.people.readers
+        };
+        let readers = people.get(start..count)?;
         let count = readers.len();
         let visible = if self.appearance.readers == Readers::Inline {
             1
@@ -1855,7 +1878,9 @@ impl Messenger {
         let (focus, scroll, bounds) = state.read(cx).clone();
         let title = format!(
             "{} · {count}",
-            if boundary {
+            if mixed {
+                tr::activity()
+            } else if boundary {
                 tr::read_up_to_here()
             } else {
                 tr::read_by()
@@ -1872,7 +1897,19 @@ impl Messenger {
                 cx.processor(move |v, range: std::ops::Range<usize>, _, cx| {
                     range
                         .filter_map(|index| {
-                            let user = v.people.readers.get(start + index)?;
+                            let people = if activity {
+                                &v.people.activity
+                            } else {
+                                &v.people.readers
+                            };
+                            let user = people.get(start + index)?;
+                            let later = mixed
+                                && !v
+                                    .people
+                                    .readers
+                                    .iter()
+                                    .take(v.posts.get(i)?.reader_count as usize)
+                                    .any(|id| id == user);
                             let name = v.sender_name(user);
                             let full = (name.chars().count() > 23 || user.chars().count() > 30)
                                 .then(|| format!("{name} · {user}"));
@@ -1911,7 +1948,11 @@ impl Messenger {
                                                     .truncate()
                                                     .text_size(px(11.))
                                                     .text_color(tone(0x536980))
-                                                    .child(user.clone()),
+                                                    .child(if later {
+                                                        format!("{} · {user}", tr::wrote_later())
+                                                    } else {
+                                                        user.clone()
+                                                    }),
                                             ),
                                     )
                                     .when_some(full, |d, full| {
@@ -2056,7 +2097,7 @@ impl Messenger {
             });
         Some(div().relative().children(popup).child(trigger))
     }
-    fn inline_text(text: impl IntoElement, status: Div) -> Div {
+    pub(super) fn inline_text(text: impl IntoElement, status: Div) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -2167,6 +2208,65 @@ impl Messenger {
         let date = day(post.timestamp)
             .filter(|date| i == 0 || day(self.posts[i - 1].timestamp) != Some(*date));
         let unread = self.first_unread.as_ref().is_some_and(|u| u.index == i);
+        let header = div()
+            .w_full()
+            .when_some(date, |d, date| {
+                d.child(
+                    div().flex().justify_center().py_2().child(
+                        div()
+                            .rounded_full()
+                            .bg(rgb(0x546a86))
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(0xffffff))
+                            .child(if date == jiff::ZonedDateTime::now().date() {
+                                tr::today().to_owned()
+                            } else {
+                                date.strftime(element_native::localize::date_formats().0)
+                                    .to_string()
+                            }),
+                    ),
+                )
+            })
+            .when(unread, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .mt_2()
+                        .py_1()
+                        .bg(tone(0xffffff))
+                        .text_sm()
+                        .text_color(tone(0x146fc8))
+                        .child(tr::unread_messages_title()),
+                )
+            });
+        if post.system.is_some() {
+            let label = format!(
+                "{} · {} · {}",
+                self.sender_name(&post.sender),
+                post.protection.preview(&post.body),
+                time(post.timestamp, false)
+            );
+            return header
+                .child(
+                    div().flex().justify_center().py_1().px_3().child(
+                        div()
+                            .id(("system-event", i))
+                            .aria_label(label.clone())
+                            .text_center()
+                            .text_xs()
+                            .text_color(rgb(0xffffff))
+                            .bg(rgb(0x546a86))
+                            .rounded_lg()
+                            .px_3()
+                            .py_1()
+                            .child(label),
+                    ),
+                )
+                .into_any_element();
+        }
         let continued = i > 0 && date.is_none() && !unread && grouped(&self.posts[i - 1], post);
         let continues_next = i + 1 < self.posts.len()
             && day(self.posts[i + 1].timestamp) == day(post.timestamp)
@@ -2269,6 +2369,10 @@ impl Messenger {
             })
             .child(
                 self.bubble(post.mine, selected, found, !continues_next)
+                    .when_some(
+                        self.motion.outgoing.as_ref().filter(|s| s.id == post.id),
+                        |d, send| send.destination(d),
+                    )
                     .when(continues_next && post.mine, |d| d.rounded_br(px(9.)))
                     .when(continues_next && !post.mine, |d| d.rounded_bl(px(9.)))
                     .id(("bubble", i))
@@ -2736,50 +2840,15 @@ impl Messenger {
                     )))
                     .when(!quick_reply, |d| d.child(div().size(px(30.))))
             });
-        let row = div()
-            .w_full()
-            .when_some(date, |d, date| {
-                d.child(
-                    div().flex().justify_center().py_2().child(
-                        div()
-                            .rounded_full()
-                            .bg(rgb(0x546a86))
-                            .px_3()
-                            .py_1()
-                            .text_xs()
-                            .text_color(rgb(0xffffff))
-                            .child(if date == jiff::ZonedDateTime::now().date() {
-                                tr::today().to_owned()
-                            } else {
-                                date.strftime(element_native::localize::date_formats().0)
-                                    .to_string()
-                            }),
-                    ),
+        let row = header.child(bubble).when(
+            post.mine && matches!(readers, Readers::Below | Readers::Boundary),
+            |d| {
+                d.children(
+                    self.reader_badge(i, None, w, cx)
+                        .map(|badge| Self::below_readers().child(badge)),
                 )
-            })
-            .when(unread, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .text_center()
-                        .mt_2()
-                        .py_1()
-                        .bg(tone(0xffffff))
-                        .text_sm()
-                        .text_color(tone(0x146fc8))
-                        .child(tr::unread_messages_title()),
-                )
-            })
-            .child(bubble)
-            .when(
-                post.mine && matches!(readers, Readers::Below | Readers::Boundary),
-                |d| {
-                    d.children(
-                        self.reader_badge(i, None, w, cx)
-                            .map(|badge| Self::below_readers().child(badge)),
-                    )
-                },
-            );
+            },
+        );
         if i + 1 == self.posts.len() && self.motion.tail.progress < 1. {
             self.motion.tail.wrap(row).into_any_element()
         } else {
@@ -2792,6 +2861,7 @@ impl Messenger {
         chat: &Chat,
         viewport: Size<Pixels>,
         lights: bool,
+        banner: Option<Div>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -2808,6 +2878,7 @@ impl Messenger {
                 )
             }))
             .child(self.chat_header(chat, viewport.width, lights, cx))
+            .children(banner)
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
             .child(
@@ -2819,6 +2890,33 @@ impl Messenger {
                     .map(|d| {
                         if self.archive.is_some() {
                             d.child(self.archive_view(cx))
+                        } else if self.loading_history && self.posts.is_empty() {
+                            d.child(
+                                div()
+                                    .id("history-placeholder")
+                                    .test_support()
+                                    .aria_label(tr::loading_history())
+                                    .size_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_end()
+                                    .gap_2()
+                                    .p_3()
+                                    .children([0.44, 0.32, 0.57].into_iter().enumerate().map(
+                                        |(i, width)| {
+                                            div()
+                                                .h(px(30.))
+                                                .w(relative(width))
+                                                .rounded(px(15.))
+                                                .when(i == 1, |d| d.self_end())
+                                                .bg(self
+                                                    .appearance
+                                                    .bubble_colors(i == 1)
+                                                    .0
+                                                    .alpha(0.55))
+                                        },
+                                    )),
+                            )
                         } else {
                             d.child(self.timeline_list(viewport, cx))
                         }
@@ -2834,7 +2932,14 @@ impl Messenger {
                 d.child(self.composer_emoji_picker(cx))
             })
             .when(!self.pending.is_empty(), |d| {
-                d.child(self.motion.outbox.wrap(self.pending_messages(cx)))
+                // Share the timeline’s bottom inset so an acknowledgement keeps the same baseline.
+                d.child(
+                    self.motion
+                        .outbox
+                        .wrap(self.pending_messages(cx))
+                        .relative()
+                        .top(px(-12.)),
+                )
             })
             .when_some(
                 self.reply.as_ref().filter(|_| self.editing.is_none()),
@@ -2897,6 +3002,30 @@ impl Messenger {
                 } else {
                     d.child(self.editor(cx))
                 }
+            })
+            .when_some(self.motion.outgoing.as_ref(), |d, send| {
+                let target = send.target.get();
+                let from = send.source.size;
+                let (to, lift) = if target.size.width > px(0.) {
+                    (
+                        target.size,
+                        (send.source.bottom() - target.bottom()).max(px(0.)),
+                    )
+                } else {
+                    (from, px(0.))
+                };
+                d.child(
+                    self.bubble(true, false, false, false)
+                        .absolute()
+                        .pl(px(17. - 6. * send.narrow))
+                        .right(px(52. - 42. * send.narrow))
+                        .bottom(px(8.) + lift * send.rise)
+                        .w(from.width + (to.width - from.width) * send.narrow)
+                        .h(from.height + (to.height - from.height) * send.rise)
+                        .max_w_full()
+                        .overflow_hidden()
+                        .child(send.text.clone()),
+                )
             })
             .when(self.read_target.is_some(), |d| {
                 d.child(self.read_options(cx))
@@ -3146,12 +3275,19 @@ impl Render for Messenger {
         if self.current_call().is_none() {
             self.call_timer = None;
         } else if self.call_timer.is_none() && !self.in_settings && self.room_settings.is_none() {
-            self.call_timer = Some(cx.spawn(async move |this, cx| {
+            self.call_timer = Some(cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(1))
                         .await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    if this
+                        .update_in(cx, |_v, _w, cx| {
+                            #[cfg(target_os = "macos")]
+                            _v.follow_call_chat(_w, cx);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -3473,6 +3609,20 @@ impl Render for Messenger {
                     }
                 });
         }
+        let inline = cfg!(target_os = "macos")
+            && !list_only
+            && self.current.is_some()
+            && self.thread.is_none();
+        let mut banner = self.current_call().map(|call| {
+            let mut available = width;
+            if inline && !compact {
+                available -= sidebar;
+            }
+            if inline && docked {
+                available -= drawer::WIDTH;
+            }
+            self.call_banner(call, available, cx)
+        });
         root.when(self.recovery_pending, |d| {
             d.child(
                 Button::new("restore-history")
@@ -3486,9 +3636,7 @@ impl Render for Messenger {
                     })),
             )
         })
-        .when_some(self.current_call(), |d, call| {
-            d.child(self.call_banner(call, cx))
-        })
+        .when(!inline, |d| d.children(banner.take()))
         .when_some(pending, |d, id| {
             d.child(div().p_2().child(crate::tr::verification_notification(&id)))
         })
@@ -3518,6 +3666,7 @@ impl Render for Messenger {
                         chat,
                         window.viewport_size(),
                         lights && compact,
+                        banner,
                         cx,
                     )),
                     None => d.child(
@@ -3559,12 +3708,16 @@ impl Render for Messenger {
             },
         )
         .when(
-            (self.is_copied("toast-copy") || self.is_copied("toast-export"))
+            (self.is_copied("toast-copy")
+                || self.is_copied("toast-export")
+                || self.is_copied("toast-recovery"))
                 && self.manager.invite_sent.is_none()
                 && self.panel == Panel::Chats,
             |d| {
                 let label = if self.is_copied("toast-export") {
                     tr::chat_exported()
+                } else if self.is_copied("toast-recovery") {
+                    tr::key_accepted_decrypting_history_may_take_time()
                 } else {
                     tr::copy()
                 };
@@ -3670,6 +3823,54 @@ pub(crate) mod tests {
     }
     #[cfg(target_os = "macos")]
     #[test]
+    fn incoming_video_keeps_all_actions_visible_in_narrow_chat() {
+        use element_native::{CallInfo, CallPhase};
+        use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Window, px, size};
+        struct Banner(Entity<Messenger>);
+        impl Render for Banner {
+            fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |v, cx| {
+                    let call = CallInfo {
+                        id: "call".into(),
+                        room: v.rooms[0].id.clone(),
+                        phase: CallPhase::Incoming,
+                        video: true,
+                        seconds: 0,
+                    };
+                    v.call_banner(call, w.viewport_size().width.into(), cx)
+                })
+            }
+        }
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            Banner(cx.new(|cx| {
+                let mut view = Messenger::new(w, cx);
+                view.rooms.push(element_native::Chat {
+                    title: "Очень длинное название группы ".repeat(6),
+                    ..room()
+                });
+                view
+            }))
+        });
+        for width in [660., 434., 375.] {
+            cx.simulate_resize(size(px(width), px(360.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                for name in ["accept-audio", "accept-call", "end-call"] {
+                    let bounds = w.find(name).bounds();
+                    assert!(
+                        bounds.left() >= px(0.) && bounds.right() <= px(width),
+                        "{name} {bounds:?}"
+                    );
+                    assert!(bounds.size.width >= px(35.) && bounds.size.height >= px(35.));
+                }
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn unified_header_keeps_controls_clear_of_traffic_lights() {
         use gpui_kit::{px, size};
         let mut app = TestAppContext::single();
@@ -3722,7 +3923,10 @@ pub(crate) mod tests {
             v.current = Some(room());
             let mut history = crate::scroll::page(0..4, false);
             history.people.readers = (0..3).map(|i| format!("@reader{i}:test")).collect();
+            history.people.activity = history.people.readers.clone();
+            history.people.activity.push("@later:test".into());
             for (post, count) in history.posts.iter_mut().zip([3, 0, 3, 1]) {
+                post.activity_count = if count == 3 { 4 } else { count };
                 post.mine = count > 0;
                 post.seen = post.mine;
                 post.reader_count = count;
@@ -3756,13 +3960,14 @@ pub(crate) mod tests {
             }
             w.hover(("reader-boundary", 2usize), cx);
             w.render_frame(cx);
-            assert!(w.try_find(("reader", 1usize)).is_some());
-            assert!(w.try_find(("reader", 2usize)).is_none());
+            assert!(w.try_find(("reader", 2usize)).is_some());
+            assert!(w.try_find(("reader", 3usize)).is_none());
             w.press("escape", cx);
             w.render_frame(cx);
             w.hover(("readers", 2usize), cx);
             w.render_frame(cx);
             assert!(w.try_find(("reader", 2usize)).is_some());
+            assert!(w.try_find(("reader", 3usize)).is_none());
         });
     }
 
@@ -4208,6 +4413,10 @@ pub(crate) mod tests {
         let mut next = posts[1].clone();
         next.timestamp += 299_999;
         assert!(grouped(&previous, &next));
+        next.system = Some(element_native::SystemEvent::Call);
+        assert!(!grouped(&previous, &next));
+        assert!(!grouped(&next, &previous));
+        next.system = None;
         next.timestamp += 1;
         assert!(!grouped(&previous, &next));
         next.timestamp = previous.timestamp;

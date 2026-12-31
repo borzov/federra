@@ -8,10 +8,138 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const PAGE: usize = 50;
 
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum SystemEvent {
+    Membership { target: Option<String> },
+    Call,
+}
+
+// Only project invitations from history. Reading the cache must never ring or notify.
+#[allow(deprecated)] // Older clients sent m.call.notify before m.rtc.notification.
+fn system_post(
+    event: &AnySyncTimelineEvent,
+    me: &UserId,
+    protection: MessageProtection,
+    edits: &edits::Edits<'_>,
+) -> Option<Post> {
+    use ruma::events::{
+        AnySyncMessageLikeEvent as Message,
+        AnySyncStateEvent::RoomMember,
+        AnySyncTimelineEvent::{MessageLike, State},
+        room::member::MembershipChange as Change,
+        rtc::notification::{CallIntent, NotificationType},
+    };
+
+    let addressed_elsewhere = |m: &ruma::events::Mentions| {
+        event.sender() != me && !m.room && !m.user_ids.is_empty() && !m.user_ids.contains(me)
+    };
+    let label = match event {
+        State(RoomMember(member)) => {
+            let member = member.as_original()?;
+            if edits.blocked(&member.state_key) {
+                return None;
+            }
+            let action = match member.membership_change() {
+                Change::Invited | Change::KnockAccepted => tr::history_invited(),
+                Change::Joined | Change::InvitationAccepted => tr::history_joined(),
+                Change::Left => tr::history_left(),
+                // A paginated leave without prev_content cannot distinguish a kick from a withdrawn invite.
+                Change::None
+                    if member.prev_content().is_none()
+                        && member.content.membership
+                            == ruma::events::room::member::MembershipState::Leave =>
+                {
+                    tr::history_departure()
+                }
+                Change::Kicked => tr::history_kicked(),
+                Change::Banned | Change::KickedAndBanned => tr::history_banned(),
+                Change::Unbanned => tr::history_unbanned(),
+                Change::InvitationRejected => tr::history_declined(),
+                Change::InvitationRevoked => tr::history_revoked(),
+                _ => return None,
+            };
+            let target = (member.sender != member.state_key).then(|| member.state_key.to_string());
+            return Some(Post {
+                system: Some(SystemEvent::Membership { target }),
+                body: action.into(),
+                ..Post::new(event, me)
+            });
+        }
+        MessageLike(Message::RtcNotification(notification)) => {
+            let content = &notification.as_original()?.content;
+            if content.notification_type != NotificationType::Ring
+                || content.mentions.as_ref().is_some_and(addressed_elsewhere)
+            {
+                return None;
+            }
+            match content.call_intent {
+                Some(CallIntent::Video) => tr::video_call(),
+                Some(CallIntent::Audio) => tr::voice_call(),
+                _ => tr::room_call(),
+            }
+        }
+        MessageLike(Message::CallNotify(notification)) => {
+            let content = &notification.as_original()?.content;
+            if content.notify_type != NotificationType::Ring
+                || addressed_elsewhere(&content.mentions)
+            {
+                return None;
+            }
+            tr::room_call()
+        }
+        MessageLike(Message::CallInvite(invite)) => {
+            let content = &invite.as_original()?.content;
+            if event.sender() != me && content.invitee.as_deref().is_some_and(|id| id != me) {
+                return None;
+            }
+            let sdp = &content.offer.sdp;
+            if sdp.lines().any(|line| line.starts_with("m=video ")) {
+                tr::video_call()
+            } else if sdp.lines().any(|line| line.starts_with("m=audio ")) {
+                tr::voice_call()
+            } else {
+                tr::room_call()
+            }
+        }
+        _ => return None,
+    };
+    Some(Post {
+        system: Some(SystemEvent::Call),
+        body: label.into(),
+        protection,
+        ..Post::new(event, me)
+    })
+}
+
+// The homeserver can count encrypted hangups as new messages. Keep their
+// exact IDs for receipts without showing a second row for the same call.
+fn call_end(event: &AnySyncTimelineEvent) -> bool {
+    matches!(event, AnySyncTimelineEvent::MessageLike(_))
+        && !event.is_redacted()
+        && matches!(
+            event.event_type().to_string().as_str(),
+            "org.federra.rtc.leave" | "m.rtc.decline" | "m.call.hangup" | "m.call.reject"
+        )
+}
+
+pub(super) fn call_receipt(event: &AnySyncTimelineEvent, me: &UserId) -> bool {
+    matches!(event, AnySyncTimelineEvent::MessageLike(_))
+        && (call_end(event)
+            || system_post(
+                event,
+                me,
+                MessageProtection::Plain,
+                &edits::Edits::default(),
+            )
+            .is_some())
+}
+
 #[derive(Default, uniffi::Record)]
 pub struct RoomPeople {
     /// Each outgoing post's reader_count selects its prefix, newest receipts first.
     pub readers: Vec<String>,
+    /// Group activity also includes people who wrote later without a public receipt.
+    pub activity: Vec<String>,
     pub names: std::collections::HashMap<String, String>,
     pub joined: u64,
     pub direct_peer: Option<String>,
@@ -25,6 +153,7 @@ pub struct History {
     pub people: RoomPeople,
     pub posts: Vec<Post>,
     pub first_unread: Option<String>,
+    pub call_end: Option<String>,
     pub pending: Vec<PendingMessage>,
     pub has_older: bool,
     pub can_pin: bool,
@@ -59,8 +188,20 @@ impl Timeline {
 
     /// Keep a reader's place when arrivals push it outside the current page.
     pub fn load_anchored(&self, older: bool, anchor: Option<String>) -> Result<History, ChatError> {
+        self.load_with_transactions(older, anchor)
+            .map(|(page, _)| page)
+    }
+}
+
+impl Timeline {
+    /// Match local echoes to events without comparing potentially identical message text.
+    pub fn load_with_transactions(
+        &self,
+        older: bool,
+        anchor: Option<String>,
+    ) -> Result<(History, std::collections::HashMap<String, String>), ChatError> {
         let limit = self.limit.load(Ordering::Relaxed);
-        let mut delivered = std::collections::HashSet::new();
+        let mut delivered = std::collections::HashMap::new();
         let mut page = self.session.runtime.block_on(read(
             &self.session.client,
             &self.room,
@@ -76,12 +217,20 @@ impl Timeline {
                 outbox::pending(&room)
             )
         });
+        for post in &mut page.posts {
+            if let Some(SystemEvent::Membership { target: Some(id) }) = &post.system
+                && let Some(name) = page.people.names.get(id)
+            {
+                post.body = format!("{} · {name}", post.body);
+            }
+        }
         page.pending = pending?;
-        page.pending.retain(|item| !delivered.contains(&item.id));
+        page.pending
+            .retain(|item| !delivered.contains_key(&item.id));
         if older {
             self.limit.fetch_max(page.posts.len(), Ordering::Relaxed);
         }
-        Ok(page)
+        Ok((page, delivered))
     }
 }
 
@@ -91,7 +240,7 @@ pub(super) async fn read(
     limit: usize,
     older: bool,
     anchor: Option<&str>,
-    delivered: &mut std::collections::HashSet<String>,
+    delivered: &mut std::collections::HashMap<String, String>,
 ) -> Result<History, ChatError> {
     let me = client.user_id().ok_or(ChatError::Login)?;
     let id = RoomId::parse(id).map_err(|_| ChatError::MissingRoom)?;
@@ -128,7 +277,7 @@ async fn snapshot(
     mut limit: usize,
     anchor: Option<&str>,
     extra: usize,
-    delivered: &mut std::collections::HashSet<String>,
+    delivered: &mut std::collections::HashMap<String, String>,
 ) -> Result<(History, usize), ChatError> {
     // Look up only IDs first. A missing anchor must not materialize the whole room.
     let mut keep: usize = 0;
@@ -156,6 +305,8 @@ async fn snapshot(
         own.extend(receipts::own_receipts(room, me, thread).await);
     }
     let mut newer = None;
+    let mut trailing_end = None;
+    let mut at_tail = true;
     let mut receipts = receipts::Boundaries::load(room, me).await;
     let mut polls = polls::Polls::default();
     let mut reactions = reactions::Reactions::default();
@@ -180,14 +331,26 @@ async fn snapshot(
             if edits.blocked(event.sender()) {
                 return None;
             }
+            if at_tail && call_end(&event) {
+                trailing_end = Some(id.to_string());
+                at_tail = false;
+            }
             reactions.collect(&event);
             polls.collect(&event);
             let is_pinned = pinned.contains(event.event_id());
             let transaction = event.transaction_id().map(ToString::to_string);
-            let mut item = edits.apply(event, me, protection)?;
-            polls.apply(&mut item, me);
-            item.pinned = is_pinned;
-            item.reactions = reactions.take(&item.id, me);
+            let item = if let Some(item) = system_post(&event, me, protection, &edits) {
+                item
+            } else {
+                let mut item = edits.apply(event, me, protection)?;
+                polls.apply(&mut item, me);
+                item.pinned = is_pinned;
+                item.reactions = reactions.take(&item.id, me);
+                item
+            };
+            if !matches!(item.system, Some(SystemEvent::Membership { .. })) {
+                at_tail = false;
+            }
             if required {
                 limit = limit.max(posts.len() + 1);
             }
@@ -196,21 +359,22 @@ async fn snapshot(
             }
             // Sync may arrive before the send response removes the local echo.
             if item.mine
+                && item.system.is_none()
                 && let Some(id) = transaction
             {
-                delivered.insert(id);
+                delivered.insert(id, item.id.clone());
             }
             posts.push(item);
             None
         })
         .await
         .map_err(|_| ChatError::Storage)?;
-    let readers = receipts.apply(room, me, &mut posts).await;
+    let (readers, activity) = receipts.apply(room, me, &mut posts).await;
     let first_unread = newer.and_then(|count| {
         posts[..count]
             .iter()
             .rev()
-            .find(|p| !p.mine && p.thread_root.is_none())
+            .find(|p| p.system.is_none() && !p.mine && p.thread_root.is_none())
             .map(|p| p.id.clone())
     });
     posts.reverse();
@@ -258,9 +422,11 @@ async fn snapshot(
         History {
             people: RoomPeople {
                 readers,
+                activity,
                 ..Default::default()
             },
             first_unread,
+            call_end: trailing_end,
             posts,
             has_older,
             can_pin: pins::allowed(room, me).await,
@@ -292,8 +458,12 @@ impl Timeline {
             outbox::readiness(&self.session, room)
         );
         let senders = posts.iter().map(|post| &post.sender);
+        let targets = posts.iter().filter_map(|post| match &post.system {
+            Some(SystemEvent::Membership { target }) => target.as_ref(),
+            _ => None,
+        });
         let readers = people.readers.iter();
-        for id in senders.chain(readers) {
+        for id in senders.chain(targets).chain(readers) {
             if people.names.contains_key(id) {
                 continue;
             }
@@ -344,8 +514,8 @@ pub struct ExportedRoom {
 impl Session {
     /// Read all locally cached messages for exporting chat history, along with member names and whether older server history remains unloaded.
     pub fn export_room_posts(&self, id: String) -> Result<ExportedRoom, ChatError> {
-        let mut delivered = std::collections::HashSet::new();
-        let page = self.runtime.block_on(read(
+        let mut delivered = std::collections::HashMap::new();
+        let mut page = self.runtime.block_on(read(
             &self.client,
             &id,
             usize::MAX / 2,
@@ -353,6 +523,7 @@ impl Session {
             None,
             &mut delivered,
         ))?;
+        page.posts.retain(|p| p.system.is_none());
         let room = self.room(&id)?;
         let names = self.runtime.block_on(async {
             let mut map = std::collections::HashMap::new();
@@ -380,4 +551,36 @@ impl Session {
             has_older: page.has_older,
         })
     }
+}
+
+#[test]
+fn membership_does_not_expose_blocked_targets_or_redacted_invites() {
+    use serde_json::json;
+    let me = ruma::user_id!("@me:example.org");
+    let target = ruma::user_id!("@other:example.org");
+    let blocked = std::collections::BTreeSet::from([target.to_owned()]);
+    let mut raw = json!({
+        "type":"m.room.member","event_id":"$invite","sender":me,"state_key":target,
+        "origin_server_ts":1,"content":{"membership":"invite"}
+    });
+    let event = serde_json::from_value(raw.clone()).unwrap();
+    let plain = MessageProtection::Plain;
+    let edits = edits::Edits::default();
+    assert!(system_post(&event, me, plain, &edits).is_some());
+    assert!(system_post(&event, me, plain, &edits::Edits::new(&blocked)).is_none());
+    raw["unsigned"] = json!({"redacted_because":{
+        "event_id":"$removed","type":"m.room.redaction","redacts":"$invite","sender":me,"origin_server_ts":2,"content":{}
+    }});
+    let mut left = raw.clone();
+    left["content"] = json!({"membership":"leave"});
+    left.as_object_mut().unwrap().remove("unsigned");
+    let event = serde_json::from_value(left.clone()).unwrap();
+    assert_eq!(
+        system_post(&event, me, plain, &edits).unwrap().body,
+        tr::history_departure()
+    );
+    left["unsigned"] = json!({"prev_content":{"membership":"leave"}});
+    assert!(system_post(&serde_json::from_value(left).unwrap(), me, plain, &edits).is_none());
+    let removed = serde_json::from_value(raw).unwrap();
+    assert!(system_post(&removed, me, plain, &edits).is_none());
 }

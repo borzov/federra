@@ -7,6 +7,17 @@ fn read(path: &str) -> Catalog {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(native_calls)");
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if os == "ios" || (os == "macos" && cfg!(feature = "desktop")) {
+        println!("cargo:rustc-cfg=native_calls");
+    }
+    if let Ok(bin) = env::var("DEP_FEDERRA_CALLS_BIN") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        if env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{bin}");
+        }
+    }
     println!("cargo:rerun-if-changed=locales");
     let mut languages: Vec<_> = fs::read_dir("locales")
         .unwrap()

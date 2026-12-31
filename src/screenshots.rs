@@ -308,6 +308,10 @@ pub(super) fn run() {
                                         break;
                                     }
                                 }
+                                // The native window can still be zooming after GPUI presents the frame.
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(400))
+                                    .await;
                                 ready.get()
                             };
                             target

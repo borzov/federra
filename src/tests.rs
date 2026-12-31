@@ -53,6 +53,10 @@ fn mention_insertion_preserves_the_draft() {
 
 #[test]
 fn sync_read_and_send() {
+    let source = format!(
+        "[Анна](https://matrix.to/#/@{}:test)давай подпишем",
+        "a".repeat(150)
+    );
     let runtime = shared_runtime().unwrap();
     let (server, client, id) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
@@ -70,7 +74,7 @@ fn sync_read_and_send() {
                     "event_id":"$bob","origin_server_ts":111,"content":{"displayname":"Борис","membership":"join"}}
                 ]},"timeline":{"prev_batch":"before","limited":true,"events":[{
                     "event_id":"$new", "sender":"@bob:localhost", "origin_server_ts":123,
-                    "type":"m.room.message", "content":{"body":"Встреча в пятницу","msgtype":"m.text"}
+                    "type":"m.room.message", "content":{"body":source,"msgtype":"m.text"}
                 }]}}
             }}}))
             .mount()
@@ -99,7 +103,7 @@ fn sync_read_and_send() {
             .mount()
             .await;
         server.mock_room_messages().match_from("before").ok_json(json!({
-            "start":"before","chunk":[message("$new","Встреча в пятницу"),message("$old","один"),message("$first","ноль")]
+            "start":"before","chunk":[message("$new",&source),message("$old","один"),message("$first","ноль")]
         })).expect(1).mount().await;
         server.mock_room_messages().match_limit(50).ok_json(json!({"start":"unexpected","chunk":[]})).expect(0).mount().await;
         server.mock_create_room().body_matches_partial_json(json!({
@@ -127,7 +131,8 @@ fn sync_read_and_send() {
     );
     let chats = session.cached_chats().unwrap();
     assert_eq!(chats[0].id, id);
-    assert_eq!(chats[0].preview.as_deref(), Some("Встреча в пятницу"));
+    assert_eq!(chats[0].preview.as_deref(), Some("Анна давай подпишем"));
+    assert_eq!(session.cached_chats().unwrap()[0].preview, chats[0].preview);
     let timeline = Timeline::new(session.clone(), id.clone());
     let page = timeline.load(false).unwrap();
     assert_eq!(page.people.names["@bob:localhost"], "Борис");
@@ -171,7 +176,7 @@ fn sync_read_and_send() {
     ));
     assert_eq!(
         posts.iter().map(|p| p.body.as_str()).collect::<Vec<_>>(),
-        ["Встреча в пятницу"]
+        [source.as_str()]
     );
     assert!(matches!(
         session.send(id.clone(), " ".into()),
@@ -224,6 +229,80 @@ fn sync_read_and_send() {
             .iter()
             .any(|room| room.id == id)
     );
+}
+
+#[test]
+fn timeline_keeps_membership_changes_and_one_row_per_call() {
+    Runtime::new().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server.sync_default_joined_room(&client).await;
+        let me = client.user_id().unwrap();
+        let other = "@other:localhost";
+        let member = |id, sender: &str, before, after| json!({
+            "type":"m.room.member","event_id":id,"sender":sender,"state_key":other,
+            "origin_server_ts":100,"content":{"membership":after,"displayname":"private"},
+            "unsigned":{"prev_content":{"membership":before}}
+        });
+        let event = |id, kind, content: serde_json::Value| json!({
+            "type":kind,"event_id":id,"sender":other,"origin_server_ts":110,"content":content
+        });
+        let ring = json!({"sender_ts":110,"lifetime":60000,"notification_type":"ring","m.call.intent":"video"});
+        let mut quiet = ring.clone();
+        quiet["notification_type"] = json!("notification");
+        let mut foreign = ring.clone();
+        foreign["m.mentions"] = json!({"user_ids":["@someone:localhost"]});
+        let mut deleted = event("$deleted", "m.rtc.notification", json!({}));
+        deleted["unsigned"] = json!({"redacted_because":{"type":"m.room.redaction","event_id":"$redact","redacts":"$deleted","sender":other,"origin_server_ts":115,"content":{}}});
+        let mut avatar = member("$avatar",other,"join","join");
+        avatar["content"]["avatar_url"] = json!("mxc://localhost/private");
+        let events = vec![
+            member("$invite",me.as_str(),"leave","invite"),
+            member("$join",other,"invite","join"),
+            avatar,
+            member("$left",other,"join","leave"),
+            member("$kick",me.as_str(),"join","leave"),
+            member("$ban",me.as_str(),"join","ban"),
+            event("$quiet","m.rtc.notification",quiet),
+            event("$foreign","m.rtc.notification",foreign),
+            event("$ring","m.rtc.notification",ring.clone()),
+            event("$end","m.rtc.decline",json!({"m.relates_to":{"rel_type":"m.reference","event_id":"$ring"}})),
+            event("$again","org.matrix.msc4075.rtc.notification",ring),
+            event("$legacy","m.call.invite",json!({"call_id":"private","version":0,"lifetime":60000,"offer":{"type":"offer","sdp":"m=audio 9 RTP/AVP 0"}})),
+            event("$hangup","m.call.hangup",json!({"version":0,"call_id":"private"})),
+            deleted,
+            event("$message","m.room.message",json!({"msgtype":"m.text","body":"before"})),
+            event("$edit","m.room.message",json!({"msgtype":"m.text","body":"* after","m.new_content":{"msgtype":"m.text","body":"after"},"m.relates_to":{"rel_type":"m.replace","event_id":"$message"}})),
+            event("$reaction","m.reaction",json!({"m.relates_to":{"rel_type":"m.annotation","event_id":"$message","key":"🔥"}})),
+            event("$locked","m.room.encrypted",json!({"algorithm":"m.megolm.v1.aes-sha2","ciphertext":"opaque","device_id":"TEST","sender_key":"test","session_id":"fixture"})),
+        ];
+        server.mock_sync().ok_json(json!({"next_batch":"events","rooms":{"join":{
+            (room.room_id().as_str()):{
+                "state":{"events":[member("$state",other,"leave","join")]},
+                "timeline":{"events":events},
+                "ephemeral":{"events":[{"type":"m.receipt","content":{"$invite":{"m.read":{(me.as_str()):{"ts":101}}}}}]}
+            }
+        }}})).mount().await;
+        client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
+        for (limit, older) in [(50, false), (2, true), (50, false)] {
+            let page = timeline::read(&client,room.room_id().as_str(),limit,older,None,&mut Default::default()).await.unwrap();
+            let posts = page.posts;
+            assert_eq!(posts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                ["$invite","$join","$left","$kick","$ban","$ring","$again","$legacy","$message","$locked"]);
+            assert_eq!(page.first_unread.as_deref(), Some("$message"));
+            assert_eq!(posts[0].system, Some(SystemEvent::Membership {target: Some(other.into())}));
+            assert_eq!(posts[1].system, Some(SystemEvent::Membership {target: None}));
+            assert_eq!(posts[2].body, tr::history_left());
+            assert_eq!(posts[3].body, tr::history_kicked());
+            assert_eq!(posts[4].body, tr::history_banned());
+            assert_eq!(posts[5].system, Some(SystemEvent::Call));
+            assert_eq!(posts[5].body, tr::video_call());
+            assert_eq!(posts[7].body, tr::voice_call());
+            assert!(posts[..8].iter().all(|p| !p.editable && !p.forwardable && !p.body.contains("private")));
+            assert!(posts[8].edited && posts[8].body == "after" && posts[8].reactions.len() == 1);
+            assert!(posts[9].undecrypted);
+        }
+    });
 }
 
 #[test]
@@ -659,7 +738,7 @@ fn check_thread_pages(session: &Arc<Session>, server: &MatrixMockServer, id: &st
         "$b"
     );
     let root = archive
-        .archive_search("пятницу".into(), Some("$new".into()), true)
+        .archive_search("подпишем".into(), Some("$new".into()), true)
         .unwrap()
         .unwrap();
     assert_eq!(root.target, "$new");
@@ -788,7 +867,7 @@ fn large_local_account() {
 #[test]
 fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
     let runtime = shared_runtime().unwrap();
-    let (client, id, remaining) = runtime.block_on(async {
+    let (client, id, sent, remaining) = runtime.block_on(async {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         client.send_queue().set_enabled(false).await;
@@ -808,7 +887,7 @@ fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
         }}})).mount().await;
         client.sync_once(SyncSettings::new().timeout(Duration::ZERO)).await.unwrap();
         assert_eq!(outbox::pending(&room).await.unwrap().len(),2);
-        (client,id,ids.pop().unwrap())
+        (client,id,ids.remove(0),ids.pop().unwrap())
     });
     let dir = tempfile::tempdir().unwrap();
     let entry =
@@ -820,7 +899,11 @@ fn sync_echo_hides_only_its_own_pending_transaction_before_ack() {
         feed: Default::default(),
         drafts: Default::default(),
     });
-    let page = Timeline::new(session, id).load(false).unwrap();
+    let (page, delivered) = Timeline::new(session, id)
+        .load_with_transactions(false, None)
+        .unwrap();
+    assert_eq!(delivered.get(&sent).map(String::as_str), Some("$echo0"));
+    assert!(!delivered.contains_key(&remaining));
     assert_eq!(page.posts.len(), 2);
     assert_eq!(page.pending.len(), 1);
     assert_eq!(page.pending[0].id, remaining);
@@ -947,4 +1030,41 @@ fn server_search_scopes_requests_and_rejects_unrelated_events() {
     let stopped = session.server_history(vec![id], query, page.next).unwrap();
     assert!(stopped.hits.is_empty() && !stopped.more);
     session.runtime.block_on(server.verify_and_reset());
+}
+
+#[test]
+fn soft_logout_locks_sync_without_revoking_device() {
+    shared_runtime().unwrap().block_on(async {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server
+            .mock_sync()
+            .error_unknown_token(true)
+            .mock_once()
+            .mount()
+            .await;
+        let feed = sync::SyncFeed::start(client.clone());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), feed.next())
+                .await
+                .unwrap(),
+            Some(Connection::Expired)
+        );
+        assert!(
+            client
+                .state_store()
+                .get_custom_value(sync::REVOKED)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .state_store()
+                .get_custom_value(sync::REAUTH)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    });
 }

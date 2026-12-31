@@ -4,6 +4,44 @@ func showAuthor(sender: String, direct: Bool, peer: String?, joined: UInt64) -> 
     !direct || joined != 2 || sender != peer
 }
 
+struct ChatViewport: Equatable {
+    let height: CGFloat
+    let atEnd: Bool
+
+    func shouldFollow(from previous: Self, dragging: Bool) -> Bool {
+        !dragging && previous.atEnd && previous.height > height && height > 0 && !atEnd
+    }
+}
+
+struct ChatScrollView<Content: View>: View {
+    let reader: ScrollViewProxy
+    @Binding var bottom: String?
+    let last: String?
+    @ViewBuilder let content: () -> Content
+    @State private var viewport: ChatViewport?
+    @GestureState private var dragging = false
+
+    var body: some View {
+        ScrollView {
+            content()
+                .onGeometryChange(for: ChatViewport?.self) { proxy in
+                    guard let bounds = proxy.bounds(of: .scrollView) else { return nil }
+                    return ChatViewport(height: bounds.height, atEnd: proxy.size.height <= bounds.maxY + 1)
+                } action: { current in
+                    defer { viewport = current }
+                    // The bottom ID may already have changed by the time the viewport shrinks.
+                    if let current, let viewport, let last, current.shouldFollow(from: viewport, dragging: dragging) {
+                        reader.scrollTo(last, anchor: .bottom)
+                    }
+                }
+        }
+        .simultaneousGesture(DragGesture().updating($dragging) { _, active, _ in active = true })
+        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(bottom == nil || bottom == last ? .bottom : nil)
+        .scrollPosition(id: $bottom, anchor: .bottom)
+    }
+}
+
 enum HistoryEdge {
     static func needsPage(top: CGFloat, viewport: CGFloat) -> Bool {
         viewport > 0 && top >= -viewport / 2
@@ -47,7 +85,7 @@ struct MessageLayout {
         }
         let prior = Date(timeIntervalSince1970: Double(previous.timestamp) / 1000)
         showDate = !calendar.isDate(prior, inSameDayAs: date)
-        continued = !showDate && !unread && post.sender == previous.sender && post.mine == previous.mine
+        continued = previous.system == nil && post.system == nil && !showDate && !unread && post.sender == previous.sender && post.mine == previous.mine
             && post.timestamp >= previous.timestamp && post.timestamp - previous.timestamp < 300_000
             && previous.reactions.isEmpty && post.replyTo == nil && previous.threadRoot == post.threadRoot
             && previous.threadReplies == 0 && post.threadReplies == 0 && previous.poll == nil && post.poll == nil
@@ -55,8 +93,19 @@ struct MessageLayout {
 }
 
 extension Post {
+    var acceptsReadReceipt: Bool {
+        if case .membership = system { return false }
+        return true
+    }
+
     func readBy(_ readers: [String]) -> ArraySlice<String> {
         readers.prefix(Int(clamping: readerCount))
+    }
+
+    func wroteLater(_ activity: [String], readers: [String]) -> [String] {
+        guard activityCount > readerCount else { return [] }
+        let confirmed = Set(readBy(readers))
+        return activity.prefix(Int(clamping: activityCount)).filter { !confirmed.contains($0) }
     }
 }
 
@@ -69,12 +118,27 @@ struct ReaderList: View {
 
     var body: some View {
         NavigationStack {
-            List(post.readBy(people?.readers ?? []), id: \.self) { id in
-                PersonRow(session: session, room: room, id: id, name: people?.names[id] ?? id)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+            let readers = people?.readers ?? []
+            let later = post.wroteLater(people?.activity ?? [], readers: readers)
+            List {
+                if later.isEmpty {
+                    rows(post.readBy(readers))
+                } else {
+                    if post.readerCount > 0 {
+                        Section("Прочитали") { rows(post.readBy(readers)) }
+                    }
+                    Section("Написали позже") { rows(later[...]) }
+                }
             }
-            .navigationTitle("Прочитали").groupedScreen()
+            .navigationTitle(later.isEmpty ? String(localized: "Прочитали") : String(localized: "Активность")).groupedScreen()
             .toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+
+    private func rows(_ ids: ArraySlice<String>) -> some View {
+        ForEach(ids, id: \.self) { id in
+            PersonRow(session: session, room: room, id: id, name: people?.names[id] ?? id)
+                .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
         }
     }
 }
@@ -96,19 +160,19 @@ struct MessageStatus: View {
             post.keySourceBadge
             Text(date, style: .time)
             if post.mine {
-                if post.seen && readers {
+                if (post.seen || post.activityCount > 0) && readers {
                     Button {
                         showingReaders = true
                     } label: {
                         HStack(spacing: -6) {
                             Image(systemName: "checkmark")
-                            Image(systemName: "checkmark")
+                            if post.seen { Image(systemName: "checkmark") }
                         }
                         .padding(10).contentShape(Rectangle()).padding(-10)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Прочитали")
-                    .accessibilityValue(String(post.readerCount))
+                    .accessibilityLabel(post.activityCount > post.readerCount ? Text("Активность") : Text("Прочитали"))
+                    .accessibilityValue(String(max(post.readerCount, post.activityCount)))
                     .sheet(isPresented: $showingReaders) {
                         ReaderList(session: session, room: room, post: post, people: people)
                             .presentationDetents([.medium, .large])
@@ -129,7 +193,7 @@ enum UnreadJump: Equatable {
 
     init?(posts: [Post], first: String?, badge: UInt64, hasOlder: Bool) {
         if let first, let start = posts.firstIndex(where: { $0.id == first }) {
-            self = .message(first, posts[start...].filter { !$0.mine && $0.threadRoot == nil }.count)
+            self = .message(first, posts[start...].filter { $0.system == nil && !$0.mine && $0.threadRoot == nil }.count)
         } else if hasOlder && badge > 0 {
             self = .earlier(Int(clamping: badge))
         } else {
@@ -370,8 +434,9 @@ struct ChatActivity {
     var canPublish: Bool { canNavigate && online }
 
     func readTarget(posts: [Post], firstUnread: String?, unread: UInt64, marked: Bool,
-                    latest: String?, visible: String?) -> String? {
-        guard canPublish, !marked, let last = posts.last?.id, last == latest, last == visible else { return nil }
+                    latest: String?, visible: String?, callEnd: String? = nil) -> String? {
+        guard canPublish, !marked, let last = posts.last(where: \.acceptsReadReceipt)?.id,
+              last == visible, (callEnd ?? last) == latest else { return nil }
         let start: Int
         if let firstUnread {
             guard let index = posts.firstIndex(where: { $0.id == firstUnread }) else { return nil }
@@ -380,7 +445,7 @@ struct ChatActivity {
             guard unread > 0 else { return nil }
             start = 0
         }
-        return posts[start...].contains(where: \.undecrypted) ? nil : last
+        return posts[start...].contains(where: \.undecrypted) ? nil : latest
     }
 }
 

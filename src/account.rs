@@ -122,10 +122,10 @@ impl Messenger {
                 (_, Some(device)) => device.handle_expired(forget),
                 _ => Err(ChatError::Storage),
             },
-            move |v, account, w, cx| {
+            move |v, (account, parked), w, cx| {
                 v.clear_account(w, cx);
                 if !forget {
-                    v.parked_slot = Some(account.slot);
+                    v.parked_slot = parked.then_some(account.slot);
                     v.account
                         .update(cx, |f, cx| f.set_value(account.label, w, cx));
                 }
@@ -347,25 +347,40 @@ impl Messenger {
         );
     }
 
+    fn key_password_valid(&self, export: bool, cx: &App) -> bool {
+        let pass = self.key_passphrase.read(cx).value();
+        !pass.trim().is_empty() && (!export || pass == self.key_confirmation.read(cx).value())
+    }
+
+    pub(super) fn clear_key_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.key_file_note = None;
+        for field in [&self.key_passphrase, &self.key_confirmation] {
+            field.update(cx, |f, cx| f.set_value("", w, cx));
+        }
+    }
+
     fn export_room_keys_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || !self.key_password_valid(true, cx) {
             return;
         }
-        let passphrase = self.key_passphrase.read(cx).value().to_string();
-        if passphrase.trim().is_empty() {
-            return;
-        }
+        let pass = self.key_passphrase.read(cx).value().to_string();
+        self.clear_key_file(w, cx);
         let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            self.error = Some(ChatError::Storage);
+            cx.notify();
             return;
         };
         let picker = cx.prompt_for_new_path(&dir, Some("federra-room-keys.txt"));
         cx.spawn_in(w, async move |this, cx| {
             let path = picker.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                    || v.busy
+                    || v.panel != Panel::Backup
+                {
                     return;
                 }
                 let path = match path {
@@ -377,11 +392,6 @@ impl Messenger {
                         return;
                     }
                 };
-                let pass = v.key_passphrase.read(cx).value().to_string();
-                if pass.trim().is_empty() {
-                    return;
-                }
-                v.key_file_note = None;
                 v.run(
                     w,
                     cx,
@@ -389,8 +399,7 @@ impl Messenger {
                         session.export_room_keys(path.clone(), pass)?;
                         Ok(path)
                     },
-                    |v, path, w, cx| {
-                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
+                    |v, path, _, cx| {
                         v.key_file_note = Some(tr::keys_exported().to_owned());
                         cx.reveal_path(&path);
                     },
@@ -404,13 +413,11 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || !self.key_password_valid(false, cx) {
             return;
         }
-        let passphrase = self.key_passphrase.read(cx).value().to_string();
-        if passphrase.trim().is_empty() {
-            return;
-        }
+        let pass = self.key_passphrase.read(cx).value().to_string();
+        self.clear_key_file(w, cx);
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -420,7 +427,10 @@ impl Messenger {
         cx.spawn_in(w, async move |this, cx| {
             let path = picker.await;
             let _ = this.update_in(cx, |v, w, cx| {
-                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session)) || v.busy {
+                if !v.session.as_ref().is_some_and(|s| Arc::ptr_eq(s, &session))
+                    || v.busy
+                    || v.panel != Panel::Backup
+                {
                     return;
                 }
                 let path = match path {
@@ -432,19 +442,23 @@ impl Messenger {
                         return;
                     }
                 };
-                let pass = v.key_passphrase.read(cx).value().to_string();
-                if pass.trim().is_empty() {
-                    return;
-                }
-                v.key_file_note = None;
                 v.run(
                     w,
                     cx,
-                    move || session.import_room_keys(path, pass),
-                    |v, imported, w, cx| {
-                        v.key_passphrase.update(cx, |f, cx| f.set_value("", w, cx));
-                        v.key_file_note = Some(tr::keys_imported_count(&imported));
-                        v.refresh(w, cx);
+                    move || Ok(session.import_room_keys(path, pass)),
+                    |v, result, w, cx| match result {
+                        Ok(imported) => {
+                            v.key_file_note = Some(tr::keys_imported_count(&imported));
+                            if v.in_settings {
+                                cx.emit(settings::Change::RefreshRooms);
+                            } else {
+                                v.refresh(w, cx);
+                            }
+                        }
+                        Err(ChatError::Recovery) => {
+                            v.key_file_note = Some(tr::key_file_error().to_owned())
+                        }
+                        Err(error) => v.error = Some(error),
                     },
                 );
             });
@@ -474,6 +488,7 @@ impl Messenger {
             return;
         }
         self.backup_note = None;
+        self.clear_key_file(w, cx);
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.run(
@@ -534,10 +549,8 @@ impl Messenger {
         self.show_recovery = false;
         self.local_data = false;
         self.backup_note = None;
-        self.key_file_note = None;
+        self.clear_key_file(w, cx);
         self.recovery
-            .update(cx, |field, cx| field.set_value("", w, cx));
-        self.key_passphrase
             .update(cx, |field, cx| field.set_value("", w, cx));
         match self.panel {
             Panel::DeleteAccount => {
@@ -682,10 +695,12 @@ impl Messenger {
                 return card.child(crate::tr::restoring_keys());
             }
             return card
+                .children(self.error_banner().map(|d| d.rounded_lg().text_sm()))
                 .child(Input::new(&self.recovery).aria_label(crate::tr::recovery_key()))
                 .child(
                     Button::new("recover")
                         .primary()
+                        .disabled(self.recovery.read(cx).value().trim().is_empty())
                         .label(crate::tr::restore())
                         .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
                 )
@@ -859,6 +874,7 @@ impl Messenger {
                         })
                         .on_click(cx.listener(|v, _, w, cx| {
                             v.show_recovery = !v.show_recovery;
+                            v.clear_key_file(w, cx);
                             v.recovery.update(cx, |field, cx| {
                                 if v.show_recovery {
                                     field.focus(w, cx)
@@ -875,12 +891,14 @@ impl Messenger {
                         .child(
                             Button::new("recover")
                                 .primary()
+                                .disabled(self.recovery.read(cx).value().trim().is_empty())
                                 .label(tr::recover_or_resume())
                                 .on_click(cx.listener(|v, _, w, cx| v.recover(w, cx))),
                         )
                 })
                 .child({
-                    let has_passphrase = !self.key_passphrase.read(cx).value().trim().is_empty();
+                    let can_import = self.key_password_valid(false, cx);
+                    let can_export = self.key_password_valid(true, cx);
                     div()
                         .flex()
                         .flex_col()
@@ -903,6 +921,23 @@ impl Messenger {
                             Input::new(&self.key_passphrase).aria_label(tr::key_file_passphrase()),
                         )
                         .child(
+                            Input::new(&self.key_confirmation)
+                                .aria_label(tr::repeat_key_password()),
+                        )
+                        .when(
+                            can_import
+                                && !can_export
+                                && !self.key_confirmation.read(cx).value().is_empty(),
+                            |d| {
+                                d.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(tone(0xa93324))
+                                        .child(tr::file_password_mismatch()),
+                                )
+                            },
+                        )
+                        .child(
                             div()
                                 .flex()
                                 .gap_2()
@@ -910,7 +945,7 @@ impl Messenger {
                                 .child(
                                     Button::new("export-room-keys")
                                         .compact()
-                                        .disabled(self.busy || !has_passphrase)
+                                        .disabled(self.busy || !can_export)
                                         .label(tr::export_keys())
                                         .on_click(cx.listener(|v, _, w, cx| {
                                             v.export_room_keys_file(w, cx)
@@ -919,7 +954,7 @@ impl Messenger {
                                 .child(
                                     Button::new("import-room-keys")
                                         .compact()
-                                        .disabled(self.busy || !has_passphrase)
+                                        .disabled(self.busy || !can_import)
                                         .label(tr::import_keys())
                                         .on_click(cx.listener(|v, _, w, cx| {
                                             v.import_room_keys_file(w, cx)
@@ -930,7 +965,7 @@ impl Messenger {
                             d.child(
                                 div()
                                     .text_size(rems(12. / 13.))
-                                    .text_color(tone(0x1d8a4e))
+                                    .text_color(tone(0x536980))
                                     .child(note.clone()),
                             )
                         })
@@ -1373,6 +1408,32 @@ mod tests {
             window.click("cancel", cx);
             assert!(view.read(cx).panel == Panel::Chats);
             assert!(view.read(cx).recovery.read(cx).value().is_empty());
+        });
+    }
+
+    #[test]
+    fn file_export_needs_exact_confirmation_and_closing_clears_both_fields() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut view = Messenger::new(w, cx);
+            view.panel = Panel::Backup;
+            view.key_passphrase
+                .update(cx, |f, cx| f.set_value("  clé 🔐  ", w, cx));
+            view.key_confirmation
+                .update(cx, |f, cx| f.set_value("clé 🔐", w, cx));
+            assert!(!view.key_password_valid(true, cx));
+            assert!(view.key_password_valid(false, cx));
+            view.key_confirmation
+                .update(cx, |f, cx| f.set_value("  clé 🔐  ", w, cx));
+            assert!(view.key_password_valid(true, cx));
+            view
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("cancel", cx);
+            assert!(view.read(cx).key_passphrase.read(cx).value().is_empty());
+            assert!(view.read(cx).key_confirmation.read(cx).value().is_empty());
         });
     }
 

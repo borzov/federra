@@ -4,10 +4,16 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
 ### Added
 
-- Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call. Use a compatible desktop browser or keep Federra open on iOS. The experimental iOS sharing control shows only the Federra window.
-- Open the chat, mute or unmute the microphone, and request focus for the existing browser tab from the desktop call bar.
+- See membership changes and call invitations in chat history on Mac and iPhone. Each invitation appears once, even after restoring encrypted history.
+- Check the small macOS app icons against the current Federra artwork during packaging tests.
+- On macOS, make and answer direct calls or join group calls in a native window on compatible Matrix 2.0 servers. Return from another chat without losing your draft. Press ⌘⇧M to toggle the microphone or ⌘⇧V to toggle the camera. See the other person and your own preview, answer video calls with audio only, and switch devices during a call. Share a single window with or without your camera. System audio stays private. Move your preview with a click, pin a participant, expand a shared window and stop sharing directly from chat.
+- On iPhone, make encrypted native voice, video and group calls on compatible Matrix 2.0 servers. Answer with or without the camera, move the preview, pin participants, expand a shared screen and return from chat. Share only Federra without app audio.
+- Preview MatrixRTC voice and video calls in encrypted direct chats and groups through Element Call in a compatible browser on Windows.
+- Open the chat, mute or unmute the microphone, and request focus for the existing browser tab from the Windows call bar.
 - Register a separate optional iOS VoIP channel and match CallKit answers to encrypted invitations from the active account.
 - On iOS, keep push notifications enabled for saved accounts and confirm before switching from a notification. Reply, mark a message read privately or mute a chat from a system banner. Message previews stay in the unlocked app.
 - Verify contacts on iOS by comparing seven emoji and transfer encrypted room keys with a passphrase through Files.
@@ -33,6 +39,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Changed
 
+- On desktop, watch outgoing text move from the composer into a message bubble. The microphone gives way to a blue send button as you type. Chat selection and settings transitions are smoother, and reselecting the open chat keeps its history visible.
 - On iOS, edit your display name directly in your profile, review room roles separately from Matrix permissions, and expand messages in history. The attachment sheet now shows the system photo library and preserves selection order for review.
 - Show times for today's chats, weekdays for recent conversations and dates for older chats. Align day labels in shared media with the gallery grid.
 
@@ -52,6 +59,19 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Offer the other homeserver’s verified call service with consent when a federated direct call fails to get a local grant.
+- Show later group senders alongside confirmed readers without inferring a public read receipt.
+- Open a direct conversation from a member profile in one click on desktop and close the profile when the chat is ready.
+- Clear unread call invitations and hangups at the visible end of a chat on Mac and iPhone without advancing past new messages.
+- Audit macOS notification icons and refresh stale registrations of archived copies without deleting apps.
+- On iPhone, find history recovery, backups and key file transfer together under Settings → Encryption.
+- Center the iPhone startup indicator and respect Reduce Motion while opening chats.
+- Match LiveKit room aliases across call service versions and distinguish authorization, connection and media key failures on Mac and iPhone.
+- Keep the saved Matrix device locked during reauthentication and distinguish temporary failures from revoked sessions on iPhone.
+- Show names in chat previews for Matrix mentions, with a space before the next word.
+- Keep the last message visible above the iPhone keyboard in chats and threads as the editor grows, without jumping to the end while reading earlier messages.
+- On Mac and iPhone, identify the host when a call server certificate fails validation and distinguish expired certificates from network failures and incompatible call settings.
+- Restore history from Settings on iPhone after choosing Later. On iPhone and desktop, distinguish the Matrix recovery key from the password for a key file and confirm the password before exporting.
 - Avoid re-entering SwiftUI layout when switching between the iOS keyboard, emoji, formatting and mentions. Keep the key-source information button within the timestamp height.
 
 - Keep long iOS chat titles clear of toolbar controls and fetch earlier messages as the conversation scrolls or when the first page is too short.
@@ -243,7 +263,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/borzov/federra/compare/v0.1.9...v0.2.1
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/borzov/federra/compare/v0.1.6...v0.1.7

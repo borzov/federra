@@ -210,7 +210,7 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         .history(id.clone())
         .unwrap()
         .into_iter()
-        .find(|p| !p.mine)
+        .find(|p| !p.mine && p.system.is_none())
         .unwrap();
     let redact = Redact {
         id: id.clone(),

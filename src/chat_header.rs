@@ -560,7 +560,7 @@ impl Messenger {
                 Favourite(!chat.favourite),
             ),
         ];
-        if chat.unread > 0 && !self.posts.is_empty() {
+        if chat.unread > 0 && self.receipt_target().is_some() {
             items.push(Item::Submenu(
                 tr::mark_chat_as_read(),
                 vec![

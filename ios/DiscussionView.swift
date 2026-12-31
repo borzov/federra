@@ -34,30 +34,31 @@ struct DiscussionView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if loaded && hasOlder {
-                        Button(loading ? String(localized: "Загрузка…") : (pageFailed ? String(localized: "Повторить загрузку ответов") : String(localized: "Загрузить ответы"))) {
-                            loadOlder()
-                        }.disabled(loading).frame(maxWidth: .infinity)
+            VStack(spacing: 0) {
+                ScrollViewReader { reader in
+                    ChatScrollView(reader: reader, bottom: $bottom, last: posts.last?.id) {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if loaded && hasOlder {
+                                Button(loading ? String(localized: "Загрузка…") : (pageFailed ? String(localized: "Повторить загрузку ответов") : String(localized: "Загрузить ответы"))) {
+                                    loadOlder()
+                                }.disabled(loading).frame(maxWidth: .infinity)
+                            }
+                            ForEach(posts, id: \.id) { post in
+                                entry(post)
+                            }
+                        }.scrollTargetLayout().padding()
                     }
-                    ForEach(posts, id: \.id) { post in
-                        entry(post)
-                    }
-                }.scrollTargetLayout().padding()
-            }
-            .scrollPosition(id: $bottom, anchor: .bottom)
-            .background(Color(.systemGroupedBackground))
-            .navigationTitle("Ветка")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
-            .interactiveDismissDisabled(sending)
-            .safeAreaInset(edge: .bottom) {
+                }
                 VStack {
                     DraftWarning(session: session).font(.caption)
                     composer
                 }
             }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Ветка")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() }.disabled(sending) }
+            .interactiveDismissDisabled(sending)
             .task(id: [revision, refresh]) { await load() }
         }
     }

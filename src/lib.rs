@@ -68,6 +68,38 @@ pub use notifications::{
     matrix_to_url, notice_matches, protected_delivery,
 };
 mod calls;
+#[cfg(any(
+    test,
+    all(target_os = "macos", feature = "desktop-tests", debug_assertions)
+))]
+#[path = "tests/synapse/fixture.rs"]
+mod synapse_fixture;
+
+#[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+#[doc(hidden)]
+pub fn call_lab_session(
+    user: &str,
+    federated: bool,
+    dir: &std::path::Path,
+    password: &str,
+) -> (Arc<Session>, String) {
+    assert!(matches!(user, "native" | "peer" | "third"));
+    let port = if user == "peer" && federated {
+        18718
+    } else {
+        18708
+    };
+    let s = synapse_fixture::device_with_password(port, user, dir, "fixture", None, password);
+    synapse_fixture::wait(&s);
+    let room = s
+        .runtime
+        .block_on(
+            s.client
+                .create_room(ruma::api::client::room::create_room::v3::Request::new()),
+        )
+        .unwrap();
+    (Arc::new(s), room.room_id().to_string())
+}
 pub use calls::{CallInfo, CallLaunch, CallPhase};
 mod sync;
 pub use sync::{Connection, SyncFeed};
@@ -76,12 +108,13 @@ mod threads;
 mod timeline;
 pub use store::{
     AccountSummary, DeletionChallenge, LocalAccount, LoginTarget, SsoLogin, discover_login,
-    forget_local_device, login, resume_session, saved_accounts, select_account,
+    forget_local_device, login, park_revoked_account, resume_session, saved_accounts,
+    select_account,
 };
 #[cfg(feature = "desktop")]
 pub use store::{DesktopSso, LockedDevice, Profile, desktop_profile};
 pub use timeline::ExportedRoom;
-pub use timeline::{History, RoomPeople, Timeline};
+pub use timeline::{History, RoomPeople, SystemEvent, Timeline};
 
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::{
@@ -143,6 +176,7 @@ pub struct Chat {
 /// Plain content for display without executing event HTML.
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct Post {
+    pub system: Option<SystemEvent>,
     pub protection: MessageProtection,
     pub undecrypted: bool,
     pub id: String,
@@ -152,6 +186,7 @@ pub struct Post {
     pub seen: bool,
     pub readers: Vec<String>,
     pub reader_count: u64,
+    pub activity_count: u64,
     pub pinned: bool,
     pub edited: bool,
     pub reactions: Vec<Reaction>,
@@ -173,11 +208,11 @@ pub struct Post {
 }
 
 fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
-    let AnySyncTimelineEvent::MessageLike(msg) = event else {
+    let AnySyncTimelineEvent::MessageLike(msg) = &event else {
         return None;
     };
     let mut spans = Vec::new();
-    let poll = polls::start(&msg);
+    let poll = polls::start(msg);
     let mut mentions_me = false;
     let mut reply_to = None;
     let mut thread_root = None;
@@ -187,7 +222,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
     let mut media = None;
     let mut duration_ms = None;
     let mut coordinates = None;
-    let body = match &msg {
+    let body = match msg {
         AnySyncMessageLikeEvent::RoomMessage(SyncRoomMessageEvent::Original(original)) => {
             if matches!(original.content.relates_to, Some(Relation::Replacement(_))) {
                 return None;
@@ -247,7 +282,7 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         _ if poll.is_some() => &poll.as_ref()?.question,
         _ => return None,
     };
-    let undecrypted = matches!(&msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
+    let undecrypted = matches!(msg, AnySyncMessageLikeEvent::RoomEncrypted(_));
     Some(Post {
         protection: if undecrypted {
             MessageProtection::Undecrypted
@@ -255,8 +290,6 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
             MessageProtection::Plain
         },
         undecrypted,
-        id: msg.event_id().to_string(),
-        sender: msg.sender().to_string(),
         body: if spans.iter().any(|span| span.spoiler) {
             formatting::masked(&spans)
         } else {
@@ -264,18 +297,9 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         },
         reply_to,
         thread_root,
-        thread_replies: 0,
-        thread_unread: 0,
         mentions_me,
         spans,
         poll,
-        mine: msg.sender() == me,
-        seen: false,
-        readers: Vec::new(),
-        reader_count: 0,
-        pinned: false,
-        edited: false,
-        reactions: Vec::new(),
         filename,
         file_size,
         media,
@@ -283,14 +307,101 @@ fn post(event: AnySyncTimelineEvent, me: &UserId) -> Option<Post> {
         coordinates,
         editable: forwardable && msg.sender() == me,
         forwardable,
-        timestamp: msg.origin_server_ts().0.into(),
+        ..Post::new(&event, me)
     })
 }
 
 impl Post {
-    fn preview_text(&self) -> &str {
-        preview_body(&self.body, self.reply_to.is_some())
+    fn new(event: &AnySyncTimelineEvent, me: &UserId) -> Self {
+        Self {
+            id: event.event_id().to_string(),
+            sender: event.sender().to_string(),
+            timestamp: event.origin_server_ts().0.into(),
+            mine: event.sender() == me,
+            system: None,
+            body: String::new(),
+            protection: MessageProtection::Plain,
+            undecrypted: false,
+            seen: false,
+            readers: Vec::new(),
+            reader_count: 0,
+            activity_count: 0,
+            pinned: false,
+            edited: false,
+            reactions: Vec::new(),
+            editable: false,
+            forwardable: false,
+            media: None,
+            duration_ms: None,
+            coordinates: None,
+            filename: None,
+            file_size: None,
+            reply_to: None,
+            thread_root: None,
+            thread_replies: 0,
+            thread_unread: 0,
+            mentions_me: false,
+            spans: Vec::new(),
+            poll: None,
+        }
     }
+
+    fn preview_text(&self) -> String {
+        let mut preview = String::new();
+        let mut after_mention = false;
+        let mut append = |text: &str, mention: bool| {
+            if !text.is_empty() {
+                if (after_mention || mention)
+                    && preview.ends_with(char::is_alphanumeric)
+                    && text.starts_with(char::is_alphanumeric)
+                {
+                    preview.push(' ');
+                }
+                preview.push_str(text);
+                after_mention = mention;
+            }
+        };
+
+        if self.spans.is_empty() {
+            let mut body = preview_body(&self.body, self.reply_to.is_some());
+            while let Some(end) = body.find("](https://matrix.to/#/") {
+                let (head, tail) = body.split_at(end);
+                let Some((url, rest)) = tail[2..].split_once(')') else {
+                    break;
+                };
+                if let Some((before, label)) = head.rsplit_once('[')
+                    && !label.trim().is_empty()
+                    && !label.contains([']', '\n', '\r'])
+                    && mention_link(url)
+                {
+                    append(before, false);
+                    append(label, true);
+                    body = rest;
+                } else {
+                    append(head, false);
+                    append("](", false);
+                    body = &tail[2..];
+                }
+            }
+            append(body, false);
+        } else {
+            // HTML parsing already removed the reply fallback. Keep nested styles together.
+            for spans in self.spans.chunk_by(|a, b| a.link == b.link) {
+                append(
+                    &formatting::masked(spans),
+                    spans[0].link.as_deref().is_some_and(mention_link),
+                );
+            }
+        }
+        preview
+    }
+}
+
+fn mention_link(url: &str) -> bool {
+    url.starts_with("https://matrix.to/#/")
+        && ruma::MatrixToUri::parse(url).is_ok_and(|uri| {
+            matches!(uri.id(), ruma::matrix_uri::MatrixId::User(id) if id.validate_strict().is_ok())
+        })
 }
 
 // Matrix plain-text replies prepend a quoted fallback for older clients.
@@ -328,6 +439,54 @@ fn preview_skips_only_matrix_reply_quotes_before_truncation() {
     }
 }
 
+#[test]
+fn preview_mention_labels_preserve_punctuation_and_non_mentions() {
+    let message = |text: &str| {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"m.room.message", "event_id":"$message", "sender":"@a:test", "origin_server_ts":1,
+            "content":{"msgtype":"m.text", "body":text}
+        })).unwrap();
+        post(event, ruma::user_id!("@me:test")).unwrap()
+    };
+    let link = "[Анна](https://matrix.to/#/@anna:example.org)";
+    assert_eq!(
+        message("[Анна (QA)](https://matrix.to/#/@anna:test), привет").preview_text(),
+        "Анна (QA), привет"
+    );
+    let mut reply = message(&format!("> <@a:test> quote\n\n{link}давай подпишем"));
+    reply.reply_to = Some("$original".into());
+    assert_eq!(reply.preview_text(), "Анна давай подпишем");
+    assert_eq!(
+        message(&format!("{link}, [Zoë](https://matrix.to/#/@z:test).")).preview_text(),
+        "Анна, Zoë."
+    );
+    assert_eq!(
+        message(&format!("Привет{link}{link}")).preview_text(),
+        "Привет Анна Анна"
+    );
+    for plain in [
+        "https://matrix.to/#/@anna:example.org",
+        "[сайт](https://example.org/)",
+        "[Анна](https://matrix.to.example/#/@anna:test)",
+        "[Анна](https://matrix.to/#/!room:test)",
+        "[Анна](https://matrix.to/#/@anna)",
+        "[Анна](https://matrix.to/#/@:test)",
+        "[Анна](https://matrix.to/#/@anna:test",
+    ] {
+        assert_eq!(message(plain).preview_text(), plain);
+    }
+    let mut rich = message(link);
+    rich.spans = formatting::from_html(
+        "<a href='https://matrix.to/#/@anna:test'><b>Ан</b>на</a>давай <span data-mx-spoiler>secret</span>",
+    );
+    assert_eq!(rich.preview_text(), "Анна давай ░░░░░░");
+    assert_eq!(rich.body, link);
+    assert_eq!(
+        rich.spans[0].link.as_deref(),
+        Some("https://matrix.to/#/@anna:test")
+    );
+}
+
 /// Insert a standalone Matrix ID without trimming whitespace from the draft.
 #[uniffi::export]
 pub fn append_mention(mut text: String, sender: String) -> String {
@@ -342,7 +501,14 @@ pub fn append_mention(mut text: String, sender: String) -> String {
 /// Errors contain no credentials or server responses.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ChatError {
-    #[error("{}", crate::tr::call_unavailable())]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "ios"),
+        error("{}", crate::tr::native_call_media())
+    )]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "ios")),
+        error("{}", crate::tr::call_unavailable())
+    )]
     Call,
     #[error("{}", crate::tr::message_unavailable_in_local_history())]
     Archive,
@@ -352,6 +518,8 @@ pub enum ChatError {
     Storage,
     #[error("{}", crate::tr::session_ended_forget_this_local_session_to())]
     Revoked,
+    #[error("{}", crate::tr::you_will_need_to_sign_in_again())]
+    Reauthenticate,
     #[error("{}", crate::tr::this_session_is_open_in_another_window())]
     InUse,
     #[error("{}", crate::tr::a_saved_session_already_exists_restore_it())]
@@ -591,6 +759,7 @@ impl Session {
                             .map(|name| name.to_string())
                             .unwrap_or_else(|_| id.clone()),
                     );
+                    let mut latest_call = None;
                     let preview = if room.state() == matrix_sdk::RoomState::Joined
                         && let Some(cache) = self.client.event_cache()
                         && let Ok((events, _)) = cache.room(room.room_id()).await
@@ -598,13 +767,17 @@ impl Session {
                         let mut edits = edits::Edits::new(&blocked);
                         events
                             .rfind_map_event_in_memory_by(|event| {
-                                edits.cached(
-                                    edits::CachedEvent::read(
-                                        event,
-                                        room.encryption_state().is_encrypted(),
-                                    )?,
-                                    me,
-                                )
+                                let item = edits::CachedEvent::read(
+                                    event,
+                                    room.encryption_state().is_encrypted(),
+                                )?;
+                                if latest_call.is_none()
+                                    && !edits.blocked(item.event.sender())
+                                    && timeline::call_receipt(&item.event, me)
+                                {
+                                    latest_call = Some(item.event.event_id().to_string());
+                                }
+                                edits.cached(item, me)
                             })
                             .await
                             .ok()
@@ -629,10 +802,11 @@ impl Session {
                         .await
                         .into();
                     let latest = preview.as_ref().map(|p| p.timestamp).unwrap_or_default();
-                    let latest_event = preview.as_ref().map(|p| p.id.clone());
+                    let latest_event =
+                        latest_call.or_else(|| preview.as_ref().map(|p| p.id.clone()));
                     let preview_text: Option<String> = preview.map(|p| {
                         p.protection
-                            .chat_preview(p.preview_text())
+                            .chat_preview(&p.preview_text())
                             .chars()
                             .take(140)
                             .collect()

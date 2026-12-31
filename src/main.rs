@@ -124,6 +124,7 @@ struct Messenger {
     restored: bool,
     recovery: Entity<InputState>,
     key_passphrase: Entity<InputState>,
+    key_confirmation: Entity<InputState>,
     key_file_note: Option<String>,
     backup_draft: Option<Arc<element_native::BackupDraft>>,
     recovery_pending: bool,
@@ -164,6 +165,7 @@ struct Messenger {
     first_unread: Option<Unread>,
     read_target: Option<String>,
     auto_read: Option<String>,
+    call_end: Option<String>,
     typing_sent: Option<(String, std::time::Instant)>,
     pins: pin_panel::Pins,
     forward: Option<forward_panel::Forward>,
@@ -292,20 +294,16 @@ impl Messenger {
                 .masked(true)
                 .placeholder(tr::key_file_passphrase())
         });
-        cx.subscribe_in(
-            &key_passphrase,
-            window,
-            |_, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        )
-        .detach();
+        let key_confirmation = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr::repeat_key_password())
+        });
         let view = Self {
             pin,
             keyword_input,
             key_passphrase,
+            key_confirmation,
             key_file_note: None,
             pin_confirm: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -386,6 +384,7 @@ impl Messenger {
             first_unread: None,
             read_target: None,
             auto_read: None,
+            call_end: None,
             typing_sent: None,
             pins: Default::default(),
             forward: None,
@@ -458,6 +457,8 @@ impl Messenger {
             &view.address,
             &view.group_name,
             &view.recovery,
+            &view.key_passphrase,
+            &view.key_confirmation,
         ] {
             Self::form_input(field, window, cx);
         }
@@ -468,6 +469,9 @@ impl Messenger {
         cx.subscribe_in(field, w, |v, source, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Change)
                 && (*source == v.address
+                    || *source == v.recovery
+                    || *source == v.key_passphrase
+                    || *source == v.key_confirmation
                     || (*source == v.password && v.session.is_none())
                     || *source == v.group_name
                     || v.group_members.contains(source))
@@ -582,9 +586,13 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
+        let key = self.recovery.read(cx).value().to_string();
+        if key.trim().is_empty() {
+            return;
+        }
         self.clear_typing(cx);
         self.backup_note = None;
-        let key = self.recovery.read(cx).value().to_string();
+        self.clear_key_file(w, cx);
         self.recovery
             .update(cx, |field, cx| field.set_value("", w, cx));
         self.run(
@@ -599,6 +607,7 @@ impl Messenger {
                 v.show_recovery = false;
                 if v.panel == Panel::Recover {
                     v.panel = Panel::Chats;
+                    v.mark_copied("toast-recovery", cx);
                 } else if v.panel == Panel::Backup {
                     v.check_backup_status(w, cx);
                 }
@@ -615,6 +624,9 @@ impl Messenger {
         }
         let session = self.session.clone();
         let slot = session.as_ref().filter(|_| pause).map(|s| s.account_slot());
+        #[cfg(target_os = "macos")]
+        self.stop_call();
+        #[cfg(not(target_os = "macos"))]
         if session.as_ref().is_some_and(|s| s.switch_blocked()) {
             self.error = Some(ChatError::Call);
             cx.notify();
@@ -698,6 +710,7 @@ impl Messenger {
         base::TextSelection::clear(w, cx);
         self.panel = Panel::Chats;
         self.room_settings = None;
+        self.motion = Default::default();
         self.manager = Default::default();
         self.devices = Default::default();
         self.deletion = None;
@@ -719,9 +732,7 @@ impl Messenger {
         self.backup_draft = None;
         self.backup_status = None;
         self.backup_note = None;
-        self.key_file_note = None;
-        self.key_passphrase
-            .update(cx, |f, cx| f.set_value("", w, cx));
+        self.clear_key_file(w, cx);
         self.recovery_pending = false;
         self.recovery_deferred = false;
         self.show_recovery = false;
@@ -734,6 +745,7 @@ impl Messenger {
         self.first_unread = None;
         self.read_target = None;
         self.auto_read = None;
+        self.call_end = None;
         self.pins = Default::default();
         self.forward = None;
         self.editing = None;
@@ -904,7 +916,7 @@ impl Messenger {
             let index = page.posts.iter().rposition(|post| &post.id == id)?;
             let count = page.posts[index..]
                 .iter()
-                .filter(|post| !post.mine && post.thread_root.is_none())
+                .filter(|post| post.system.is_none() && !post.mine && post.thread_root.is_none())
                 .count();
             Some(Unread { index, count })
         });
@@ -916,6 +928,7 @@ impl Messenger {
         }
         self.people = page.people;
         self.first_unread = unread;
+        self.call_end = page.call_end;
         self.older = page.has_older;
         self.pins.allowed = page.can_pin;
         self.pins.total = page.pin_count;
@@ -949,7 +962,9 @@ impl Messenger {
             self.selected_posts = page
                 .posts
                 .iter()
-                .filter(|p| !p.undecrypted && self.selected_posts.contains(&p.id))
+                .filter(|p| {
+                    p.system.is_none() && !p.undecrypted && self.selected_posts.contains(&p.id)
+                })
                 .map(|p| p.id.clone())
                 .collect();
             if self.selected_posts.is_empty() {
@@ -967,7 +982,7 @@ impl Messenger {
             && !page
                 .posts
                 .iter()
-                .any(|post| &post.id == id && post.reader_count > 0)
+                .any(|post| &post.id == id && (post.reader_count > 0 || post.activity_count > 0))
         {
             self.reader_list = None;
         }
@@ -1118,15 +1133,16 @@ impl Messenger {
         let saved = self.positions.get(&chat.id).cloned();
         self.watch_drafts(&session, window, cx);
         self.switch_draft(&chat.id, window, cx);
+        let same_room = self
+            .current
+            .as_ref()
+            .is_some_and(|previous| previous.id == chat.id);
         let timeline = Timeline::new(session, chat.id.clone());
         self.revealed_spoilers.clear();
         self.formatting.link = None;
         self.clear_popups();
-        self.people = Default::default();
-        self.first_unread = None;
         self.read_target = None;
         self.auto_read = None;
-        self.pins = Default::default();
         self.editing = None;
         self.close_search();
         self.show_alerts = false;
@@ -1139,13 +1155,20 @@ impl Messenger {
         self.current = Some(chat);
         self.timeline = Some(timeline);
         self.clear_selection_state();
-        self.posts.clear();
-        self.pending.clear();
-        self.older = false;
+        if !same_room {
+            self.motion = Default::default();
+            self.people = Default::default();
+            self.first_unread = None;
+            self.call_end = None;
+            self.pins = Default::default();
+            self.posts.clear();
+            self.pending.clear();
+            self.older = false;
+            self.scroll = scroll::new();
+        }
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;
-        self.scroll = scroll::new();
         self.error = None;
         if let Some(hit) = hit {
             self.return_to = Some(
@@ -1290,6 +1313,8 @@ mod actions;
 mod app_menu;
 mod appearance;
 use appearance::tone;
+#[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+mod call_lab;
 mod chat_header;
 mod composing;
 mod desktop_calls;
@@ -1351,6 +1376,10 @@ fn sandbox_smoke() {
 }
 
 fn main() {
+    #[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
+    if std::env::args().nth(1).as_deref() == Some("--matrixrtc-window-test") {
+        return federra_macos_calls::lab::start(call_lab::run);
+    }
     #[cfg(target_os = "macos")]
     let smoke = std::env::args().nth(1).as_deref() == Some("--sandbox-smoke");
     #[cfg(target_os = "macos")]

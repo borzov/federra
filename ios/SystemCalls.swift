@@ -27,6 +27,7 @@ struct FinishedCalls {
 struct PushCall {
     let id = UUID()
     let route: NoticeRoute?
+    var requestedVideo: Bool?
     var prompted = false
     var matched = false
 
@@ -51,6 +52,7 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
     private let gateway: String
     private let appID: String
     private let registry = PKPushRegistry(queue: .main)
+    private let controller = CXCallController()
     private let provider: CXProvider
     private weak var session: Session?
     private var tag = ""
@@ -176,6 +178,23 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         finish(.unanswered)
     }
 
+    // An answer from our full-screen invitation must also dismiss the matching system ring.
+    func requestAnswer(_ request: Calls.Request) -> Bool {
+        guard let event = request.answer, let call = current, let info = session?.callInfo(),
+              info.phase == .incoming, info.room == request.room, event == info.id,
+              call.matches(info, tag: tag), answer == nil else { return false }
+        guard call.requestedVideo == nil else { return true }
+        current?.requestedVideo = request.video
+        controller.request(CXTransaction(action: CXAnswerCallAction(call: call.id))) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                guard let self, self.current?.id == call.id, self.answer == nil else { return }
+                self.finish(.failed)
+            }
+        }
+        return true
+    }
+
     func reconcile(_ info: CallInfo?, active: Bool, calls: Calls) {
         if let info, declined.shouldDecline(info, tag: tag) {
             session?.endCall(id: info.id)
@@ -192,12 +211,12 @@ final class SystemCalls: NSObject, @preconcurrency PKPushRegistryDelegate, @prec
         if info.phase.finished { finish(.remoteEnded); return }
         current?.matched = true
         guard let answer else { return }
-        if info.phase == .active && calls.launch != nil {
+        if info.phase == .active && calls.window != nil {
             answer.fulfill()
             self.answer = nil
         } else if active && !call.prompted && info.phase == .incoming && !calls.recording && !calls.starting {
             current?.prompted = true
-            calls.request = .init(room: info.room, video: info.video, answer: info.id)
+            calls.request = .init(room: info.room, video: call.requestedVideo ?? false, answer: info.id)
         }
     }
 

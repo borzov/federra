@@ -136,7 +136,7 @@ fn rename(entry: &Entry, name: &str) -> Result<(), ChatError> {
     saved.save(entry)
 }
 
-fn index() -> Result<Entry, ChatError> {
+pub(super) fn index() -> Result<Entry, ChatError> {
     entry("device-index-v1")
 }
 
@@ -265,7 +265,6 @@ impl Slots {
 }
 
 impl Store {
-    #[cfg(feature = "desktop")]
     pub(super) fn handle_expired(
         &self,
         index: &Entry,
@@ -290,31 +289,67 @@ impl Store {
 }
 
 #[cfg(feature = "desktop")]
+impl Store {
+    fn expired_action(
+        &self,
+        forget: bool,
+        reauth: bool,
+    ) -> Result<(LocalAccount, bool), ChatError> {
+        if reauth && !forget {
+            let saved = self.saved()?.ok_or(ChatError::Storage)?;
+            return Ok((
+                LocalAccount {
+                    slot: self.slot.to_string(),
+                    label: saved.session.meta.user_id.to_string(),
+                },
+                false,
+            ));
+        }
+        Ok((self.handle_expired(&index()?, forget)?, !forget))
+    }
+}
+
+#[cfg(feature = "desktop")]
 impl LockedDevice {
-    pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
-        self.store.handle_expired(&index()?, forget)
+    pub fn handle_expired(&self, forget: bool) -> Result<(LocalAccount, bool), ChatError> {
+        self.store.expired_action(forget, self.reauth)
+    }
+}
+
+#[uniffi::export]
+impl Session {
+    pub fn requires_reauthentication(&self) -> Result<bool, ChatError> {
+        let marker = self
+            .store
+            .revocation_marker
+            .get()
+            .ok_or(ChatError::Storage)?;
+        let marked = marker.try_exists().map_err(|_| ChatError::Storage)?;
+        let reauth = !marked
+            && !self
+                .runtime
+                .block_on(self.records().read_flag(sync::REVOKED))?;
+        if reauth
+            && !marker
+                .with_file_name("reauth")
+                .try_exists()
+                .map_err(|_| ChatError::Storage)?
+            && !self
+                .runtime
+                .block_on(self.records().read_flag(sync::REAUTH))?
+        {
+            return Err(ChatError::Storage);
+        }
+        Ok(reauth)
     }
 }
 
 #[cfg(feature = "desktop")]
 impl Session {
-    pub fn handle_expired(&self, forget: bool) -> Result<LocalAccount, ChatError> {
-        let marked = self
-            .store
-            .revocation_marker
-            .get()
-            .ok_or(ChatError::Storage)?
-            .try_exists()
-            .map_err(|_| ChatError::Storage)?;
-        if !marked
-            && !self
-                .runtime
-                .block_on(self.records().read_flag(sync::REVOKED))?
-        {
-            return Err(ChatError::Storage);
-        }
+    pub fn handle_expired(&self, forget: bool) -> Result<(LocalAccount, bool), ChatError> {
+        let reauth = self.requires_reauthentication()?;
         self.stop_sending();
-        self.store.handle_expired(&index()?, forget)
+        self.store.expired_action(forget, reauth)
     }
 
     pub fn notification_sessions(&self) -> Result<Vec<(Arc<Session>, NoticeSettings)>, ChatError> {

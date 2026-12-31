@@ -3,6 +3,8 @@ mod bridge;
 mod driver;
 mod element;
 mod line;
+#[cfg(any(native_calls, all(test, target_os = "macos")))]
+pub(crate) mod native;
 pub use driver::CallLaunch;
 pub(super) use line::Line;
 pub use line::{CallInfo, CallPhase};

@@ -12,7 +12,13 @@ Sign in with your existing [Matrix](https://matrix.org/) account and keep your r
 
 You can chat in encrypted rooms, send voice messages, run polls and find shared files. Federra is still in early development.
 
-**Call preview in the 0.2.0 development branch.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default desktop browser or inside the foreground iOS app. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support and is limited to the Federra window on iOS. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
+**Direct calls between Federra clients.** Update both devices. When the caller’s server lacks Matrix sticky events, Federra uses an encrypted invitation and device-to-device confirmation in one-to-one chats. Keep both apps open. If the caller uses a different LiveKit service, check its address before sharing a temporary OpenID token. The approval expires with the call. This compatibility mode requires both devices to be signed by their owners.
+
+**Native call preview on macOS 0.2.1.** Call from an encrypted direct chat or join a group call using the phone or camera button. In a group, each participant joins from the chat. Group calls require Matrix 2.0 sticky events and a LiveKit service URL. Use the chat button to minimize the call and return from the chat banner. Click your preview to move it. In a group, pin a speaker from the participant list or a video tile. Closing the window ends the call. You can answer a video call with audio only, turn on your camera later, and select the microphone, speakers or camera in Devices. Click Share window to send one window without system audio. Stop sharing from the call or chat without disconnecting. See the [native call tests](docs/calls-0.2.1.ru.md).
+
+**Native call preview on iPhone 0.2.1.** Use the phone menu in an encrypted chat with LiveKit. Answer an incoming video call with or without your camera. Tap or drag your preview to move it, pin someone in a group, or expand a shared screen. Choose **More** to switch cameras or audio output. **Share** sends only the Federra window, including any chat or photo you open. App audio stays private. Return from the chat banner or stop sharing there. Leaving the app stops sharing and turns off your camera. Locking Federra ends the call.
+
+**Call preview on Windows.** Start a voice or video call in an encrypted chat on a MatrixRTC server with LiveKit. Federra opens Element Call in the default Windows browser. Confirm only if you trust Element Call 0.30.2 with your Matrix ID, device and room information, participant list and call encryption keys. After consent, Federra fetches the separate embedded release from GitHub and checks its SHA-256 before serving it on loopback. Screen sharing depends on browser support. See the [test results and remaining limitations](docs/calls-0.2.0.ru.md).
 
 ## What you can do
 
@@ -37,7 +43,7 @@ On desktop, drag over text to copy part of a message. To copy several messages i
 
 To report a vulnerability privately, follow the [security policy](SECURITY.md).
 
-Federra renders chats natively. Optional calls load Element Call in the desktop browser or in a nonpersistent WKWebView on iOS. That web client runs JavaScript and receives call data and encryption keys after confirmation. It uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
+Federra renders chats natively. On macOS and iOS, Federra handles media keys and LiveKit access in the app. Calls on Windows load Element Call in the default browser. That web client runs JavaScript and receives call data and encryption keys after confirmation. Federra uses the Matrix Rust SDK for Olm, Megolm, cross-signing and key backup. Existing rooms may be unencrypted. Check the room header before sending sensitive information.
 
 - **Device trust.** The default policy shares keys with devices signed by their owner (`IdentityBasedStrategy`) and accepts cross-signed or legacy sender sessions (`CrossSignedOrLegacy`). Automatic historical room-key forwarding and history sharing on invite are disabled. Verify your own devices with emoji or QR, and verify contacts with SAS emoji directly from their Member Profile.
 - **Room and message warnings.** Desktop and iOS check remembered identities for locally known joined members. Device inspection covers up to 64 other members. Missing data prevents a positive assessment. A message sent without encryption in a now-encrypted room gets its own label. Text edits must match the sender, original event and message protection.
@@ -50,7 +56,7 @@ Federra renders chats natively. Optional calls load Element Call in the desktop 
 
 ## Getting started
 
-Sign in with a GitHub account that has access to this private repository to [download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
+[Download Federra for Apple Silicon Macs or Windows x64](https://github.com/borzov/federra/releases/latest). The macOS app is signed with Developer ID and has not been notarized by Apple. The Windows installer is unsigned. Your system may warn you or block the app.
 
 ### Build from source
 
@@ -60,7 +66,7 @@ Translations live in [locales](locales). Keep the same keys and placeholders in 
 
 | Target | Requirements | Build |
 | --- | --- | --- |
-| macOS | Stable Rust and Xcode | `cargo run --locked --features desktop --bin federra` |
+| macOS | Stable Rust and Xcode with Swift 6.2 or newer | `cargo run --locked --features desktop --bin federra` |
 | Windows x64 | Stable Rust with MSVC, Windows SDK, CMake and NASM | `cargo run --locked --features desktop --bin federra` |
 | iOS 17+ simulator | Apple Silicon Mac, Rust, Xcode and XcodeGen | Follow the [iOS instructions](#ios-simulator) |
 
@@ -90,7 +96,7 @@ ios/prepare.sh
 open ios/Federra.xcodeproj
 ```
 
-Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R or run the iOS tests with ⌘U. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
+Use Xcode 26 or later for LiveKit Swift 2.21.0. The preparation script copies the same package pins used on macOS. Select the Federra scheme and an iOS simulator in Xcode. Run the app with ⌘R or run the iOS tests with ⌘U. Device builds need signing. Background push delivery requires [additional configuration](docs/guide.ru.md#фоновые-уведомления-ios).
 
 ### First sign-in
 
@@ -130,6 +136,8 @@ On macOS, also run `cargo clippy --locked -p federra-macos-menu --all-targets --
 With Docker running, run `bash scripts/test-synapse.sh` for encrypted messaging, reconnection, device verification and history recovery. Then run `bash scripts/test-federation.sh` for communication between two isolated homeservers. The second test reuses the Synapse image downloaded by the first.
 
 Run `bash scripts/test-matrixrtc.sh` to check transport discovery, group permissions, the widget bridge and hangup on an isolated Synapse. This test uses a placeholder media service and needs no camera or microphone.
+
+On macOS, run `bash scripts/test-matrixrtc-media.sh --native-desktop` for two temporary Federra profiles and `bash scripts/test-matrixrtc-native.sh --sticky` for synthetic media. Both tests require Docker and a graphical session. Run them one at a time.
 
 Refresh the four screenshots on macOS after changing the interface and before tagging a release. Run these commands from the repository root in a graphical session. Federra uses bundled sample data and skips account restoration. It captures a chat, message selection in dark mode, global search and the Appearance section of Settings. When macOS presents the frame, the capture includes the native window and shadow. If the window is hidden or capture fails, Federra saves the rendered content directly. macOS may request Screen Recording permission.
 

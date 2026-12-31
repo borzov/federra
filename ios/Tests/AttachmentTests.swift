@@ -12,6 +12,20 @@ final class AttachmentTests: XCTestCase {
         XCTAssertNotEqual(galleryDay(22 * 3600_000, calendar: calendar), galleryDay(23 * 3600_000, calendar: calendar))
     }
 
+    func testFilePasswordRequiresByteExactConfirmationOnlyForExport() {
+        var secret = KeyFilePassword(password: "  clé 🔐  ")
+        XCTAssertTrue(secret.valid(export: false))
+        XCTAssertFalse(secret.valid(export: true))
+        secret.confirmation = "  cle\u{301} 🔐  "
+        XCTAssertTrue(secret.mismatch)
+        XCTAssertFalse(secret.valid(export: true))
+        secret.confirmation = "  clé 🔐  "
+        XCTAssertTrue(secret.valid(export: true))
+        secret = KeyFilePassword(password: "  ", confirmation: "  ")
+        XCTAssertFalse(secret.valid(export: true))
+        XCTAssertFalse(secret.valid(export: false))
+    }
+
     @MainActor
     func testKeyPickerCleanupPreservesSavedCopy() throws {
         let file = KeyFilePicker.file

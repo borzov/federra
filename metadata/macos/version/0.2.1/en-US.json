@@ -4,5 +4,5 @@
   "marketingUrl": "https://borzov.github.io/FederraApp/",
   "promotionalText": "Fast, native Matrix messaging on macOS with E2EE, contact verification, custom folders, inline voice notes, and chat history export.",
   "supportUrl": "https://borzov.github.io/FederraApp/support.html",
-  "whatsNew": "Preview voice and video calls through Element Call. Federra now warns you when a draft cannot be saved and retries attachment downloads after renewing your session. When a filename is taken, Federra saves a numbered copy and shows it in Finder."
+  "whatsNew": "Text messages now move from the composer into the conversation. Chat selection and switching settings sections feel smoother. Reopening the current chat keeps its messages in view."
 }

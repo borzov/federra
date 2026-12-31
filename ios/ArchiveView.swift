@@ -237,9 +237,10 @@ struct MessageDetails: View {
                     RichText(post: post)
                 }
                 Section {
-                    if post.mine, post.readerCount > 0, !(people?.readers.isEmpty ?? true) {
+                    if post.mine, people != nil, post.readerCount > 0 || post.activityCount > 0 {
                         Button { readers = true } label: {
-                            ProfileRow(title: "Прочитали", symbol: "checkmark.circle", value: String(post.readerCount))
+                            ProfileRow(title: post.activityCount > post.readerCount ? "Активность" : "Прочитали",
+                                       symbol: "checkmark.circle", value: String(max(post.readerCount, post.activityCount)))
                         }
                     }
                     if !post.undecrypted {

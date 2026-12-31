@@ -141,28 +141,85 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
             let (sender, text, minute) = lines[index]
             let photo = index == (direct ? 3 : 5)
             let reactions = photo && !direct ? [Reaction(key: "❤️", count: 3, mine: false)] : []
-            return Post(protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
-                 body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, pinned: false,
+            return Post(system: nil, protection: index >= lines.count - 3 ? .insecureSource : .plain, undecrypted: false, id: String(index), sender: sender,
+                 body: text, mine: sender == "me", seen: true, readers: [], readerCount: 0, activityCount: 0, pinned: false,
                  edited: false, reactions: reactions, editable: false, forwardable: true, media: photo ? .photo : nil,
                  durationMs: nil, coordinates: nil, filename: photo ? "lake.jpg" : nil, fileSize: nil,
                  timestamp: UInt64(morning + Double(minute * 60)) * 1000,
                  replyTo: index == lines.count - 2 ? (direct ? "5" : "4") : nil, threadRoot: nil, threadReplies: 0,
                  threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
         }
-        let people = RoomPeople(readers: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
+        let people = RoomPeople(readers: [], activity: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
                                 joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
                                 trust: RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
-        return History(people: people, posts: posts, firstUnread: nil, pending: [], hasOlder: !older, canPin: false,
+        return History(people: people, posts: posts, firstUnread: nil, callEnd: nil, pending: [], hasOlder: !older, canPin: false,
                        pinCount: 0, pinnedIds: [], pinnedPosts: [], pinnedRemote: [])
     }
 }
 
 final class ConversationPresentationTests: XCTestCase {
+    @MainActor
+    func testStartupFitsCompactScreenWithReducedMotion() {
+        XCTAssertNotNil(Raven.artwork)
+        for reduce in [false, true] {
+            let content = OpeningChats(reduceMotion: reduce)
+                .environment(\.dynamicTypeSize, .accessibility3)
+            let host = UIHostingController(rootView: content)
+            let available = CGSize(width: 320, height: 480)
+            let size = host.sizeThatFits(in: available)
+            XCTAssertEqual(size.width, available.width, accuracy: 1)
+            XCTAssertEqual(size.height, available.height, accuracy: 1)
+        }
+    }
+
     func testCountHandlesRussianTeensAndSingular() {
         XCTAssertEqual(RoomCounts.label(1, language: "ru"), "1 участник")
         XCTAssertEqual(RoomCounts.label(12, language: "ru"), "12 участников")
         XCTAssertEqual(RoomCounts.label(23, language: "ru"), "23 участника")
         XCTAssertNotNil(UIImage(named: "ChatPattern"))
+    }
+
+    @MainActor
+    func testSettingsOpenRecoveryAfterDeferringAndRelaunchingWithoutAChat() async throws {
+        func secureField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField, field.isSecureTextEntry { return field }
+            for child in view.subviews {
+                if let field = secureField(in: child) { return field }
+            }
+            return nil
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; previous?.makeKey() }
+        let session = PreviewAccount(noHandle: .init())
+        let relaunched = PreviewAccount(noHandle: .init())
+        let prompt = BackupView(session: session, restoring: true, prompting: true)
+        let encryption = KeySettings(session: session).encryption
+        XCTAssertFalse(encryption.restoring)
+        XCTAssertFalse(encryption.prompting)
+        let settings = encryption.recovery
+        let reopened = KeySettings(session: relaunched).encryption.recovery
+        XCTAssertFalse(settings.prompting)
+        XCTAssertFalse(reopened.prompting)
+        XCTAssertTrue(reopened.session === relaunched)
+        for recovery in [prompt, settings, reopened] {
+            let host = UIHostingController(rootView: NavigationStack { recovery })
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            for _ in 0..<20 {
+                if secureField(in: host.view) != nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let input = try XCTUnwrap(secureField(in: host.view))
+            XCTAssertEqual(input.text ?? "", "")
+            XCTAssertTrue(input.becomeFirstResponder())
+            input.insertText("fixture")
+            XCTAssertEqual(input.text, "fixture")
+            input.resignFirstResponder()
+            window.rootViewController = nil
+        }
     }
 
     @MainActor
@@ -314,13 +371,69 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Details", MessageDetails(session: session, room: chat.id, post: item, revision: 0, people: page.people, rooms: [chat]))
         try await capture("Pinned", NavigationStack { RoomPins(session: session, timeline: history, room: chat.id) })
         try await capture("Devices", NavigationStack { DevicesView(session: session) })
-        try await capture("Backup", NavigationStack { BackupView(session: session) })
+        try await capture("RecoveryPrompt", NavigationStack { BackupView(session: session, restoring: true, prompting: true) })
+        try await capture("KeySettings", NavigationStack { Form { KeySettings(session: session) }.groupedScreen() })
+        try await capture("Backup", NavigationStack { KeySettings(session: session).encryption })
         try await capture("Restore", NavigationStack { BackupView(session: session, restoring: true) })
         try await capture("Keys", NavigationStack { KeyFileView(session: session) })
         try await capture("Privacy", NavigationStack { PrivacySettings(session: session, privacy: ChatPrivacy(tag: nil)) })
         try await capture("Storage", NavigationStack { StorageSettings(session: session) })
         try await capture("Delete", NavigationStack { AccountDeletion(session: session, busy: .constant(false), completed: { _ in }) })
         try await capture("Style", NavigationStack { AppearanceSettings() })
+    }
+
+    @MainActor
+    func testChatViewportKeepsTheTailAboveTheEditorAndHistoryInPlace() async throws {
+        struct ChatFixture: View {
+            let count: Int
+            var editorHeight: CGFloat
+            @State var bottom: String?
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollViewReader { reader in
+                        ChatScrollView(reader: reader, bottom: $bottom, last: String(count - 1)) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(0..<count, id: \.self) { index in
+                                    Text(String(index)).frame(height: 64).id(String(index))
+                                }
+                            }.scrollTargetLayout()
+                        }
+                    }
+                    Color.gray.frame(height: editorHeight)
+                }
+            }
+        }
+        func scrollView(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView($0) }.first
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        for count in [6, 80] {
+            let host = UIHostingController(rootView: ChatFixture(count: count, editorHeight: 48))
+            window.rootViewController = host
+            window.isHidden = false
+            try await Task.sleep(for: .milliseconds(250))
+            let scroll = try XCTUnwrap(scrollView(host.view))
+            let height = scroll.bounds.height
+            for editor in [48, height - 210, height - 150, 48] {
+                host.rootView.editorHeight = editor
+                try await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(scroll.bounds.height, height - (editor - 48), accuracy: 1)
+                XCTAssertLessThanOrEqual(scroll.contentSize.height - scroll.contentOffset.y, scroll.bounds.height + 1)
+            }
+            if count == 80 {
+                scroll.contentOffset.y = 1207
+                try await Task.sleep(for: .milliseconds(200))
+                for editor in [height - 210, height - 150, 48] {
+                    host.rootView.editorHeight = editor
+                    try await Task.sleep(for: .milliseconds(200))
+                    XCTAssertEqual(scroll.contentOffset.y, 1207, accuracy: 1)
+                }
+            }
+        }
     }
 
     @MainActor

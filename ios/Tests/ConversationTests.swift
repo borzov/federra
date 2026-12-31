@@ -29,8 +29,8 @@ final class ConversationTests: XCTestCase {
     }
 
     private func post(_ id: String, _ ms: UInt64, _ sender: String = "a") -> Post {
-        Post(protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
-             seen: false, readers: [], readerCount: 0, pinned: false, edited: false, reactions: [],
+        Post(system: nil, protection: .plain, undecrypted: false, id: id, sender: sender, body: id, mine: false,
+             seen: false, readers: [], readerCount: 0, activityCount: 0, pinned: false, edited: false, reactions: [],
              editable: false, forwardable: false, media: nil, durationMs: nil, coordinates: nil,
              filename: nil, fileSize: nil, timestamp: ms, replyTo: nil, threadRoot: nil,
              threadReplies: 0, threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
@@ -159,6 +159,23 @@ final class ConversationTests: XCTestCase {
         XCTAssertFalse(MessageBatch(posts: timeline, selected: ids).canForward)
     }
 
+    func testCallReceiptRequiresVisibleInvitationAndTracksHiddenEnd() {
+        let message = post("text", 100)
+        var call = post("ring", 101)
+        call.system = .call
+        XCTAssertFalse(MessageLayout(previous: message, post: call, unread: false).continued)
+        XCTAssertFalse(MessageLayout(previous: call, post: message, unread: false).continued)
+        let posts = [message, call]
+        XCTAssertEqual(UnreadJump(posts: posts, first: "text", badge: 1, hasOlder: false)?.count, 1)
+        let activity = ChatActivity(active: true, locked: false, online: true, searching: false, covered: false)
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "text", visible: "ring"))
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: "text", unread: 1, marked: false, latest: "ring", visible: "text"))
+        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: nil, unread: 1, marked: false, latest: "ring", visible: "ring"), "ring")
+        XCTAssertEqual(activity.readTarget(posts: posts, firstUnread: nil, unread: 2, marked: false, latest: "end", visible: "ring", callEnd: "end"), "end")
+        XCTAssertNil(activity.readTarget(posts: posts, firstUnread: nil, unread: 2, marked: false, latest: "new", visible: "ring", callEnd: "end"))
+        XCTAssertNil(activity.readTarget(posts: [], firstUnread: nil, unread: 2, marked: false, latest: "end", visible: nil, callEnd: "end"))
+    }
+
     func testMessageGroupsUseLocalDaysAndStrictInterval() {
         let first = post("1", 1_000)
         let next = post("2", 300_999)
@@ -191,6 +208,8 @@ final class ConversationTests: XCTestCase {
         item.mine = true
         item.readerCount = 20
         XCTAssertEqual(Array(item.readBy(readers)), Array(readers.prefix(20)))
+        item.activityCount = 21
+        XCTAssertEqual(item.wroteLater(readers, readers: readers), [readers[20]])
         item.readerCount = 0
         XCTAssertTrue(item.readBy(readers).isEmpty)
     }
@@ -214,6 +233,18 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(readingPosition("3", old: old, new: items, older: false), "4")
         XCTAssertEqual(readingPosition("2", old: old, new: items.filter { $0.id != "2" }, older: false), "3")
         XCTAssertEqual(readingPosition(nil, old: [], new: items, older: false), "4")
+    }
+
+    func testViewportFollowsOnlyAPreviouslyVisibleTailDuringResize() {
+        let short = ChatViewport(height: 640, atEnd: true)
+        let keyboard = ChatViewport(height: 300, atEnd: false)
+        let dictation = ChatViewport(height: 240, atEnd: false)
+        XCTAssertTrue(keyboard.shouldFollow(from: short, dragging: false))
+        XCTAssertTrue(dictation.shouldFollow(from: ChatViewport(height: 300, atEnd: true), dragging: false))
+        XCTAssertFalse(keyboard.shouldFollow(from: short, dragging: true))
+        XCTAssertFalse(dictation.shouldFollow(from: keyboard, dragging: false))
+        XCTAssertFalse(keyboard.shouldFollow(from: ChatViewport(height: 300, atEnd: true), dragging: false))
+        XCTAssertFalse(short.shouldFollow(from: dictation, dragging: false))
     }
 
     func testPinsRejectResponsesForDifferentRoomsAndHiddenMessages() {

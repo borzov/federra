@@ -2588,12 +2588,13 @@ dependencies = [
 
 [[package]]
 name = "federra"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "axum",
  "cpal",
  "dirs 6.0.0",
+ "federra-macos-calls",
  "federra-macos-menu",
  "flate2",
  "futures-util",
@@ -2616,6 +2617,7 @@ dependencies = [
  "proptest",
  "reqwest 0.13.5",
  "ruma",
+ "rustls",
  "security-framework 3.7.0",
  "serde",
  "serde_json",
@@ -2637,6 +2639,13 @@ dependencies = [
  "windows-future 0.101.0",
  "winreg",
  "zeroize",
+]
+
+[[package]]
+name = "federra-macos-calls"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

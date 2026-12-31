@@ -13,6 +13,45 @@ struct Raven: View {
     }
 }
 
+struct OpeningChats: View {
+    let reduceMotion: Bool
+    @State private var appeared = false
+    @State private var waiting = false
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Raven(size: 76)
+                .opacity(reduceMotion || appeared ? 1 : 0.65)
+            if !reduceMotion { ProgressView() }
+            Text("Открываем чаты…").font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).padding(.horizontal, 24)
+                .opacity(reduceMotion || waiting ? 1 : 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Открываем чаты…")
+        .task {
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 0.18)) { appeared = true }
+            do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
+            waiting = true
+        }
+    }
+}
+
+enum SessionIssue: Equatable {
+    case retry, signIn, revoked
+
+    init(_ error: ChatError) {
+        switch error {
+        case .Reauthenticate: self = .signIn
+        case .Revoked: self = .revoked
+        default: self = .retry
+        }
+    }
+}
+
 private struct EntryButton: ButtonStyle {
     var secondary = false
     @Environment(\.isEnabled) private var enabled
@@ -180,6 +219,7 @@ struct CallHandoff {
 }
 
 struct Inbox: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var phase
     @ObservedObject var notifications: Notifications
@@ -192,6 +232,7 @@ struct Inbox: View {
     @State private var profiles: [String: ProfilePhoto] = [:]
     @State private var locations: [String: AccountLocation] = [:]
     @State private var checked = false
+    @State private var issue: SessionIssue?
     @State private var confirmForget = false
     @State private var showStart = false
     @State private var showSearch = false
@@ -291,12 +332,7 @@ struct Inbox: View {
                                 }.disabled(busy)
                                 Section {
                                     NavigationLink { DevicesView(session: session) } label: { SettingsLabel(title: "Устройства", icon: "desktopcomputer", color: .purple) }
-                                    NavigationLink { BackupView(session: session) } label: {
-                                        SettingsLabel(title: "Резервная копия ключей", icon: "key", color: .orange)
-                                    }
-                                    NavigationLink { KeyFileView(session: session) } label: {
-                                        SettingsLabel(title: "Файл ключей E2EE", icon: "doc.badge.gearshape", color: .blue)
-                                    }
+                                    KeySettings(session: session)
                                 }.disabled(busy)
                                 Section {
                                     LabeledContent("Версия", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
@@ -311,6 +347,7 @@ struct Inbox: View {
                                         clearAccount()
                                         if let error {
                                             checked = false
+                                            issue = SessionIssue(error)
                                             failure = errorMessage(error: error)
                                         }
                                     }
@@ -402,7 +439,9 @@ struct Inbox: View {
                     }
                 }
             } else {
-                login.safeAreaInset(edge: .bottom) { statusMessages }
+                login.safeAreaInset(edge: .bottom) {
+                    if checked && connection != .expired { statusMessages }
+                }
             }
         }
     }
@@ -411,7 +450,10 @@ struct Inbox: View {
         inboxContent
         .environment(writes)
         .disabled(writes.frozen)
-        .modifier(CallOverlay(session: session, rooms: rooms, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
+        .modifier(CallOverlay(session: session, rooms: rooms, openChat: { room in
+            showAccount = false
+            selected = room
+        }, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
         .id(session.map(ObjectIdentifier.init))
         .onChange(of: lock.locked) { _, locked in
             if locked { activeAccount.transition?.cancel(); showProfiles = false; handoff = nil }
@@ -461,12 +503,8 @@ struct Inbox: View {
         .sheet(isPresented: $showRecovery) {
             if let session {
                 NavigationStack {
-                    BackupView(session: session, restoring: true)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("Позже") { showRecovery = false }
-                            }
-                        }
+                    BackupView(session: session, restoring: true, prompting: true)
+                        .id(ObjectIdentifier(session))
                 }
             }
         }
@@ -478,8 +516,8 @@ struct Inbox: View {
         .task { if !checked { await restore() } }
         .task(id: session.map(ObjectIdentifier.init)) { await observeSession() }
         .overlay(alignment: .top) {
-            if busy { ProgressView() }
-            else if phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
+            if busy && checked { ProgressView() }
+            else if !busy, phase == .active, !lock.locked, let notice = notifications.preview, let tag = notifications.settings?.tag {
                 Button {
                     notifications.receive(NoticeRoute(room: notice.room, tag: tag, event: notice.event))
                 } label: {
@@ -600,21 +638,78 @@ struct Inbox: View {
         ], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
     }
 
+    private func sessionNotice(_ issue: SessionIssue) -> some View {
+        GeometryReader { bounds in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(systemName: issue == .retry ? "arrow.clockwise.circle" : "lock.shield")
+                        .font(.system(size: 42, weight: .medium)).foregroundStyle(.tint)
+                        .frame(width: 88, height: 88).background(.tint.opacity(0.1), in: Circle())
+                        .accessibilityHidden(true)
+                    Text(issue == .revoked ? String(localized: "Сессия завершена") :
+                            String(localized: "Вход в Matrix"))
+                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(failure ?? String(localized: "На выбранном устройстве потребуется повторный вход."))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(issue == .retry ? String(localized: "Повторить") : String(localized: "Войти снова")) {
+                        if let session {
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do {
+                                    let soft = try await Task.detached { try session.requiresReauthentication() }.value
+                                    clearAccount()
+                                    checked = false
+                                    self.issue = soft ? .signIn : .revoked
+                                } catch { failure = errorMessage(error: .Storage) }
+                            }
+                        } else if issue == .retry {
+                            Task { await restore() }
+                        } else {
+                            beginSignIn(park: issue == .revoked)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 8)
+                    if session == nil && issue != .signIn {
+                        Button("Забыть локальную сессию…", role: .destructive) { confirmForget = true }
+                            .frame(minHeight: 44)
+                            .confirmationDialog("Локальные ключи станут недоступны. Это действие не завершает активную сессию на сервере.", isPresented: $confirmForget, titleVisibility: .visible) {
+                                Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
+                            }
+                    }
+                }
+                .multilineTextAlignment(.center).frame(maxWidth: 400)
+                .padding(28).frame(maxWidth: .infinity, minHeight: bounds.size.height)
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .disabled(busy)
+    }
+
+    private func beginSignIn(park: Bool) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if park { try await Task.detached { try parkRevokedAccount() }.value }
+                issue = park ? nil : .signIn
+                failure = nil
+                target = nil
+                password = ""
+                registering = false
+                checked = true
+                started = true
+            } catch { failure = errorMessage(error: .Storage) }
+        }
+    }
+
     private var login: some View {
         NavigationStack {
-            if let session, connection == .expired {
-                VStack(spacing: 16) {
-                    Text("Сессия завершена. Для повторного входа выйдите из аккаунта.")
-                    logoutButton(session)
-                }.padding()
+            if session != nil && connection == .expired {
+                sessionNotice(.signIn)
             } else if !checked {
-                if !busy {
-                    Button("Повторить восстановление") { Task { await restore() } }
-                    Button("Забыть локальную сессию…", role: .destructive) { confirmForget = true }
-                        .confirmationDialog("Локальные ключи станут недоступны. Это действие не завершает активную сессию на сервере.", isPresented: $confirmForget, titleVisibility: .visible) {
-                            Button("Забыть на этом устройстве", role: .destructive) { Task { await restore(forget: true) } }
-                        }
-                }
+                if !busy, let issue { sessionNotice(issue) } else { OpeningChats(reduceMotion: reduceMotion) }
             } else if !started && returnSlot == nil && target == nil {
                 welcome.disabled(busy)
             } else {
@@ -672,7 +767,7 @@ struct Inbox: View {
                             } else if !target.ssoAvailable() {
                                 Text("Сервер не предлагает поддерживаемых способов входа.")
                             }
-                            if target.passwordAvailable() {
+                            if issue != .signIn && target.passwordAvailable() {
                                 Button("Создать аккаунт…") {
                                     password = ""
                                     failure = nil
@@ -687,7 +782,9 @@ struct Inbox: View {
                             }
                         }
                     } else {
-                        SavedAccounts { slot in Task { await restore(slot: slot) } }
+                        if issue != .signIn {
+                            SavedAccounts { slot in Task { await restore(slot: slot) } }
+                        }
                         Section {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: "Matrix ID").font(.footnote).foregroundStyle(.secondary)
@@ -720,10 +817,12 @@ struct Inbox: View {
                             Button("Продолжить", action: checkServer)
                                 .primaryRow(branded: true).disabled(account.isEmpty)
                         }
-                        Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
-                            registering.toggle()
-                            failure = nil
-                        }.frame(maxWidth: .infinity)
+                        if issue != .signIn {
+                            Button(registering ? String(localized: "Назад ко входу") : String(localized: "Создать аккаунт…")) {
+                                registering.toggle()
+                                failure = nil
+                            }.frame(maxWidth: .infinity)
+                        }
                     }
                 }
                 .groupedScreen().listSectionSpacing(12).contentMargins(.top, 10, for: .scrollContent)
@@ -732,7 +831,10 @@ struct Inbox: View {
                     if target != nil || returnSlot == nil {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("Назад", systemImage: "chevron.left") {
-                                if target == nil { started = false; registering = false; server = ""; account = "" }
+                                if target == nil {
+                                    if issue == .signIn { checked = false }
+                                    started = false; registering = false; server = ""; account = ""
+                                }
                                 password = ""
                                 registrationToken = ""
                                 termsAccepted = false
@@ -890,9 +992,12 @@ struct Inbox: View {
             }
             if client == nil { await notifications.attach(nil) }
             checked = true
+            issue = nil
         } catch let error as ChatError {
-            failure = errorMessage(error: error)
+            issue = SessionIssue(error)
+            failure = issue == .revoked ? nil : errorMessage(error: error)
         } catch {
+            issue = .retry
             failure = errorMessage(error: .Storage)
         }
     }
@@ -942,9 +1047,15 @@ struct Inbox: View {
                 returnSlot = nil
                 account = ""
                 server = ""
+                issue = nil
             } catch ChatError.Existing {
-                checked = false
-                failure = errorMessage(error: .Existing)
+                if issue == .signIn {
+                    failure = errorMessage(error: .AccountMismatch)
+                } else {
+                    checked = false
+                    issue = .retry
+                    failure = errorMessage(error: .Existing)
+                }
             } catch ASWebAuthenticationSessionError.canceledLogin {
                 failure = nil
             } catch let error as ChatError {
@@ -1448,7 +1559,7 @@ struct Conversation: View {
 
     private var actionPost: Post? {
         guard let actionID else { return nil }
-        return posts.first { $0.id == actionID && !blockedUsers.contains($0.sender) }
+        return posts.first { $0.system == nil && $0.id == actionID && !blockedUsers.contains($0.sender) }
     }
     @State private var reactionInformed = false
     @State private var confirmDelete = false
@@ -1483,9 +1594,9 @@ struct Conversation: View {
 
     private var readTargetID: String? {
         guard privacy.available, let chat = rooms.first(where: { $0.id == room.id }),
-              visibleBottom == visibleTail, visibleTail != lastRead else { return nil }
+              visibleBottom == posts.last?.id, chat.latestEvent != lastRead else { return nil }
         return activity.readTarget(posts: posts, firstUnread: firstUnread, unread: chat.unread,
-                                   marked: chat.markedUnread, latest: chat.latestEvent, visible: visibleTail)
+                                   marked: chat.markedUnread, latest: chat.latestEvent, visible: visibleTail, callEnd: history?.callEnd)
     }
 
     private var canType: Bool {
@@ -1521,7 +1632,7 @@ struct Conversation: View {
         let jump = UnreadJump(posts: posts, first: firstUnread, badge: badge, hasOlder: hasOlder)
         let away = visibleBottom != nil && visibleBottom != posts.last?.id
         ScrollViewReader { reader in
-            ScrollView {
+            ChatScrollView(reader: reader, bottom: $visibleBottom, last: posts.last?.id) {
                 LazyVStack(spacing: 0) {
                     if hasOlder {
                         Group {
@@ -1537,6 +1648,7 @@ struct Conversation: View {
                         }
                     }
                     let snapshot = posts
+                    let lastMessage = snapshot.last(where: \.acceptsReadReceipt)?.id
                     ForEach(loaded?.rows ?? [], id: \.id) { index, _ in
                         let post = snapshot[index]
                         let unread = post.id == firstUnread
@@ -1552,36 +1664,50 @@ struct Conversation: View {
                                 Text("Непрочитанные сообщения").font(.caption.bold()).foregroundStyle(.blue)
                                     .frame(maxWidth: .infinity).padding(.vertical, 5).background(.thinMaterial)
                             }
-                            let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
-                            let last = next.map { !MessageLayout(previous: post, post: $0, unread: $0.id == firstUnread).continued } ?? true
-                            HStack(alignment: .bottom, spacing: 7) {
-                                if !selection.isEmpty {
-                                    Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
-                                        .font(.title2).foregroundStyle(.blue)
-                                }
-                                if needsAuthor(post) {
-                                    if !last {
-                                        Color.clear.frame(width: 32, height: 1)
-                                    } else {
-                                        Button {
-                                            organization = OrganizationSelection(action: .member(id: room.id, user: post.sender))
-                                        } label: {
-                                            RemotePortrait(session: session, room: room.id, user: post.sender,
-                                                           name: people?.names[post.sender] ?? post.sender, size: 32, online: online)
-                                                .padding(6).contentShape(Rectangle()).padding(-6)
-                                        }.accessibilityLabel(Text(verbatim: people?.names[post.sender] ?? post.sender))
+                            Group {
+                                if post.system != nil {
+                                    let author = people?.names[post.sender] ?? post.sender
+                                    HStack(spacing: 5) {
+                                        Text(verbatim: "\(author) · \(post.protectedPreview)").multilineTextAlignment(.center)
+                                        post.keySourceBadge
+                                        Text(layout.date, style: .time)
+                                    }
+                                    .font(.caption).padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                    .accessibilityElement(children: .combine)
+                                } else {
+                                    let next = index + 1 < snapshot.count ? snapshot[index + 1] : nil
+                                    let last = next.map { !MessageLayout(previous: post, post: $0, unread: $0.id == firstUnread).continued } ?? true
+                                    HStack(alignment: .bottom, spacing: 7) {
+                                        if !selection.isEmpty {
+                                            Image(systemName: selection.contains(post.id) ? "checkmark.circle.fill" : "circle")
+                                                .font(.title2).foregroundStyle(.blue)
+                                        }
+                                        if needsAuthor(post) {
+                                            if !last {
+                                                Color.clear.frame(width: 32, height: 1)
+                                            } else {
+                                                Button {
+                                                    organization = OrganizationSelection(action: .member(id: room.id, user: post.sender))
+                                                } label: {
+                                                    RemotePortrait(session: session, room: room.id, user: post.sender,
+                                                                   name: people?.names[post.sender] ?? post.sender, size: 32, online: online)
+                                                        .padding(6).contentShape(Rectangle()).padding(-6)
+                                                }.accessibilityLabel(Text(verbatim: people?.names[post.sender] ?? post.sender))
+                                            }
+                                        }
+                                        bubble(post, layout, reader, last: last)
+                                    }
+                                    .allowsHitTesting(selection.isEmpty)
+                                    .accessibilityHidden(!selection.isEmpty)
+                                    .overlay {
+                                        if !selection.isEmpty { selectionButton(post) }
                                     }
                                 }
-                                bubble(post, layout, reader, last: last)
-                            }
-                            .allowsHitTesting(selection.isEmpty)
-                            .accessibilityHidden(!selection.isEmpty)
-                            .overlay {
-                                if !selection.isEmpty { selectionButton(post) }
                             }
                             .padding(.trailing, jump != nil || away ? 42 : 0)
                             .overlay {
-                                if post.id == snapshot.last?.id {
+                                if post.id == lastMessage {
                                     Color.clear.allowsHitTesting(false)
                                         .onGeometryChange(for: Bool.self) { proxy in
                                             guard let viewport = proxy.bounds(of: .scrollView) else { return false }
@@ -1610,17 +1736,7 @@ struct Conversation: View {
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 if !loading { await load(older: true) }
             }
-            .scrollDismissesKeyboard(.immediately)
-            .defaultScrollAnchor(.bottom)
-            .scrollPosition(id: $visibleBottom, anchor: .bottom)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
-                followEnd(reader)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if composing { followEnd(reader) }
-            }
             .onChange(of: posts.last?.reactions.isEmpty) { _, _ in followEnd(reader) }
-            .onChange(of: visibleBottom) { _, _ in followEnd(reader) }
             .onChange(of: posts.first?.id) { old, _ in
                 if old != nil, !seekingUnread, let visibleBottom {
                     reader.scrollTo(visibleBottom, anchor: .bottom)
@@ -1780,8 +1896,8 @@ struct Conversation: View {
     }
 
     private var chatContent: some View {
-        chatWithDialogs
-        .safeAreaInset(edge: .bottom) {
+        VStack(spacing: 0) {
+            chatWithDialogs
             VStack {
                 if let transfer {
                     Button("Отменить загрузку") { transfer.cancel() }
@@ -1880,9 +1996,9 @@ struct Conversation: View {
             }.disabled(!online || calls.recording || calls.starting || calls.info != nil)
         }
         Button("Отметить чат прочитанным", systemImage: "checkmark.circle") {
-            readTarget = posts.last?.id
+            readTarget = history?.callEnd ?? posts.last(where: \.acceptsReadReceipt)?.id
             confirmRead = readTarget != nil
-        }.disabled(posts.isEmpty || sending)
+        }.disabled(!posts.contains(where: \.acceptsReadReceipt) || sending)
         Button("Экспорт чата", systemImage: "square.and.arrow.up") { confirmExport = true }
             .disabled(sending || history == nil)
     }
@@ -2190,7 +2306,7 @@ struct Conversation: View {
             let anchor = !older && visibleBottom == posts.last?.id ? nil : posts.first?.id
             let page = try await Task.detached { try timeline.loadAnchored(older: older, anchor: anchor) }.value
             let position = readingPosition(visibleBottom, old: posts, new: page.posts, older: older)
-            if let reactionTarget, !page.posts.contains(where: { $0.id == reactionTarget }) {
+            if let reactionTarget, !page.posts.contains(where: { $0.system == nil && $0.id == reactionTarget }) {
                 self.reactionTarget = nil
             }
             let rows = page.posts.enumerated().map { (index: $0.offset, id: $0.element.id) }
@@ -2198,7 +2314,7 @@ struct Conversation: View {
                 stalled = HistoryEdge.stalled(previous: posts.first?.id, next: page.posts.first?.id, more: page.hasOlder)
             } else if page.posts.first?.id != posts.first?.id { stalled = false }
             loaded = (page, rows)
-            if !selection.isEmpty { selection.formIntersection(rows.lazy.map(\.id)) }
+            if !selection.isEmpty { selection.formIntersection(page.posts.lazy.filter { $0.system == nil }.map(\.id)) }
             if position != visibleBottom { visibleBottom = position }
             loadFailed = false
         } catch { loadFailed = true }

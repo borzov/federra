@@ -88,7 +88,7 @@ pub(super) fn hover(
 ) -> (Stateful<Div>, f32) {
     let hovered = w.use_keyed_state(key.clone(), cx, |_, _| false);
     let active = *hovered.read(cx);
-    let value = mode.scalar(w, key, if active { 1. } else { 0. }, 95, cx);
+    let value = mode.scalar(w, key, f32::from(active), if active { 95 } else { 65 }, cx);
     let row = row.on_hover(move |over, _, cx| {
         hovered.update(cx, |v, cx| {
             if *v != *over {
@@ -209,9 +209,61 @@ impl Reveal {
     }
 }
 
+// Only the masked local echo travels. The real row still determines layout and status.
+pub(super) struct Outgoing {
+    pub id: String,
+    pub text: SharedString,
+    pub source: Bounds<Pixels>,
+    pub target: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    start: Instant,
+    pub rise: f32,
+    pub narrow: f32,
+}
+
+impl Outgoing {
+    pub fn new(id: String, text: String, source: Bounds<Pixels>) -> Self {
+        Self {
+            id,
+            text: text.into(),
+            source,
+            target: Default::default(),
+            start: Instant::now(),
+            rise: 0.,
+            narrow: 0.,
+        }
+    }
+
+    fn advance(&mut self, elapsed: Duration, ms: u64) -> bool {
+        if elapsed >= Duration::from_millis(ms) {
+            return false;
+        }
+        let t = elapsed.as_secs_f32() * 1000. / ms as f32;
+        self.rise = 1. - (1. - t).powi(3);
+        let x = (t * 2.1).min(1.);
+        self.narrow = x * x * (3. - 2. * x);
+        true
+    }
+
+    pub fn landed(&self) -> f32 {
+        ((self.rise - 0.98) * 50.).clamp(0., 1.)
+    }
+
+    pub fn destination(&self, bubble: Div) -> Div {
+        let target = self.target.clone();
+        // Cross-fading two translucent copies briefly lightens the bubble and blurs text.
+        bubble.opacity(0.).child(
+            canvas(move |bounds, _, _| target.set(bounds), |_, _, _, _| ())
+                .absolute()
+                .inset_0(),
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Motion {
     pub send: f32,
+    pub pill: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub outgoing: Option<Outgoing>,
     pub reply: f32,
     pub pins: f32,
     pub latest: f32,
@@ -251,6 +303,27 @@ impl Messenger {
             )
             .1;
         m.tail.progress = 1.;
+        if let Some(send) = &mut m.outgoing {
+            let visible = self.pending.iter().any(|p| !p.failed && p.id == send.id)
+                || self.posts.last().is_some_and(|p| p.mine && p.id == send.id);
+            if visible
+                && self.scroll.is_following_tail()
+                && w.is_visible()
+                && self.thread.is_none()
+                && self.archive.is_none()
+                && self.selected_posts.is_empty()
+                && self.editing.is_none()
+                && self.media.is_none()
+                && self.poll_draft.is_none()
+                && m.pill.get().size.width == send.source.size.width
+                && self.draft.read(cx).value().is_empty()
+                && send.advance(send.start.elapsed(), mode.duration(320, cx.reduce_motion()))
+            {
+                w.request_animation_frame();
+            } else {
+                m.outgoing = None;
+            }
+        }
         if let Some(room) = &self.current {
             w.with_id(SharedString::from(room.id.clone()), |w| {
                 let empty = self.draft.read(cx).value().trim().is_empty();
@@ -270,7 +343,7 @@ impl Messenger {
                     .1;
                 let following = self.scroll.is_following_tail();
                 let pending = !self.pending.is_empty();
-                let (_, q) = mode.sample(w, "outbox-motion", pending, 180, cx);
+                let (was_pending, q) = mode.sample(w, "outbox-motion", pending, 180, cx);
                 let tail = self.posts.last().filter(|_| following);
                 let (previous, t) =
                     mode.sample(w, "tail-motion", tail.map(|p| p.id.clone()), 180, cx);
@@ -281,7 +354,7 @@ impl Messenger {
                 {
                     if t == 0. {
                         // Acknowledgement can replace a partly visible queue with a bubble.
-                        m.tail.from = if post.mine && !pending {
+                        m.tail.from = if post.mine && was_pending && !pending {
                             m.outbox.height()
                         } else {
                             px(0.)
@@ -292,7 +365,13 @@ impl Messenger {
                 m.outbox.progress = match (pending, following) {
                     (false, _) => 0.,
                     (true, false) => 1.,
-                    (true, true) => q,
+                    (true, true) => m
+                        .outgoing
+                        .as_ref()
+                        .filter(
+                            |send| matches!(self.pending.as_slice(), [item] if item.id == send.id),
+                        )
+                        .map_or(q, |send| send.rise),
                 };
             });
         }
@@ -301,6 +380,16 @@ impl Messenger {
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, Mode, Track};
+    #[test]
+    fn outgoing_finishes_narrowing_before_it_lands_and_can_stop_immediately() {
+        let mut send = super::Outgoing::new("txn".into(), "sample".into(), Default::default());
+        assert!(send.advance(Duration::from_millis(160), 320));
+        assert_eq!(send.narrow, 1.);
+        assert!(send.rise > 0. && send.rise < 1.);
+        assert!(!send.advance(Duration::from_millis(320), 320));
+        assert!(!send.advance(Duration::ZERO, 0));
+    }
+
     #[test]
     fn first_frame_is_static_and_rerender_does_not_restart() {
         let now = Instant::now();

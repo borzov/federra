@@ -1,9 +1,9 @@
 [workspace]
-members = ["packaging/macos-menu"]
+members = ["packaging/macos-menu", "packaging/macos-calls"]
 
 [package]
 name = "federra"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "MIT"
 
@@ -31,7 +31,7 @@ required-features = ["desktop"]
 test = false
 
 [features]
-desktop = ["dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
+desktop = ["dep:federra-macos-calls", "dep:federra-macos-menu", "dep:symphonia", "dep:objc2-app-kit", "dep:objc2-foundation", "image/tiff", "image/bmp", "dep:gpui-kit", "dep:cpal", "dep:open", "dep:usernotifications", "dep:winreg", "dep:windows", "dep:windows-future", "matrix-sdk/local-server"]
 desktop-tests = ["desktop", "gpui-kit/test-support", "objc2-app-kit?/NSWindow"]
 bindings = ["uniffi/cli"]
 
@@ -76,8 +76,14 @@ url = "2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 security-framework = "3.7"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["unstable-msc4354"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+federra-macos-calls = { path = "packaging/macos-calls", version = "0.1.0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+federra-macos-calls = { path = "packaging/macos-calls", version = "0.1.0", optional = true }
 federra-macos-menu = { path = "packaging/macos-menu", version = "0.1.0", optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility", "NSSpellChecker"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"], optional = true }
@@ -91,7 +97,7 @@ winreg = { version = "0.56", optional = true }
 [dev-dependencies]
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { version = "1", features = ["net", "io-util"] }
-matrix-sdk = { version = "0.21", default-features = false, features = ["testing"] }
+matrix-sdk = { version = "0.21", default-features = false, features = ["testing", "unstable-msc4354"] }
 proptest = "1"
 
 [profile.dev]

@@ -271,31 +271,36 @@ impl Messenger {
         } else {
             tr::group()
         };
-        let mut sidebar = div().flex().flex_col().gap(px(2.));
-        let mut found = false;
+        let mut sidebar = Vec::new();
+        let mut selected = None;
         for (i, (label, icon, color, tags)) in sections.into_iter().enumerate() {
             if label.to_lowercase().contains(&query)
                 || tags.iter().any(|tag| tag.to_lowercase().contains(&query))
                 || (i == 0 && chat.title.to_lowercase().contains(&query))
             {
-                found = true;
+                if settings.section == i {
+                    selected = Some(sidebar.len());
+                }
                 let item = drawer::settings_item(("room-tab", i), label, settings.section == i)
                     .test_support()
                     .on_click(cx.listener(move |v, _, _, cx| v.select_room_section(i, cx)));
-                sidebar = sidebar.child(if i == 0 {
-                    item.mb_2().child(drawer::identity(
-                        self.avatar(chat, 36., cx),
-                        &chat.title,
-                        kind,
-                    ))
-                } else {
-                    item.child(drawer::settings_icon(icon, color))
-                        .child(div().flex_1().min_w_0().child(label))
-                });
+                sidebar.push(
+                    if i == 0 {
+                        item.mb_2().child(drawer::identity(
+                            self.avatar(chat, 36., cx),
+                            &chat.title,
+                            kind,
+                        ))
+                    } else {
+                        item.child(drawer::settings_icon(icon, color))
+                            .child(div().flex_1().min_w_0().child(label))
+                    }
+                    .into_any_element(),
+                );
             }
         }
-        if !found {
-            sidebar = sidebar.child(tr::no_search_results());
+        if sidebar.is_empty() {
+            sidebar.push(div().child(tr::no_search_results()).into_any_element());
         }
         let (_, t) =
             self.appearance
@@ -403,7 +408,11 @@ impl Messenger {
                         .id("room-sections")
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(sidebar),
+                        .child(drawer::settings_list(
+                            self.appearance.motion,
+                            sidebar,
+                            selected,
+                        )),
                 ),
             )
             .child(

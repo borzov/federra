@@ -185,10 +185,10 @@ impl Inbox {
                     .find(|e| e.event_id().is_some_and(|id| id.as_str() == post.id))
                     .and_then(|event| edits::CachedEvent::read(event, true))
                     .and_then(|event| edits::Edits::default().cached(event, me))
-                    .map(|item| line(&item.protection.preview(item.preview_text())))
+                    .map(|item| line(&item.protection.preview(&item.preview_text())))
                     .unwrap_or_else(|| tr::new_message().into())
             } else {
-                line(post.preview_text())
+                line(&post.preview_text())
             };
             self.pending.push_back((
                 sender,
@@ -607,6 +607,12 @@ mod tests {
             json!({"msgtype":"m.text", "body":body}),
         );
         assert_eq!(preview(&quote, None), line(&body));
+        let mention = with_content(
+            "$mention",
+            "@other:host",
+            json!({"msgtype":"m.text", "body":"[Анна](https://matrix.to/#/@a:test)давай"}),
+        );
+        assert_eq!(preview(&mention, None), "Анна давай");
     }
 
     #[test]

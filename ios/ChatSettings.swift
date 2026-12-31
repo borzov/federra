@@ -151,6 +151,17 @@ struct AppearanceSettings: View {
     }
 }
 
+struct KeySettings: View {
+    let session: Session
+    var encryption: BackupView { BackupView(session: session) }
+
+    var body: some View {
+        NavigationLink { encryption } label: {
+            SettingsLabel(title: "Шифрование", icon: "key", color: .blue)
+        }
+    }
+}
+
 struct PrivacySettings: View {
     let session: Session
     @Bindable var privacy: ChatPrivacy
@@ -177,9 +188,6 @@ struct PrivacySettings: View {
             Section {
                 NavigationLink { DevicesView(session: session) } label: {
                     SettingsLabel(title: "Устройства", icon: "checkmark.shield", color: .blue)
-                }
-                NavigationLink { KeyFileView(session: session) } label: {
-                    SettingsLabel(title: "Файл ключей E2EE", icon: "key", color: .blue)
                 }
             }
         }.navigationTitle("Конфиденциальность").groupedScreen()

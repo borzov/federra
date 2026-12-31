@@ -1,66 +1,11 @@
+#[cfg(target_os = "macos")]
+mod audio;
 mod organization;
 mod polls;
 mod room;
 use super::*;
 
-fn device(
-    port: u16,
-    user: &str,
-    dir: &std::path::Path,
-    passphrase: &str,
-    saved: Option<matrix_sdk::authentication::matrix::MatrixSession>,
-) -> Session {
-    let runtime = shared_runtime().unwrap();
-    let client = runtime.block_on(async {
-        let client = backup::client_builder()
-            .handle_refresh_tokens()
-            .homeserver_url(format!("http://127.0.0.1:{port}"))
-            .sqlite_store(dir, Some(passphrase))
-            .build()
-            .await
-            .unwrap();
-        if let Some(saved) = saved {
-            client.restore_session(saved).await.unwrap();
-            return client;
-        }
-        client
-            .matrix_auth()
-            .login_username(user, &std::env::var("ELEMENT_TEST_PASSWORD").unwrap())
-            .request_refresh_token()
-            .send()
-            .await
-            .unwrap();
-        client
-    });
-    let entry =
-        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
-    Session {
-        runtime,
-        client,
-        drafts: Default::default(),
-        feed: Default::default(),
-        store: store::Store::lock(dir.into(), entry).unwrap(),
-    }
-}
-
-fn wait(session: &Session) {
-    let feed = session.sync_feed();
-    session.runtime.block_on(async {
-        // A quiet /sync can take 30s while a large offline attachment is being encrypted.
-        tokio::time::timeout(Duration::from_secs(45), async {
-            // Outbox changes can publish the current offline state before /sync reconnects.
-            loop {
-                match feed.next().await {
-                    Some(Connection::Online) => break,
-                    Some(Connection::Offline) => continue,
-                    other => panic!("sync stopped: {other:?}"),
-                }
-            }
-        })
-        .await
-        .expect("sync timeout");
-    });
-}
+use crate::synapse_fixture::{device, wait};
 
 /// Dedicated local Synapse with temporary users, never a production account.
 #[test]
@@ -870,15 +815,20 @@ fn synapse_encrypted_round_trip() {
         assert_eq!(words.iter().any(|word| word == keyword), enabled);
         pairing::until(|| other.notification_keywords().unwrap() == words);
     }
-    let key_password = uuid::Uuid::new_v4().to_string();
+    let key_password = format!("  clé 🔐 {}  ", uuid::Uuid::new_v4());
     assert!(alice.export_key_file(" ".into()).is_err());
     let key_file = alice.export_key_file(key_password.clone()).unwrap();
     assert!(key_file.starts_with(b"-----BEGIN MEGOLM SESSION DATA-----"));
     assert!(matches!(
-        other.import_key_file(key_file.clone(), uuid::Uuid::new_v4().to_string()),
+        other.import_key_file(key_file.clone(), key_password.trim().to_owned()),
         Err(ChatError::Recovery)
     ));
     assert!(other.import_key_file(vec![], key_password.clone()).is_err());
+    assert!(
+        other
+            .import_key_file(key_file[..40].to_vec(), key_password.clone())
+            .is_err()
+    );
     assert!(
         other
             .import_key_file(key_file.clone(), key_password.clone())
@@ -924,6 +874,38 @@ fn synapse_encrypted_round_trip() {
     wait(&phone);
     verify_qr(&alice, &phone);
     phone.logout().unwrap();
+    // An expired invitation and its end marker share the same encrypted history as the messages.
+    let (ring, end) = alice.runtime.block_on(async {
+        let room = alice.joined(&id).unwrap();
+        let invitation = json!({
+            "notification_type":"ring", "sender_ts":1, "lifetime":0, "m.call.intent":"video"
+        });
+        let ring = room
+            .send_raw("m.rtc.notification", invitation)
+            .await
+            .unwrap()
+            .response
+            .event_id;
+        let decline = json!({"m.relates_to":{"rel_type":"m.reference","event_id":ring}});
+        let end = room
+            .send_raw("m.rtc.decline", decline)
+            .await
+            .unwrap()
+            .response
+            .event_id;
+        (ring.to_string(), end.to_string())
+    });
+    let one_call = |session: &Session| {
+        let posts = session.history(id.clone()).unwrap();
+        posts
+            .iter()
+            .filter(|p| p.id == ring && p.system == Some(SystemEvent::Call))
+            .count()
+            == 1
+            && !posts.iter().any(|p| p.id == end)
+    };
+    pairing::until(|| one_call(&bob));
+    assert!(bob.call_info().is_none());
     // Keep the normal setup path covered alongside the interrupted setup below.
     let first = alice.clone().prepare_backup().unwrap();
     let outdated = alice.clone().prepare_backup().unwrap();
@@ -968,6 +950,7 @@ fn synapse_encrypted_round_trip() {
         Some(saved),
     ));
     wait(&bob);
+    pairing::until(|| one_call(&bob));
     assert!(matches!(
         bob.clone().prepare_backup(),
         Err(ChatError::BackupPending)
@@ -1019,6 +1002,9 @@ fn synapse_encrypted_round_trip() {
         page = timeline.load(true).unwrap();
     }
     assert!(page.posts.iter().any(|p| p.id == later.id && p.undecrypted));
+    for event in [&ring, &end] {
+        assert!(page.posts.iter().any(|p| p.id == *event && p.undecrypted));
+    }
     drop(timeline);
     let restored = || {
         fresh
@@ -1065,6 +1051,13 @@ fn synapse_encrypted_round_trip() {
             break;
         }
     }
+    pairing::until(|| one_call(&fresh));
+    assert!(fresh.call_info().is_none());
+    assert!(
+        feed.take_notices(Delivery::Preview, None)
+            .iter()
+            .all(|n| n.event != ring && n.event != end)
+    );
     // Compare the cached event with a fresh SDK evaluation, as Element does.
     use matrix_sdk::deserialized_responses::{ShieldState, ShieldStateCode, TimelineEventKind};
     pairing::until(|| {
@@ -1404,6 +1397,9 @@ fn matrix_rtc_element_web() {
     assert_eq!(output.next().unwrap().unwrap(), "ready");
     let launch = session.start_call(id.clone(), true, None).unwrap();
     writeln!(input, "{}", serde_json::json!(launch.url)).unwrap();
+    assert_eq!(output.next().unwrap().unwrap(), "stopped");
+    assert_eq!(session.call_info().unwrap().phase, CallPhase::Active);
+    writeln!(input, "true").unwrap();
     assert_eq!(output.next().unwrap().unwrap(), "leave");
     session.end_call(launch.id);
 
@@ -1450,5 +1446,591 @@ fn matrix_rtc_element_web() {
     assert!(probe.wait().unwrap().success());
     for (s, l) in calls {
         s.end_call(l.id);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires local Synapse and LiveKit in scripts/test-matrixrtc-media.sh"]
+fn matrix_rtc_native_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = device(18708, "native", dir.path(), "fixture", None);
+    wait(&owner);
+    let id = owner
+        .start_chat(String::new(), Some("Native".into()))
+        .unwrap();
+    let room = owner.joined(&id).unwrap();
+    let joined = || {
+        room.is_device_in_active_room_call(room.own_user_id(), owner.client.device_id().unwrap())
+    };
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(owner.check_call_room(&room))
+            .is_some()
+    });
+    assert!(!joined());
+    let attempt = owner.start_native_call(id.clone(), false, None).unwrap();
+    assert!(owner.start_native_call(id.clone(), true, None).is_err());
+    pairing::until(joined);
+    owner.end_call(attempt.clone());
+    pairing::until(|| !joined());
+    let next = owner.start_native_call(id, false, None).unwrap();
+    owner.end_call(attempt);
+    pairing::until(joined);
+    assert_eq!(owner.call_info().unwrap().id, next);
+    owner.end_call(next);
+    pairing::until(|| !joined());
+    let guest = device(18708, "peer", &dir.path().join("peer"), "fixture", None);
+    wait(&guest);
+    let dm = owner
+        .start_chat("@peer:localhost:8448".into(), None)
+        .unwrap();
+    pairing::until(|| {
+        guest
+            .cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == dm && c.invited)
+    });
+    guest.respond_to_invite(dm.clone(), true).unwrap();
+    let dm_room = owner.joined(&dm).unwrap();
+    let remote = guest.joined(&dm).unwrap();
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(owner.check_call_room(&dm_room))
+            .is_some()
+    });
+    pairing::until(|| {
+        guest
+            .runtime
+            .block_on(guest.check_call_room(&remote))
+            .is_some()
+    });
+    pairing::until(|| {
+        owner
+            .runtime
+            .block_on(dm_room.get_member(guest.client.user_id().unwrap()))
+            .ok()
+            .flatten()
+            .is_some_and(|member| {
+                *member.membership() == ruma::events::room::member::MembershipState::Join
+            })
+    });
+    let incoming = || {
+        guest
+            .call_info()
+            .filter(|c| c.room == dm && c.phase == CallPhase::Incoming)
+    };
+    let attempt = owner.start_native_call(dm.clone(), true, None).unwrap();
+    pairing::until(|| incoming().is_some());
+    guest.end_call(incoming().unwrap().id);
+    pairing::until(|| {
+        owner
+            .call_info()
+            .is_some_and(|c| c.id == attempt && c.phase == CallPhase::Declined)
+    });
+    pairing::until(|| !dm_room.has_active_room_call() && !remote.has_active_room_call());
+    let retry = owner.start_native_call(dm.clone(), false, None).unwrap();
+    pairing::until(|| incoming().is_some() && remote.has_active_room_call());
+    let answer = guest
+        .start_native_call(dm.clone(), false, Some(incoming().unwrap().id))
+        .unwrap();
+    pairing::until(|| dm_room.active_room_call_participants().len() == 2);
+    std::thread::sleep(Duration::from_secs(13));
+    assert_eq!(remote.active_room_call_participants().len(), 2);
+    owner.end_call(retry);
+    guest.end_call(answer);
+    pairing::until(|| !dm_room.has_active_room_call() && !remote.has_active_room_call());
+
+    let third = device(18708, "third", &dir.path().join("third"), "fixture", None);
+    wait(&third);
+    let group = owner
+        .start_chat(
+            "@peer:localhost:8448 @third:localhost:8448".into(),
+            Some("Group".into()),
+        )
+        .unwrap();
+    for s in [&guest, &third] {
+        pairing::until(|| {
+            s.cached_chats()
+                .unwrap()
+                .iter()
+                .any(|c| c.id == group && c.invited)
+        });
+        s.respond_to_invite(group.clone(), true).unwrap();
+    }
+    let mut attempts = vec![];
+    for (n, s) in [&owner, &guest, &third].into_iter().enumerate() {
+        let room = s.joined(&group).unwrap();
+        pairing::until(|| {
+            s.runtime.block_on(s.check_call_room(&room)).is_some()
+                && room.active_room_call_participants().len() == n
+        });
+        attempts.push((s, s.start_native_call(group.clone(), false, None).unwrap()));
+    }
+    let room = owner.joined(&group).unwrap();
+    pairing::until(|| room.active_room_call_participants().len() == 3);
+    for (s, id) in attempts {
+        s.end_call(id);
+    }
+    pairing::until(|| !room.has_active_room_call());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-native.sh --audio and ELEMENT_WEB_DIR"]
+fn matrix_rtc_native_audio() {
+    element_audio(false);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-native.sh --element and ELEMENT_CALL_STANDALONE_ARCHIVE"]
+fn matrix_rtc_native_element() {
+    element_audio(true);
+}
+
+#[cfg(target_os = "macos")]
+fn element_audio(modern: bool) {
+    use crate::calls::native::{
+        Format,
+        keys::{Inbox, Key},
+        sticky,
+    };
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let s = device(18708, "native", dir.path(), "fixture", None);
+    wait(&s);
+    let user = ruma::UserId::parse("@erin:localhost:8448").unwrap();
+    let id = s.start_chat(user.to_string(), None).unwrap();
+    let room = s.joined(&id).unwrap();
+    let mut web = Command::new("node")
+        .args([
+            "scripts/matrixrtc-element.cjs",
+            if modern { "standalone" } else { "native" },
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .env_remove("ELEMENT_TEST_PASSWORD")
+        .spawn()
+        .unwrap();
+    let mut input = web.stdin.take().unwrap();
+    let mut output = BufReader::new(web.stdout.take().unwrap()).lines();
+    let mut read = || output.next().unwrap().unwrap();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!([id, std::env::var("ELEMENT_TEST_PASSWORD").unwrap()])
+    )
+    .unwrap();
+    assert!(read() == "ready");
+    let device: ruma::OwnedDeviceId = read().into();
+    assert!(
+        !device.as_str().is_empty() && device.as_str().chars().all(|x| x.is_ascii_alphanumeric())
+    );
+    let active = || {
+        if modern {
+            sticky::active(&room, &user, &device).is_some()
+        } else {
+            room.is_device_in_active_room_call(&user, &device)
+        }
+    };
+    let start = |session: &Session,
+                 probe: &mut audio::Probe,
+                 answer,
+                 invite: Option<&mut std::process::ChildStdin>| {
+        let room = session.joined(&id).unwrap();
+        let own = session.client.device_id().unwrap();
+        let legacy = (!modern).then(|| {
+            let (inbox, rx) =
+                Inbox::element_web_probe(room.clone(), user.clone(), device.clone()).unwrap();
+            session.sync_feed().line().native_inboxes = vec![inbox];
+            rx
+        });
+        let format = if modern {
+            Format::Sticky
+        } else {
+            Format::Legacy
+        };
+        let (attempt, grant) = session
+            .prepare_native_call(id.clone(), true, answer, format)
+            .unwrap();
+        if let Some(pipe) = invite {
+            writeln!(pipe, "true").unwrap();
+        }
+        let (rx, local, remote) = if let Some(rx) = legacy {
+            pairing::until(|| room.is_device_in_active_room_call(&user, &device));
+            assert!(Inbox::open(room.clone(), user.clone(), device.clone()).is_none());
+            (
+                rx,
+                format!("{}:{own}", room.own_user_id()),
+                format!("{user}:{device}"),
+            )
+        } else {
+            let local = || sticky::identity(&room, room.own_user_id(), own);
+            let remote = || sticky::identity(&room, &user, &device);
+            pairing::until(|| local().is_some() && remote().is_some());
+            let (inbox, rx) = Inbox::open(room.clone(), user.clone(), device.clone()).unwrap();
+            session.sync_feed().line().native_inboxes = vec![inbox];
+            (rx, local().unwrap(), remote().unwrap())
+        };
+        probe.connect(&grant.url, &grant.jwt, &room, &local, &remote);
+        (attempt, rx)
+    };
+    // Join the encrypted room on both devices before the first membership is sent.
+    let other = self::device(18708, "native", &dir.path().join("other"), "fixture", None);
+    wait(&other);
+    pairing::until(|| other.joined(&id).is_ok());
+    if modern {
+        verify_pair(&s, &other);
+    }
+    let mut probe = audio::Probe::new();
+    for incoming in [false, true] {
+        let answer = if incoming {
+            if modern {
+                writeln!(input, "true").unwrap();
+            }
+            assert!(read() == "dial");
+            pairing::until(|| {
+                s.call_info()
+                    .is_some_and(|c| c.phase == CallPhase::Incoming && c.room == id)
+                    && (modern || active())
+            });
+            Some(s.call_info().unwrap().id)
+        } else {
+            None
+        };
+        let (attempt, rx) = start(&s, &mut probe, answer, (!incoming).then_some(&mut input));
+        assert_eq!(probe.command("publish"), -5);
+        println!("audio member 1");
+        let index = rx.recv_timeout(Duration::from_secs(16)).unwrap();
+        println!("audio key 1");
+        let generate = || {
+            let mut key = Key::new(vec![0; if modern { 32 } else { 16 }]);
+            getrandom::fill(key.as_mut()).unwrap();
+            key
+        };
+        let wrong = generate();
+        probe.install("remote", index, &wrong);
+        let mut sample = || {
+            writeln!(input, "\"sample\"").unwrap();
+            let count = read().parse::<i32>().unwrap();
+            println!("audio sample {count}");
+            count
+        };
+        let mut inbound = None;
+        for local in [255, 0] {
+            let key = generate();
+            probe.install("local", local, &key);
+            if local == 255 {
+                assert_eq!(probe.command("publish"), 0);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(sample(), 0);
+            if local == 255 {
+                assert_eq!(probe.command("heard"), 0);
+                assert!(active());
+                inbound = s.take_media_key(&attempt, index);
+                probe.install("remote", index, inbound.as_ref().unwrap());
+            }
+            let before = probe.command("heard");
+            assert!(before >= 0);
+            s.runtime
+                .block_on(s.send_media_key(&attempt, &room, &user, &device, local, &key))
+                .unwrap();
+            println!("audio sent 1");
+            assert!((0..6).any(|_| sample() >= 10));
+            assert!(probe.command("heard") > before + 10);
+        }
+        assert_eq!(probe.command("reconnect"), 0);
+        let restored = probe.command("heard");
+        assert!(restored > 0);
+        assert!((0..6).any(|_| sample() >= 10));
+        assert!(probe.command("heard") > restored + 10);
+        if incoming {
+            // A second Matrix device enters the same call and leaves. Only the original remains.
+            let second = other.client.device_id().unwrap();
+            let active = || {
+                if modern {
+                    sticky::active(&room, room.own_user_id(), second).is_some()
+                } else {
+                    room.is_device_in_active_room_call(room.own_user_id(), second)
+                }
+            };
+            let mut listener = audio::Probe::new();
+            let invite = other
+                .call_info()
+                .filter(|c| c.phase == CallPhase::Incoming && c.room == id)
+                .map(|c| c.id);
+            let (extra, other_keys) = start(&other, &mut listener, invite, None);
+            pairing::until(active);
+            let slot = other_keys.recv_timeout(Duration::from_secs(10)).unwrap();
+            listener.install("remote", slot, &other.take_media_key(&extra, slot).unwrap());
+            std::thread::sleep(Duration::from_secs(3));
+            assert!(listener.command("heard") > 10);
+            // Keep only the test receiver connected with its old key to verify exclusion.
+            other.end_call(extra);
+            pairing::until(|| !active());
+            assert!(
+                s.runtime
+                    .block_on(s.send_media_key(
+                        &attempt,
+                        &room,
+                        room.own_user_id(),
+                        second,
+                        1,
+                        &generate()
+                    ))
+                    .is_none()
+            );
+            let next = rx.recv_timeout(Duration::from_secs(12)).unwrap();
+            assert_ne!(index, next);
+
+            std::thread::sleep(Duration::from_secs(3));
+            let excluded = listener.command("heard");
+            assert!(excluded > 0);
+            let held = probe.command("heard");
+            std::thread::sleep(Duration::from_millis(900));
+            assert_eq!(probe.command("heard"), held);
+            let replacement = s.take_media_key(&attempt, next).unwrap();
+            assert!(inbound.unwrap().as_slice() != replacement.as_slice());
+            probe.install("remote", next, &replacement);
+            // Element can issue distinct updates on entry and on departure.
+            while let Ok(slot) = rx.recv_timeout(Duration::from_millis(500)) {
+                probe.install("remote", slot, &s.take_media_key(&attempt, slot).unwrap());
+            }
+            assert!(sample() >= 10);
+            pairing::until(|| probe.command("heard") > held + 10);
+            assert_eq!(listener.command("heard"), excluded);
+            assert_eq!(listener.command("stop"), 0);
+            listener.quit();
+        }
+        writeln!(input, "\"silence\"").unwrap();
+        assert!(read() == "silent");
+        std::thread::sleep(Duration::from_secs(1));
+        let quiet = probe.command("heard");
+        assert!(quiet > 0);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(probe.command("heard"), quiet);
+        assert!(active());
+        assert_eq!(probe.command("stop"), 0);
+        assert_eq!(probe.command("stop"), 0);
+        writeln!(input, "\"leave\"").unwrap();
+        assert!(read() == "leave");
+        if modern {
+            pairing::until(|| !active());
+        }
+        s.end_call(attempt);
+        pairing::until(|| !room.has_active_room_call());
+    }
+    probe.quit();
+    assert!(web.wait().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires scripts/test-matrixrtc-native.sh --sticky"]
+fn matrix_rtc_native_sticky() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = device(18708, "native", dir.path(), "fixture", None);
+    wait(&owner);
+    use crate::calls::native::{
+        Format,
+        keys::{Inbox, Key},
+        sticky,
+    };
+    let peer = device(18708, "peer", &dir.path().join("peer"), "fixture", None);
+    wait(&peer);
+    let id = owner
+        .start_chat("@peer:localhost:8448".into(), None)
+        .unwrap();
+    pairing::until(|| {
+        peer.cached_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == id && c.invited)
+    });
+    peer.respond_to_invite(id.clone(), true).unwrap();
+    let sides = [&owner, &peer];
+    let rooms = sides.map(|s| s.joined(&id).unwrap());
+    let user = |i: usize| sides[i].client.user_id().unwrap();
+    let device = |i: usize| sides[i].client.device_id().unwrap();
+    let active = |i: usize, j: usize| sticky::active(&rooms[i], user(j), device(j));
+    for i in 0..2 {
+        pairing::until(|| {
+            sides[i]
+                .runtime
+                .block_on(sides[i].check_call_room(&rooms[i]))
+                .is_some()
+                && sides[i]
+                    .runtime
+                    .block_on(rooms[i].get_member(user(1 - i)))
+                    .unwrap()
+                    .is_some_and(|m| {
+                        *m.membership() == ruma::events::room::member::MembershipState::Join
+                    })
+        });
+    }
+    let mut previous = [None, None];
+    for caller in 0..2 {
+        let callee = 1 - caller;
+        let (a, first) = sides[caller]
+            .prepare_native_call(id.clone(), false, None, Format::Sticky)
+            .unwrap();
+        pairing::until(|| {
+            sides[callee]
+                .call_info()
+                .is_some_and(|c| c.room == id && c.phase == CallPhase::Incoming)
+        });
+        let answer = sides[callee].call_info().unwrap().id;
+        let (b, second) = sides[callee]
+            .prepare_native_call(id.clone(), false, Some(answer), Format::Sticky)
+            .unwrap();
+        let attempts = if caller == 0 { [a, b] } else { [b, a] };
+        let grants = if caller == 0 {
+            [first, second]
+        } else {
+            [second, first]
+        };
+        let mut probes = [audio::Probe::new(), audio::Probe::new()];
+        let rx = [0, 1].map(|i| {
+            let j = 1 - i;
+            pairing::until(|| active(i, i).is_some() && active(i, j).is_some());
+            assert!(!rooms[i].has_active_room_call());
+            let (inbox, rx) =
+                Inbox::open(rooms[i].clone(), user(j).to_owned(), device(j).to_owned()).unwrap();
+            sides[i].sync_feed().line().native_inboxes = vec![inbox];
+            let identity = |n| sticky::identity(&rooms[i], user(n), device(n)).unwrap();
+            probes[i].connect(
+                &grants[i].url,
+                &grants[i].jwt,
+                &rooms[i],
+                &identity(i),
+                &identity(j),
+            );
+            rx
+        });
+        drop(grants);
+        for i in 0..2 {
+            let Some(old) = previous[i].replace(active(i, i).unwrap()) else {
+                continue;
+            };
+            let j = 1 - i;
+            assert_ne!(Some(&old), previous[i].as_ref());
+            // A delayed Olm event from the right device, but its previous membership.
+            // Reuse slot zero so accepting it would suppress the new key below.
+            let stale = serde_json::json!({
+                "room_id":id, "member_id":old, "member":{"claimed_device_id":device(i)},
+                "media_key":{"index":0,"key":ruma::serde::Base64::<ruma::serde::base64::Standard>::new(vec![7;32]).encode()}
+            });
+            let failures = sides[i]
+                .runtime
+                .block_on(sides[i].client.send_encrypted_to_device(
+                    &"m.rtc.encryption_key".into(),
+                    std::collections::BTreeMap::from([(
+                        user(j).to_owned(),
+                        vec![device(j).to_owned().into()],
+                    )]),
+                    ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&stale).unwrap()),
+                ))
+                .unwrap();
+            assert!(failures.is_empty());
+        }
+        let send = |i: usize, attempt: &str, key: &Key| {
+            sides[i].runtime.block_on(sides[i].send_media_key(
+                attempt,
+                &rooms[i],
+                user(1 - i),
+                device(1 - i),
+                0,
+                key,
+            ))
+        };
+        assert_eq!(probes[caller].command("share"), -5);
+        for i in 0..2 {
+            let mut key = Key::new(vec![0; 32]);
+            getrandom::fill(key.as_mut()).unwrap();
+            probes[i].install("local", 0, &key);
+            assert_eq!(probes[i].command("publish"), 0);
+            assert!(send(i, "stale", &key).is_none());
+            send(i, &attempts[i], &key).unwrap();
+            send(i, &attempts[i], &key).unwrap();
+        }
+        assert_eq!(probes[caller].command("share"), 0);
+        pairing::until(|| probes[callee].command("screen") == 1);
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(probes[callee].command("changes"), 0);
+        for i in 0..2 {
+            assert_eq!(probes[i].command("heard"), 0);
+            let index = rx[i].recv_timeout(Duration::from_secs(8)).unwrap();
+            assert!(rx[i].try_recv().is_err());
+            assert!(sides[i].take_media_key("stale", index).is_none());
+            let key = sides[i].take_media_key(&attempts[i], index).unwrap();
+            assert!(key.as_slice() != [7; 32]);
+            assert!(sides[i].take_media_key(&attempts[i], index).is_none());
+            probes[i].install("remote", index, &key);
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        for probe in &mut probes {
+            assert!(probe.command("heard") > 10);
+        }
+        let changes = probes[callee].command("changes");
+        assert!(changes >= 3);
+        let heard = probes[callee].command("heard");
+        assert_eq!(probes[callee].command("window"), 0);
+        assert!(probes[callee].command("heard") > heard);
+        assert_eq!(probes[caller].command("reconnect"), 0);
+        let before = probes.each_mut().map(|p| p.command("heard"));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(probes[callee].command("changes") > changes + 2);
+        for i in 0..2 {
+            assert!(probes[i].command("heard") > before[i] + 10);
+        }
+        assert_eq!(probes[callee].command("screen"), 1);
+        assert_eq!(probes[caller].command("unshare"), 0);
+        pairing::until(|| probes[callee].command("screen") == 0);
+        let stopped = probes[callee].command("changes");
+        let audio = probes[callee].command("heard");
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(probes[callee].command("changes"), stopped);
+        assert!(probes[callee].command("heard") > audio + 10);
+        // Hold a delivery across hangup. Neither side may consume it afterwards.
+        for i in 0..2 {
+            let mut pending = Key::new(vec![0; 32]);
+            getrandom::fill(pending.as_mut()).unwrap();
+            sides[i]
+                .runtime
+                .block_on(sides[i].send_media_key(
+                    &attempts[i],
+                    &rooms[i],
+                    user(1 - i),
+                    device(1 - i),
+                    1,
+                    &pending,
+                ))
+                .unwrap();
+        }
+        for inbox in &rx {
+            assert_eq!(inbox.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        }
+        assert_eq!(probes[caller].command("cancel"), 0);
+        assert_eq!(probes[caller].command("heard"), -2);
+        for mut probe in probes {
+            assert_eq!(probe.command("stop"), 0);
+            probe.quit();
+        }
+        sides[caller].end_call(attempts[caller].clone());
+        pairing::until(|| active(callee, caller).is_none());
+        assert!(send(callee, &attempts[callee], &Key::new(vec![0; 32])).is_none());
+        for i in 0..2 {
+            assert!(sides[i].take_media_key(&attempts[i], 1).is_none());
+        }
+        sides[callee].end_call(attempts[callee].clone());
     }
 }
