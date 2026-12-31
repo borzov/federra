@@ -1,6 +1,7 @@
 name: macOS
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,7 +9,12 @@ concurrency:
   group: macos-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
+  scope:
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
+    uses: ./.github/workflows/ci-scope.yml
   macos-desktop:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.scope != 'docs' && needs.scope.outputs.scope != 'draft' }}
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -17,9 +23,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings
-      - run: cargo clippy --locked --features desktop-tests,bindings --all-targets -- -D warnings
-      - run: cargo build --locked --features desktop --bin federra
-      - run: cargo test --locked --features desktop-tests --all-targets
+      - uses: ./.github/actions/apple-cache
+        with:
+          cache-targets: ${{ vars.CI_MACOS_CACHE_TARGETS == 'true' }}
+      - name: Resolve CallMedia dependencies while checking the generator and menu
+        run: |
+          time swift package --package-path packaging/macos-calls --force-resolved-versions --traits CallLab resolve &
+          resolve=$!
+          cargo clippy --locked -p federra-bindgen --all-targets -- -D warnings
+          cargo clippy --locked -p federra-macos-menu --all-targets -- -D warnings
+          wait "$resolve"
+      - run: cargo clippy --locked --timings --features desktop-tests --all-targets -- -D warnings
+      - run: cargo build --locked --timings --features desktop --bin federra
+      - run: cargo test --locked --timings --features desktop-tests --all-targets
       - run: python3 -B -m unittest discover -s tests
       - run: bash scripts/test-package-macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: federra-macos-timings
+          path: target/cargo-timings/cargo-timing-*.html
+          retention-days: 7

@@ -1,0 +1,23 @@
+name: PR scope
+on:
+  workflow_call:
+    outputs:
+      scope:
+        value: ${{ jobs.changes.outputs.scope }}
+permissions:
+  contents: read
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.files.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: files
+        run: |
+          scope=$(python3 scripts/ci_scope.py)
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "PR scope: $scope" >> "$GITHUB_STEP_SUMMARY"

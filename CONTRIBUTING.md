@@ -34,6 +34,13 @@ Keep local release branches until the published files have been verified.
 
 ## Checks
 
+For ordinary pull requests, mark a draft ready for review to start the builds.
+CI skips heavy jobs for changes limited to Markdown under `docs/` and the root
+README, CONTRIBUTING and CHANGELOG. Known desktop-only paths skip iOS.
+Each workflow records its decision in the PR scope summary. Unknown changes,
+pull requests from `release/*` (including drafts) and manual runs use all
+jobs in the requested workflows.
+
 - Run the [development checks](README.md#development) before submitting code.
   CI checks formatting, dependency policy, localization, the Windows installer,
   desktop builds and tests on Windows and macOS, Clippy and macOS packaging.
@@ -41,6 +48,15 @@ Keep local release branches until the published files have been verified.
   CI prepares the Swift bindings and runs the Federra scheme on an iPhone simulator.
 - Matrix integration tests run on Mondays, on pull requests, and on manual dispatch.
   Run the Synapse, federation and MatrixRTC scripts locally for changes to sync, encryption, federation or calls.
+
+To prime the macOS dependency cache, run the macOS workflow manually on
+`main`. Both Apple jobs can restore the same Cargo and SwiftPM downloads. Leave the Actions
+variable `CI_MACOS_CACHE_TARGETS` unset unless measuring compiled Rust
+dependencies. Check cache usage before enabling it with `true` and compare
+restore, build and save times against the download-only run. The Apple and
+Windows workflows keep Cargo timing reports for seven days. The Windows
+desktop summary records the Git tree, runner image, Rust version and cache
+hit for comparison across PR and push runs. Both runs still execute the tests.
 
 Pin Actions to full commit hashes and keep the release version in a comment.
 Review the repository allowlist before adding another action. Dependabot checks
