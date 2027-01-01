@@ -132,7 +132,7 @@ plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleExecutable -string federra "$plist"
 plutil -insert CFBundleName -string "Federra" "$plist"
-plutil -insert CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-org.example.ElementNative}" "$plist"
+plutil -insert CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-com.borzov.Federra}" "$plist"
 plutil -insert CFBundleDevelopmentRegion -string en "$plist"
 plutil -insert CFBundleIconFile -string "$icon_file" "$plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$plist"
@@ -148,7 +148,6 @@ if [[ ${1:-} == --sandbox ]]; then
     plutil -replace CFBundleName -string "Federra Sandbox" "$plist"
     install -m 644 "$build/GPUI-LICENSE.txt" "$res/"
 elif [[ ${1:-} == --appstore ]]; then
-    plutil -replace CFBundleIdentifier -string "${MACOS_BUNDLE_ID:-com.borzov.Federra}" "$plist"
     install -m 644 "$build/GPUI-LICENSE.txt" "$res/"
     if [[ -n ${MACOS_PROVISIONING_PROFILE:-} ]]; then
         install -m 644 "$MACOS_PROVISIONING_PROFILE" "$app/Contents/embedded.provisionprofile"

@@ -1107,16 +1107,18 @@ impl Messenger {
                 )),
         );
         #[cfg(target_os = "macos")]
-        let system_settings = (
-            tr::macos_notifications(),
-            "mac-notification-settings",
-            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative",
-        );
+        let system_settings = (tr::macos_notifications(), "mac-notification-settings", {
+            let base = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+            match objc2_foundation::NSBundle::mainBundle().bundleIdentifier() {
+                Some(id) => format!("{base}?id={id}"),
+                None => base.to_owned(),
+            }
+        });
         #[cfg(target_os = "windows")]
         let system_settings = (
             tr::general_notification_settings(),
             "windows-notification-settings",
-            "ms-settings:notifications",
+            "ms-settings:notifications".to_owned(),
         );
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let controls = {
@@ -1130,7 +1132,7 @@ impl Messenger {
                         ))
                         .child(Button::new(id).compact().label(tr::configure()).on_click(
                             cx.listener(move |v, _, _, cx| {
-                                if open::that_detached(url).is_err() {
+                                if open::that_detached(&url).is_err() {
                                     v.error = Some(ChatError::Notifications);
                                     cx.notify();
                                 }

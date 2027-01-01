@@ -3,9 +3,11 @@
 For intermediate builds the user will install, always use
 `bash scripts/package-macos.sh --signed-local` with a new `BUILD_NUMBER`
 and the existing Developer ID Application identity in `MACOS_SIGN_IDENTITY`.
-Keep the direct-download bundle ID `org.example.ElementNative` and the same
-signing team. Verify the app in the DMG against the previous signed build's
-designated requirement when available.
+Use the registered bundle ID `com.borzov.Federra` and signing team `4C524G83X7`.
+Verify the app in the DMG against the previous signed build's designated
+requirement when available. For the one-time transition from the placeholder
+ID, verify the same Developer ID requirement with only the identifier updated.
+Keep a verified copy of the previous installation for rollback.
 
 If signing is unavailable, report the blocker. Never substitute an ad hoc
 or Sandbox build. Use `--sandbox` only for explicit sandbox testing.
