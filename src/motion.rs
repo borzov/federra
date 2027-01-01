@@ -264,6 +264,7 @@ impl Outgoing {
 #[derive(Default)]
 pub(super) struct Navigation {
     depth: Option<usize>,
+    compact: bool,
     gesture: Option<(f32, f32)>,
     dragging: bool,
     from: f32,
@@ -303,6 +304,13 @@ impl Navigation {
     }
 
     pub fn update(&mut self, depth: usize, mode: Mode, w: &mut Window, cx: &App) {
+        let compact = w.viewport_size().width < px(view::COMPACT_WIDTH);
+        if self.compact != compact {
+            *self = Self {
+                compact,
+                ..Default::default()
+            };
+        }
         let old = self.depth.replace(depth).unwrap_or(depth);
         if old != depth {
             self.gesture = None;
