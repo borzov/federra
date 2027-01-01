@@ -829,6 +829,15 @@ impl Messenger {
         let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
             return;
         };
+        if matches!(action, QueueAction::Cancel)
+            && self
+                .motion
+                .outgoing
+                .as_ref()
+                .is_some_and(|s| s.id == transaction)
+        {
+            self.motion.outgoing = None;
+        }
         let room = chat.id.clone();
         self.run(
             w,

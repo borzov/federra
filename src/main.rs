@@ -910,7 +910,19 @@ impl Messenger {
         .detach();
     }
 
-    fn show(&mut self, page: History) {
+    fn show(&mut self, mut page: History) {
+        // A queue acknowledgement can precede the next sync. Keep only the
+        // flying row until its event arrives or the animation finishes.
+        if let Some(send) = &mut self.motion.outgoing {
+            send.bridging = false;
+            if self.posts.last().map(|p| &p.id) == page.posts.last().map(|p| &p.id)
+                && !page.pending.iter().any(|p| p.id == send.id)
+                && let Some(item) = self.pending.iter().find(|p| p.id == send.id && !p.failed)
+            {
+                page.pending.push(item.clone());
+                send.bridging = true;
+            }
+        }
         scroll::update(&self.scroll, &self.posts, self.older, &page);
         let unread = page.first_unread.as_ref().and_then(|id| {
             let index = page.posts.iter().rposition(|post| &post.id == id)?;

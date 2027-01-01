@@ -2170,7 +2170,7 @@ impl Messenger {
                 .py_2()
                 .flex()
                 .justify_center()
-                .child(if self.loading_older || self.loading_history {
+                .child(if self.loading_older {
                     div()
                         .py_1()
                         .text_xs()

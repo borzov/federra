@@ -13,6 +13,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Speed up scrolling and keyboard navigation through combined local and server search results on desktop.
 - Hide quick reply, mark as read and mute actions on new desktop notifications while Federra is locked.
 - Remove a background account’s desktop notifications when signing out of that account.
+- Keep the outgoing bubble moving through fast delivery confirmations without flashing the older-history indicator.
 
 ## [0.2.1] - 2026-12-31
 

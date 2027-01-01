@@ -803,6 +803,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn outgoing_keeps_its_destination_between_queue_and_sync() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.current = Some(crate::view::tests::room());
+            v.show(page(0..2, false));
+            let room = v.current.as_ref().unwrap().id.clone();
+            v.local_echo(&room, "txn".into(), "same".into(), None);
+            v.motion.outgoing = Some(crate::motion::Outgoing::new(
+                "txn".into(),
+                "same".into(),
+                Default::default(),
+            ));
+            v.show(page(0..2, false));
+            assert_eq!(v.pending.len(), 1);
+            v.motion.outgoing.as_mut().unwrap().id = "$2".into();
+            let mut next = page(0..3, false);
+            next.posts[2].mine = true;
+            v.show(next);
+            assert!(v.pending.is_empty());
+            v
+        });
+        cx.update(|_, _| ());
+    }
+
+    #[test]
     fn confirming_a_queued_message_does_not_move_history_twice() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);

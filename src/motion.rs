@@ -215,6 +215,7 @@ pub(super) struct Outgoing {
     pub text: SharedString,
     pub source: Bounds<Pixels>,
     pub target: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub bridging: bool,
     start: Instant,
     pub rise: f32,
     pub narrow: f32,
@@ -227,6 +228,7 @@ impl Outgoing {
             text: text.into(),
             source,
             target: Default::default(),
+            bridging: false,
             start: Instant::now(),
             rise: 0.,
             narrow: 0.,
@@ -317,10 +319,13 @@ impl Messenger {
                 && self.poll_draft.is_none()
                 && m.pill.get().size.width == send.source.size.width
                 && self.draft.read(cx).value().is_empty()
-                && send.advance(send.start.elapsed(), mode.duration(320, cx.reduce_motion()))
+                && send.advance(send.start.elapsed(), mode.duration(210, cx.reduce_motion()))
             {
                 w.request_animation_frame();
             } else {
+                if send.bridging {
+                    self.pending.retain(|p| p.id != send.id);
+                }
                 m.outgoing = None;
             }
         }
@@ -360,7 +365,11 @@ impl Messenger {
                             px(0.)
                         };
                     }
-                    m.tail.progress = t;
+                    m.tail.progress = m
+                        .outgoing
+                        .as_ref()
+                        .filter(|s| s.id == post.id)
+                        .map_or(t, |s| s.rise.max(t));
                 }
                 m.outbox.progress = match (pending, following) {
                     (false, _) => 0.,
