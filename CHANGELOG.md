@@ -22,6 +22,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Align message selectors in one column and show how many of the selected messages are yours to delete.
 - Keep poll actions visible and scroll to each added answer up to the 20-option limit.
 - Display the current room notification mode on its own row and allow profile action labels to wrap.
+- Preserve a pending reply when swiping back from a compact chat and leave modal controls in charge of their own gestures.
 
 ## [0.2.1] - 2026-12-31
 

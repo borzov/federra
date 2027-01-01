@@ -363,6 +363,11 @@ impl Messenger {
                     && self.current.is_some()
                     && !self.rooms_only
                     && self.thread.is_none()
+                    && self.query.is_none()
+                    && self.archive.is_none()
+                    && self.pending_delete.is_none()
+                    && self.reaction_target.is_none()
+                    && !self.emoji_picker
                     && self.poll_draft.is_none()
                     && self.selected_posts.is_empty()
                     && !self.inline_recording())
@@ -391,7 +396,11 @@ impl Messenger {
             cx.notify();
         }
         if back {
-            self.escape(w, cx);
+            if gallery || info {
+                self.escape(w, cx);
+            } else {
+                self.show_rooms(w, cx);
+            }
         }
     }
 }
@@ -538,6 +547,39 @@ mod tests {
             assert_eq!(n.scroll(end, 0., 0., 400.), back);
             assert!(!n.dragging);
         }
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn compact_swipe_returns_to_rooms_without_cancelling_a_reply() {
+        use super::{
+            Messenger, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase::*, point, px, size,
+        };
+        use gpui_kit::test::TestWindowExt;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.show(crate::scroll::page(0..4, false));
+            v.reply = Some("$1".into());
+            v
+        });
+        cx.simulate_resize(size(px(420.), px(480.)));
+        cx.update(|w, cx| w.render_frame(cx));
+        for (phase, dx) in [(Started, 0.), (Moved, 168.), (Ended, 0.)] {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(110.), px(215.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+        }
+        cx.update(|_, cx| {
+            assert!(view.read(cx).rooms_only);
+            assert_eq!(view.read(cx).reply.as_deref(), Some("$1"));
+        });
     }
 
     use super::{Duration, Instant, Mode, Track};
