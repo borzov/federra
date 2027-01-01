@@ -1118,6 +1118,9 @@ impl Messenger {
         self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
         self.sidebar.search_choice = None;
+        if self.media.as_ref().is_some_and(|p| p.gallery) {
+            self.media = None;
+        }
         if self.panel == Panel::Manage && self.chat_info_open() {
             self.close_drawer(window, cx);
         }

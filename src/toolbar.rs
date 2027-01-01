@@ -192,12 +192,7 @@ impl Messenger {
             Settings => self.open_room_settings(id, w, cx),
             File | Sticker => self.pick_file(*command == Sticker, w, cx),
             Poll => self.new_poll(w, cx),
-            Location => {
-                self.show_media(w, cx);
-                if let Some(panel) = &self.media {
-                    panel.point.update(cx, |input, cx| input.focus(w, cx));
-                }
-            }
+            Location => self.show_location(w, cx),
             Voice => self.record(w, cx),
             Media => self.show_media(w, cx),
             ExportChat(format) => self.export_chat_history(format, w, cx),

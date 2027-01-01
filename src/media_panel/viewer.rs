@@ -3,7 +3,7 @@ use gpui_kit::base::Disableable;
 
 impl Messenger {
     fn photos<'a>(&'a self, panel: &'a Panel) -> Vec<&'a Post> {
-        let items = if !panel.items.is_empty() {
+        let items = if panel.gallery {
             &panel.items
         } else if let Some(thread) = &self.thread {
             &thread.posts
@@ -54,10 +54,12 @@ impl Messenger {
         }
         p.entered_fullscreen = false;
         let return_to_gallery =
-            (p.upload.take().is_some() || p.image.take().is_some()) && !p.items.is_empty();
+            (p.upload.take().is_some() || p.image.take().is_some()) && p.gallery;
         if !return_to_gallery {
             self.media = None;
-            if self.current.is_some() {
+            if self.panel == crate::Panel::Manage {
+                self.focus.focus(w, cx);
+            } else if self.current.is_some() {
                 self.composer().update(cx, |field, cx| field.focus(w, cx));
             }
         } else {
@@ -239,7 +241,7 @@ impl Messenger {
                                 if v.busy {
                                     return;
                                 }
-                                let gallery = v.media.as_ref().is_some_and(|p| !p.items.is_empty());
+                                let gallery = v.media.as_ref().is_some_and(|p| p.gallery);
                                 v.leave_viewer(w, cx);
                                 if !gallery {
                                     v.show_media(w, cx);
@@ -283,6 +285,7 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(ids(&panel), ["$0", "$3"]);
+            panel.gallery = true;
             panel.items = view.posts.iter().rev().cloned().collect();
             assert_eq!(ids(&panel), ["$3", "$0"]);
             let mut bytes = std::io::Cursor::new(Vec::new());

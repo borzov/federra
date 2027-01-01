@@ -25,6 +25,7 @@ pub(super) fn label(post: &Post) -> String {
 
 pub(super) struct Panel {
     pub(super) point: Entity<InputState>,
+    pub(super) gallery: bool,
     items: Vec<Post>,
     pub(super) recording: Option<Recording>,
     timer: Option<Task<()>>,
@@ -71,6 +72,7 @@ impl Messenger {
             point: cx.new(|cx| {
                 InputState::new(w, cx).placeholder(crate::tr::latitude_longitude_55_75_37_61())
             }),
+            gallery: false,
             items: vec![],
             recording: None,
             timer: None,
@@ -129,8 +131,20 @@ impl Messenger {
         if self.busy || self.inline_recording() {
             return;
         }
-        self.media = Some(Self::media_panel(w, cx));
+        let mut panel = Self::media_panel(w, cx);
+        panel.gallery = true;
+        self.media = Some(panel);
+        self.focus.focus(w, cx);
         self.gallery_page(None, w, cx);
+    }
+
+    pub(super) fn show_location(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.inline_recording() {
+            return;
+        }
+        let panel = Self::media_panel(w, cx);
+        panel.point.update(cx, |input, cx| input.focus(w, cx));
+        self.media = Some(panel);
     }
 
     fn gallery_page(&mut self, before: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
@@ -503,12 +517,7 @@ impl Messenger {
             )
     }
 
-    pub(super) fn media_view(
-        &self,
-        p: &Panel,
-        fullscreen: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn media_view(&self, p: &Panel, fullscreen: bool, cx: &Context<Self>) -> Div {
         if let Some(preview) = &p.upload {
             return self.upload_view(preview, cx);
         }
@@ -550,83 +559,65 @@ impl Messenger {
                             .truncate()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(crate::tr::attachments_room(&room)),
+                            .child(if p.gallery {
+                                format!("{} · {}", tr::media_and_files(), room)
+                            } else if p.status.is_empty() {
+                                format!("{} · {}", tr::location(), room)
+                            } else {
+                                tr::attachments_room(&room)
+                            }),
                     ),
             );
         let root = root.children(self.voice_bar(cx));
         if self.inline_recording() {
             return root.child(self.inline_voice_recorder(cx));
         }
+        if !p.gallery {
+            if !p.status.is_empty() {
+                return root.child(p.status);
+            }
+            return root.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Input::new(&p.point)
+                            .aria_label(crate::tr::latitude_longitude())
+                            .flex_1(),
+                    )
+                    .child(
+                        Button::new("location")
+                            .icon(
+                                component::Icon::default()
+                                    .data(include_bytes!("icons/map-pin.svg")),
+                            )
+                            .label(crate::tr::send_location())
+                            .on_click(cx.listener(|v, _, w, cx| {
+                                let (Some(s), Some(room), Some(p)) =
+                                    (v.session.clone(), v.current.clone(), &v.media)
+                                else {
+                                    return;
+                                };
+                                let point = p.point.read(cx).value().to_string();
+                                v.run(
+                                    w,
+                                    cx,
+                                    move || s.enqueue_location(room.id, point),
+                                    |v, _, w, cx| {
+                                        v.media = None;
+                                        v.refresh(w, cx)
+                                    },
+                                );
+                            })),
+                    ),
+            );
+        }
         root.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    Button::new("file")
-                        .primary()
-                        .icon(
-                            component::Icon::default().data(include_bytes!("icons/paperclip.svg")),
-                        )
-                        .label(crate::tr::photo_video_or_file())
-                        .on_click(cx.listener(|v, _, w, cx| v.pick_file(false, w, cx))),
-                )
-                .child(
-                    Button::new("sticker")
-                        .icon(component::Icon::default().data(include_bytes!("icons/smile.svg")))
-                        .label(crate::tr::sticker_from_file())
-                        .on_click(cx.listener(|v, _, w, cx| v.pick_file(true, w, cx))),
-                )
-                .child(
-                    Button::new("record")
-                        .icon(component::Icon::default().data(include_bytes!("icons/mic.svg")))
-                        .label(crate::tr::record_voice_message())
-                        .on_click(cx.listener(|v, _, w, cx| v.record(w, cx))),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    Input::new(&p.point)
-                        .aria_label(crate::tr::latitude_longitude())
-                        .flex_1(),
-                )
-                .child(
-                    Button::new("location")
-                        .icon(component::Icon::default().data(include_bytes!("icons/map-pin.svg")))
-                        .label(crate::tr::send_location())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            let (Some(s), Some(room), Some(p)) =
-                                (v.session.clone(), v.current.clone(), &v.media)
-                            else {
-                                return;
-                            };
-                            let point = p.point.read(cx).value().to_string();
-                            v.run(
-                                w,
-                                cx,
-                                move || s.enqueue_location(room.id, point),
-                                |v, _, w, cx| {
-                                    v.media = None;
-                                    v.refresh(w, cx)
-                                },
-                            );
-                        })),
-                ),
-        )
-        .child(
             div()
                 .flex()
                 .gap_2()
                 .items_center()
                 .flex_wrap()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::tr::media_and_files()),
-                )
                 .child(
                     Button::new("latest-media")
                         .ghost()
@@ -649,34 +640,7 @@ impl Messenger {
                                 v.gallery_page(before, w, cx);
                             })),
                     )
-                })
-                .child(
-                    Button::new("clear-media")
-                        .ghost()
-                        .compact()
-                        .label(crate::tr::clear_cache())
-                        .on_click(cx.listener(|v, _, w, cx| {
-                            let Some(s) = v.session.clone() else { return };
-                            v.run(
-                                w,
-                                cx,
-                                move || s.clear_media_cache(),
-                                |v, _, _, cx| {
-                                    if let Some(p) = &mut v.media {
-                                        p.image = None;
-                                        v.images.clear(cx);
-
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            p.video = None;
-                                        }
-                                        p.playing = None;
-                                        p.status = crate::tr::attachment_cache_cleared()
-                                    }
-                                },
-                            );
-                        })),
-                ),
+                }),
         )
         .when(!p.status.is_empty(), |d| d.child(p.status))
         .child(
@@ -739,6 +703,33 @@ impl Messenger {
                                         ),
                                 )
                         }))
+                })),
+        )
+        .child(
+            Button::new("clear-media")
+                .ghost()
+                .compact()
+                .label(crate::tr::clear_cache())
+                .on_click(cx.listener(|v, _, w, cx| {
+                    let Some(s) = v.session.clone() else { return };
+                    v.run(
+                        w,
+                        cx,
+                        move || s.clear_media_cache(),
+                        |v, _, _, cx| {
+                            if let Some(p) = &mut v.media {
+                                p.image = None;
+                                v.images.clear(cx);
+
+                                #[cfg(target_os = "macos")]
+                                {
+                                    p.video = None;
+                                }
+                                p.playing = None;
+                                p.status = crate::tr::attachment_cache_cleared()
+                            }
+                        },
+                    );
                 })),
         )
     }
@@ -811,8 +802,9 @@ mod tests {
         });
         cx.update(|window, cx| {
             window.render_frame(cx);
-            for id in ["location", "record", "sticker", "clear-media"] {
-                assert!(window.try_find(id).is_some(), "{id}");
+            assert!(window.try_find("location").is_some());
+            for id in ["record", "sticker", "clear-media", "latest-media"] {
+                assert!(window.try_find(id).is_none(), "{id}");
             }
             window.click("close-media", cx);
             assert!(view.read(cx).media.is_none());

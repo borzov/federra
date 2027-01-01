@@ -338,13 +338,18 @@ impl Messenger {
         let width = f32::from(w.viewport_size().width);
         let compact = width < view::COMPACT_WIDTH;
         let info = self.can_leave_room_info();
+        let gallery = self
+            .media
+            .as_ref()
+            .is_some_and(|p| p.gallery && p.image.is_none());
         if self.busy
             || self.action_menu.is_some()
             || self.room_menu.is_some()
             || self.in_settings
             || self.privacy.locked
-            || self.has_modal_overlay()
+            || (self.has_modal_overlay() && !gallery)
             || !(info
+                || gallery
                 || compact
                     && self.panel == Panel::Chats
                     && self.current.is_some()
@@ -360,7 +365,7 @@ impl Messenger {
             0.
         } else {
             let sidebar = self.appearance.sidebar_width(width);
-            if width >= sidebar + drawer::WIDTH + 434. {
+            if info && width >= sidebar + drawer::WIDTH + 434. {
                 width - drawer::WIDTH
             } else {
                 sidebar

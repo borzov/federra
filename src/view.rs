@@ -3404,7 +3404,13 @@ impl Render for Messenger {
                 | Panel::Backup
         ) || (self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget));
         self.update_motion(drawer, window, cx);
-        let depth = self.info_depth() + usize::from(compact && !list_only);
+        let gallery = self
+            .media
+            .as_ref()
+            .is_some_and(|p| p.gallery && p.image.is_none());
+        let depth = self.info_depth()
+            + usize::from(compact && !list_only)
+            + usize::from(self.media.as_ref().is_some_and(|p| p.gallery));
         self.navigation
             .update(depth, self.appearance.motion, window, cx);
         let root = self
@@ -3575,8 +3581,35 @@ impl Render for Messenger {
         if let Some(panel) = &self.media
             && !self.inline_recording()
         {
+            let media = self.media_view(panel, window.is_fullscreen(), cx);
+            if gallery {
+                let width = f32::from(window.viewport_size().width);
+                let sidebar = if compact {
+                    0.
+                } else {
+                    self.appearance.sidebar_width(width)
+                };
+                return root.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .when(!compact, |d| d.child(self.sidebar(px(sidebar), lights, cx)))
+                        .child(
+                            div().flex().flex_1().min_w_0().overflow_hidden().child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .relative()
+                                    .left(px(self.navigation.offset * (width - sidebar)))
+                                    .child(media),
+                            ),
+                        ),
+                );
+            }
             return root
-                .child(self.media_view(panel, window.is_fullscreen(), cx))
+                .child(media)
                 .children(self.format_toolbar(window, cx))
                 .children(self.link_dialog(cx));
         }

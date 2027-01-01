@@ -1452,7 +1452,6 @@ impl Messenger {
                             )
                             .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.busy {
-                                    v.close_drawer(w, cx);
                                     v.show_media(w, cx);
                                 }
                             })),
@@ -2155,6 +2154,40 @@ mod tests {
             );
             w.click("manage-close", cx);
             assert!(view.read(cx).panel == Panel::Chats);
+        });
+    }
+
+    #[test]
+    fn gallery_keeps_the_profile_and_excludes_composer_actions() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let room = crate::view::tests::room();
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.current = Some(room);
+            v.show_media(w, cx);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("latest-media").is_some());
+            assert!(w.try_find("location").is_none());
+            assert!(w.try_find("sidebar-header").is_some());
+            w.press("escape", cx);
+            assert!(view.read(cx).media.is_none());
+            assert_eq!(view.read(cx).info_depth(), 1);
         });
     }
 
