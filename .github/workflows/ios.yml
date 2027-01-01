@@ -32,11 +32,18 @@ jobs:
       - run: rustup target add aarch64-apple-ios-sim
       - run: command -v xcodegen || brew install xcodegen
       - run: ios/prepare.sh
+      - name: Resolve pinned Xcode packages
+        run: >-
+          xcodebuild -resolvePackageDependencies -project ios/Federra.xcodeproj -scheme Federra
+          -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages"
+          -disableAutomaticPackageResolution -skipPackageUpdates
       - name: Boot simulator and wait for readiness
         timeout-minutes: 10
         run: xcrun simctl bootstatus "$SIMULATOR_UDID" -b
       - run: >-
           xcodebuild test -showBuildTimingSummary -project ios/Federra.xcodeproj -scheme Federra
+          -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages"
+          -disableAutomaticPackageResolution -skipPackageUpdates
           -destination "platform=iOS Simulator,id=$SIMULATOR_UDID"
           -parallel-testing-enabled NO
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
