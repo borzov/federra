@@ -4,6 +4,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-01
+
 ### Added
 
 - On desktop and iPhone, open a Matrix Space directly after creation, add chats and subspaces, invite people and manage roles. Leaving a Space keeps your chats.
@@ -298,7 +300,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/borzov/federra/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/borzov/federra/compare/v0.1.9...v0.2.1
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8
