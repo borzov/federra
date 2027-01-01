@@ -649,7 +649,13 @@ pub(crate) mod tests {
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
             assert!(w.try_find(("quick-reply", 1usize)).is_none());
-            assert_eq!(reply_button, w.find(("message-menu", 1usize)).bounds());
+            let selector = w.find(("message-menu", 1usize)).bounds();
+            assert_eq!(reply_button.size, selector.size);
+            assert_eq!(selector.left(), px(10.));
+            assert_eq!(
+                selector.left(),
+                w.find(("message-menu", 0usize)).bounds().left()
+            );
             assert_eq!(before, w.find(("bubble", 1usize)).bounds());
         });
     }
