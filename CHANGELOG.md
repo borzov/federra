@@ -9,6 +9,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - On desktop and iPhone, open a Matrix Space directly after creation, add chats and subspaces, invite people and manage roles. Leaving a Space keeps your chats.
 - Find Spaces in a selected server’s directory and preview Matrix links before joining. Owners can list an open Space on their home server separately.
 
+### Changed
+
+- Browse Spaces in a dedicated section on desktop and iPhone. Choose who can join while creating a Space, start its first chat and return to the updated list. New chats default to Space members where supported.
+
 ### Fixed
 
 - Register the Federra application ID consistently for the Windows process, Start menu shortcut and notifications.

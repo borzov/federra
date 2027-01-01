@@ -1,5 +1,6 @@
 use super::*;
 mod spaces;
+mod workspace;
 use element_native::{Choice, GroupPermissions, Manage, Management};
 use gpui_kit::base::Disableable;
 
@@ -39,7 +40,9 @@ pub(super) struct Manager {
     pending: Option<(Choice, Option<Entity<InputState>>)>,
     extra_fields: Vec<(&'static str, Entity<InputState>)>,
     wait_until: Option<(Manage, std::time::Instant)>,
-    refresh_parent: Option<String>,
+    pub(super) chats_only: bool,
+    pub(super) refresh_parent: Option<String>,
+    workspace: workspace::SpaceView,
     contact_verified: Option<(String, bool)>,
     contact_check: Option<ContactCheck>,
 }
@@ -543,6 +546,9 @@ impl Messenger {
                 if let Some(rooms) = rooms {
                     v.replace_rooms(rooms);
                 }
+                if let Some(card) = &page.space {
+                    v.load_space_cover(card.id.clone(), cx);
+                }
                 if v.manager.merge_page(&route, &page) {
                     cx.notify();
                     return;
@@ -792,6 +798,15 @@ impl Messenger {
                 self.manager.scroll = Default::default();
             }
         }
+        if let Some(id) = self
+            .manager
+            .pages
+            .last()
+            .and_then(|(_, p)| p.space.as_ref())
+            .map(|c| c.id.clone())
+        {
+            self.load_space_cover(id, cx);
+        }
         cx.notify();
     }
 
@@ -1018,6 +1033,89 @@ impl Messenger {
             }))
     }
 
+    fn choose_management(
+        &mut self,
+        i: usize,
+        mut item: Choice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use Manage::*;
+        if self.busy {
+            return;
+        }
+
+        self.manager.workspace.name_required = false;
+        self.manager.space_choice(&mut item, w, cx);
+        self.manager.selected_row = Some(i);
+        if matches!(item.action, Direct { .. })
+            || (item.prompt.is_none() && item.confirmation.is_none())
+        {
+            self.manage(item.action.clone(), String::new(), w, cx);
+        } else {
+            let field = item.prompt.clone().map(|hint| {
+                let input = cx.new(|cx| {
+                    InputState::new(w, cx).placeholder(
+                        if matches!(item.action, Manage::Invite { .. }) {
+                            tr::name_or_user_server().to_string()
+                        } else {
+                            hint
+                        },
+                    )
+                });
+                input.update(cx, |field, cx| {
+                    if let Some((_, page)) = self.manager.pages.last() {
+                        match &item.action {
+                            Manage::SpaceTopic { .. } => {
+                                if let Some(card) = &page.space {
+                                    field.set_value(card.topic.clone(), w, cx);
+                                }
+                            }
+                            Manage::Rename { .. } if page.space.is_some() => {
+                                field.set_value(page.title.clone(), w, cx)
+                            }
+                            Manage::SearchSpaces { query, .. } => {
+                                field.set_value(query.clone(), w, cx)
+                            }
+                            _ => {}
+                        }
+                    }
+                    if item.action == Manage::RenameProfile
+                        && let Some((_, page)) = self.manager.pages.last()
+                        && let Some(name) = page.rows.get(1)
+                        && name.label != tr::no_name_set()
+                    {
+                        field.set_value(name.label.clone(), w, cx);
+                    }
+                    field.focus(w, cx);
+                });
+                if item.confirmation.is_none() {
+                    cx.subscribe_in(&input, w, |view, src, event: &InputEvent, w, cx| {
+                        if matches!(
+                            event,
+                            InputEvent::PressEnter {
+                                shift: false,
+                                secondary: false
+                            }
+                        ) && view.manager.pending.as_ref().is_some_and(|(choice, i)| {
+                            choice.confirmation.is_none() && i.as_ref() == Some(src)
+                        }) {
+                            view.apply_choice(w, cx);
+                        }
+                    })
+                    .detach();
+                }
+                input
+            });
+            if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
+                self.load_invite_contacts(id.clone(), input.clone(), w, cx);
+            }
+            self.manager.push();
+            self.manager.pending = Some((item.clone(), field));
+            cx.notify();
+        }
+    }
+
     fn apply_choice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some((item, input)) = &self.manager.pending {
             let text = input
@@ -1031,6 +1129,16 @@ impl Messenger {
                     Manage::SearchSpaces { .. } | Manage::SpaceTopic { .. }
                 )
             {
+                if matches!(
+                    item.action,
+                    Manage::NewSpace { .. } | Manage::NewChat { .. }
+                ) && let Some(input) = input
+                {
+                    self.manager.workspace.name_required = true;
+                    self.manager.scroll.set_offset(Default::default());
+                    input.update(cx, |field, cx| field.focus(w, cx));
+                    cx.notify();
+                }
                 return;
             }
             let text = if matches!(item.action, Manage::Invite { .. }) {
@@ -1823,85 +1931,7 @@ impl Messenger {
                 )
                 .test_support()
                 .on_click(cx.listener(move |v, _, w, cx| {
-                    if v.busy {
-                        return;
-                    }
-                    let mut item = item.clone();
-                    v.manager.space_choice(&mut item, w, cx);
-                    v.manager.selected_row = Some(i);
-                    if matches!(item.action, Direct { .. })
-                        || (item.prompt.is_none() && item.confirmation.is_none())
-                    {
-                        v.manage(item.action.clone(), String::new(), w, cx);
-                    } else {
-                        let field = item.prompt.clone().map(|hint| {
-                            let input = cx.new(|cx| {
-                                InputState::new(w, cx).placeholder(
-                                    if matches!(item.action, Manage::Invite { .. }) {
-                                        tr::name_or_user_server().to_string()
-                                    } else {
-                                        hint
-                                    },
-                                )
-                            });
-                            input.update(cx, |field, cx| {
-                                if let Some((_, page)) = v.manager.pages.last() {
-                                    match &item.action {
-                                        Manage::SpaceTopic { .. } => {
-                                            if let Some(card) = &page.space {
-                                                field.set_value(card.topic.clone(), w, cx);
-                                            }
-                                        }
-                                        Manage::Rename { .. } if page.space.is_some() => {
-                                            field.set_value(page.title.clone(), w, cx)
-                                        }
-                                        Manage::SearchSpaces { query, .. } => {
-                                            field.set_value(query.clone(), w, cx)
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if item.action == Manage::RenameProfile
-                                    && let Some((_, page)) = v.manager.pages.last()
-                                    && let Some(name) = page.rows.get(1)
-                                    && name.label != tr::no_name_set()
-                                {
-                                    field.set_value(name.label.clone(), w, cx);
-                                }
-                                field.focus(w, cx);
-                            });
-                            if item.confirmation.is_none() {
-                                cx.subscribe_in(
-                                    &input,
-                                    w,
-                                    |view, src, event: &InputEvent, w, cx| {
-                                        if matches!(
-                                            event,
-                                            InputEvent::PressEnter {
-                                                shift: false,
-                                                secondary: false
-                                            }
-                                        ) && view
-                                            .manager
-                                            .pending
-                                            .as_ref()
-                                            .is_some_and(|(_, i)| i.as_ref() == Some(src))
-                                        {
-                                            view.apply_choice(w, cx);
-                                        }
-                                    },
-                                )
-                                .detach();
-                            }
-                            input
-                        });
-                        if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
-                            v.load_invite_contacts(id.clone(), input.clone(), w, cx);
-                        }
-                        v.manager.push();
-                        v.manager.pending = Some((item.clone(), field));
-                        cx.notify();
-                    }
+                    v.choose_management(i, item.clone(), w, cx);
                 }));
             if page
                 .space

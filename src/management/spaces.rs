@@ -47,14 +47,17 @@ impl Manager {
                 alias,
                 ..
             } => {
-                extra(tr::description(), topic);
+                extra(tr::spaces_about(), topic);
+                extra("club", alias);
                 if *public {
                     item.confirmation = Some(tr::create_a_space_anyone_can_join().into());
-                    extra(tr::address(), alias);
                 }
-                Some(tr::space_name_prompt().into())
+                Some(tr::spaces_example().into())
             }
-            NewChat { .. } => Some(tr::group_name().into()),
+            NewChat { access, .. } => {
+                self.workspace.restricted = access == "restricted";
+                Some(tr::spaces_chat_example().into())
+            }
             SearchSpaces {
                 server, next: None, ..
             } => {
@@ -74,12 +77,27 @@ impl Manager {
                 .unwrap_or_default()
         };
         match &mut action {
-            Manage::NewSpace { topic, alias, .. } => {
+            Manage::NewSpace {
+                topic,
+                alias,
+                public,
+                ..
+            } => {
                 *topic = extra(0);
-                *alias = extra(1);
+                *alias = if *public { extra(1) } else { String::new() };
             }
             Manage::SearchSpaces { query, server, .. } => {
-                *query = text.trim().to_string();
+                let value = text.trim();
+                if let Some(link) = Manage::preview_link(value) {
+                    return link;
+                }
+                if value.starts_with(['#', '!']) {
+                    return Manage::PreviewSpace {
+                        address: value.into(),
+                        via: vec![],
+                    };
+                }
+                *query = value.to_string();
                 *server = extra(0);
             }
             Manage::PreviewSpace { address, .. } => *address = text.trim().to_string(),
@@ -245,8 +263,11 @@ impl Messenger {
         }
         if let Some(manager) = self.space_return.take() {
             self.manager = manager;
+            self.manager.chats_only = false;
             self.panel = Panel::Manage;
-            if let Some((_, focus)) = &self.manager.restored_row {
+            if let Some((_, Some(field))) = &self.manager.pending {
+                field.read(cx).focus_handle(cx).focus(w, cx);
+            } else if let Some((_, focus)) = &self.manager.restored_row {
                 focus.focus(w, cx);
             } else {
                 self.drawer_focus.focus(w, cx);
@@ -647,6 +668,8 @@ mod tests {
             next,
         };
         let result = |id: &str| SpaceItem {
+            title: id.into(),
+            member_count: 0,
             id: id.into(),
             via: vec!["example.org".into()],
             is_space: true,
@@ -722,7 +745,13 @@ mod tests {
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
-            w.click(("manage", 0usize), cx);
+            w.click("space-create", cx);
+            w.render_frame(cx);
+            assert!(matches!(
+                view.read(cx).manager.pending.as_ref().unwrap().0.action,
+                Manage::NewSpace { public: false, .. }
+            ));
+            w.click(("space-rule", 1usize), cx);
             w.render_frame(cx);
             let manager = &view.read(cx).manager;
             assert_eq!(manager.extra_fields.len(), 2);

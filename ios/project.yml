@@ -37,6 +37,7 @@ targets:
       - AccountDeletion.swift
       - OrganizationView.swift
       - SpaceNavigation.swift
+      - Spaces.swift
       - Notifications.swift
       - MediaView.swift
       - UploadView.swift
@@ -89,6 +90,9 @@ targets:
     sources:
       - Tests
       - localization.json
+      - ../prototype/img/peak.jpg
+      - ../prototype/img/pine.jpg
+      - ../prototype/img/44.jpg
     dependencies:
       - target: Federra
     settings:

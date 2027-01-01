@@ -1303,52 +1303,25 @@ impl Messenger {
                             )),
                         ),
                     )
-                    .when(self.rooms.iter().any(|c| c.space && !c.invited), |d| {
-                        d.child(
-                            div().id("space-list").overflow_x_scroll().child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py_1()
-                                    .child(
-                                        Button::new("all-spaces")
-                                            .compact()
-                                            .ghost()
-                                            .label(tr::spaces())
-                                            .on_click(cx.listener(|v, _, w, cx| {
-                                                v.manage(
-                                                    element_native::Manage::Spaces,
-                                                    String::new(),
-                                                    w,
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                    .children(
-                                        self.rooms.iter().filter(|r| r.space && !r.invited).map(
-                                            |r| {
-                                                let id = r.id.clone();
-                                                Button::new(format!("space-{}", r.id))
-                                                    .compact()
-                                                    .label(r.title.clone())
-                                                    .on_click(cx.listener(move |v, _, w, cx| {
-                                                        v.manage(
-                                                            element_native::Manage::SpaceCard {
-                                                                id: id.clone(),
-                                                            },
-                                                            String::new(),
-                                                            w,
-                                                            cx,
-                                                        )
-                                                    }))
-                                            },
-                                        ),
-                                    ),
-                            ),
-                        )
-                    })
+                    .child(
+                        div().px_2().py_1().child(
+                            Button::new("all-spaces")
+                                .ghost()
+                                .label(tr::spaces())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    if v.space_return.is_some() {
+                                        v.return_to_space(w, cx);
+                                    } else {
+                                        v.manage(
+                                            element_native::Manage::Spaces,
+                                            String::new(),
+                                            w,
+                                            cx,
+                                        )
+                                    }
+                                })),
+                        ),
+                    )
                     .when_some(empty, |d, message| {
                         d.child(
                             div()
@@ -3024,6 +2997,28 @@ impl Messenger {
                         }
                     }),
             )
+            .when(
+                self.space_return
+                    .as_ref()
+                    .is_some_and(|m| m.refresh_parent.is_some())
+                    && self.posts.is_empty()
+                    && self.pending.is_empty()
+                    && !self.loading_history,
+                |d| {
+                    d.child(
+                        div().flex().justify_center().pb_6().child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_full()
+                                .bg(rgba(0x38585aaf))
+                                .text_color(rgb(0xffffff))
+                                .text_sm()
+                                .child(tr::spaces_created_chat()),
+                        ),
+                    )
+                },
+            )
             .when_some(
                 self.reaction_target
                     .as_ref()
@@ -3661,6 +3656,11 @@ impl Render for Messenger {
                     )
                 },
             );
+        if self.show_space_workspace() && !restoring && self.media.is_none() {
+            return root
+                .child(self.space_workspace(window, cx))
+                .children(self.profile_picker(cx));
+        }
         if self.in_settings && drawer {
             return root.child(self.drawer(true, false, window, cx));
         }
@@ -3796,7 +3796,15 @@ impl Render for Messenger {
                 .child(self.appearance.wallpaper(window.viewport_size()))
                 .overflow_hidden()
                 .when(!compact || list_only || navigation > 0., |d| {
-                    let list = self.sidebar(px(if compact { width } else { sidebar }), lights, cx);
+                    let list = if !compact
+                        && self.space_return.as_ref().is_some_and(|m| !m.chats_only)
+                        && !drawer
+                    {
+                        self.space_sidebar(true, false, cx).into_any_element()
+                    } else {
+                        self.sidebar(px(if compact { width } else { sidebar }), lights, cx)
+                            .into_any_element()
+                    };
                     if compact && !list_only {
                         d.child(
                             div()

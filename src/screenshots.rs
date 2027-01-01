@@ -150,12 +150,19 @@ pub(super) fn run() {
         gpui_kit::init(cx);
         component::set_locale(element_native::desktop_language());
         let performance = std::env::args().nth(1).as_deref() == Some("--performance");
-        let (height, options) = if performance {
+        let spaces = std::env::var_os("FEDERRA_SPACE_SHOTS").map(std::path::PathBuf::from);
+        let (height, options) = if spaces.is_some() {
+            (795., window_size::Kind::Main.options(cx))
+        } else if performance {
             (760., WindowOptions::default())
         } else {
             (920., window_size::Kind::Main.options(cx))
         };
-        let bounds = Bounds::centered(None, size(px(1190.), px(height)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(px(if spaces.is_some() { 1110. } else { 1190. }), px(height)),
+            cx,
+        );
         gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -165,6 +172,98 @@ pub(super) fn run() {
             move |window, cx| {
                 cx.new(|cx| {
                     let mut view = Messenger::new(window, cx);
+                    if let Some(dir) = spaces {
+                        assert!(dir.is_absolute() && dir.is_dir());
+                        view.appearance.preview(false, window, cx);
+                        view.space_sample("list", window, cx);
+                        cx.spawn_in(window, async move |this, cx| {
+                            for scene in [
+                                "list",
+                                "create",
+                                "open",
+                                "open-bottom",
+                                "empty",
+                                "newchat",
+                                "back-empty",
+                                "chat",
+                                "return",
+                                "home",
+                                "hidden",
+                                "member",
+                            ] {
+                                // Only the server responses and independent sample cards are fixtures.
+                                if matches!(scene, "empty" | "chat" | "home" | "hidden" | "member")
+                                {
+                                    this.update_in(cx, |v, w, cx| {
+                                        v.space_sample(scene, w, cx);
+                                        cx.notify();
+                                    })
+                                    .unwrap();
+                                }
+                                cx.update(|w, cx| {
+                                    w.render_frame(cx);
+                                    match scene {
+                                        "create" => {
+                                            w.click("space-create", cx);
+                                        }
+                                        "open" => {
+                                            w.click(("space-rule", 1usize), cx);
+                                        }
+                                        "open-bottom" => {
+                                            w.hover("space-detail", cx);
+                                            w.scroll(
+                                                "space-detail",
+                                                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                                                    px(0.),
+                                                    px(-900.),
+                                                )),
+                                                cx,
+                                            );
+                                        }
+                                        "newchat" => {
+                                            w.click(("manage", 1usize), cx);
+                                        }
+                                        "back-empty" | "return" => {
+                                            w.press("escape", cx);
+                                        }
+                                        _ => {}
+                                    }
+                                    w.render_frame(cx);
+                                    match scene {
+                                        "create" | "open" => {
+                                            assert!(w.try_find(("space-rule", 1usize)).is_some())
+                                        }
+                                        "empty" | "back-empty" => {
+                                            assert!(w.try_find("empty-space").is_some())
+                                        }
+                                        "newchat" => assert!(w.try_find("apply").is_some()),
+                                        "return" => assert!(
+                                            w.try_find("timeline").is_none()
+                                                && w.try_find(("manage", 0usize)).is_some()
+                                        ),
+                                        _ => {}
+                                    }
+                                    // Present the frame to the native window as well as the snapshot.
+                                    w.refresh();
+                                })
+                                .unwrap();
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(400))
+                                    .await;
+                                cx.update(|w, cx| {
+                                    w.render_frame(cx);
+                                    w.render_to_image()
+                                        .unwrap()
+                                        .save(dir.join(format!("{scene}.png")))
+                                        .unwrap();
+                                })
+                                .unwrap();
+                            }
+                            cx.update(|_, cx| cx.quit()).unwrap();
+                        })
+                        .detach();
+                        return view;
+                    }
                     populate(&mut view, cx);
                     if performance {
                         let mut rooms = std::mem::take(&mut view.rooms);

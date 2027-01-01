@@ -13,7 +13,7 @@ private final class PreviewFeed: SyncFeed, @unchecked Sendable {
     }
 }
 
-private final class PreviewAccount: Session, @unchecked Sendable {
+private class PreviewAccount: Session, @unchecked Sendable {
     override func syncFeed() -> SyncFeed { PreviewFeed(noHandle: .init()) }
     override func roomTrust(roomId: String) throws -> RoomTrust {
         RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Проверены не все устройства")
@@ -41,10 +41,10 @@ private final class PreviewAccount: Session, @unchecked Sendable {
             let card = SpaceCard(id: id, address: "#hiking:example.org", topic: "Маршруты, встречи и фото из походов",
                                  access: "public", membership: "join", link: "https://matrix.to/#/#hiking:example.org",
                                  isSpace: true, canEdit: true, canInvite: true, canPublish: true, syncing: false,
-                                 listed: false, via: ["example.org"])
+                                 listed: false, via: ["example.org"], isEmpty: false)
             return Management(space: card, title: "Горный клуб", rows: [
                 row("Планы на выходные", .spaceItem(id: "!plans:example.org", via: card.via, isSpace: false,
-                                                     access: "restricted", membership: "join")),
+                                                     access: "restricted", membership: "join", title: "Планы на выходные", memberCount: 1)),
                 row("Создать чат", .newChat(parent: id, access: "invite")),
                 row("Добавить существующий", .candidates(id: id)),
                 row("Подпространство", .subspaces(id: id)),
@@ -110,6 +110,98 @@ private final class PreviewAccount: Session, @unchecked Sendable {
     }
 }
 
+@MainActor @Observable
+private final class SpaceTestNavigation {
+    var path: [SpaceRoute] = [.home]
+}
+
+// A retained navigation destination need not receive another onAppear after a pop.
+private struct SpaceScreenMarker: UIViewRepresentable {
+    final class Marker: UIView { var route: SpaceRoute? }
+    let route: SpaceRoute
+
+    func makeUIView(context: Context) -> Marker { Marker() }
+    func updateUIView(_ view: Marker, context: Context) { view.route = route }
+
+    @MainActor static func visible(in view: UIView, window: UIWindow) -> SpaceRoute? {
+        guard view.window === window, !view.isHidden, view.alpha > 0 else { return nil }
+        if let marker = view as? Marker, window.bounds.intersects(marker.convert(marker.bounds, to: window)) {
+            return marker.route
+        }
+        for child in view.subviews.reversed() {
+            if let route = visible(in: child, window: window) { return route }
+        }
+        return nil
+    }
+}
+
+private final class SpaceSamples: PreviewAccount, @unchecked Sendable {
+    func photo(_ name: String) throws -> Data {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: name, withExtension: "jpg"))
+        return try Data(contentsOf: url)
+    }
+
+    override func spaceInfo(id: String) -> SpaceInfo? {
+        let sizes: [String: UInt64] = ["club": 128, "member": 129, "hikes": 35, "studio": 9, "reading": 54, "empty": 1]
+        return SpaceInfo(access: id == "studio" ? "invite" : "public", memberCount: id == "studio" && viewingHidden ? 10 : sizes[id] ?? 0,
+                         hasAvatar: ["club", "member", "hikes"].contains(id))
+    }
+
+    override func spaceCover(id: String) throws -> Data { try photo(id == "hikes" ? "pine" : "peak") }
+    override func portrait(room: String, user: String?, request: Transfer) throws -> Data {
+        guard spaceInfo(id: room)?.hasAvatar == true else { throw ChatError.Attachment }
+        return try spaceCover(id: room)
+    }
+
+    var created = false
+    var viewingHidden = false
+    let initialRead = XCTestExpectation(description: "Created space opened by ID")
+    let returnRead = XCTestExpectation(description: "Parent reloaded after creating a chat")
+    override func manage(action: Manage, input: String) throws -> Management {
+        guard case .spaceCard(let id) = action else { throw ChatError.Address }
+        let owner = id == "club" || id == "empty"
+        let info = try XCTUnwrap(spaceInfo(id: id))
+        let title = id == "studio" ? "Дизайн-студия" : id == "empty" ? "Клуб путешествий" : "Горный клуб"
+        let topic = id == "studio" ? "Референсы и обсуждение макетов." : id == "empty" ? "Ищем компанию для новых поездок." :
+            "Планируем походы, делимся маршрутами и собираем группы на выходные."
+        let card = SpaceCard(id: id, address: "#mountains:example.org", topic: topic, access: info.access,
+                             membership: "join", link: "https://matrix.to/#/#mountains:example.org", isSpace: true,
+                             canEdit: owner, canInvite: owner, canPublish: owner, syncing: false, listed: id != "empty",
+                             via: ["example.org"], isEmpty: id == "empty" && !created)
+        var rows: [Choice] = []
+        func add(_ action: Manage, _ name: String) {
+            rows.append(Choice(member: nil, label: name, action: action, prompt: nil, confirmation: nil))
+        }
+        func child(_ key: String, _ name: String, _ access: String, _ joined: Bool) {
+            add(.spaceItem(id: key, via: card.via, isSpace: key == "hikes", access: access,
+                           membership: joined ? "join" : "leave", title: name, memberCount: key == "hikes" ? 35 : 1), name)
+        }
+        add(.members(id: id), "Участники")
+        if owner {
+            add(.invite(id: id), "Пригласить")
+            add(.publishSpace(id: id, listed: id == "empty"), "Каталог")
+            add(.newChat(parent: id, access: "restricted"), "Создать чат")
+            add(.candidates(id: id), "Добавить существующий")
+            add(.subspaces(id: id), "Подпространство")
+        }
+        if id == "club" || id == "member" {
+            child("news", "Объявления", "restricted", owner)
+            child("lobby", "Общий чат", "public", owner)
+            child("gear", "Снаряжение", "restricted", false)
+            child("hikes", "Походы выходного дня", "public", owner)
+        }
+        if id == "empty" && !created { initialRead.fulfill() }
+        if id == "empty" && created {
+            child("meeting", "Встречи", "restricted", true)
+            returnRead.fulfill()
+        }
+        if id == "long" {
+            for index in 0..<40 { child("chat-\(index)", "Чат \(index)", "public", true) }
+        }
+        return Management(space: card, title: title, rows: rows)
+    }
+}
+
 private final class PreviewTransfer: Transfer, @unchecked Sendable {
     override func cancel() {}
     override func previewTile(session: Session, id: String, eventId: String) throws -> Data {
@@ -122,6 +214,7 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
     let earlier = XCTestExpectation(description: "Load another page when the conversation does not fill the screen")
     var direct = false
     var failPeople = false
+    var empty = false
     override func galleryPage(before: String?, filter: GalleryFilter?) throws -> [Post] {
         guard filter == .visual else { return [] }
         let page = try loadAnchored(older: false, anchor: nil)
@@ -163,10 +256,10 @@ private final class PreviewHistory: Timeline, @unchecked Sendable {
                  replyTo: index == lines.count - 2 ? (direct ? "5" : "4") : nil, threadRoot: nil, threadReplies: 0,
                  threadUnread: 0, mentionsMe: false, spans: [], poll: nil)
         }
-        let people = RoomPeople(readers: [], activity: [], names: ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
-                                joined: direct ? 2 : 12, directPeer: direct ? "a" : nil, online: 3,
-                                trust: RoomTrust(shield: .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
-        return History(people: people, posts: posts, firstUnread: nil, callEnd: nil, pending: [], hasOlder: !older, canPin: false,
+        let people = RoomPeople(readers: [], activity: [], names: empty ? [:] : ["a": "Анна Лебедева", "b": "Илья Орлов", "@user2:example.org": "Лиза Ветрова"],
+                                joined: empty ? 1 : direct ? 2 : 12, directPeer: direct ? "a" : nil, online: empty ? 1 : 3,
+                                trust: RoomTrust(shield: empty ? .unencrypted : .incomplete, unsignedUsers: [], detail: "Test"), sendHelp: nil)
+        return History(people: people, posts: empty ? [] : posts, firstUnread: nil, callEnd: nil, pending: [], hasOlder: !empty && !older, canPin: false,
                        pinCount: 0, pinnedIds: [], pinnedPosts: [], pinnedRemote: [])
     }
 }
@@ -291,6 +384,131 @@ final class ConversationPresentationTests: XCTestCase {
             post.protection = .plain
             XCTAssertEqual(withInfo, height(post), accuracy: 0.5)
         }
+    }
+
+    @MainActor
+    func testSpacesStageOne() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let previous = scene.keyWindow
+        defer { window.isHidden = true; previous?.makeKey() }
+        window.overrideUserInterfaceStyle = .light
+        let session = SpaceSamples(noHandle: .init())
+        let profile = ProfilePhoto(name: "Анна Белова", photo: try session.photo("44"))
+        func room(_ id: String, _ name: String, space: Bool = true, preview: String? = nil) -> Chat {
+            Chat(id: id, title: name, unread: 0, markedUnread: false, mentioned: false, invited: id == "camp",
+                 encrypted: false, direct: false, favourite: false, archived: false, folders: [], space: space,
+                 alerts: .default, topic: nil, preview: preview, latestEvent: nil, latest: 0)
+        }
+        let meeting = room("meeting", "Встречи", space: false)
+        let rooms = [room("club", "Горный клуб"), room("hikes", "Походы выходного дня"), room("studio", "Дизайн-студия"),
+                     room("reading", "Книжный клуб"), room("camp", "Летний лагерь"),
+                     room("news", "Объявления", space: false, preview: "Встреча в субботу у вокзала в 08:30"),
+                     room("lobby", "Общий чат", space: false, preview: "Кто идёт на перевал в выходные?"), meeting]
+        let history = PreviewHistory(noHandle: .init())
+        history.empty = true
+        @Bindable var navigation = SpaceTestNavigation()
+        let view = NavigationStack(path: $navigation.path) {
+            Color.clear.navigationTitle("Чаты").navigationDestination(for: SpaceRoute.self) { target in
+                Group {
+                    if case .chat(let chat, let created) = target {
+                        Conversation(notifications: Notifications(), privacy: ChatPrivacy(tag: nil), foreground: false,
+                                     activeRoom: .constant(chat), session: session, room: chat, rooms: rooms, online: true,
+                                     revision: 1, organization: .constant(nil), draft: .constant(Draft()), timeline: history, newlyCreated: created)
+                    } else {
+                        SpacesScreen(session: session, route: target, path: $navigation.path,
+                                     rooms: target == .card("member") ? [] : rooms, profile: profile, active: true,
+                                     account: {}, manage: { _ in XCTFail("Unexpected management action") })
+                    }
+                }
+                .background { SpaceScreenMarker(route: target).allowsHitTesting(false) }
+                .id(target)
+            }
+        }.environment(DraftWrites()).environmentObject(Calls()).environmentObject(AppLock()).environmentObject(VoicePlayback())
+            .environment(\.mediaTransfer, PreviewTransfer(noHandle: .init())).environment(\.locale, Locale(identifier: "ru_RU"))
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.frame = bounds
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        var frame = 0
+        func capture(_ name: String?, record: Bool = true) async throws {
+            // Only the fixture window is recorded, never the simulator desktop or keyboard.
+            if record {
+                for _ in 0..<14 {
+                    try await Task.sleep(for: .milliseconds(55))
+                    let image = renderer.image { _ in window.drawHierarchy(in: bounds, afterScreenUpdates: false) }
+                    let attachment = XCTAttachment(image: image, quality: .medium)
+                    attachment.name = String(format: "frame-%04d", frame)
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                    frame += 1
+                }
+            } else { try await Task.sleep(for: .milliseconds(750)) }
+            let visible = try XCTUnwrap(SpaceScreenMarker.visible(in: host.view, window: window))
+            XCTAssertEqual(visible, navigation.path.last)
+            guard let name else { return }
+            let image = renderer.image { _ in
+                XCTAssertTrue(window.drawHierarchy(in: bounds, afterScreenUpdates: true))
+            }
+            XCTAssertEqual(window.bounds.size, bounds.size)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "ios-" + name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func enter(_ route: SpaceRoute) { withAnimation { navigation.path.enter(route) } }
+        func back() { withAnimation { _ = navigation.path.popLast() } }
+        try await Task.sleep(for: .milliseconds(400))
+        try await capture("list")
+        enter(.card("club"))
+        try await capture("home")
+        back()
+        try await capture(nil)
+        enter(.create(.newSpace(parent: nil, public: false, topic: "", alias: "")))
+        try await capture("create")
+        enter(.create(.newSpace(parent: nil, public: true, topic: "", alias: "")))
+        try await capture("open")
+        enter(.card("empty"))
+        try await capture("empty")
+        await fulfillment(of: [session.initialRead], timeout: 2)
+        enter(.create(.newChat(parent: "empty", access: "restricted")))
+        try await capture("newchat")
+        enter(.chat(meeting, created: true))
+        try await capture("chat")
+        session.created = true
+        back()
+        XCTAssertEqual(navigation.path, [.home, .card("empty")])
+        try await capture("return")
+        await fulfillment(of: [session.returnRead], timeout: 2)
+        back()
+        try await capture(nil)
+        XCTAssertEqual(navigation.path, [.home])
+
+        enter(.card("member"))
+        try await capture("member", record: false)
+        session.viewingHidden = true
+        enter(.card("studio"))
+        try await capture("hidden", record: false)
+
+        func longList(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > 2000 { return scroll }
+            return view.subviews.lazy.compactMap(longList).first
+        }
+        enter(.card("long"))
+        try await capture(nil, record: false)
+        let scroll = try XCTUnwrap(longList(host.view))
+        scroll.contentOffset.y = 831
+        try await Task.sleep(for: .milliseconds(200))
+        enter(.chat(meeting))
+        try await capture(nil, record: false)
+        back()
+        try await capture(nil, record: false)
+        let restored = try XCTUnwrap(longList(host.view))
+        XCTAssertEqual(restored.contentOffset.y, 831, accuracy: 1)
     }
 
     @MainActor

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct OrganizationSelection: Identifiable {
     let action: Manage
     var people: RoomPeople?
+    var initial: Choice?
     var history: [OrganizationPage] = []
     var id: Manage { action }
 }
@@ -24,7 +25,7 @@ private extension Manage {
         case .previewSpace: "link"
         case .newChat: "plus.bubble"
         case .candidates: "link.badge.plus"
-        case .spaceItem(_, _, false, _, _): "bubble.left"
+        case .spaceItem(_, _, false, _, _, _, _): "bubble.left"
         case .publishSpace: "globe"
         case .spaceTopic: "text.alignleft"
         case .spaceJoin: "person.badge.plus"
@@ -55,6 +56,7 @@ struct OrganizationView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     var history: [OrganizationPage] = []
+    var initial: Choice?
     var spaceActive = true
     var openSpaceChat: ((String, [OrganizationPage]) -> SpaceChatOpen)?
     @State private var deferredOpen: Manage?
@@ -92,7 +94,8 @@ struct OrganizationView: View {
             visible = true
             if pages.isEmpty {
                 pages = history
-                if pages.isEmpty { run(start) }
+                if let initial { choose(initial) }
+                else if pages.isEmpty { run(start) }
                 else { refreshCard() }
             }
         }
@@ -118,6 +121,7 @@ struct OrganizationView: View {
     private func back() {
         guard !busy else { return }
         deferredOpen = nil
+        if pending != nil && pages.isEmpty { dismiss(); return }
         if pending == nil && pages.count > 1 { pages.removeLast() }
         pending = nil
         error = nil
@@ -451,6 +455,10 @@ struct OrganizationView: View {
                     displayName = page.rows.filter { $0.action == .info }.dropFirst().first?.label ?? ""
                 }
                 guard visible else { return }
+                if let initial, page.rows.isEmpty || page.space != nil && !initial.action.spaceForm {
+                    dismiss()
+                    return
+                }
                 if case .leave(let id) = action, pages.last?.page.space?.id == id {
                     pages.removeAll()
                     run(.spaces)
@@ -520,7 +528,7 @@ struct OrganizationView: View {
             retry = nil
             return
         }
-        if pages.isEmpty && retry == nil { retry = start }
+        if pages.isEmpty && retry == nil && initial == nil { retry = start }
         else if pending == nil && retry == nil { retry = action.spaceRead }
     }
 

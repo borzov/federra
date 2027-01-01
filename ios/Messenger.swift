@@ -240,6 +240,7 @@ struct Inbox: View {
     @State private var showSearch = false
     @State private var invitation: Chat?
     @State private var selected: Chat?
+    @State private var spacePath: [SpaceRoute] = []
     @State private var spaceReturn: OrganizationSelection?
     @State private var showAccount = false
     @State private var showProfiles = false
@@ -290,7 +291,7 @@ struct Inbox: View {
                     }
                 }
                 TabView(selection: $showAccount) {
-                    NavigationStack { AccountContent(account: activeAccount, content: chats) }
+                    NavigationStack(path: $spacePath) { AccountContent(account: activeAccount, content: chats) }
                         .safeAreaInset(edge: .bottom) { statusMessages }
                         .background(AccountTabHold { if !busy && !lock.locked { showProfiles = true } })
                         .tabItem { Label("Чаты", systemImage: "bubble.left.and.bubble.right") }.tag(false)
@@ -406,7 +407,7 @@ struct Inbox: View {
                             OrganizationView(session: session, start: item.action, openChat: openManagedChat, accounts: {
                                 accountsAfterProfile = true
                                 organization = nil
-                            }, history: item.history, spaceActive: sceneActive && !lock.locked, openSpaceChat: { id, history in
+                            }, history: item.history, initial: item.initial, spaceActive: sceneActive && !lock.locked, openSpaceChat: { id, history in
                                 let chat = rooms.first { $0.id == id && !$0.invited && !$0.space }
                                 let result = SpaceChatOpen.resolve(id: id, from: session, current: self.session,
                                                                    visible: organization?.id == item.id && connection != .expired,
@@ -449,7 +450,7 @@ struct Inbox: View {
                             filter.reset()
                             guard let target else { return }
                             if invitation?.space == true, invitation?.id == target {
-                                organization = OrganizationSelection(action: .spaceCard(id: target))
+                                spacePath = [.home, .card(target)]
                                 return
                             }
                             guard let room = chats.first(where: { $0.id == target && !$0.invited }) else {
@@ -457,7 +458,7 @@ struct Inbox: View {
                                 return
                             }
                             if room.space {
-                                organization = OrganizationSelection(action: .room(id: room.id))
+                                spacePath = [.home, .card(room.id)]
                             } else {
                                 notifications.target = event.map { NoticeRoute(room: room.id, tag: nil, event: $0) }
                                 selected = room
@@ -599,6 +600,7 @@ struct Inbox: View {
                 showRecovery = false
                 notifications.reset()
                 spaceReturn = nil
+                spacePath.removeAll()
                 selected = nil
                 invitation = nil
                 showAccount = false
@@ -609,7 +611,8 @@ struct Inbox: View {
                 failure = nil
             }
             if state != .expired {
-                notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id)
+                let spaceRoom: String? = if case .chat(let room, _) = spacePath.last { room.id } else { nil }
+                notifications.present(feed, protected: lock.locked || phase != .active, activeRoom: showAccount || showStart ? nil : selected?.id ?? spaceRoom)
                 await refresh(session)
             }
         }
@@ -897,6 +900,24 @@ struct Inbox: View {
         } else { failure = String(localized: "Дождитесь синхронизации чата.") }
     }
 
+    private func conversation(_ session: Session, _ room: Chat, generation: Int, active: Binding<Chat?>, created: Bool = false) -> some View {
+        Conversation(notifications: notifications, privacy: privacy,
+                     foreground: !showAccount && !showRecovery && !showStart && !showSearch && incoming == nil, activeRoom: active,
+                     session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
+            get: { activeAccount.matches(session, generation: generation) ? drafts[room.id] ?? emptyDraft : emptyDraft },
+            set: { value in
+                guard activeAccount.matches(session, generation: generation), !writes.frozen else { return }
+                drafts[room.id] = value
+                do {
+                    try session.saveDraftRich(id: room.id, text: value.text, reply: value.reply, html: value.document.draftHtml())
+                    writes.observe(session)
+                } catch { failure = String(localized: "Не удалось сохранить черновик.") }
+            }
+        ), newlyCreated: created)
+        .id(room.id)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
     private func chats(_ session: Session) -> some View {
         let visible = filter.visibleRooms(rooms)
         let generation = activeAccount.generation
@@ -908,9 +929,10 @@ struct Inbox: View {
             }.padding(.leading).padding(.trailing, 8)
             HStack(spacing: 0) {
                 ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
-                Button("Пространства", systemImage: "square.grid.2x2") {
-                    organization = OrganizationSelection(action: .spaces)
-                }.labelStyle(.iconOnly).frame(width: 44, height: 44)
+                Button { spacePath = [.home] } label: {
+                    Label("Пространства", systemImage: "square.grid.2x2")
+                        .font(.subheadline.weight(.medium)).fixedSize().frame(minHeight: 44)
+                }
                 Button("Папки, архив и пространства", systemImage: "folder") {
                     organization = OrganizationSelection(action: .home)
                 }.labelStyle(.iconOnly).frame(width: 44, height: 44).padding(.trailing, 8)
@@ -959,21 +981,21 @@ struct Inbox: View {
             // SwiftUI can keep the destination closure after a pop and hold the device lock.
             .navigationDestination(item: $selected) { [weak session] room in
                 if let session {
-                    Conversation(notifications: notifications, privacy: privacy,
-                                 foreground: !showAccount && !showRecovery && !showStart && !showSearch && incoming == nil, activeRoom: $selected,
-                                 session: session, room: room, rooms: rooms, online: connection == .online, revision: revision, organization: $organization, draft: Binding(
-                        get: { activeAccount.matches(session, generation: generation) ? drafts[room.id] ?? emptyDraft : emptyDraft },
-                        set: { value in
-                            guard activeAccount.matches(session, generation: generation), !writes.frozen else { return }
-                            drafts[room.id] = value
-                            do {
-                                try session.saveDraftRich(id: room.id, text: value.text, reply: value.reply, html: value.document.draftHtml())
-                                writes.observe(session)
-                            } catch { failure = String(localized: "Не удалось сохранить черновик.") }
+                    conversation(session, room, generation: generation, active: $selected)
+                }
+            }
+            .navigationDestination(for: SpaceRoute.self) { [weak session] route in
+                if let session {
+                    Group {
+                        if case .chat(let room, let created) = route {
+                            conversation(session, room, generation: generation, active: .constant(spacePath.last == route ? room : nil), created: created)
+                        } else {
+                            SpacesScreen(session: session, route: route, path: $spacePath, rooms: rooms,
+                                         profile: profiles[session.accountSlot()], active: sceneActive && !lock.locked && organization == nil && selected == nil && !showAccount
+                                            && !showProfiles && activeAccount.matches(session, generation: generation),
+                                         account: { showProfiles = true }, manage: { organization = $0 })
                         }
-                    ))
-                    .id(room.id)
-                    .toolbar(.hidden, for: .tabBar)
+                    }.id(route)
                 }
             }
             .toolbar {
@@ -1303,7 +1325,8 @@ struct Inbox: View {
         filter.reset()
         if room.space {
             notifications.target = nil
-            organization = OrganizationSelection(action: .room(id: room.id))
+            selected = nil
+            spacePath = [.home, .card(room.id)]
         } else { selected = room }
     }
 
@@ -1412,6 +1435,7 @@ struct Inbox: View {
         do {
             let chats = try await Task.detached { try client.cachedChats() }.value
             guard session === client, connection != .expired, revision == requested else { return }
+            spacePath.reconcile(previous: rooms, current: chats)
             rooms = chats
             if let selected, !chats.contains(where: { $0.id == selected.id && !$0.invited }) {
                 self.selected = nil
@@ -1487,6 +1511,7 @@ struct Inbox: View {
         privacy = ChatPrivacy(tag: nil)
         organization = nil
         spaceReturn = nil
+        spacePath.removeAll()
         notifications.reset(keepRegistration: keepRegistration)
         showAccount = false
         selected = nil
@@ -1586,6 +1611,7 @@ struct Conversation: View {
     @Binding var organization: OrganizationSelection?
     @Binding var draft: Draft
     @State var timeline: Timeline? = nil
+    var newlyCreated = false
     private var hasOlder: Bool { history?.hasOlder ?? false }
     @AppStorage("chat.wallpaper") private var wallpaper = Wallpaper.sky
     @State private var visibleBottom: String?
@@ -1779,6 +1805,13 @@ struct Conversation: View {
                     return HistoryEdge.needsPage(top: -viewport.minY, viewport: viewport.height)
                 } action: { nearHead = $0 }
                 .padding(.horizontal, 10).padding(.top, 5)
+            }
+            .overlay(alignment: .bottom) {
+                if newlyCreated, history != nil, posts.isEmpty, pending.isEmpty, !hasOlder {
+                    Text("Вы создали чат. Напишите первое сообщение.").font(.footnote.weight(.medium))
+                        .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.black.opacity(0.42), in: Capsule()).padding(.bottom, 20)
+                }
             }
             .task(id: nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread) {
                 guard nearHead && hasOlder && online && !loading && !stalled && !loadFailed && !seekingUnread else { return }

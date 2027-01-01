@@ -57,7 +57,7 @@ extension Array where Element == OrganizationPage {
             var links = Set<String>()
             self[index].page.rows = rows.filter { row in
                 switch row.action {
-                case .spaceItem(let id, _, _, _, _): rooms.insert(id).inserted
+                case .spaceItem(let id, _, _, _, _, _, _): rooms.insert(id).inserted
                 case .link(_, let child, false): links.insert(child).inserted
                 default: true
                 }
@@ -135,8 +135,8 @@ extension Manage {
 
     var spaceGroup: Int {
         switch self {
-        case .spaceItem(_, _, false, _, _), .children: 1
-        case .spaceItem(_, _, true, _, _): 2
+        case .spaceItem(_, _, false, _, _, _, _), .children: 1
+        case .spaceItem(_, _, true, _, _, _, _): 2
         case .newChat, .candidates, .subspaces, .spaceJoin, .invite, .members: 3
         case .info, .spaceCard: 0
         default: 4

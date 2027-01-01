@@ -2,12 +2,42 @@ import XCTest
 @testable import Federra
 
 final class SpaceNavigationTests: XCTestCase {
+    func testUncertainCreationReturnsToReadWithoutReopeningForm() {
+        let chat = Manage.newChat(parent: "child", access: "restricted")
+        var path: [SpaceRoute] = [.home, .card("parent"), .card("child"), .create(chat)]
+        path.recoverCreation()
+        XCTAssertEqual(path, [.home, .card("parent"), .card("child")])
+        path.append(.create(.newSpace(parent: nil, public: true, topic: "", alias: "")))
+        path.recoverCreation()
+        XCTAssertEqual(path, [.home])
+    }
+
+    func testNativePathReplacesCreationAndReturnsToEachParent() {
+        let room = Chat(id: "chat", title: "Встречи", unread: 0, markedUnread: false, mentioned: false, invited: false,
+                        encrypted: false, direct: false, favourite: false, archived: false, folders: [], space: false,
+                        alerts: .default, topic: nil, preview: nil, latestEvent: nil, latest: 0)
+        var path: [SpaceRoute] = [.home, .create(.newSpace(parent: nil, public: false, topic: "", alias: ""))]
+        path.enter(.card("parent"))
+        path.enter(.card("child"))
+        path.enter(.create(.newChat(parent: "child", access: "restricted")))
+        path.enter(.chat(room))
+        XCTAssertEqual(path, [.home, .card("parent"), .card("child"), .chat(room)])
+        path.reconcile(previous: [], current: [])
+        XCTAssertEqual(path.last, .chat(room))
+        path.reconcile(previous: [room], current: [])
+        XCTAssertEqual(path.last, .card("child"))
+        path.enter(.card("parent"))
+        XCTAssertEqual(path, [.home, .card("parent")])
+        path.removeLast()
+        XCTAssertEqual(path, [.home])
+    }
+
     func testContinuationKeepsOneListAndDeduplicatesRoomsByID() {
         let query = Manage.searchSpaces(server: "example.org", query: "Club", next: nil)
         let next = Manage.searchSpaces(server: "example.org", query: "Club", next: "cursor")
         let more = Manage.children(id: "parent", next: "cursor")
         func item(_ id: String, _ server: String) -> Manage {
-            .spaceItem(id: id, via: [server], isSpace: true, access: "public", membership: "leave")
+            .spaceItem(id: id, via: [server], isSpace: true, access: "public", membership: "leave", title: "Club", memberCount: 1)
         }
         func page(_ actions: [Manage]) -> Management {
             Management(space: nil, title: "Club", rows: actions.map {
@@ -165,12 +195,12 @@ final class SpaceNavigationTests: XCTestCase {
 
     func testBackRestoresServerQueryAndRowAndCardRefreshReplacesPreview() {
         let query = Manage.searchSpaces(server: "remote.example", query: "Club", next: "page")
-        let item = Manage.spaceItem(id: "s", via: ["remote.example"], isSpace: true, access: "public", membership: "leave")
+        let item = Manage.spaceItem(id: "s", via: ["remote.example"], isSpace: true, access: "public", membership: "leave", title: "Club", memberCount: 1)
         var pages = [OrganizationPage(action: query, page: Management(space: nil, title: "Club", rows: []), focus: item)]
         func card(_ state: String) -> Management {
             Management(space: SpaceCard(id: "s", address: "#club:example.org", topic: "", access: "public",
                                         membership: state, link: "", isSpace: true, canEdit: false, canInvite: false,
-                                        canPublish: false, syncing: false, listed: nil, via: ["remote.example"]),
+                                        canPublish: false, syncing: false, listed: nil, via: ["remote.example"], isEmpty: false),
                        title: "Club", rows: [])
         }
         pages.show(card("leave"), after: item)
