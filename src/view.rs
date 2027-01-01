@@ -2890,7 +2890,10 @@ impl Messenger {
                     .map(|d| {
                         if self.archive.is_some() {
                             d.child(self.archive_view(cx))
-                        } else if self.loading_history && self.posts.is_empty() {
+                        } else if self.loading_history
+                            && self.posts.is_empty()
+                            && self.history_delay.is_none()
+                        {
                             d.child(
                                 div()
                                     .id("history-placeholder")

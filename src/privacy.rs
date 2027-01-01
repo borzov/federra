@@ -180,6 +180,7 @@ impl Messenger {
         self.stop_call();
         self.profiles = Default::default();
         self.privacy.locked = true;
+        self.recent_history = None;
         self.privacy.system_prompt_pending = true;
         self.privacy.failed = false;
         self.player = None;

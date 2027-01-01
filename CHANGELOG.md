@@ -18,6 +18,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Return from the gallery to the originating chat or profile, send locations from the composer, and move cache clearing below the gallery.
 - Fit photos before zooming and keep zoom, save, full screen and close controls accessible in narrow macOS windows.
 - Preserve the visible timeline when resizing between split and compact macOS windows.
+- Restore a recent same-account conversation immediately and wait 100 ms before showing loading placeholders on a cache miss.
 
 ## [0.2.1] - 2026-12-31
 

@@ -50,6 +50,17 @@ struct Unread {
     count: usize,
 }
 
+// Retain at most one recent tail. Never cache pending sends or archive results.
+struct RecentHistory {
+    room: String,
+    account_epoch: u64,
+    posts: Vec<Post>,
+    people: element_native::RoomPeople,
+    unread: Option<Unread>,
+    call_end: Option<String>,
+    older: bool,
+}
+
 struct Messenger {
     call_timer: Option<Task<()>>,
     room_settings: Option<room_settings::RoomSettings>,
@@ -177,6 +188,8 @@ struct Messenger {
     loading_older: bool,
     auto_older: bool,
     loading_history: bool,
+    history_delay: Option<Task<()>>,
+    recent_history: Option<RecentHistory>,
     current: Option<Chat>,
     posts: Vec<Post>,
     pending: Vec<element_native::PendingMessage>,
@@ -396,6 +409,8 @@ impl Messenger {
             loading_older: false,
             auto_older: false,
             loading_history: false,
+            history_delay: None,
+            recent_history: None,
             panel: Panel::Chats,
             motion: Default::default(),
             navigation: Default::default(),
@@ -714,6 +729,8 @@ impl Messenger {
         self.room_settings = None;
         self.motion = Default::default();
         self.navigation = Default::default();
+        self.recent_history = None;
+        self.history_delay = None;
         self.manager = Default::default();
         self.devices = Default::default();
         self.deletion = None;
@@ -1102,6 +1119,46 @@ impl Messenger {
         self.open_at(chat, None, window, cx);
     }
 
+    fn switch_history(&mut self, room: &str, restore: bool) {
+        let recent = self
+            .recent_history
+            .take()
+            .filter(|h| restore && h.room == room && h.account_epoch == self.account_epoch);
+        if let Some(previous) = &self.current
+            && !self.loading_history
+            && self.scroll.is_following_tail()
+            && (1..=100).contains(&self.posts.len())
+        {
+            self.recent_history = Some(RecentHistory {
+                room: previous.id.clone(),
+                account_epoch: self.account_epoch,
+                posts: std::mem::take(&mut self.posts),
+                people: std::mem::take(&mut self.people),
+                unread: self.first_unread.take(),
+                call_end: self.call_end.take(),
+                older: self.older,
+            });
+        }
+        self.motion = Default::default();
+        self.pins = Default::default();
+        self.pending.clear();
+        self.scroll = scroll::new();
+        if let Some(h) = recent {
+            self.posts = h.posts;
+            self.people = h.people;
+            self.first_unread = h.unread;
+            self.call_end = h.call_end;
+            self.older = h.older;
+            scroll::update_items(&self.scroll, &[], false, &self.posts, self.older);
+        } else {
+            self.posts.clear();
+            self.people = Default::default();
+            self.first_unread = None;
+            self.call_end = None;
+            self.older = false;
+        }
+    }
+
     fn open_at(
         &mut self,
         chat: Chat,
@@ -1173,20 +1230,13 @@ impl Messenger {
         self.player = None;
         self.media = None;
         self.poll_draft = None;
+        if !same_room {
+            self.switch_history(&chat.id, hit.is_none() && saved.is_none());
+        }
         self.current = Some(chat);
         self.timeline = Some(timeline);
         self.clear_selection_state();
-        if !same_room {
-            self.motion = Default::default();
-            self.people = Default::default();
-            self.first_unread = None;
-            self.call_end = None;
-            self.pins = Default::default();
-            self.posts.clear();
-            self.pending.clear();
-            self.older = false;
-            self.scroll = scroll::new();
-        }
+        self.history_delay = None;
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;

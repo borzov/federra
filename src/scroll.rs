@@ -777,16 +777,50 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_a_room_never_leaves_an_empty_loading_frame() {
+    fn recent_history_is_scoped_to_the_room_and_account() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, _) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            let mut a = crate::view::tests::room();
+            a.id = "a".into();
+            let mut b = a.clone();
+            b.id = "b".into();
+            v.current = Some(a.clone());
+            v.show(page(1..3, true));
+            v.switch_history("b", true);
+            assert!(v.posts.is_empty());
+            v.current = Some(b);
+            v.show(page(10..11, false));
+            v.switch_history("a", true);
+            assert_eq!(v.posts[0].id, "$1");
+            assert_eq!(v.scroll.item_count(), 3);
+            v.current = Some(a);
+            v.account_epoch += 1;
+            v.switch_history("b", true);
+            assert!(v.posts.is_empty());
+            v
+        });
+    }
+
+    #[test]
+    fn history_placeholder_waits_for_slow_loads_without_moving_the_timeline() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
         let (view, cx) = app.add_window_view(|w, cx| {
             let mut v = Messenger::new(w, cx);
             v.preview = true;
             v.current = Some(crate::view::tests::room());
-            v.loading_history = true;
+            v.begin_history(cx);
             v
         });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("history-placeholder").is_none());
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(110));
+        cx.run_until_parked();
         cx.update(|w, cx| {
             w.render_frame(cx);
             let bounds = w.find("timeline").bounds();
