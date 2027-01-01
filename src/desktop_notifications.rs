@@ -271,7 +271,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::clear;
 #[cfg(target_os = "windows")]
-pub(super) const APP_ID: &str = "org.example.ElementNative";
+pub(super) const APP_ID: &str = "com.borzov.Federra";
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn authorize() -> Result<(), ChatError> {

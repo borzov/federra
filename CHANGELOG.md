@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Register the Federra application ID consistently for the Windows process, Start menu shortcut and notifications.
 - Use the registered Federra identifier for direct macOS downloads and open notification settings for the running app. macOS may ask for permissions again after the change.
 - Allow a local macOS notification icon check without opening a chat, signing in or sending a message.
 - Keep the macOS window controls and chat list in place when opening media, previews, attachments or discussions and during downloads.

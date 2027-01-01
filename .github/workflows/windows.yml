@@ -106,7 +106,7 @@ jobs:
           $exe = "$dir\federra.exe"
           $profileDir = "$env:LOCALAPPDATA\ElementNative"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ElementNative'
-          $appId = 'org.example.ElementNative'
+          $appId = 'com.borzov.Federra'
           $identity = "HKCU:\Software\Classes\AppUserModelId\$appId"
           New-Item -ItemType Directory $profileDir
           Set-Content "$profileDir\fixture" 'saved draft'
