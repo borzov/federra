@@ -18,6 +18,25 @@ private final class NativeAccount: Session, @unchecked Sendable {
 
 final class CallTests: XCTestCase {
     @MainActor
+    func testOnlyFullScreenCallsCoverTheChat() {
+        let account = NativeAccount(noHandle: .init())
+        let calls = Calls()
+        XCTAssertFalse(calls.coversChat)
+        account.call = CallInfo(id: "a", room: "!room:test", phase: .incoming, video: false, seconds: 0)
+        calls.refresh(account)
+        XCTAssertTrue(calls.coversChat)
+        account.call?.phase = .active
+        calls.refresh(account)
+        calls.minimized = true
+        XCTAssertFalse(calls.coversChat)
+        calls.minimized = false
+        XCTAssertTrue(calls.coversChat)
+        account.call?.phase = .ended
+        calls.refresh(account)
+        XCTAssertFalse(calls.coversChat)
+    }
+
+    @MainActor
     func testServicePromptAndFailureFollowTheLiveAttempt() {
         let account = NativeAccount(noHandle: .init())
         let calls = Calls()

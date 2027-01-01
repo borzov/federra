@@ -4,6 +4,10 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+### Fixed
+
+- Pause automatic read receipts while a full-screen call covers the conversation on iPhone.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

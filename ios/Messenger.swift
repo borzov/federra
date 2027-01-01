@@ -1581,7 +1581,7 @@ struct Conversation: View {
     private var activity: ChatActivity {
         let covered = composerCovered || mediaCovered || recordingVoice || actionID != nil || organization != nil || archive != nil || discussion != nil || forwarding != nil
             || inspecting != nil || reactionTarget != nil || !selection.isEmpty || showTrust
-            || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed
+            || confirmExport || exporting || confirmPin || confirmRead || confirmDelete || loadFailed || calls.coversChat
         return ChatActivity(active: foreground && activeRoom?.id == room.id && phase == .active, locked: lock.locked, online: online,
                             searching: searching, covered: covered)
     }
