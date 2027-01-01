@@ -1358,6 +1358,7 @@ impl Messenger {
         let pill = |id: &'static str, icon: &'static [u8], label: &'static str| {
             div()
                 .id(id)
+                .test_support()
                 .role(Role::Button)
                 .aria_label(label)
                 .tab_index(0)
@@ -1381,95 +1382,144 @@ impl Messenger {
                 .child(
                     div()
                         .max_w_full()
-                        .truncate()
+                        .text_center()
                         .text_size(rems(11. / 13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tone(0x146fc8))
                         .child(label),
                 )
         };
-        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
-            let muted = chat.alerts == element_native::Alerts::Silent;
-            let mute_id = chat.id.clone();
-            let settings_id = chat.id.clone();
-            let edit_chat = chat.clone();
-            let can_edit = self.can_edit_group(chat);
-            let show_media = active.is_some() && self.timeline.is_some();
-            d.child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        pill(
-                            "info-mute",
-                            if muted {
-                                include_bytes!("icons/bell.svg")
-                            } else {
-                                include_bytes!("icons/bell-off.svg")
-                            },
-                            if muted {
-                                tr::unmute()
-                            } else {
-                                tr::mute_chat_action()
-                            },
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.busy {
-                                return;
-                            }
-                            let next = if muted {
-                                element_native::Alerts::Default
-                            } else {
-                                element_native::Alerts::Silent
-                            };
-                            if let Some(s) = v.session.clone() {
-                                let id = mute_id.clone();
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || s.set_alerts(id, next),
-                                    |v, _, w, cx| v.refresh(w, cx),
-                                );
-                            }
-                        })),
-                    )
-                    .when(can_edit, |d| {
-                        d.child(
-                            pill("info-edit", include_bytes!("icons/pencil.svg"), tr::edit())
+        let card =
+            card.when_some(room.filter(|c| !c.invited), |d, chat| {
+                use element_native::Alerts;
+                let muted = chat.alerts == Alerts::Silent;
+                let value = match chat.alerts {
+                    Alerts::Default => tr::default(),
+                    Alerts::All => tr::all_messages(),
+                    Alerts::Mentions => tr::mentions_and_keywords(),
+                    Alerts::Silent => tr::off(),
+                };
+                let action = if muted {
+                    tr::unmute()
+                } else {
+                    tr::mute_chat_action()
+                };
+                let mute_id = chat.id.clone();
+                let settings_id = chat.id.clone();
+                let edit_chat = chat.clone();
+                let can_edit = self.can_edit_group(chat);
+                let show_media = active.is_some() && self.timeline.is_some();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px_2()
+                        .pb_2()
+                        .child(
+                            div()
+                                .id("info-mute")
+                                .test_support()
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .aria_label(format!(
+                                    "{} · {} · {}",
+                                    tr::notifications_title(),
+                                    value,
+                                    action
+                                ))
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_2()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(appearance::surface_border())
+                                .bg(tone(0xeff4f9))
+                                .px_3()
+                                .py_2()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(tone(0xe6f2ff)))
+                                .focus_visible(|d| d.border_color(tone(0x2484e8)))
+                                .child(svg().size(px(16.)).text_color(tone(0x146fc8)).data(
+                                    if muted {
+                                        include_bytes!("icons/bell-off.svg").as_slice()
+                                    } else {
+                                        include_bytes!("icons/bell.svg").as_slice()
+                                    },
+                                ))
+                                .child(tr::notifications_title())
+                                .child(div().flex_1().min_w_0())
+                                .child(div().text_sm().text_color(tone(0x146fc8)).child(value))
                                 .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.edit_group(edit_chat.clone(), w, cx);
+                                    if v.busy {
+                                        return;
+                                    }
+                                    let next = if muted {
+                                        element_native::Alerts::Default
+                                    } else {
+                                        element_native::Alerts::Silent
+                                    };
+                                    if let Some(s) = v.session.clone() {
+                                        let id = mute_id.clone();
+                                        v.run(
+                                            w,
+                                            cx,
+                                            move || s.set_alerts(id, next),
+                                            |v, _, w, cx| v.refresh(w, cx),
+                                        );
+                                    }
                                 })),
                         )
-                    })
-                    .when(show_media, |d| {
-                        d.child(
-                            pill(
-                                "room-media",
-                                include_bytes!("icons/layers.svg"),
-                                tr::media_and_files(),
-                            )
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                if !v.busy {
-                                    v.show_media(w, cx);
-                                }
-                            })),
-                        )
-                    })
-                    .child(
-                        pill(
-                            "room-options",
-                            include_bytes!("icons/settings.svg"),
-                            tr::settings_title(),
-                        )
-                        .test_support()
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.open_room_settings(settings_id.clone(), w, cx)
-                        })),
-                    ),
-            )
-        });
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .when(can_edit, |d| {
+                                    d.child(
+                                        pill(
+                                            "info-edit",
+                                            include_bytes!("icons/pencil.svg"),
+                                            tr::edit(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |v, _, w, cx| {
+                                                v.edit_group(edit_chat.clone(), w, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(show_media, |d| {
+                                    d.child(
+                                        pill(
+                                            "room-media",
+                                            include_bytes!("icons/layers.svg"),
+                                            tr::media_and_files(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| {
+                                                if !v.busy {
+                                                    v.show_media(w, cx);
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    pill(
+                                        "room-options",
+                                        include_bytes!("icons/settings.svg"),
+                                        tr::settings_title(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |v, _, w, cx| {
+                                            v.open_room_settings(settings_id.clone(), w, cx)
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            });
         card.child(div().children(rows.into_iter().map(|(i, row)| {
             if active.is_some() && matches!(row.action, Open { .. }) {
                 return div().into_any_element();
@@ -2189,6 +2239,44 @@ mod tests {
             assert!(view.read(cx).media.is_none());
             assert_eq!(view.read(cx).info_depth(), 1);
         });
+    }
+
+    #[test]
+    fn compact_profile_fills_window_and_gives_alerts_a_separate_row() {
+        use gpui_kit::{TestAppContext, px, size, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let room = crate::view::tests::room();
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.current = Some(room.clone());
+            v.rooms.push(room);
+            v
+        });
+        for width in [420., 1040., 1440.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let panel = w.find("info-panel").bounds();
+                if width == 420. {
+                    assert_eq!(panel.size.width, px(width));
+                }
+                let mute = w.find("info-mute").bounds();
+                assert!(mute.size.width >= panel.size.width - px(64.));
+                assert!(mute.bottom() <= w.find("room-options").bounds().top());
+            });
+        }
     }
 
     #[test]

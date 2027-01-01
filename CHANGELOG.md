@@ -21,6 +21,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Restore a recent same-account conversation immediately and wait 100 ms before showing loading placeholders on a cache miss.
 - Align message selectors in one column and show how many of the selected messages are yours to delete.
 - Keep poll actions visible and scroll to each added answer up to the 20-option limit.
+- Display the current room notification mode on its own row and allow profile action labels to wrap.
 
 ## [0.2.1] - 2026-12-31
 
