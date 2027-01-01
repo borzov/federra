@@ -237,9 +237,22 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         a.joined(&club)
             .is_ok_and(|r| r.is_space() && r.topic().as_deref() == Some("Hiking"))
     });
-    let card = run(a, Manage::SpaceCard { id: club.clone() }, "")
-        .space
-        .unwrap();
+    let home = run(a, Manage::SpaceCard { id: club.clone() }, "");
+    let card = home.space.unwrap();
+    assert!(card.is_empty);
+    let count = || {
+        a.cached_chats().unwrap();
+        a.space_info(&club).unwrap().member_count
+    };
+    until(|| count() == 1);
+    let info = a.space_info(&club).unwrap();
+    assert_eq!(info.access, card.access);
+    assert!(!info.has_avatar);
+    assert!(b.space_info(&club).is_none());
+    assert!(a.space_info(&id).is_none());
+    assert!(home.rows.iter().any(|row| matches!(
+        &row.action, NewChat { parent, access } if parent == &club && access == "restricted"
+    )));
     assert_eq!(card.access, "public");
     assert_eq!(card.listed, Some(false));
     let listed = || {
@@ -254,7 +267,13 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         )
         .rows
         .iter()
-        .any(|r| matches!(&r.action,SpaceItem{id,is_space:true,..} if id==&club))
+        .any(|r| {
+            matches!(
+                &r.action,
+                SpaceItem { id, is_space: true, title, member_count: 1, .. }
+                    if id == &club && title == "Club"
+            )
+        })
     };
     let publish = |listed| PublishSpace {
         id: club.clone(),
@@ -297,6 +316,7 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         "",
     );
     assert_eq!(joined.space.unwrap().id, club);
+    until(|| count() == 2);
     assert!(
         b.manage(
             NewChat {
@@ -319,6 +339,12 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         panic!("Expected the newly created chat")
     };
     until(|| a.local_space_rooms(&club).unwrap().contains(&lobby));
+    assert!(
+        !run(a, Manage::SpaceCard { id: club.clone() }, "")
+            .space
+            .unwrap()
+            .is_empty
+    );
     let visible = run(
         b,
         Children {
@@ -327,7 +353,11 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
         },
         "",
     );
-    assert!(visible.rows.iter().any(|row|matches!(&row.action, SpaceItem{id,is_space:false,via,..} if id==&lobby && !via.is_empty())));
+    assert!(visible.rows.iter().any(|row| matches!(
+        &row.action,
+        SpaceItem { id, is_space: false, via, title, member_count: 1, .. }
+            if id == &lobby && title == "Lobby" && !via.is_empty()
+    )));
     run(
         b,
         SpaceJoin {
@@ -368,6 +398,7 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     until(|| b.joined(&members).is_ok());
     run(b, Leave { id: club.clone() }, "");
     until(|| b.joined(&club).is_err());
+    until(|| count() == 1);
     assert!(b.joined(&lobby).is_ok());
     let child = run(
         a,

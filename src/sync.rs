@@ -30,6 +30,7 @@ type Presence =
 #[derive(Clone)]
 pub(crate) struct CachedRoomMeta {
     pub(crate) invited: bool,
+    pub(crate) space_members: u64,
     pub(crate) title: String,
     pub(crate) archived: bool,
     pub(crate) folders: Vec<String>,
@@ -816,6 +817,7 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
     let mut cache = RoomMetaCache::default();
     let sample = |title: &str, invited: bool| CachedRoomMeta {
         invited,
+        space_members: 0,
         title: title.into(),
         archived: false,
         folders: vec![],

@@ -46,7 +46,7 @@ mod outbox;
 mod rooms;
 pub use organize::{
     Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions, SpaceCard,
-    preview_link, room_confirmation, rule_label,
+    SpaceInfo, preview_link, room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
@@ -824,8 +824,24 @@ impl Session {
                             .take(140)
                             .collect()
                     });
+                    // Named spaces may lack a summary count. Read local membership on
+                    // cache misses, never in the sidebar's synchronous render path.
+                    let space_members = if room.is_space()
+                        && !invited
+                        && room.joined_members_count() == 0
+                        && room.are_members_synced()
+                    {
+                        self.client
+                            .state_store()
+                            .get_user_ids(room.room_id(), matrix_sdk::RoomMemberships::JOIN)
+                            .await
+                            .map_or(0, |ids| ids.len() as u64)
+                    } else {
+                        0
+                    };
                     let meta = sync::CachedRoomMeta {
                         invited,
+                        space_members,
                         title: title.clone(),
                         archived,
                         folders: folders.clone(),

@@ -150,6 +150,15 @@ impl Session {
         self.avatar_thumbnail(Some(id))
     }
 
+    pub fn space_cover(&self, id: &str) -> Result<Vec<u8>, ChatError> {
+        let uri = self.space(id)?.avatar_url().ok_or(ChatError::Attachment)?;
+        self.runtime.block_on(avatar_thumbnail_data(
+            &self.client,
+            uri,
+            RequestKind::SpaceCover,
+        ))
+    }
+
     pub fn enqueue_location(&self, id: String, point: String) -> Result<String, ChatError> {
         let point = coordinates(&point)?;
         let message =
@@ -308,6 +317,7 @@ enum RequestKind {
     Preview,
     Small,
     Avatar,
+    SpaceCover,
     Scaled,
 }
 
@@ -342,10 +352,12 @@ async fn bounded(
     let limit = match kind {
         RequestKind::File(size) => size.unwrap_or(u64::MAX),
         RequestKind::Preview => LIMIT as u64,
+        RequestKind::SpaceCover => 2 * 1024 * 1024,
         _ => SMALL_LIMIT as u64,
     };
     let query = match kind {
         RequestKind::Avatar => Some("method=crop&width=128&height=128&animated=false"),
+        RequestKind::SpaceCover => Some("method=scale&width=1280&height=1280&animated=false"),
         RequestKind::Scaled => Some("method=scale&width=320&height=320&animated=false"),
         _ => None,
     };
@@ -541,16 +553,29 @@ enum Download {
 }
 
 async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>, ChatError> {
+    avatar_thumbnail_data(client, uri, RequestKind::Avatar).await
+}
+
+async fn avatar_thumbnail_data(
+    client: &Client,
+    uri: ruma::OwnedMxcUri,
+    kind: RequestKind,
+) -> Result<Vec<u8>, ChatError> {
     use matrix_sdk::media::{
         MediaFormat, MediaRequestParameters, MediaThumbnailSettings,
         store::IgnoreMediaRetentionPolicy,
     };
+    let (method, edge, cache_limit) = if kind == RequestKind::SpaceCover {
+        (ruma::media::Method::Scale, 1280u32, 8 * 1024 * 1024)
+    } else {
+        (ruma::media::Method::Crop, 128u32, SMALL_LIMIT)
+    };
     let request = MediaRequestParameters {
         source: MediaSource::Plain(uri),
         format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-            ruma::media::Method::Crop,
-            128u32.into(),
-            128u32.into(),
+            method,
+            edge.into(),
+            edge.into(),
         )),
     };
     // Read the exact thumbnail key, never the send queue's local file fallback.
@@ -559,15 +584,15 @@ async fn avatar_data(client: &Client, uri: ruma::OwnedMxcUri) -> Result<Vec<u8>,
         Err(_) => None,
     };
     if let Some(data) = cached
-        && data.len() <= SMALL_LIMIT
-        && let Ok(image) = resized_image(&data, 128)
+        && data.len() <= cache_limit
+        && let Ok(image) = resized_image(&data, edge)
     {
         return Ok(image.data);
     }
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
     let _slot = SLOTS.acquire().await.map_err(|_| ChatError::Attachment)?;
-    let data = bounded(client, request.source.clone(), RequestKind::Avatar).await?;
-    let image = resized_image(&data, 128)?.data;
+    let data = bounded(client, request.source.clone(), kind).await?;
+    let image = resized_image(&data, edge)?.data;
     if let Ok(store) = client.media_store().lock().await {
         let _ = store
             .add_media_content(&request, image.clone(), IgnoreMediaRetentionPolicy::No)
@@ -984,6 +1009,14 @@ mod limits {
                 .write_to(&mut png, image::ImageFormat::Png)
                 .unwrap();
             server
+                .mock_authed_media_thumbnail(ruma::media::Method::Scale, 1280, 1280, false)
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(png.get_ref().clone(), "image/png"),
+                )
+                .expect(1)
+                .mount()
+                .await;
+            server
                 .mock_authed_media_thumbnail(ruma::media::Method::Crop, 128, 128, false)
                 .respond_with(
                     ResponseTemplate::new(200).set_body_raw(png.into_inner(), "image/png"),
@@ -1002,6 +1035,17 @@ mod limits {
                     .await
                     .unwrap();
                 assert_eq!(image::load_from_memory(&data).unwrap().width(), 128);
+            }
+            // The cover and list share the MXC URI, but not thumbnail dimensions.
+            for _ in 0..2 {
+                let cover = avatar_thumbnail_data(
+                    &client,
+                    "mxc://example.org/first".into(),
+                    RequestKind::SpaceCover,
+                )
+                .await
+                .unwrap();
+                assert_eq!(image::load_from_memory(&cover).unwrap().width(), 256);
             }
             clear(&client).await.unwrap();
             avatar_data(&client, "mxc://example.org/first".into())
@@ -1025,6 +1069,7 @@ mod limits {
             let client = server.client_builder().build().await;
             for (kind, method, edge) in [
                 (RequestKind::Avatar, Method::Crop, 128),
+                (RequestKind::SpaceCover, Method::Scale, 1280),
                 (RequestKind::Scaled, Method::Scale, 320),
             ] {
                 server

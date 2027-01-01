@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 impl Session {
-    pub(super) fn space(&self, id: &str) -> Result<Room, ChatError> {
+    pub(crate) fn space(&self, id: &str) -> Result<Room, ChatError> {
         let room = self.joined(id)?;
         if !room.is_space() {
             return Err(ChatError::MissingRoom);
@@ -115,6 +115,51 @@ impl Session {
     }
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct SpaceInfo {
+    pub access: String,
+    pub member_count: u64,
+    pub has_avatar: bool,
+}
+
+#[uniffi::export]
+impl Session {
+    /// Local state only. Listing joined spaces must not fetch their hierarchies.
+    pub fn space_info(&self, id: &str) -> Option<SpaceInfo> {
+        let room = self.space(id).ok()?;
+        let mut member_count = room.joined_members_count();
+        if member_count == 0
+            && let Some(feed) = self.feed.get()
+        {
+            member_count = feed
+                .room_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id, false)
+                .map_or(0, |meta| meta.space_members);
+        }
+        Some(SpaceInfo {
+            access: room.join_rule()?.as_str().to_owned(),
+            member_count,
+            has_avatar: room.avatar_url().is_some(),
+        })
+    }
+}
+
+fn supports_restricted(version: &ruma::RoomVersionId) -> bool {
+    version
+        .rules()
+        .is_some_and(|r| r.authorization.restricted_join_rule)
+}
+
+fn chat_default(version: Option<&ruma::RoomVersionId>) -> &'static str {
+    if version.is_some_and(supports_restricted) {
+        "restricted"
+    } else {
+        "invite"
+    }
+}
+
 #[derive(Clone, Default, uniffi::Record)]
 pub struct SpaceCard {
     pub id: String,
@@ -130,6 +175,7 @@ pub struct SpaceCard {
     pub syncing: bool,
     pub listed: Option<bool>,
     pub via: Vec<String>,
+    pub is_empty: bool,
 }
 
 pub(super) fn failure(error: impl Into<matrix_sdk::Error>) -> ChatError {
@@ -293,10 +339,7 @@ impl Session {
                 let space = self.space(&parent)?;
                 let version = space
                     .version()
-                    .filter(|v| {
-                        v.rules()
-                            .is_some_and(|r| r.authorization.restricted_join_rule)
-                    })
+                    .filter(supports_restricted)
                     .ok_or(ChatError::Membership)?;
                 req.room_version = Some(version);
                 let rule = super::options::update_space(
@@ -688,6 +731,8 @@ impl Session {
                     is_space: true,
                     access: item.join_rule.to_string(),
                     membership: membership(self.client.get_room(&item.room_id)),
+                    title: display,
+                    member_count: item.num_joined_members.into(),
                 },
             );
         }
@@ -979,6 +1024,7 @@ impl Session {
                 .map(|v| v == Visibility::Public);
         }
         let home = me.server_name();
+        let empty = Self::links(&room).await?.is_empty();
         page.space = Some(SpaceCard {
             id: id.into(),
             address: room
@@ -998,9 +1044,9 @@ impl Session {
             can_publish,
             syncing: false,
             listed,
+            is_empty: empty,
         });
         let id = id.to_owned();
-        let empty = Self::links(&room).await?.is_empty();
         if empty {
             page.row(
                 if can_edit {
@@ -1029,7 +1075,7 @@ impl Session {
                 tr::space_create_chat(),
                 Manage::NewChat {
                     parent: id.clone(),
-                    access: "invite".into(),
+                    access: chat_default(room.version().as_ref()).into(),
                 },
             );
             page.row(tr::space_existing(), Manage::Candidates { id: id.clone() });
@@ -1170,6 +1216,8 @@ impl Session {
                     is_space,
                     access,
                     membership: membership(self.client.get_room(&item.room_id)),
+                    title: title.clone(),
+                    member_count: item.num_joined_members.into(),
                 },
             );
             if edit {
@@ -1202,6 +1250,15 @@ impl Session {
 #[cfg(test)]
 mod space_tests {
     use super::*;
+
+    #[test]
+    fn first_chat_defaults_to_space_members_only_when_supported() {
+        use ruma::RoomVersionId;
+        assert_eq!(chat_default(Some(&RoomVersionId::V7)), "invite");
+        assert_eq!(chat_default(None), "invite");
+        assert_eq!(chat_default(Some(&RoomVersionId::V8)), "restricted");
+        assert_eq!(chat_default(Some(&RoomVersionId::V12)), "restricted");
+    }
 
     #[test]
     fn continuation_recovers_routes_and_link_retry_checks_server_first() {

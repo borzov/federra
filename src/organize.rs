@@ -18,7 +18,7 @@ mod members;
 mod options;
 pub use options::{RoomChange, RoomOptions, room_confirmation, rule_label};
 mod spaces;
-pub use spaces::{SpaceCard, preview_link};
+pub use spaces::{SpaceCard, SpaceInfo, preview_link};
 #[cfg(test)]
 mod tests;
 
@@ -145,6 +145,8 @@ pub enum Manage {
         is_space: bool,
         access: String,
         membership: String,
+        title: String,
+        member_count: u64,
     },
     CreateSpace {
         public: bool,
