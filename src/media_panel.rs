@@ -517,33 +517,38 @@ impl Messenger {
             )
     }
 
-    pub(super) fn media_view(&self, p: &Panel, fullscreen: bool, cx: &Context<Self>) -> Div {
-        if let Some(preview) = &p.upload {
-            return self.upload_view(preview, cx);
-        }
+    pub(super) fn media_view(
+        &self,
+        p: &Panel,
+        fullscreen: bool,
+        lights: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         if let Some((id, image)) = &p.image {
-            return self.photo_view(p, id, image.clone(), fullscreen, cx);
+            return self.photo_view(p, id, image.clone(), fullscreen, lights, cx);
         }
-        let room = self
-            .current
-            .as_ref()
-            .map(|c| c.title.clone())
-            .unwrap_or_default();
-        let root = div()
-            .bg(tone(0xf1f5fa))
+        let room = self.current.as_ref().map_or("", |c| c.title.as_str());
+        let title = if p.gallery {
+            tr::media_and_files()
+        } else if p.upload.is_some() || !p.status.is_empty() {
+            tr::attachments_title()
+        } else {
+            tr::location()
+        };
+        div()
             .flex()
             .flex_col()
-            .p_4()
-            .gap_3()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
+                view::window_header(lights)
+                    .id("media-header")
+                    .test_support()
+                    .border_b_1()
+                    .border_color(tone(0xe6ecf2))
                     .child(
-                        view::tool(
+                        view::toolbar_button(
                             "close-media",
                             include_bytes!("icons/arrow-left.svg"),
                             tr::back(),
@@ -556,19 +561,35 @@ impl Messenger {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
-                            .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if p.gallery {
-                                format!("{} · {}", tr::media_and_files(), room)
-                            } else if p.status.is_empty() {
-                                format!("{} · {}", tr::location(), room)
+                            .child(if room.is_empty() {
+                                title.to_owned()
                             } else {
-                                tr::attachments_room(&room)
+                                format!("{title} · {room}")
                             }),
                     ),
-            );
-        let root = root.children(self.voice_bar(cx));
+            )
+            .children(self.cancel_download(cx))
+            .child(if let Some(preview) = &p.upload {
+                self.upload_view(preview, cx)
+            } else {
+                self.media_body(p, cx)
+            })
+    }
+
+    fn media_body(&self, p: &Panel, cx: &Context<Self>) -> Div {
+        let root = div()
+            .bg(tone(0xf1f5fa))
+            .flex()
+            .flex_col()
+            .p_4()
+            .gap_3()
+            .flex_1()
+            .min_h_0()
+            .children(self.voice_bar(cx));
         if self.inline_recording() {
             return root.child(self.inline_voice_recorder(cx));
         }

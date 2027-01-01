@@ -74,6 +74,7 @@ impl Messenger {
         id: &str,
         image: Arc<Image>,
         fullscreen: bool,
+        lights: bool,
         cx: &Context<Self>,
     ) -> Div {
         let photos = self.photos(p);
@@ -107,11 +108,9 @@ impl Messenger {
             .bg(rgb(0x101822))
             .text_color(rgb(0xf6faff))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
+                view::window_header(lights)
+                    .id("photo-header")
+                    .test_support()
                     .bg(rgb(0x1b2838))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(div().flex_none().min_w(px(44.)).text_right().child(counter))
@@ -165,6 +164,7 @@ impl Messenger {
                             })),
                     ),
             )
+            .children(self.cancel_download(cx))
             .child(
                 div()
                     .flex()
@@ -339,6 +339,9 @@ mod tests {
                 cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
                 cx.update(|w, cx| {
                     w.render_frame(cx);
+                    let header = w.find("photo-header").bounds();
+                    assert_eq!(header.top(), gpui_kit::px(0.));
+                    assert_eq!(header.size.height, gpui_kit::px(54.));
                     assert!(w.try_find("save-photo").is_some());
                     assert!(w.find("close-media").bounds().right() <= w.viewport_size().width);
                     let frame = w.find("photo-canvas").bounds();

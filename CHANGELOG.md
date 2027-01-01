@@ -6,6 +6,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ### Fixed
 
+- Keep the macOS window controls and chat list in place when opening media, previews, attachments or discussions and during downloads.
 - Show version 0.2.2 in the application and installer for this release branch.
 - Pause automatic read receipts while a full-screen call covers the conversation on iPhone.
 - Keep chat names, previews and folder assignments current when a sync arrives during a chat list refresh.

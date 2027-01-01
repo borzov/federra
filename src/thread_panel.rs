@@ -338,7 +338,6 @@ impl Messenger {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .children(self.voice_bar(cx))
             .child(
                 view::window_header(lights)
                     .border_b_1()
@@ -407,6 +406,8 @@ impl Messenger {
                         )
                     }),
             )
+            .children(self.cancel_download(cx))
+            .children(self.voice_bar(cx))
             .child(
                 div().flex_1().min_h_0().child(
                     list(

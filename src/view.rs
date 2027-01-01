@@ -2900,6 +2900,14 @@ impl Messenger {
         }
     }
 
+    pub(super) fn cancel_download(&self, cx: &Context<Self>) -> Option<Button> {
+        self.transfer.clone().map(|request| {
+            Button::new("cancel-download")
+                .label(tr::cancel_download())
+                .on_click(cx.listener(move |_, _, _, _| request.cancel()))
+        })
+    }
+
     fn conversation(
         &self,
         chat: &Chat,
@@ -2922,6 +2930,7 @@ impl Messenger {
                 )
             }))
             .child(self.chat_header(chat, viewport.width, lights, cx))
+            .children(self.cancel_download(cx))
             .children(banner)
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
@@ -3484,14 +3493,11 @@ impl Render for Messenger {
         let error = self.error_banner().filter(|_| show_errors);
         let draft_warning = self.draft_warning(cx).filter(|_| show_errors);
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
-        // These screens can put controls or banners above the normal chat header.
+        // Reserve a separate drag area only when a banner precedes the header.
         let separate = windowed
-            && ((self.media.is_some() && !self.inline_recording())
-                || compact && self.thread.is_some()
-                || notice.is_some()
+            && (notice.is_some()
                 || error.is_some()
                 || draft_warning.is_some()
-                || self.transfer.is_some()
                 || matches!(
                     self.connection,
                     Some(Connection::Expired | Connection::Offline)
@@ -3595,13 +3601,6 @@ impl Render for Messenger {
             )
             .children(error)
             .children(draft_warning)
-            .when_some(self.transfer.clone(), |d, request| {
-                d.child(
-                    Button::new("cancel-download")
-                        .label(crate::tr::cancel_download())
-                        .on_click(cx.listener(move |_, _, _, _| request.cancel())),
-                )
-            })
             .when(
                 self.busy && !restoring && (self.current.is_none() || self.panel != Panel::Chats),
                 |d| {
@@ -3628,7 +3627,12 @@ impl Render for Messenger {
         if let Some(panel) = &self.media
             && !self.inline_recording()
         {
-            let media = self.media_view(panel, window.is_fullscreen(), cx);
+            let media = self.media_view(
+                panel,
+                window.is_fullscreen(),
+                lights && (compact || !gallery),
+                cx,
+            );
             if gallery {
                 let width = f32::from(window.viewport_size().width);
                 let sidebar = if compact {
@@ -3986,6 +3990,56 @@ pub(crate) mod tests {
                     );
                     assert!(bounds.size.width >= px(35.) && bounds.size.height >= px(35.));
                 }
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn media_keeps_the_chat_header_and_window_controls_in_place() {
+        use gpui_kit::{px, size};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (v, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.appearance.motion = crate::motion::Mode::Off;
+            v.current = Some(room());
+            v
+        });
+        for width in [1232., 760., 420.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let header = w.find("chat-header").bounds();
+                let folders = w.try_find("folders").map(|f| f.bounds());
+                v.update(cx, |v, cx| {
+                    v.show_media(w, cx);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(folders, w.try_find("folders").map(|f| f.bounds()));
+                assert_eq!(w.find("media-header").bounds(), header);
+                if width < 760. {
+                    assert!(w.find("close-media").bounds().left() >= px(84.));
+                }
+                v.update(cx, |v, cx| {
+                    v.transfer = Some(element_native::Transfer::new());
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find("media-header").bounds(), header);
+                assert!(w.find("cancel-download").bounds().top() >= header.bottom());
+                v.update(cx, |v, _| v.transfer = None);
+                w.press("escape", cx);
+                v.update(cx, |v, cx| {
+                    v.show_location(w, cx);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find("media-header").bounds().top(), header.top());
+                assert!(w.find("close-media").bounds().left() >= px(84.));
+                w.press("escape", cx);
             });
         }
     }

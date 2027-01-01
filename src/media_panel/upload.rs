@@ -179,11 +179,6 @@ impl Messenger {
     }
 
     pub(super) fn upload_view(&self, preview: &Preview, cx: &Context<Self>) -> Div {
-        let title = self
-            .current
-            .as_ref()
-            .map(|c| c.title.clone())
-            .unwrap_or_default();
         div()
             .flex_1()
             .min_h_0()
@@ -212,13 +207,6 @@ impl Messenger {
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr::attachments(preview.files.len())),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(tone(0x567085))
-                            .truncate()
-                            .child(title),
                     )
                     .when_some(preview.image.clone(), |d, image| {
                         d.child(
@@ -326,6 +314,7 @@ mod tests {
         });
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert_eq!(w.find("media-header").bounds().top(), gpui_kit::px(0.));
             assert!(w.try_find("upload-send").is_some());
             w.press("enter", cx);
             assert!(view.read(cx).media.is_some(), "no session or recipient");
