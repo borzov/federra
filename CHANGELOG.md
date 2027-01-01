@@ -16,6 +16,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Keep the outgoing bubble moving through fast delivery confirmations without flashing the older-history indicator.
 - Keep the macOS chat list visible beside room profiles and support reversible trackpad navigation in profiles and compact chats.
 - Return from the gallery to the originating chat or profile, send locations from the composer, and move cache clearing below the gallery.
+- Fit photos before zooming and keep zoom, save, full screen and close controls accessible in narrow macOS windows.
 
 ## [0.2.1] - 2026-12-31
 

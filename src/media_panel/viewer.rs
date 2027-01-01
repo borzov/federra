@@ -86,6 +86,16 @@ impl Messenger {
         let title = post
             .map(|post| format!("{}  ·  {}", self.sender_name(&post.sender), name))
             .unwrap_or_else(|| name.clone());
+        let zoom_label = if p.zoomed {
+            tr::fit()
+        } else {
+            tr::double_zoom()
+        };
+        let screen_label = if fullscreen {
+            tr::exit_full_screen()
+        } else {
+            tr::full_screen()
+        };
         let counter = index
             .map(|i| format!("{} / {}", i + 1, photos.len()))
             .unwrap_or_default();
@@ -108,11 +118,9 @@ impl Messenger {
                     .child(
                         Button::new(if p.zoomed { "zoom-reset" } else { "zoom-in" })
                             .compact()
-                            .label(if p.zoomed {
-                                tr::fit()
-                            } else {
-                                tr::double_zoom()
-                            })
+                            .label(if p.zoomed { "1×" } else { "2×" })
+                            .accessibility_label(zoom_label)
+                            .tooltip(zoom_label)
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if let Some(panel) = &mut v.media {
                                     panel.zoomed = !panel.zoomed;
@@ -123,7 +131,12 @@ impl Messenger {
                     .child(
                         Button::new("save-photo")
                             .compact()
-                            .label(tr::save_as())
+                            .icon(
+                                component::Icon::default()
+                                    .data(include_bytes!("../icons/download.svg")),
+                            )
+                            .accessibility_label(tr::save_as())
+                            .tooltip(tr::save_as())
                             .on_click(cx.listener(move |v, _, w, cx| {
                                 v.export_file(target.clone(), &name, w, cx)
                             })),
@@ -131,17 +144,20 @@ impl Messenger {
                     .child(
                         Button::new("fullscreen-photo")
                             .compact()
-                            .label(if fullscreen {
-                                tr::exit_full_screen()
-                            } else {
-                                tr::full_screen()
-                            })
+                            .icon(
+                                component::Icon::default()
+                                    .data(include_bytes!("../icons/fullscreen.svg")),
+                            )
+                            .accessibility_label(screen_label)
+                            .tooltip(screen_label)
                             .on_click(cx.listener(|v, _, w, cx| v.toggle_photo_fullscreen(w, cx))),
                     )
                     .child(
                         Button::new("close-media")
                             .compact()
-                            .label(tr::close())
+                            .icon(component::Icon::default().data(include_bytes!("../icons/x.svg")))
+                            .accessibility_label(tr::close())
+                            .tooltip(tr::close())
                             .on_click(cx.listener(|v, _, w, cx| {
                                 if !v.busy {
                                     v.leave_viewer(w, cx)
@@ -173,12 +189,31 @@ impl Messenger {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_scroll()
+                            .min_h_0()
+                            .map(|frame| {
+                                if p.zoomed {
+                                    frame.overflow_scroll()
+                                } else {
+                                    frame.overflow_hidden()
+                                }
+                            })
                             .child(
-                                img(image)
+                                // Keep the image's intrinsic ratio out of the scroll layout.
+                                div()
+                                    .id("photo-canvas")
+                                    .test_support()
+                                    .relative()
                                     .size(relative(if p.zoomed { 2. } else { 1. }))
                                     .flex_none()
-                                    .object_fit(ObjectFit::Contain),
+                                    .child(
+                                        img(image)
+                                            .absolute()
+                                            .inset_0()
+                                            .size_full()
+                                            .max_h_full()
+                                            .max_w_full()
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
                             ),
                     )
                     .child(
@@ -260,60 +295,75 @@ mod tests {
 
     #[test]
     fn photos_follow_display_order_skip_files_and_escape_preserves_draft() {
-        let mut app = TestAppContext::single();
-        app.update(gpui_kit::init);
-        let (view, cx) = app.add_window_view(|w, cx| {
-            let mut view = Messenger::new(w, cx);
-            view.draft
-                .update(cx, |field, cx| field.set_value("draft", w, cx));
-            let mut history = page(0..4, false);
-            for (p, k) in history.posts.iter_mut().zip([
-                MediaKind::Photo,
-                MediaKind::Voice,
-                MediaKind::Document,
-                MediaKind::Sticker,
-            ]) {
-                p.media = Some(k);
-                p.filename = Some(format!("file-{}", p.id));
+        for (iw, ih) in [(512, 512), (1600, 320), (320, 1200)] {
+            let mut app = TestAppContext::single();
+            app.update(gpui_kit::init);
+            let (view, cx) = app.add_window_view(|w, cx| {
+                let mut view = Messenger::new(w, cx);
+                view.draft
+                    .update(cx, |field, cx| field.set_value("draft", w, cx));
+                let mut history = page(0..4, false);
+                for (p, k) in history.posts.iter_mut().zip([
+                    MediaKind::Photo,
+                    MediaKind::Voice,
+                    MediaKind::Document,
+                    MediaKind::Sticker,
+                ]) {
+                    p.media = Some(k);
+                    p.filename = Some(format!("file-{}", p.id));
+                }
+                view.show(history);
+                let mut panel = Messenger::media_panel(w, cx);
+                let ids = |p: &super::Panel| {
+                    view.photos(p)
+                        .iter()
+                        .map(|post| post.id.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(ids(&panel), ["$0", "$3"]);
+                panel.gallery = true;
+                panel.items = view.posts.iter().rev().cloned().collect();
+                assert_eq!(ids(&panel), ["$3", "$0"]);
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                image::DynamicImage::new_rgb8(iw, ih)
+                    .write_to(&mut bytes, image::ImageFormat::Png)
+                    .unwrap();
+                panel.image = Some((
+                    "$3".into(),
+                    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_inner())),
+                ));
+                view.media = Some(panel);
+                view
+            });
+            for (width, height) in [(1040., 740.), (420., 480.)] {
+                cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+                cx.update(|w, cx| {
+                    w.render_frame(cx);
+                    assert!(w.try_find("save-photo").is_some());
+                    assert!(w.find("close-media").bounds().right() <= w.viewport_size().width);
+                    let frame = w.find("photo-canvas").bounds();
+                    assert!(frame.top() >= w.find("close-media").bounds().bottom());
+                    assert!(frame.bottom() <= w.find("return-gallery").bounds().top());
+                    assert!(frame.size.width > gpui_kit::px(200.));
+                    w.click("zoom-in", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find("zoom-reset").is_some());
+                    let enlarged = w.find("photo-canvas").bounds();
+                    assert_eq!(enlarged.size.width, frame.size.width * 2.);
+                    assert_eq!(enlarged.size.height, frame.size.height * 2.);
+                    w.click("zoom-reset", cx);
+                    w.render_frame(cx);
+                    assert!(w.try_find("zoom-reset").is_none());
+                });
             }
-            view.show(history);
-            let mut panel = Messenger::media_panel(w, cx);
-            let ids = |p: &super::Panel| {
-                view.photos(p)
-                    .iter()
-                    .map(|post| post.id.clone())
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(ids(&panel), ["$0", "$3"]);
-            panel.gallery = true;
-            panel.items = view.posts.iter().rev().cloned().collect();
-            assert_eq!(ids(&panel), ["$3", "$0"]);
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::new_rgb8(2, 2)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            panel.image = Some((
-                "$3".into(),
-                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, bytes.into_inner())),
-            ));
-            view.media = Some(panel);
-            view
-        });
-        cx.update(|w, cx| {
-            w.render_frame(cx);
-            assert!(w.try_find("save-photo").is_some());
-            w.click("zoom-in", cx);
-            w.render_frame(cx);
-            assert!(w.try_find("zoom-reset").is_some());
-            w.click("zoom-reset", cx);
-            w.render_frame(cx);
-            assert!(w.try_find("zoom-reset").is_none());
-            w.press("escape", cx);
-            assert!(view.read(cx).media.as_ref().unwrap().image.is_none());
-            assert!(w.try_find("clear-media").is_some());
-            w.press("escape", cx);
-            assert!(view.read(cx).media.is_none());
-            assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
-        });
+            cx.update(|w, cx| {
+                w.press("escape", cx);
+                assert!(view.read(cx).media.as_ref().unwrap().image.is_none());
+                assert!(w.try_find("clear-media").is_some());
+                w.press("escape", cx);
+                assert!(view.read(cx).media.is_none());
+                assert_eq!(view.read(cx).draft.read(cx).value().as_ref(), "draft");
+            });
+        }
     }
 }
