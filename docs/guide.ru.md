@@ -1078,10 +1078,11 @@ open ios/Federra.xcodeproj
 установленной для этой модели iOS. Если устройства нет, проверка останавливается
 до компиляции Rust. После сборки статической библиотеки для iOS и генерации
 привязок Swift пакетом `federra-bindgen` Xcode подготавливает зависимости
-по версиям из `packaging/macos-calls/Package.resolved`. Затем CI запускает
-симулятор, ждёт его готовности и выполняет тесты с уже подготовленными
-пакетами. Отчёты Cargo доступны в `federra-ios-timings`,
-сводка Xcode находится в журнале тестов.
+по версиям из `packaging/macos-calls/Package.resolved`. Команда
+`xcodebuild build-for-testing` собирает приложение и тесты до запуска
+симулятора. Когда симулятор готов, CI запускает `test-without-building`
+с созданным файлом `.xctestrun`. Отчёты Cargo доступны в `federra-ios-timings`,
+сводка Xcode находится в журнале сборки приложения и тестов.
 
 ### Блокировка Federra
 

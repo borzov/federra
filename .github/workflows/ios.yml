@@ -37,13 +37,22 @@ jobs:
           xcodebuild -resolvePackageDependencies -project ios/Federra.xcodeproj -scheme Federra
           -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages"
           -disableAutomaticPackageResolution -skipPackageUpdates
-      - name: Boot simulator and wait for readiness
-        timeout-minutes: 10
-        run: xcrun simctl bootstatus "$SIMULATOR_UDID" -b
-      - run: >-
-          xcodebuild test -showBuildTimingSummary -project ios/Federra.xcodeproj -scheme Federra
+      - name: Build app and tests
+        run: >-
+          xcodebuild build-for-testing -showBuildTimingSummary -project ios/Federra.xcodeproj -scheme Federra
+          -derivedDataPath "$RUNNER_TEMP/DerivedData"
           -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages"
           -disableAutomaticPackageResolution -skipPackageUpdates
+          -destination "platform=iOS Simulator,id=$SIMULATOR_UDID"
+      - name: Boot simulator and wait for readiness
+        timeout-minutes: 10
+        run: |
+          xcrun simctl list devices available | grep -F "$SIMULATOR_UDID"
+          xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+      - name: Run prebuilt tests
+        run: >-
+          xcodebuild test-without-building
+          -xctestrun "$RUNNER_TEMP/DerivedData/Build/Products/"*.xctestrun
           -destination "platform=iOS Simulator,id=$SIMULATOR_UDID"
           -parallel-testing-enabled NO
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
