@@ -5,6 +5,7 @@ pub(super) struct PollDraft {
     question: Entity<InputState>,
     hide_results: bool,
     answers: Vec<Entity<InputState>>,
+    scroll: ScrollHandle,
 }
 
 fn input(
@@ -26,6 +27,7 @@ impl Messenger {
         self.poll_draft = Some(PollDraft {
             question,
             hide_results: false,
+            scroll: ScrollHandle::new(),
             answers: vec![
                 input(format!("{} 1", crate::tr::option()), w, cx),
                 input(format!("{} 2", crate::tr::option()), w, cx),
@@ -53,9 +55,10 @@ impl Messenger {
             .p_3()
             .gap_2()
             .max_h(px(320.))
-            .overflow_y_scroll()
+            .min_h_0()
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -84,43 +87,61 @@ impl Messenger {
                             })),
                     ),
             )
-            .child(Input::new(&draft.question).aria_label(crate::tr::question()))
-            .children(draft.answers.iter().enumerate().map(|(i, field)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Input::new(field)
-                            .aria_label(crate::tr::answer_option())
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .when(draft.answers.len() > 2, |d| {
-                        d.child(
-                            view::tool(
-                                ("remove-answer", i),
-                                include_bytes!("icons/x.svg"),
-                                crate::tr::remove(),
-                            )
-                            .on_click(cx.listener(
-                                move |v, _, _, cx| {
-                                    if !v.busy
-                                        && let Some(d) = &mut v.poll_draft
-                                        && d.answers.len() > 2
-                                        && i < d.answers.len()
-                                    {
-                                        d.answers.remove(i);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
-                    })
-            }))
             .child(
                 div()
+                    .flex_none()
+                    .child(Input::new(&draft.question).aria_label(crate::tr::question())),
+            )
+            .child(
+                div()
+                    .id("poll-answers")
+                    .test_support()
                     .flex()
+                    .flex_col()
+                    .gap_2()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&draft.scroll)
+                    .children(draft.answers.iter().enumerate().map(|(i, field)| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Input::new(field)
+                                    .aria_label(crate::tr::answer_option())
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .when(draft.answers.len() > 2, |d| {
+                                d.child(
+                                    view::tool(
+                                        ("remove-answer", i),
+                                        include_bytes!("icons/x.svg"),
+                                        crate::tr::remove(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |v, _, _, cx| {
+                                            if !v.busy
+                                                && let Some(d) = &mut v.poll_draft
+                                                && d.answers.len() > 2
+                                                && i < d.answers.len()
+                                            {
+                                                d.answers.remove(i);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                            })
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .pt_1()
@@ -137,6 +158,7 @@ impl Messenger {
                                         let field = input(crate::tr::option(), w, cx);
                                         field.update(cx, |f, cx| f.focus(w, cx));
                                         d.answers.push(field);
+                                        d.scroll.scroll_to_bottom();
                                         cx.notify();
                                     }
                                 })),
@@ -472,5 +494,52 @@ impl Messenger {
             },
             |v, _, w, cx| v.refresh(w, cx),
         );
+    }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+mod tests {
+    use super::Messenger;
+    use gpui_kit::{TestAppContext, px, size, test::TestWindowExt};
+    #[test]
+    fn poll_actions_remain_visible_through_twenty_answers() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (v, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.new_poll(w, cx);
+            v
+        });
+        cx.simulate_resize(size(px(420.), px(480.)));
+        cx.update(|w, cx| {
+            for count in 2..=20 {
+                w.render_frame(cx);
+                assert_eq!(v.read(cx).poll_draft.as_ref().unwrap().answers.len(), count);
+                for id in ["publish-poll", "cancel-poll"] {
+                    let b = w.find(id).bounds();
+                    assert!(
+                        b.bottom() <= w.viewport_size().height
+                            && b.right() <= w.viewport_size().width,
+                        "{count} {id} {b:?}"
+                    );
+                }
+                if count > 2 {
+                    let viewport = w.find("poll-answers").bounds();
+                    let last = w.find(("remove-answer", count - 1)).bounds();
+                    assert!(
+                        last.top() >= viewport.top() && last.bottom() <= viewport.bottom(),
+                        "{count} {viewport:?} {last:?}"
+                    );
+                }
+                if count < 20 {
+                    w.click("add-answer", cx);
+                }
+            }
+            assert!(w.try_find("add-answer").is_none());
+            w.click("cancel-poll", cx);
+            assert!(v.read(cx).poll_draft.is_none());
+        });
     }
 }
