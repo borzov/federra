@@ -142,10 +142,11 @@ fn mac_request(
     n: Notice,
     tag: &str,
     sound: Option<String>,
+    locked: bool,
 ) -> usernotifications::NotificationRequest {
     use usernotifications::*;
     let content = NotificationContent::new(n.title, n.body)
-        .with_category_identifier("message")
+        .with_category_identifier(if locked { "" } else { "message" })
         .with_sound(sound.map_or(NotificationSound::Default, NotificationSound::Named))
         .with_thread_identifier(format!("{tag}/{}", n.room))
         .with_user_info(NotificationUserInfo::from([
@@ -778,6 +779,8 @@ impl Messenger {
         let Some(clicks) = self.desktop.clicks.clone() else {
             return;
         };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let locked = self.privacy.locked;
         // A pending batch belongs to exactly one session and privacy setting.
         let generation = Arc::downgrade(&self.desktop.generation);
         // GPUI initializes COM on its Windows UI thread.
@@ -785,7 +788,7 @@ impl Messenger {
         let task = cx.spawn(async move |_, _| {
             items.into_iter().all(|n| {
                 generation.strong_count() == 0
-                    || windows::show(n, tag.clone(), clicks.clone()).is_ok()
+                    || windows::show(n, tag.clone(), clicks.clone(), locked).is_ok()
             })
         });
         #[cfg(not(target_os = "windows"))]
@@ -804,7 +807,7 @@ impl Messenger {
                         return true;
                     }
                     if center
-                        .add_notification_request(&mac_request(n, &tag, sound))
+                        .add_notification_request(&mac_request(n, &tag, sound, locked))
                         .is_err()
                     {
                         return false;
@@ -1217,6 +1220,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn locked_notice_has_no_quick_actions() {
+        let n = element_native::Notice {
+            event: "$msg".into(),
+            room: "!room:server".into(),
+            title: "Federra".into(),
+            body: "Новое сообщение".into(),
+        };
+        let request = super::mac_request(n, "device", None, true);
+        assert!(request.content.category_identifier.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn mac_request_retains_opaque_route_through_swift_bridge() {
         let n = element_native::Notice {
             event: "$msg".into(),
@@ -1224,7 +1240,8 @@ mod tests {
             title: "Federra".into(),
             body: "Новое сообщение".into(),
         };
-        let request = super::mac_request(n, "device", Some("tone.wav".into()));
+        let request = super::mac_request(n, "device", Some("tone.wav".into()), false);
+        assert_eq!(request.content.category_identifier, "message");
         assert_eq!(
             request.content.sound,
             Some(usernotifications::NotificationSound::Named(
