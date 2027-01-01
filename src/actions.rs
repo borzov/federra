@@ -234,6 +234,12 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn deletable_selection(&self) -> impl Iterator<Item = &Post> {
+        self.posts.iter().filter(|p| {
+            p.mine && p.system.is_none() && !p.undecrypted && self.selected_posts.contains(&p.id)
+        })
+    }
+
     pub(super) fn delete_selected_posts(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -241,12 +247,7 @@ impl Messenger {
         let (Some(session), Some(chat)) = (self.session.clone(), &self.current) else {
             return;
         };
-        let ids: Vec<String> = self
-            .posts
-            .iter()
-            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
-            .map(|p| p.id.clone())
-            .collect();
+        let ids: Vec<String> = self.deletable_selection().map(|p| p.id.clone()).collect();
         if ids.is_empty() {
             self.confirm_bulk_delete = false;
             cx.notify();
@@ -316,11 +317,7 @@ impl Messenger {
     }
 
     pub(super) fn selection_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let deletable_count = self
-            .posts
-            .iter()
-            .filter(|p| p.mine && !p.undecrypted && self.selected_posts.contains(&p.id))
-            .count();
+        let deletable_count = self.deletable_selection().count();
         let bar = div()
             .flex()
             .items_center()
@@ -370,7 +367,9 @@ impl Messenger {
                     .map(|p| p.id.clone())
             })
             .flatten();
-        let delete_label = if deletable_count < self.selected_posts.len() || deletable_count > 1 {
+        let delete_label = if deletable_count < self.selected_posts.len() {
+            format!("{} ({})", crate::tr::delete_own(), deletable_count)
+        } else if deletable_count > 1 {
             format!("{} ({})", crate::tr::delete(), deletable_count)
         } else {
             crate::tr::delete().to_owned()
@@ -385,18 +384,17 @@ impl Messenger {
             crate::tr::selected(),
             self.selected_posts.len()
         )))
-        .when(deletable_count > 0, |d| {
-            d.child(
-                Button::new("delete-selection")
-                    .danger()
-                    .disabled(self.busy)
-                    .label(delete_label)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.confirm_bulk_delete = true;
-                        cx.notify();
-                    })),
-            )
-        })
+        .child(
+            Button::new("delete-selection")
+                .danger()
+                .disabled(self.busy || deletable_count == 0)
+                .tooltip(crate::tr::delete_my_messages())
+                .label(delete_label)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.confirm_bulk_delete = true;
+                    cx.notify();
+                })),
+        )
         .when_some(single_forward, |d, id| {
             d.child(
                 Button::new("forward-selection")

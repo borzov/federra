@@ -404,6 +404,7 @@
   "delete_message_confirmation": "Удалить сообщение {event} для всех?",
   "delete_message_for_everyone": "Удалить сообщение для всех?",
   "delete_my_messages": "Удалить для всех только свои сообщения?",
+  "delete_own": "Удалить своё",
   "delete_permanently": "Удалить навсегда",
   "deletion_cleanup_failed": "Аккаунт удалён. Удалите оставшийся локальный профиль на этом устройстве.",
   "deletion_unconfirmed": "Удаление не подтверждено. Проверьте состояние аккаунта на сервере.",

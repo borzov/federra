@@ -404,6 +404,7 @@
   "delete_message_confirmation": "Eliminare il messaggio {event} per tutti?",
   "delete_message_for_everyone": "Eliminare il messaggio per tutti?",
   "delete_my_messages": "Eliminare per tutti solo i tuoi messaggi?",
+  "delete_own": "Elimina i miei",
   "delete_permanently": "Elimina definitivamente",
   "deletion_cleanup_failed": "Account eliminato. Rimuovi il profilo locale rimasto su questo dispositivo.",
   "deletion_unconfirmed": "Eliminazione non confermata. Controlla il tuo account sul server.",

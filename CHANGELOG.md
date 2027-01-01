@@ -19,6 +19,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Fit photos before zooming and keep zoom, save, full screen and close controls accessible in narrow macOS windows.
 - Preserve the visible timeline when resizing between split and compact macOS windows.
 - Restore a recent same-account conversation immediately and wait 100 ms before showing loading placeholders on a cache miss.
+- Align message selectors in one column and show how many of the selected messages are yours to delete.
 
 ## [0.2.1] - 2026-12-31
 

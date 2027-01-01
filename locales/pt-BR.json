@@ -404,6 +404,7 @@
   "delete_message_confirmation": "Excluir a mensagem {event} para todos?",
   "delete_message_for_everyone": "Excluir mensagem para todos?",
   "delete_my_messages": "Excluir apenas suas mensagens para todos?",
+  "delete_own": "Excluir minhas mensagens",
   "delete_permanently": "Excluir permanentemente",
   "deletion_cleanup_failed": "Conta excluída. Remova o perfil local que ficou neste dispositivo.",
   "deletion_unconfirmed": "Exclusão não confirmada. Confira sua conta no servidor.",

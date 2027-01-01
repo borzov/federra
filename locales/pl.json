@@ -404,6 +404,7 @@
   "delete_message_confirmation": "Usunąć wiadomość {event} u wszystkich?",
   "delete_message_for_everyone": "Usunąć wiadomość u wszystkich?",
   "delete_my_messages": "Usunąć wszystkim tylko swoje wiadomości?",
+  "delete_own": "Usuń własne",
   "delete_permanently": "Usuń na stałe",
   "deletion_cleanup_failed": "Konto usunięte. Usuń pozostały profil lokalny na tym urządzeniu.",
   "deletion_unconfirmed": "Nie potwierdzono usunięcia. Sprawdź konto na serwerze.",

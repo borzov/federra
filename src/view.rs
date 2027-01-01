@@ -2351,22 +2351,27 @@ impl Messenger {
             .px(px(10.))
             .pt(px(if continued { 3. } else { 5. }))
             .when(post.mine, |d| d.flex_row_reverse())
-            .when(group.is_some() && continues_next, |d| {
-                d.child(div().flex_none().w(px(30.)))
-            })
-            .when_some(group.filter(|_| !continues_next), |d, chat| {
-                let name = self.sender_name(&post.sender);
-                d.child(
-                    div().flex_none().w(px(30.)).child(
-                        self.member_photo(&chat.id, &post.sender, &name, 30., cx)
-                            .id(("author-avatar", index))
-                            .cursor_pointer()
-                            .role(Role::Button)
-                            .aria_label(name)
-                            .on_click(cx.listener(profile.clone())),
-                    ),
-                )
-            })
+            .relative()
+            .when(
+                (selecting && !post.mine) || (group.is_some() && continues_next),
+                |d| d.child(div().flex_none().w(px(30.))),
+            )
+            .when_some(
+                group.filter(|_| !selecting && !continues_next),
+                |d, chat| {
+                    let name = self.sender_name(&post.sender);
+                    d.child(
+                        div().flex_none().w(px(30.)).child(
+                            self.member_photo(&chat.id, &post.sender, &name, 30., cx)
+                                .id(("author-avatar", index))
+                                .cursor_pointer()
+                                .role(Role::Button)
+                                .aria_label(name)
+                                .on_click(cx.listener(profile.clone())),
+                        ),
+                    )
+                },
+            )
             .child(
                 self.bubble(post.mine, selected, found, !continues_next)
                     .when_some(
@@ -2778,67 +2783,106 @@ impl Messenger {
                         }
                     }),
             )
-            .child({
-                let id = post.id.clone();
-                let toggle = selecting && !post.undecrypted;
-                let button = |name: &'static str, label: &'static str, icon: &'static [u8]| {
-                    div()
-                        .id((name, i))
-                        .test_support()
-                        .tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .cursor_pointer()
-                        .rounded_full()
-                        .flex_none()
-                        .size(px(30.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .self_center()
-                        .bg(tone(0xffffff))
-                        .shadow_sm()
-                        .opacity(if toggle { 1. } else { hover })
-                        .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                        .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                        .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
-                };
-                let (label, icon): (_, &[u8]) = if selected {
-                    (tr::deselect(), include_bytes!("icons/circle-check.svg"))
-                } else if toggle {
-                    (tr::select(), include_bytes!("icons/circle.svg"))
+            .when(selecting, |d| {
+                // Trade the quick-action space for a gutter in direct chats.
+                let spare = if group.is_none() && !post.mine {
+                    26.
                 } else {
-                    (tr::message_actions(), include_bytes!("icons/ellipsis.svg"))
+                    64.
                 };
-                let quick_reply = self.can_reply() && !post.undecrypted;
-                div()
-                    .flex()
-                    .flex_none()
-                    .self_center()
-                    // Keep the 30 pt hit targets from stretching small single-line messages.
-                    .h(px(24.))
-                    .gap_1()
-                    .when(quick_reply, |d| {
-                        let reply = id.clone();
+                d.child(div().flex_none().w(px(spare)))
+                    .when(!post.undecrypted, |d| {
+                        let id = post.id.clone();
+                        let (label, icon): (_, &[u8]) = if selected {
+                            (tr::deselect(), include_bytes!("icons/circle-check.svg"))
+                        } else {
+                            (tr::select(), include_bytes!("icons/circle.svg"))
+                        };
                         d.child(
-                            button(
-                                "quick-reply",
-                                tr::reply(),
-                                include_bytes!("icons/reply.svg"),
-                            )
-                            .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    tool(("message-menu", i), icon, label)
+                                        .size(px(30.))
+                                        .rounded_full()
+                                        .bg(tone(0xffffff))
+                                        .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                            v.toggle_post_with_range(
+                                                &id,
+                                                e.modifiers().shift,
+                                                w,
+                                                cx,
+                                            )
+                                        })),
+                                ),
                         )
                     })
-                    .child(button("message-menu", label, icon).on_click(cx.listener(
-                        move |v, e: &ClickEvent, w, cx| {
-                            if toggle {
-                                v.toggle_post_with_range(&id, e.modifiers().shift, w, cx)
-                            } else {
-                                v.open_message_menu(&id, e.position(), w, cx)
-                            }
-                        },
-                    )))
-                    .when(!quick_reply, |d| d.child(div().size(px(30.))))
+            })
+            .when(!selecting, |d| {
+                d.child({
+                    let id = post.id.clone();
+                    let button = |name: &'static str, label: &'static str, icon: &'static [u8]| {
+                        div()
+                            .id((name, i))
+                            .test_support()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .rounded_full()
+                            .flex_none()
+                            .size(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .self_center()
+                            .bg(tone(0xffffff))
+                            .shadow_sm()
+                            .opacity(hover)
+                            .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                            .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
+                    };
+                    let quick_reply = self.can_reply() && !post.undecrypted;
+                    div()
+                        .flex()
+                        .flex_none()
+                        .self_center()
+                        // Keep the 30 pt hit targets from stretching small single-line messages.
+                        .h(px(24.))
+                        .gap_1()
+                        .when(quick_reply, |d| {
+                            let reply = id.clone();
+                            d.child(
+                                button(
+                                    "quick-reply",
+                                    tr::reply(),
+                                    include_bytes!("icons/reply.svg"),
+                                )
+                                .on_click(
+                                    cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            button(
+                                "message-menu",
+                                tr::message_actions(),
+                                include_bytes!("icons/ellipsis.svg"),
+                            )
+                            .on_click(cx.listener(
+                                move |v, e: &ClickEvent, w, cx| {
+                                    v.open_message_menu(&id, e.position(), w, cx)
+                                },
+                            )),
+                        )
+                        .when(!quick_reply, |d| d.child(div().size(px(30.))))
+                })
             });
         let row = header.child(bubble).when(
             post.mine && matches!(readers, Readers::Below | Readers::Boundary),

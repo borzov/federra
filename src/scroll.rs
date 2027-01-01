@@ -290,6 +290,7 @@ pub(crate) mod tests {
                 let mut history = page(0..3, false);
                 history.posts[0].body = "Первое".into();
                 history.posts[2].body = "Последнее".into();
+                history.posts[2].mine = true;
                 view.show(history);
                 view
             }))
@@ -297,12 +298,18 @@ pub(crate) mod tests {
         cx.update(|w, cx| {
             let view = scene.read(cx).0.clone();
             w.render_frame(cx);
+            let size = w.find(("bubble", 0usize)).bounds().size;
             w.right_click(("bubble", 2usize), cx);
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
             w.click(("select", 2usize), cx);
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
+            assert_eq!(
+                w.find(("message-menu", 0usize)).bounds().left(),
+                w.find(("message-menu", 2usize)).bounds().left()
+            );
+            assert_eq!(size, w.find(("bubble", 0usize)).bounds().size);
             w.click(("message-menu", 0usize), cx);
             view.update(cx, |v, cx| {
                 assert_eq!(v.selected_posts.len(), 2);
@@ -341,11 +348,16 @@ pub(crate) mod tests {
         });
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
+                v.toggle_post("$1", w, cx);
+                assert_eq!(v.deletable_selection().count(), 0);
+                v.end_selection(w, cx);
                 v.toggle_post("$0", w, cx);
+                assert_eq!(v.deletable_selection().count(), 1);
                 assert_eq!(v.last_selected.as_deref(), Some("$0"));
                 // Shift-select forward across an undecrypted message skips undecrypted.
                 v.toggle_post_with_range("$3", true, w, cx);
                 assert_eq!(v.selected_posts.len(), 3);
+                assert_eq!(v.deletable_selection().count(), 2);
                 assert!(v.selected_posts.contains("$0"));
                 assert!(v.selected_posts.contains("$1"));
                 assert!(!v.selected_posts.contains("$2"));

@@ -404,6 +404,7 @@
   "delete_message_confirmation": "Delete message {event} for everyone?",
   "delete_message_for_everyone": "Delete message for everyone?",
   "delete_my_messages": "Delete only your own messages for everyone?",
+  "delete_own": "Delete own",
   "delete_permanently": "Delete permanently",
   "deletion_cleanup_failed": "Account deleted. Remove the remaining local profile on this device.",
   "deletion_unconfirmed": "Deletion unconfirmed. Check your account on the server.",
