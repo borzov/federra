@@ -177,6 +177,11 @@ pub(super) fn run() {
                         view.appearance.preview(false, window, cx);
                         view.space_sample("list", window, cx);
                         cx.spawn_in(window, async move |this, cx| {
+                            cx.update(|w, cx| {
+                                cx.activate(true);
+                                w.activate_window();
+                            })
+                            .unwrap();
                             for scene in [
                                 "list",
                                 "create",
@@ -244,6 +249,7 @@ pub(super) fn run() {
                                         _ => {}
                                     }
                                     // Present the frame to the native window as well as the snapshot.
+                                    w.on_next_frame(|w, _| w.refresh());
                                     w.refresh();
                                 })
                                 .unwrap();
