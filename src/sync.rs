@@ -44,7 +44,7 @@ type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::Identi
 #[derive(Default)]
 pub(crate) struct RoomMetaCache {
     identities: Option<std::collections::HashMap<String, IdentityLookup>>,
-    entries: std::collections::HashMap<String, CachedRoomMeta>,
+    entries: std::collections::HashMap<String, Arc<std::sync::OnceLock<CachedRoomMeta>>>,
     avatar_revisions: std::collections::HashMap<String, u64>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
@@ -78,11 +78,17 @@ impl RoomMetaCache {
     }
 
     pub(crate) fn get(&self, id: &str, invited: bool) -> Option<&CachedRoomMeta> {
-        self.entries.get(id).filter(|meta| meta.invited == invited)
+        self.entries
+            .get(id)?
+            .get()
+            .filter(|meta| meta.invited == invited)
     }
 
-    pub(crate) fn insert(&mut self, id: String, meta: CachedRoomMeta) {
-        self.entries.insert(id, meta);
+    // Invalidation detaches the slot even when its reader is still waiting on SQLite.
+    pub(crate) fn reserve(&mut self, id: String) -> Arc<std::sync::OnceLock<CachedRoomMeta>> {
+        let slot = Arc::new(std::sync::OnceLock::new());
+        self.entries.insert(id, slot.clone());
+        slot
     }
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
@@ -818,9 +824,14 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
         latest_event: None,
         latest: 10,
     };
-    cache.insert("!a:ex".into(), sample("A", false));
-    cache.insert("!b:ex".into(), sample("B", false));
-    cache.insert("!c:ex".into(), sample("C", true));
+    let stale = cache.reserve("!a:ex".into());
+    let other = cache.reserve("!b:ex".into());
+    cache.invalidate("!a:ex");
+    let current = cache.reserve("!a:ex".into());
+    assert!(current.set(sample("A", false)).is_ok());
+    assert!(stale.set(sample("old", false)).is_ok());
+    assert!(other.set(sample("B", false)).is_ok());
+    assert!(cache.reserve("!c:ex".into()).set(sample("C", true)).is_ok());
 
     assert_eq!(cache.get("!a:ex", false).unwrap().title, "A");
     assert!(cache.get("!c:ex", false).is_none());
@@ -834,6 +845,9 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
     assert!(cache.get("!c:ex", true).is_none());
     assert_eq!(cache.get("!b:ex", false).unwrap().title, "B");
 
+    let pending = cache.reserve("!a:ex".into());
     cache.invalidate_all();
+    assert!(pending.set(sample("old", false)).is_ok());
+    assert!(cache.get("!a:ex", false).is_none());
     assert!(cache.get("!b:ex", false).is_none());
 }

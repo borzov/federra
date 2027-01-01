@@ -715,14 +715,13 @@ impl Session {
                 if let Some(set) = &mut live_ids {
                     set.insert(id.clone());
                 }
-                let cached = feed.as_ref().and_then(|f| {
-                    f.room_cache
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&id, invited)
-                        .cloned()
-                });
-                if let Some(meta) = cached {
+                let Some(feed) = &feed else {
+                    to_load.push((room, None));
+                    continue;
+                };
+                let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(meta) = cache.get(&id, invited).cloned() {
+                    drop(cache);
                     result.push(Chat {
                         space: room.is_space(),
                         archived: meta.archived,
@@ -744,8 +743,14 @@ impl Session {
                         preview: meta.preview,
                     });
                 } else {
-                    to_load.push(room);
+                    to_load.push((room, Some(cache.reserve(id))));
                 }
+            }
+            if let (Some(feed), Some(live)) = (&feed, live_ids) {
+                feed.room_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain_rooms(&live);
             }
             if !to_load.is_empty() {
                 let settings = self.client.notification_settings().await;
@@ -846,34 +851,22 @@ impl Session {
                 let mut loaded = Vec::with_capacity(to_load.len());
                 // Bound concurrent SQLite reads and preserve order for equal timestamps.
                 let (groups, rest) = to_load.as_chunks::<4>();
-                for [a, b, c, d] in groups {
+                for [(a, _), (b, _), (c, _), (d, _)] in groups {
                     let (a, b, c, d) = tokio::try_join!(load(a), load(b), load(c), load(d))?;
                     loaded.extend([a, b, c, d]);
                 }
-                for room in rest {
+                for (room, _) in rest {
                     loaded.push(load(room).await?);
                 }
-                if let Some(feed) = &feed {
-                    let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
-                    // A concurrent sync may already have invalidated these previews.
-                    if blocked != organize::blocked_users(&self.client) {
-                        return Err(ChatError::Cancelled);
-                    }
-                    for (chat, meta) in loaded {
-                        cache.insert(chat.id.clone(), meta);
-                        result.push(chat);
-                    }
-                } else {
-                    for (chat, _) in loaded {
-                        result.push(chat);
-                    }
+                if blocked != organize::blocked_users(&self.client) {
+                    return Err(ChatError::Cancelled);
                 }
-            }
-            if let (Some(feed), Some(live)) = (feed, live_ids) {
-                feed.room_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain_rooms(&live);
+                for ((_, slot), (chat, meta)) in to_load.into_iter().zip(loaded) {
+                    if let Some(slot) = slot {
+                        let _ = slot.set(meta);
+                    }
+                    result.push(chat);
+                }
             }
             result.sort_by_key(|chat| std::cmp::Reverse(chat.latest));
             Ok(result)
