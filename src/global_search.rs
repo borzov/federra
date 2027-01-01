@@ -178,12 +178,10 @@ impl Global {
     fn messages(&self) -> Vec<(&SearchHit, bool)> {
         let mut hits: Vec<_> = self.hits.iter().map(|h| (h, false)).collect();
         if self.remote.enabled {
+            let local: std::collections::HashSet<_> =
+                self.hits.iter().map(|h| (&h.room, &h.event)).collect();
             for (h, _) in &self.remote.hits {
-                if !self
-                    .hits
-                    .iter()
-                    .any(|local| local.room == h.room && local.event == h.event)
-                {
+                if !local.contains(&(&h.room, &h.event)) {
                     hits.push((h, true));
                 }
             }
@@ -727,8 +725,18 @@ impl Messenger {
             }
         }
         if matches!(g.tab, Tab::All | Tab::Messages) {
-            for (h, remote) in g.messages() {
-                let Some(room) = self.rooms.iter().find(|r| r.id == h.room && g.includes(r)) else {
+            let messages = g.messages();
+            if messages.is_empty() {
+                return rows;
+            }
+            let rooms: HashMap<_, _> = self
+                .rooms
+                .iter()
+                .filter(|r| g.includes(r))
+                .map(|r| (r.id.as_str(), r))
+                .collect();
+            for (h, remote) in messages {
+                let Some(room) = rooms.get(h.room.as_str()) else {
                     continue;
                 };
                 let sender = g.names.get(&h.sender).unwrap_or(&h.sender);
@@ -1443,6 +1451,22 @@ mod tests {
                     )],
                     next: None,
                 });
+                let mut other = g.hits[0].clone();
+                other.room = "!other:test".into();
+                other.timestamp += 1;
+                g.remote.hits.push((
+                    other,
+                    element_native::ArchiveHit {
+                        target: "$hit".into(),
+                        posts: vec![],
+                    },
+                ));
+                let messages = g.messages();
+                assert_eq!(messages.len(), 2);
+                assert_eq!(messages[0].0.room, "!other:test");
+                assert!(messages[0].1);
+                assert!(!messages[1].1);
+                // The second room is outside this account's chat list.
                 let rows = v.search_rows(cx);
                 assert_eq!(rows.len(), 3);
                 assert!(

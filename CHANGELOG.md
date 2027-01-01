@@ -10,6 +10,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Keep chat names, previews and folder assignments current when a sync arrives during a chat list refresh.
 - Reuse the local message index when refining a completed search on iPhone.
 - Close the desktop creation form after a group is created, even if the chat list fails to refresh.
+- Speed up scrolling and keyboard navigation through combined local and server search results on desktop.
 
 ## [0.2.1] - 2026-12-31
 
