@@ -124,7 +124,7 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     until(|| {
         a.manage(read(), String::new()).is_ok_and(|p| {
             p.space
-                .is_some_and(|s| !s.syncing && s.access == "invite" && s.can_edit)
+                .is_some_and(|s| !s.syncing && s.access == "invite" && s.can_edit && s.last_admin)
         })
     });
     assert!(
@@ -187,18 +187,106 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     run(a, link(false), "");
     assert!(!children().rows.iter().any(|r| r.action == link(false)));
     until(|| !a.local_space_rooms(&space).unwrap().contains(&id));
-    run(a, Invite { id: space.clone() }, "@bob:localhost");
+    let edit = || EditSpace {
+        id: space.clone(),
+        name: "Команда 2".into(),
+        topic: "Новости".into(),
+    };
+    let edited = run(a, edit(), "");
+    assert_eq!(edited.title, "Команда 2");
+    assert_eq!(edited.space.unwrap().topic, "Новости");
     until(|| {
-        b.room(&space)
-            .is_ok_and(|r| r.state() == matrix_sdk::RoomState::Invited)
+        a.joined(&space).is_ok_and(|room| {
+            room.name().as_deref() == Some("Команда 2")
+                && room.topic().as_deref() == Some("Новости")
+        })
     });
+    let invited = || {
+        c.room(&space)
+            .is_ok_and(|r| r.state() == matrix_sdk::RoomState::Invited)
+    };
+    let invite = || {
+        run(a, Invite { id: space.clone() }, "@charlie:localhost");
+        until(invited);
+    };
+    invite();
+    let preview_invite = |session: &Session| {
+        run(
+            session,
+            PreviewSpace {
+                address: space.clone(),
+                via: vec![],
+            },
+            "",
+        )
+    };
+    let invitation = preview_invite(c).space.unwrap();
+    assert_eq!(invitation.membership, "invite");
+    assert_eq!(invitation.inviter, c.space_inviter(&space));
+    assert!(invitation.inviter.unwrap().contains("@alice:localhost"));
+    let revoke = |user: &str| RevokeInvite {
+        id: space.clone(),
+        user: user.into(),
+    };
+    until(|| {
+        run(a, Members { id: space.clone() }, "")
+            .rows
+            .iter()
+            .any(|row| {
+                matches!(&row.action, Member { user, .. } if user == "@charlie:localhost")
+                    && row.member.as_ref().is_some_and(|badge| badge.invited)
+            })
+    });
+    assert!(
+        run(
+            a,
+            Member {
+                id: space.clone(),
+                user: "@charlie:localhost".into()
+            },
+            ""
+        )
+        .rows
+        .iter()
+        .any(|row| row.action == revoke("@charlie:localhost"))
+    );
+    run(a, revoke("@charlie:localhost"), "");
+    until(|| !invited());
+    invite();
+    let decline = || DismissSpace {
+        id: space.clone(),
+        knock: false,
+    };
+    run(c, decline(), "");
+    until(|| !invited());
+    run(a, Invite { id: space.clone() }, "@bob:localhost");
+    until(|| b.space_inviter(&space).is_some());
     let transfer = |user: &str| TransferSpace {
         id: space.clone(),
         user: user.into(),
     };
     assert!(a.manage(transfer("@bob:localhost"), String::new()).is_err());
-    b.respond_to_invite(space.clone(), true).unwrap();
+    let accept = preview_invite(b)
+        .rows
+        .into_iter()
+        .find(|r| matches!(r.action, SpaceJoin { knock: false, .. }))
+        .unwrap();
+    run(b, accept.action, "");
     until(|| b.joined(&space).is_ok_and(|r| r.is_space()));
+    assert!(b.manage(decline(), String::new()).is_err());
+    assert!(a.manage(revoke("@bob:localhost"), String::new()).is_err());
+    assert!(b.joined(&space).is_ok());
+    assert!(
+        b.manage(
+            EditSpace {
+                id: space.clone(),
+                name: "Нет".into(),
+                topic: String::new()
+            },
+            String::new()
+        )
+        .is_err()
+    );
     until(|| {
         let card = run(b, read(), "").space.unwrap();
         assert_eq!(card.id, space);
@@ -468,6 +556,22 @@ pub(super) fn check(a: &Session, b: &Session, c: &Session, room: &str) {
     let sent = run(b, request.action, "");
     assert!(matches!(sent.rows[1].action, PreviewSpace { .. }));
     assert!(b.joined(&child).is_err());
+    until(|| {
+        b.room(&child)
+            .is_ok_and(|r| r.state() == matrix_sdk::RoomState::Knocked)
+    });
+    run(
+        b,
+        DismissSpace {
+            id: child.clone(),
+            knock: true,
+        },
+        "",
+    );
+    until(|| {
+        !b.room(&child)
+            .is_ok_and(|r| r.state() == matrix_sdk::RoomState::Knocked)
+    });
     assert!(
         a.manage(
             Link {

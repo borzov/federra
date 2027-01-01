@@ -2,9 +2,31 @@ import XCTest
 @testable import Federra
 
 final class SpaceNavigationTests: XCTestCase {
+    func testOnlyTextSearchGoesToTheSelectedDirectory() {
+        var query = SpaceQuery(server: "north.example", text: "  Фотография ")
+        XCTAssertEqual(query.request, .searchSpaces(server: "north.example", query: "Фотография", next: nil))
+        for address in ["#club:example.org", "!club:example.org", "https://matrix.to/#/!x:y?via=z", "MATRIX:r/club:y", "http:"] {
+            query.text = " " + address
+            XCTAssertEqual(query.request, .previewSpace(address: address, via: []))
+        }
+    }
+
+    func testOpeningLinkedChildSkipsTransientPanelsButPreservesTheSearch() {
+        let search = SpaceRoute.search("north.example", "Travel")
+        var path: [SpaceRoute] = [.home, search, .card("parent"), .panel("parent", .add), .panel("parent", .chooseSub)]
+        path.openLinked(.card("child"))
+        XCTAssertEqual(path, [.home, search, .card("parent"), .card("child")])
+        path.returnToParent("parent")
+        XCTAssertEqual(path, [.home, search, .card("parent")])
+    }
+
     func testUncertainCreationReturnsToReadWithoutReopeningForm() {
         let chat = Manage.newChat(parent: "child", access: "restricted")
         var path: [SpaceRoute] = [.home, .card("parent"), .card("child"), .create(chat)]
+        path.recoverCreation()
+        XCTAssertEqual(path, [.home, .card("parent"), .card("child")])
+        path.append(.panel("child", .sub))
+        path.append(.create(.newSpace(parent: "child", public: false, topic: "", alias: "")))
         path.recoverCreation()
         XCTAssertEqual(path, [.home, .card("parent"), .card("child")])
         path.append(.create(.newSpace(parent: nil, public: true, topic: "", alias: "")))
@@ -46,7 +68,8 @@ final class SpaceNavigationTests: XCTestCase {
         }
         let first = item("a", "one.example")
         let second = item("b", "two.example")
-        for (start, cursor) in [(query, next), (.children(id: "parent", next: nil), more)] {
+        let initial = Manage.children(id: "parent", next: nil)
+        for (start, cursor) in [(query, next), (.children(id: "parent", next: nil), more), (.previewSpace(address: "parent", via: []), initial)] {
             var pages = [OrganizationPage(action: start, page: page([first, cursor]), focus: cursor)]
             pages.show(page([item("a", "two.example"), second]), after: cursor)
             XCTAssertEqual(pages.count, 1)
@@ -200,7 +223,7 @@ final class SpaceNavigationTests: XCTestCase {
         func card(_ state: String) -> Management {
             Management(space: SpaceCard(id: "s", address: "#club:example.org", topic: "", access: "public",
                                         membership: state, link: "", isSpace: true, canEdit: false, canInvite: false,
-                                        canPublish: false, syncing: false, listed: nil, via: ["remote.example"], isEmpty: false),
+                                        canPublish: false, syncing: false, listed: nil, via: ["remote.example"], isEmpty: false, memberCount: 0, inviter: nil, role: "", lastAdmin: false),
                        title: "Club", rows: [])
         }
         pages.show(card("leave"), after: item)

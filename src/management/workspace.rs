@@ -1,14 +1,25 @@
 //! Native Spaces navigation. The same management stack owns forms and Matrix commands.
 use super::*;
+use routes::Sheet;
 #[cfg(feature = "desktop-tests")]
 mod sample;
+#[cfg(feature = "desktop-tests")]
+pub(crate) mod stage_two;
 use Manage::*;
 use element_native::{SpaceCard, SpaceInfo, localize::members};
 use gpui_kit::component::Sizable;
 
 #[derive(Default)]
 pub(super) struct SpaceView {
+    #[cfg(feature = "desktop-tests")]
+    pub(in crate::management) stage_two: bool,
     list: ScrollHandle,
+    directory: Option<directory::DirectoryForm>,
+    sheets: HashMap<usize, Sheet>,
+    pub(super) retry: Option<Manage>,
+    pub(super) reload_on_back: std::collections::HashSet<String>,
+    senders: HashMap<String, String>,
+    pub(super) ticker: Option<Task<()>>,
     pub(super) restricted: bool,
     pub(super) name_required: bool,
     cover: Option<(String, Arc<Image>)>,
@@ -19,12 +30,19 @@ pub(super) struct SpaceView {
 
 macro_rules! icon {
     ($name:literal) => {
-        include_bytes!(concat!("../icons/", $name, ".svg")) as &'static [u8]
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/icons/",
+            $name,
+            ".svg"
+        )) as &'static [u8]
     };
 }
+pub(super) mod directory;
+mod routes;
 const BLUE: u32 = 0x0878dc;
 const SOFT: u32 = 0xe6f2ff;
-const GRAY: u32 = 0x65768d;
+const GRAY: u32 = 0x62758c;
 const LINE: u32 = 0xe6ecf2;
 fn column() -> Div {
     div().flex().flex_col().min_w_0()
@@ -37,7 +55,7 @@ fn glyph(data: &'static [u8], size: f32) -> impl IntoElement + Styled {
         .data(data)
         .size(px(size))
         .flex_none()
-        .text_color(tone(BLUE))
+        .text_color(tone(0x146fc8))
 }
 fn badge(data: &'static [u8], size: f32, color: u32) -> Div {
     line()
@@ -86,10 +104,10 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<
         .h(px(42.))
         .px(px(13.))
         .rounded(px(10.))
-        .text_color(tone(BLUE))
+        .text_color(tone(0x146fc8))
         .font_weight(FontWeight::MEDIUM)
         .hover(|s| s.opacity(0.78))
-        .focus_visible(|s| s.border_1().border_color(tone(BLUE)))
+        .focus_visible(|s| s.border_1().border_color(tone(0x146fc8)))
 }
 fn tool(id: &'static str, label: &'static str, data: &'static [u8]) -> Stateful<Div> {
     button(id, label)
@@ -158,6 +176,18 @@ fn mode(rule: &str) -> &str {
 }
 
 fn art(id: &str) -> (&'static [u8], u32) {
+    #[cfg(feature = "desktop-tests")]
+    match id {
+        "walk" => return (icon!("camera"), 0x497cfe),
+        "lab" => return (icon!("image"), 0x9255e8),
+        "bike" => return (icon!("bike"), 0x16ab98),
+        "team" => return (icon!("lock"), 0x7386a1),
+        "kitchen" | "meetup" => return (icon!("coffee"), 0xe98937),
+        "books" => return (icon!("book-open"), 0xfa7730),
+        "ideas" => return (icon!("feather"), 0x9255e8),
+        "spare" => return (icon!("trees"), 0x16ab98),
+        _ => {}
+    }
     let hash = id.bytes().map(u64::from).sum::<u64>();
     match hash % 12 {
         0 | 4 => (icon!("palette"), 0x9055e8),
@@ -170,6 +200,25 @@ fn art(id: &str) -> (&'static [u8], u32) {
 }
 
 impl Messenger {
+    pub(super) fn reopen_publication(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sheet(Sheet::Publish, w, cx);
+    }
+    pub(super) fn trim_sheets(&mut self) {
+        let depth = self.manager.pages.len();
+        self.manager
+            .workspace
+            .sheets
+            .retain(|index, _| *index <= depth);
+        if !self
+            .manager
+            .pages
+            .iter()
+            .any(|(route, _)| matches!(route, SearchSpaces { .. }))
+        {
+            self.manager.workspace.directory = None;
+        }
+        self.manager.workspace.retry = None;
+    }
     pub(crate) fn show_space_workspace(&self) -> bool {
         self.panel == Panel::Manage && !self.in_settings && self.manager.in_spaces()
     }
@@ -230,10 +279,11 @@ impl Messenger {
                     .rounded_full(),
             );
         }
-        let _ = m;
         let (data, color) = art(id);
         let fallback = badge(data, size, color);
-        if self.rooms.iter().any(|c| c.id == id && !c.invited) {
+        if self.rooms.iter().any(|c| c.id == id && !c.invited)
+            || self.info_for(m, id).is_some_and(|i| i.has_avatar)
+        {
             self.space_avatar(id, size, fallback, cx)
         } else {
             fallback
@@ -247,6 +297,11 @@ impl Messenger {
         self.manager.pending = None;
         self.manager.extra_fields.clear();
         self.manager.history.clear();
+        self.manager.workspace.directory = None;
+        self.manager.refresh_parent = None;
+        self.manager.workspace.reload_on_back.clear();
+        self.manager.workspace.sheets.clear();
+        self.manager.workspace.retry = None;
         self.manager.selected_row = None;
         self.manager.restored_row = None;
         self.manager.scroll = Default::default();
@@ -306,24 +361,7 @@ impl Messenger {
         )
     }
     fn space_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let server = self
-            .space_user()
-            .split_once(':')
-            .map(|(_, s)| s.to_string())
-            .unwrap_or_default();
-        self.pick_space_side(
-            choice(
-                tr::spaces_search(),
-                SearchSpaces {
-                    server,
-                    query: String::new(),
-                    next: None,
-                },
-            ),
-            1,
-            w,
-            cx,
-        )
+        self.begin_directory(String::new(), w, cx)
     }
     fn side_action(
         &self,
@@ -354,6 +392,12 @@ impl Messenger {
                     "space-create" => v.space_create(w, cx),
                     "space-invites" => {
                         v.space_root(w, cx);
+                        v.manager.workspace.senders = v
+                            .rooms
+                            .iter()
+                            .filter(|r| r.space && r.invited)
+                            .filter_map(|r| v.invited_by(&r.id).map(|s| (r.id.clone(), s)))
+                            .collect();
                         let rows = v
                             .rooms
                             .iter()
@@ -369,10 +413,7 @@ impl Messenger {
                             })
                             .collect();
                         v.manager.selected_row = Some(i);
-                        v.manager.push();
-                        v.manager
-                            .pages
-                            .push((Info, page(tr::spaces_invites(), rows)));
+                        v.push_sheet(Sheet::Invites, page(tr::spaces_invites(), rows), w, cx);
                     }
                     _ => {
                         let saved = v
@@ -429,7 +470,10 @@ impl Messenger {
             .min_h_0()
             .px(px(10.))
             .pt(px(6.))
-            .child(self.side_action("find-space", tr::spaces_search(), icon!("search"), 1, cx))
+            .child(
+                self.side_action("find-space", tr::spaces_search(), icon!("search"), 1, cx)
+                    .test_support(),
+            )
             .child(
                 self.side_action("space-create", tr::spaces_create(), icon!("plus"), 0, cx)
                     .test_support(),
@@ -437,6 +481,7 @@ impl Messenger {
         if invites > 0 {
             list = list.child(
                 self.side_action("space-invites", tr::spaces_invites(), icon!("mail"), 2, cx)
+                    .test_support()
                     .child(div().flex_1())
                     .child(
                         line()
@@ -459,6 +504,9 @@ impl Messenger {
                 .pt(px(20.))
                 .pb(px(10.)),
         );
+        if items.is_empty() {
+            list = list.child(caption(tr::spaces_welcome()).px_3());
+        }
         for (i, (id, title)) in items.into_iter().enumerate() {
             let active = !chat && selected.is_some_and(|r| r.0 == id);
             let info = self.info_for(m, id);
@@ -486,7 +534,7 @@ impl Messenger {
                 )
                 .h(px(70.))
                 .gap(px(13.))
-                .text_color(tone(0x172234))
+                .text_color(tone(0x172438))
                 .when(active, |d| d.bg(rgb(0x2088dd)).text_color(rgb(0xffffff)))
                 .aria_selected(active)
                 .child(self.space_picture(m, id, 48., cx))
@@ -549,6 +597,12 @@ impl Messenger {
                             .on_click(cx.listener(|v, _, w, cx| v.space_create(w, cx))),
                     ),
             )
+            .when(narrow && !chat, |d| {
+                d.children(self.retry_banner(cx))
+                    .when(m.workspace.retry.is_none(), |d| {
+                        d.children(self.error_banner())
+                    })
+            })
             .child(list.test_support())
             .child(
                 column()
@@ -568,7 +622,7 @@ impl Messenger {
                     .child(
                         button("space-profile", tr::switch_or_add_account())
                             .h(px(54.))
-                            .text_color(tone(0x172234))
+                            .text_color(tone(0x172438))
                             .child(photo)
                             .child(copy(name, user, false))
                             .child(glyph(icon!("refresh-cw"), 16.).text_color(tone(GRAY)))
@@ -577,37 +631,6 @@ impl Messenger {
             )
     }
 
-    fn space_menu(&mut self, add: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some((_, p)) = self.manager.pages.last() else {
-            return;
-        };
-        let rows = p
-            .rows
-            .iter()
-            .filter(|r| {
-                if add {
-                    matches!(
-                        r.action,
-                        NewChat { .. } | Candidates { .. } | Subspaces { .. }
-                    )
-                } else {
-                    !matches!(r.action, SpaceItem { .. } | Children { .. } | Info)
-                }
-            })
-            .cloned()
-            .collect();
-        self.manager.selected_row = Some(usize::MAX);
-        self.manager.push();
-        self.manager.pages.push((
-            Info,
-            page(if add { tr::spaces_add() } else { tr::manage() }, rows),
-        ));
-        self.drawer_focus.focus(w, cx);
-        cx.notify();
-    }
     fn space_row(
         &self,
         control: Stateful<Div>,
@@ -626,10 +649,35 @@ impl Messenger {
     }
     fn space_home(&self, p: &Management, c: &SpaceCard, cx: &Context<Self>) -> Div {
         let m = &self.manager;
+        if !c.is_space && !c.syncing {
+            return line().justify_center().px_4().child(
+                column()
+                    .w_full()
+                    .max_w(px(530.))
+                    .pt_8()
+                    .gap_4()
+                    .child(
+                        column()
+                            .items_center()
+                            .gap_2()
+                            .child(self.space_picture(m, &c.id, 66., cx))
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(p.title.clone()),
+                            )
+                            .child(caption(mode(&c.access))),
+                    )
+                    .child(self.preview_actions(p, c, cx)),
+            );
+        }
         let info = self.info_for(m, &c.id);
         let count = info
             .filter(|i| i.member_count > 0)
-            .map(|i| format!(" · {}", members(i.member_count)))
+            .map(|i| i.member_count)
+            .or_else(|| (c.member_count > 0).then_some(c.member_count))
+            .map(|n| format!(" · {}", members(n)))
             .unwrap_or_default();
         let photo = m.workspace.cover.as_ref().filter(|(key, _)| key == &c.id);
         let (symbol, color) = art(&c.id);
@@ -704,12 +752,26 @@ impl Messenger {
             .py(px(18.))
             .gap(px(14.))
             .when(!c.topic.is_empty(), |d| d.child(c.topic.clone()));
-        let empty = c.can_edit && c.is_empty;
+        if let Some(retry) = self.retry_banner(cx) {
+            return column().child(hero).child(details.child(retry));
+        }
+        let preview = c.membership != "join" || c.syncing;
+        if preview {
+            details = details.child(self.preview_actions(p, c, cx));
+            if c.syncing
+                || c.membership == "knock"
+                || (c.access == "invite" && c.membership != "invite")
+            {
+                return column().child(hero).child(details);
+            }
+        }
+        let empty = !preview && c.can_edit && c.is_empty;
         let mut actions = line().flex_wrap().gap(px(10.));
         if c.can_edit && !empty {
             actions = actions.child(
                 action("space-add", tr::spaces_add(), icon!("plus"), true)
-                    .on_click(cx.listener(|v, _, w, cx| v.space_menu(true, w, cx))),
+                    .test_support()
+                    .on_click(cx.listener(|v, _, w, cx| v.sheet(Sheet::Add, w, cx))),
             )
         }
         for (i, row) in p.rows.iter().enumerate() {
@@ -742,7 +804,7 @@ impl Messenger {
                 } else {
                     tr::spaces_unlisted()
                 },
-                c.via.first().map(String::as_str).unwrap_or_default()
+                self.space_server()
             );
             details = details.child(
                 self.space_row(
@@ -815,6 +877,13 @@ impl Messenger {
             return out.child(start.id("empty-space").test_support());
         }
         let mut content = column().px(px(38.)).pb_5();
+        if preview
+            && p.rows
+                .iter()
+                .any(|r| matches!(r.action, SpaceJoin { knock: false, .. }))
+        {
+            content = content.child(caption(tr::spaces_join_hint()).pt_4());
+        }
         for sub in [false, true] {
             let mut group = column()
                 .rounded(px(14.))
@@ -866,7 +935,7 @@ impl Messenger {
                     .h(px(66.))
                     .gap(px(13.))
                     .px(px(15.))
-                    .text_color(tone(0x172234))
+                    .text_color(tone(0x172438))
                     .when(n > 0, |d| d.border_t_1().border_color(tone(LINE)))
                     .child(self.space_picture(m, id, 44., cx))
                     .child(copy(title.clone(), subtitle, false));
@@ -877,7 +946,7 @@ impl Messenger {
                             .px_2()
                             .py_1()
                             .text_size(px(13.))
-                            .text_color(tone(BLUE))
+                            .text_color(tone(0x146fc8))
                             .bg(tone(SOFT))
                             .child(label),
                     )
@@ -989,7 +1058,7 @@ impl Messenger {
                     .bg(tone(0xffffff))
                     .h(px(48.))
                     .when(input.read(cx).focus_handle(cx).is_focused(w), |d| {
-                        d.border_2().border_color(tone(BLUE))
+                        d.border_2().border_color(tone(0x146fc8))
                     })
                     .child(
                         Input::new(input)
@@ -1027,7 +1096,7 @@ impl Messenger {
             input,
         ));
         if self.manager.workspace.name_required && input.read(cx).value().trim().is_empty() {
-            form = form.child(caption(tr::spaces_name_required()).text_color(tone(0xc83838)));
+            form = form.child(caption(tr::spaces_name_required()).text_color(tone(0xc43749)));
         }
         if !chat {
             form = form.child(field(
@@ -1067,9 +1136,9 @@ impl Messenger {
                 .h(px(if chat { 48. } else { 66. }))
                 .gap(px(13.))
                 .px(px(15.))
-                .text_color(tone(0x172234))
+                .text_color(tone(0x172438))
                 .when(i > 0, |d| d.border_t_1().border_color(tone(LINE)))
-                .when(selected && !chat, |d| d.bg(tone(0xeff7ff)))
+                .when(selected && !chat, |d| d.bg(tone(0xeff6ff)))
                 .when(!chat, |d| {
                     d.child(badge(
                         data,
@@ -1084,7 +1153,7 @@ impl Messenger {
                             .size(px(18.))
                             .rounded_full()
                             .border_1()
-                            .border_color(tone(if selected { BLUE } else { 0xb7c1ca }))
+                            .border_color(tone(if selected { 0x146fc8 } else { 0xb7c1ca }))
                             .when(selected, |d| {
                                 d.child(div().size(px(12.)).rounded_full().bg(rgb(BLUE)))
                             }),
@@ -1103,7 +1172,7 @@ impl Messenger {
                 .when(selected && !chat, |d| {
                     d.child(
                         div()
-                            .text_color(tone(BLUE))
+                            .text_color(tone(0x146fc8))
                             .child(glyph(icon!("circle-check"), 20.)),
                     )
                 });
@@ -1162,6 +1231,14 @@ impl Messenger {
         );
         let label = if chat {
             tr::space_create_chat()
+        } else if matches!(
+            item.action,
+            NewSpace {
+                parent: Some(_),
+                ..
+            }
+        ) {
+            tr::spaces_create_sub()
         } else {
             tr::spaces_create()
         };
@@ -1192,8 +1269,8 @@ impl Messenger {
             .size_full()
             .items_start()
             .text_size(px(15.))
-            .text_color(tone(0x172234))
-            .bg(tone(0xf0f4f8))
+            .text_color(tone(0x172438))
+            .bg(tone(0xf1f5fa))
             .track_focus(&self.drawer_focus);
         if !narrow || root {
             layout = layout.child(self.space_sidebar(false, narrow, cx))
@@ -1201,22 +1278,46 @@ impl Messenger {
         if narrow && root {
             return layout;
         }
-        let card = p
-            .space
-            .as_ref()
-            .filter(|c| c.membership == "join" && c.is_space && !c.syncing && m.pending.is_none());
+        let card = p.space.as_ref().filter(|_| m.pending.is_none());
         let mut title = if root {
             tr::spaces()
-        } else if card.is_some() {
+        } else if card.is_some_and(|c| c.is_space) {
             tr::space()
         } else {
             &p.title
         };
+        if let Some((r, _)) = &m.pending {
+            title = match r.action {
+                EditSpace { .. } => tr::spaces_edit(),
+                Invite { .. } => tr::invite(),
+                Leave { .. } => tr::spaces_leave(),
+                Link { add: false, .. } => tr::remove_from_space(),
+                _ => &r.label,
+            };
+        } else if matches!(route, Members { .. }) {
+            title = tr::spaces_rights();
+        } else if matches!(route, Member { .. }) {
+            title = tr::member_profile();
+        } else if matches!(route, NewChat { .. })
+            && matches!(p.rows.first().map(|r| &r.action), Some(RetryLink { .. }))
+        {
+            title = tr::spaces_add_item();
+        } else if matches!(route, Subspaces { .. }) {
+            title = tr::spaces_pick();
+        }
         let content = if let Some((item, Some(input))) = &m.pending
             && matches!(item.action, NewChat { .. } | NewSpace { .. })
         {
             title = if matches!(item.action, NewChat { .. }) {
                 tr::new_chat_title()
+            } else if matches!(
+                item.action,
+                NewSpace {
+                    parent: Some(_),
+                    ..
+                }
+            ) {
+                tr::spaces_new_sub()
             } else {
                 tr::spaces_new()
             };
@@ -1240,6 +1341,7 @@ impl Messenger {
                 .child(caption(tr::spaces_welcome()).max_w(px(360.)))
                 .child(
                     action("welcome-search", tr::spaces_search(), icon!("search"), true)
+                        .test_support()
                         .on_click(cx.listener(|v, _, w, cx| v.space_search(w, cx))),
                 )
                 .child(
@@ -1251,39 +1353,7 @@ impl Messenger {
         } else if let Some(c) = card {
             self.space_home(p, c, cx)
         } else {
-            column().p_4().child(self.management_panel(cx)).when_some(
-                p.space
-                    .as_ref()
-                    .filter(|c| c.membership == "invite" && m.pending.is_none()),
-                |d, c| {
-                    let id = c.id.clone();
-                    d.child(
-                        Button::new("space-decline")
-                            .danger()
-                            .label(tr::decline())
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                if v.privacy.locked || v.busy {
-                                    return;
-                                }
-                                let Some(session) = v.session.clone() else {
-                                    return;
-                                };
-                                let id = id.clone();
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || session.respond_to_invite(id, false),
-                                    |v, _, w, cx| {
-                                        if !v.privacy.locked && v.show_space_workspace() {
-                                            v.space_root(w, cx);
-                                            v.refresh(w, cx);
-                                        }
-                                    },
-                                );
-                            })),
-                    )
-                },
-            )
+            self.space_route(route, p, w, cx)
         };
         let mut bar = drawer::title_row(px(57.))
             .bg(tone(0xffffff))
@@ -1305,36 +1375,35 @@ impl Messenger {
                     .text_size(px(17.))
                     .child(title.to_owned()),
             );
-        if let Some(c) = card {
-            let link = c.link.clone();
-            if !link.is_empty() {
+        if let Some(c) = card.filter(|c| !c.syncing) {
+            if !c.link.is_empty() {
                 bar = bar.child(
-                    tool(
-                        "space-share",
-                        tr::copy_link(),
-                        if self.is_copied(&link) {
-                            icon!("check")
-                        } else {
-                            icon!("share-2")
-                        },
-                    )
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        v.mark_copied(link.clone(), cx)
-                    })),
-                )
+                    tool("space-share", tr::spaces_share(), icon!("share-2"))
+                        .test_support()
+                        .on_click(cx.listener(|v, _, w, cx| v.sheet(Sheet::Share, w, cx))),
+                );
             }
-            bar = bar.child(
-                tool("space-more", tr::manage(), icon!("ellipsis"))
-                    .on_click(cx.listener(|v, _, w, cx| v.space_menu(false, w, cx))),
-            );
+            if c.membership == "join" {
+                bar = bar.child(
+                    tool("space-more", tr::manage(), icon!("ellipsis"))
+                        .test_support()
+                        .on_click(cx.listener(|v, _, w, cx| v.sheet(Sheet::Manage, w, cx))),
+                );
+            }
         }
         layout.child(
             column()
                 .flex_1()
                 .h_full()
                 .when(!root, |d| d.child(bar))
-                .children(self.error_banner())
+                .when(
+                    card.is_none_or(|c| !c.is_space)
+                        && m.workspace.sheets.get(&m.pages.len()) != Some(&Sheet::Publish),
+                    |d| d.children(self.retry_banner(cx)),
+                )
+                .when(self.manager.workspace.retry.is_none(), |d| {
+                    d.children(self.error_banner())
+                })
                 .child(
                     div()
                         .id("space-detail")

@@ -6,9 +6,13 @@ pub(super) fn read_after_uncertain(action: &Manage) -> Manage {
             address: id.clone(),
             via: via.clone(),
         },
-        Manage::NewChat { parent: id, .. }
+        Manage::NewSpace {
+            parent: Some(id), ..
+        }
+        | Manage::NewChat { parent: id, .. }
         | Manage::RetryLink { id, .. }
         | Manage::Link { id, .. }
+        | Manage::EditSpace { id, .. }
         | Manage::SpaceTopic { id }
         | Manage::TransferSpace { id, .. }
         | Manage::PublishSpace { id, .. } => Manage::SpaceCard { id: id.clone() },
@@ -41,6 +45,10 @@ impl Manager {
             self.extra_fields.push((label, field));
         };
         item.prompt = match &item.action {
+            EditSpace { topic, .. } => {
+                extra(tr::description(), topic);
+                Some(tr::name().into())
+            }
             NewSpace {
                 public,
                 topic,
@@ -77,6 +85,10 @@ impl Manager {
                 .unwrap_or_default()
         };
         match &mut action {
+            Manage::EditSpace { name, topic, .. } => {
+                *name = text.trim().to_owned();
+                *topic = extra(0);
+            }
             Manage::NewSpace {
                 topic,
                 alias,
@@ -86,19 +98,8 @@ impl Manager {
                 *topic = extra(0);
                 *alias = if *public { extra(1) } else { String::new() };
             }
-            Manage::SearchSpaces { query, server, .. } => {
-                let value = text.trim();
-                if let Some(link) = Manage::preview_link(value) {
-                    return link;
-                }
-                if value.starts_with(['#', '!']) {
-                    return Manage::PreviewSpace {
-                        address: value.into(),
-                        via: vec![],
-                    };
-                }
-                *query = value.to_string();
-                *server = extra(0);
+            Manage::SearchSpaces { next: None, .. } => {
+                return super::workspace::directory::lookup(extra(0), text.trim().to_string());
             }
             Manage::PreviewSpace { address, .. } => *address = text.trim().to_string(),
             _ => {}
@@ -341,6 +342,21 @@ impl Messenger {
     ) -> bool {
         use Manage::*;
         self.manager.extra_fields.clear();
+        if let [
+            Choice {
+                action: retry @ RetryLink { retry_at, .. },
+                ..
+            },
+        ] = page.rows.as_slice()
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            if *retry_at > now {
+                self.space_cooldown(retry, *retry_at - now, cx);
+            }
+        }
         if let [replacement] = page.rows.as_slice()
             && let Link {
                 id,
@@ -396,34 +412,90 @@ impl Messenger {
             return true;
         }
         if self.manager.in_spaces() {
-            if matches!(action, Leave { .. }) {
-                self.close_drawer(w, cx);
-                self.space_return = None;
-                self.refresh(w, cx);
-                return true;
-            }
-            if matches!(action, Moderate { .. } | Rename { .. }) {
-                self.management_back(w, cx);
-                if let Some((
-                    _,
-                    Management {
-                        space: Some(card), ..
-                    },
-                )) = self.manager.pages.last()
-                {
-                    self.manage(
-                        SpaceCard {
-                            id: card.id.clone(),
-                        },
-                        String::new(),
-                        w,
-                        cx,
-                    );
-                } else if let Moderate { id, .. } = action {
+            match action {
+                DismissSpace { id, knock } => {
                     self.management_back(w, cx);
-                    self.manage(Members { id: id.clone() }, String::new(), w, cx);
+                    if !knock && let Some((Info, p)) = self.manager.pages.last_mut() {
+                        p.rows.retain(
+                            |r| !matches!(&r.action,PreviewSpace{address,..} if address==id),
+                        );
+                    }
+                    self.refresh(w, cx);
+                    return true;
                 }
-                return true;
+                SpaceJoin {
+                    id, knock: true, ..
+                } if page.space.is_none() => {
+                    if let Some((_, parent)) = self.manager.pages.last_mut()
+                        && let Some(c) = &mut parent.space
+                        && &c.id == id
+                    {
+                        c.membership = "knock".into();
+                        parent
+                            .rows
+                            .retain(|r| !matches!(r.action, SpaceJoin { .. }));
+                        self.manager.selected_row = None;
+                        cx.notify();
+                        return true;
+                    }
+                }
+                Leave { id } => {
+                    self.manager.workspace.reload_on_back.remove(id);
+                    while !self.busy
+                        && self.manager.in_spaces()
+                        && self
+                            .manager
+                            .pages
+                            .iter()
+                            .any(|(_, p)| p.space.as_ref().is_some_and(|c| &c.id == id))
+                    {
+                        self.management_back(w, cx);
+                    }
+                    self.space_return = None;
+                    self.refresh(w, cx);
+                    return true;
+                }
+                Moderate { id, .. } | RevokeInvite { id, .. } => {
+                    if self.manager.pending.is_some() {
+                        self.management_back(w, cx);
+                    }
+                    if matches!(self.manager.pages.last(), Some((Member { .. }, _))) {
+                        self.management_back(w, cx);
+                    }
+                    if matches!(self.manager.pages.last(), Some((Members { .. }, _))) {
+                        self.management_back(w, cx);
+                    }
+                    self.manager.selected_row = Some(usize::MAX);
+                    self.manage(Members { id: id.clone() }, String::new(), w, cx);
+                    return true;
+                }
+                Report { .. } | ReportUser { .. } | Block { .. } if page.rows.is_empty() => {
+                    if self.manager.pending.is_some() {
+                        self.management_back(w, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+            if let NewSpace {
+                parent: Some(id), ..
+            }
+            | NewChat { parent: id, .. } = action
+                && (page.space.is_some()
+                    || matches!(
+                        page.rows.as_slice(),
+                        [Choice {
+                            action: Open { .. },
+                            ..
+                        }]
+                    ))
+            {
+                self.unwind_to_parent(id, w, cx);
+                self.manager.selected_row = Some(usize::MAX);
+                if matches!(action, NewSpace { .. }) {
+                    self.manager.workspace.reload_on_back.insert(id.clone());
+                }
             }
         }
         if let [
@@ -494,11 +566,50 @@ impl Messenger {
                 } else {
                     self.drawer_focus.focus(w, cx);
                 }
+                self.trim_sheets();
+                if let Link {
+                    child, add: true, ..
+                }
+                | RetryLink { child, .. } = action
+                {
+                    self.manager.selected_row = page
+                        .rows
+                        .iter()
+                        .position(|r| matches!(&r.action,SpaceItem{id,..} if id==child))
+                        .or(Some(usize::MAX));
+                    self.manage(
+                        PreviewSpace {
+                            address: child.clone(),
+                            via: vec![],
+                        },
+                        String::new(),
+                        w,
+                        cx,
+                    );
+                } else if matches!(action, PublishSpace { .. }) && !card.syncing {
+                    self.reopen_publication(w, cx);
+                }
                 cx.notify();
                 return true;
             }
         }
         false
+    }
+
+    fn unwind_to_parent(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .manager
+            .pages
+            .iter()
+            .rposition(|(_, p)| p.space.as_ref().is_some_and(|c| c.id == id))
+        {
+            if self.manager.pending.is_some() {
+                self.management_back(w, cx);
+            }
+            while !self.busy && self.manager.pages.len() > index + 1 {
+                self.management_back(w, cx);
+            }
+        }
     }
 }
 
@@ -591,6 +702,23 @@ mod tests {
                             alias: String::new(),
                         },
                         Spaces,
+                    ),
+                    (
+                        NewSpace {
+                            parent: Some(id.clone()),
+                            public: false,
+                            topic: String::new(),
+                            alias: String::new(),
+                        },
+                        card.clone(),
+                    ),
+                    (
+                        EditSpace {
+                            id: id.clone(),
+                            name: "New title".into(),
+                            topic: String::new(),
+                        },
+                        card.clone(),
                     ),
                     (link.clone(), card.clone()),
                     (SpaceTopic { id: id.clone() }, card.clone()),

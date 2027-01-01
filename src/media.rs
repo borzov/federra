@@ -151,7 +151,10 @@ impl Session {
     }
 
     pub fn space_cover(&self, id: &str) -> Result<Vec<u8>, ChatError> {
-        let uri = self.space(id)?.avatar_url().ok_or(ChatError::Attachment)?;
+        let uri = match self.space(id) {
+            Ok(room) => room.avatar_url().ok_or(ChatError::Attachment)?,
+            Err(err) => self.preview_art(id).ok_or(err)?.1,
+        };
         self.runtime.block_on(avatar_thumbnail_data(
             &self.client,
             uri,
@@ -647,6 +650,9 @@ impl Session {
                 .get_avatar_url()
                 .await
                 .map_err(|_| ChatError::Network)?,
+            Some(id) if member.is_none() && self.joined(id).is_err() => {
+                Some(self.preview_art(id).ok_or(ChatError::MissingRoom)?.1)
+            }
             Some(id) => {
                 let room = self.joined(id)?;
                 if let Some(user) = member {

@@ -51,6 +51,7 @@ struct OrganizationView: View {
     let session: Session
     let start: Manage
     let openChat: (String) -> Void
+    var showSpaces: (() -> Void)?
     var accounts: (() -> Void)? = nil
     @State private var displayName = ""
     @Environment(\.dismiss) private var dismiss
@@ -322,7 +323,7 @@ struct OrganizationView: View {
             }.font(.callout)
         }
         ForEach(page.memberManagement, id: \.self) { choice in
-            if choice.action == .info {
+            if choice.action == .info || choice.action == .spaceFiltered {
                 Text(verbatim: choice.label).font(.footnote).foregroundStyle(.secondary)
             } else {
                 InsetCard {
@@ -360,6 +361,7 @@ struct OrganizationView: View {
     }
 
     private func choose(_ choice: Choice) {
+        if choice.action == .spaces, let showSpaces { showSpaces(); return }
         deferredOpen = nil
         error = nil
         retry = nil
@@ -376,7 +378,7 @@ struct OrganizationView: View {
             if case .block(let user, true) = choice.action {
                 ContactVerificationLink(session: session, user: user)
             }
-            if choice.action == .info {
+            if choice.action == .info || choice.action == .spaceFiltered {
                 Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
                 if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") { MatrixLinkButton(id: choice.label) }
             } else {
@@ -560,7 +562,7 @@ struct SavedAccounts: View {
     }
 }
 
-private struct ContactVerificationLink: View {
+struct ContactVerificationLink: View {
     let session: Session
     let user: String
     @State private var verified: Bool?

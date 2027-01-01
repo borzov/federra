@@ -47,10 +47,31 @@ pub(crate) struct RoomMetaCache {
     identities: Option<std::collections::HashMap<String, IdentityLookup>>,
     entries: std::collections::HashMap<String, Arc<std::sync::OnceLock<CachedRoomMeta>>>,
     avatar_revisions: std::collections::HashMap<String, u64>,
+    // Only server-provided MXC references for recent Space results, scoped to this account.
+    pub(crate) space_art: std::collections::VecDeque<(String, SpaceInfo, ruma::OwnedMxcUri)>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
 impl RoomMetaCache {
+    pub(crate) fn remember_space_art(
+        &mut self,
+        id: &str,
+        access: &str,
+        member_count: u64,
+        avatar: Option<ruma::OwnedMxcUri>,
+    ) {
+        self.space_art.retain(|(key, _, _)| key != id);
+        if let Some(uri) = avatar.filter(|u| u.is_valid()) {
+            let info = SpaceInfo {
+                access: access.into(),
+                member_count,
+                has_avatar: true,
+            };
+            self.space_art.push_front((id.into(), info, uri));
+            self.space_art.truncate(120); // Three directory pages, never the images themselves.
+        }
+    }
+
     // Only reuse large-room lookups while subscribed. Clearing the map also
     // detaches any in-flight lookups made before the change.
     pub(crate) fn identity_lookup(&mut self, user: &UserId) -> IdentityLookup {
@@ -100,11 +121,31 @@ impl RoomMetaCache {
 
     pub(crate) fn invalidate(&mut self, id: &str) {
         self.entries.remove(id);
+        self.space_art.retain(|(key, _, _)| key != id);
     }
 
     pub(crate) fn invalidate_all(&mut self) {
         self.entries.clear();
     }
+}
+
+#[test]
+fn space_art_is_bounded_and_clears_invalid_or_removed_photos() {
+    let mut cache = RoomMetaCache::default();
+    for i in 0..125 {
+        cache.remember_space_art(
+            &i.to_string(),
+            "public",
+            10,
+            Some("mxc://example.org/photo".into()),
+        );
+    }
+    assert_eq!(cache.space_art.len(), 120);
+    assert_eq!(cache.space_art.front().unwrap().0, "124");
+    cache.remember_space_art("124", "public", 11, Some("https://example.org/file".into()));
+    cache.remember_space_art("123", "public", 11, None);
+    cache.invalidate("122");
+    assert_eq!(cache.space_art.front().unwrap().0, "121");
 }
 
 #[uniffi::export]

@@ -1,7 +1,7 @@
 //! Local fixtures matching prototype/spaces.js. No Matrix session or network.
 use super::*;
 
-fn room(id: &str, name: &str, space: bool, preview: Option<&str>) -> Chat {
+pub(super) fn room(id: &str, name: &str, space: bool, preview: Option<&str>) -> Chat {
     Chat {
         id: id.into(),
         title: name.into(),
@@ -23,7 +23,7 @@ fn room(id: &str, name: &str, space: bool, preview: Option<&str>) -> Chat {
     }
 }
 
-fn photo(name: &str) -> Arc<Image> {
+pub(super) fn photo(name: &str) -> Arc<Image> {
     let data = std::fs::read(format!("prototype/img/{name}.jpg")).unwrap();
     Arc::new(Image::from_bytes(
         ImageFormat::Png,

@@ -402,9 +402,9 @@ struct Inbox: View {
                         if case .room(let id) = item.action,
                            let room = rooms.first(where: { $0.id == id && !$0.invited && !$0.space }) {
                             ChatProfile(session: session, room: room, rooms: rooms, online: connection == .online,
-                                        people: item.people, openChat: openManagedChat)
+                                        people: item.people, openChat: openManagedChat, showSpaces: showSpaces)
                         } else {
-                            OrganizationView(session: session, start: item.action, openChat: openManagedChat, accounts: {
+                            OrganizationView(session: session, start: item.action, openChat: openManagedChat, showSpaces: showSpaces, accounts: {
                                 accountsAfterProfile = true
                                 organization = nil
                             }, history: item.history, initial: item.initial, spaceActive: sceneActive && !lock.locked, openSpaceChat: { id, history in
@@ -439,7 +439,7 @@ struct Inbox: View {
                             guard showStart, ChatPicker.canNavigate(from: session, current: self.session,
                                                                    active: sceneActive, locked: lock.locked) else { return }
                             showStart = false
-                            organization = OrganizationSelection(action: action)
+                            spacePath = [.home, .preview(action)]
                         }) { target, event, chats in
                             guard self.session === session else { return }
                             rooms = chats
@@ -940,7 +940,9 @@ struct Inbox: View {
             Divider()
             List(visible, id: \.id) { room in
                 Button {
-                    if room.invited {
+                    if room.invited && room.space {
+                        spacePath = [.home, .invites, .preview(.previewSpace(address: room.id, via: []))]
+                    } else if room.invited {
                         invitation = room
                         showStart = true
                     } else {
@@ -1300,13 +1302,15 @@ struct Inbox: View {
             return
         }
         guard let room = rooms.first(where: { $0.id == route.room && !$0.invited }) else {
-            if let preview = route.preview {
+            let invited = rooms.contains { $0.id == route.room && $0.space && $0.invited }
+            if let preview = route.preview ?? (invited ? Manage.previewSpace(address: route.room, via: []) : nil) {
                 notifications.route = nil
                 notifications.target = nil
                 showAccount = false
                 showStart = false
                 showSearch = false
-                organization = OrganizationSelection(action: preview)
+                selected = nil
+                spacePath = invited ? [.home, .invites, .preview(preview)] : [.home, .preview(preview)]
                 return
             }
             if afterOnlineRefresh {
@@ -1328,6 +1332,13 @@ struct Inbox: View {
             selected = nil
             spacePath = [.home, .card(room.id)]
         } else { selected = room }
+    }
+
+    private func showSpaces() {
+        guard !lock.locked, sceneActive else { return }
+        organization = nil
+        selected = nil
+        spacePath = [.home]
     }
 
     private func signOut(_ client: Session, slot: String) {

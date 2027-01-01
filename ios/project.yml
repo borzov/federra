@@ -38,6 +38,8 @@ targets:
       - OrganizationView.swift
       - SpaceNavigation.swift
       - Spaces.swift
+      - SpaceDirectory.swift
+      - SpacePanels.swift
       - Notifications.swift
       - MediaView.swift
       - UploadView.swift
@@ -93,6 +95,12 @@ targets:
       - ../prototype/img/peak.jpg
       - ../prototype/img/pine.jpg
       - ../prototype/img/44.jpg
+      - ../prototype/img/32.jpg
+      - ../prototype/img/65.jpg
+      - ../prototype/img/68.jpg
+      - ../prototype/img/28.jpg
+      - ../prototype/img/lake.jpg
+      - ../prototype/img/camp.jpg
     dependencies:
       - target: Federra
     settings:

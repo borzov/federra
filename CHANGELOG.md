@@ -12,6 +12,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 ### Changed
 
 - Browse Spaces in a dedicated section on desktop and iPhone. Choose who can join while creating a Space, start its first chat and return to the updated list. New chats default to Space members where supported.
+- Search for Spaces by name, Matrix address or link in one field. Review invitations, withdraw requests to join and manage linked chats, visibility and member roles from the Space.
 
 ### Fixed
 

@@ -2,6 +2,16 @@ import SwiftUI
 
 enum SpaceRoute: Hashable {
     case home, invites, card(String), create(Manage), chat(Chat, created: Bool = false)
+    case search(String, String), preview(Manage), panel(String, SpacePanel)
+
+    var read: Manage? {
+        switch self {
+        case .card(let id): .spaceCard(id: id)
+        case .preview(let action): action
+        case .panel(let id, let panel): panel.read(id)
+        default: nil
+        }
+    }
 
     var title: LocalizedStringKey {
         switch self {
@@ -9,7 +19,11 @@ enum SpaceRoute: Hashable {
         case .invites: "Приглашения"
         case .card: "Пространство"
         case .create(.newChat): "Новый чат"
+        case .create(.newSpace(.some, _, _, _)): "Новое подпространство"
         case .create: "Новое пространство"
+        case .panel(_, let panel): panel.title
+        case .search: "Найти пространство"
+        case .preview: "Пространство"
         case .chat: "Чаты"
         }
     }
@@ -20,6 +34,18 @@ extension Array where Element == SpaceRoute {
         if case .create = last { removeLast() }
         if let i = firstIndex(of: route) { removeSubrange(i...) }
         append(route)
+    }
+
+    mutating func returnToParent(_ id: String) {
+        if let index = lastIndex(of: .card(id)) { removeSubrange((index + 1)...) }
+        else { enter(.card(id)) }
+    }
+
+    mutating func openLinked(_ route: SpaceRoute) {
+        if case .create = last { removeLast() }
+        if case .preview = last { removeLast() }
+        while case .panel = last { removeLast() }
+        enter(route)
     }
 
     mutating func recoverCreation() {
@@ -50,21 +76,25 @@ extension Array where Element == SpaceRoute {
     }
 }
 
-private extension Manage {
+extension Manage {
     var spaceItemID: String? {
         guard case .spaceItem(let id, _, _, _, _, _, _) = self else { return nil }
         return id
     }
 }
 
-private struct SpaceArt: View {
+struct SpaceArt: View {
     let session: Session
     let id: String
     let space: Bool
     var style: (symbol: String, color: Color) {
         let styles: [(String, Color)] = space
-            ? [("safari", .indigo), ("paintpalette", Color(red: 0.51, green: 0.32, blue: 0.88)), ("leaf", .green), ("book", .orange)]
-            : [("dot.radiowaves.left.and.right", .orange), ("bubble.left.and.bubble.right", .blue), ("backpack", .teal)]
+            ? [("globe", .cyan), ("paintpalette", .purple), ("safari", .indigo), ("map", .green),
+               ("bicycle", .teal), ("star", .orange), ("leaf", .green), ("camera", .blue),
+               ("safari", .indigo), ("graduationcap", .teal), ("mountain.2", .blue), ("book", .orange)]
+            : [("lock", .gray), ("cup.and.saucer", .orange), ("photo", .purple), ("leaf", .green),
+               ("camera", .blue), ("cup.and.saucer", .orange), ("dot.radiowaves.left.and.right", .orange),
+               ("bubble.left.and.bubble.right", .blue), ("backpack", .teal), ("map", .blue), ("book", .orange), ("cup.and.saucer", .orange)]
         let hash = id.utf8.reduce(UInt(5381)) { ($0 &* 33) ^ UInt($1) }
         return styles[Int(hash % UInt(styles.count))]
     }
@@ -100,7 +130,16 @@ private struct SpaceArt: View {
     }
 }
 
-private struct SpaceRow: View {
+func spaceAccess(_ access: String) -> String {
+    switch access {
+    case "public": String(localized: "Открытое")
+    case "knock", "knock_restricted": String(localized: "По запросу")
+    case "restricted": String(localized: "Для участников пространства")
+    default: String(localized: "По приглашению")
+    }
+}
+
+struct SpaceRow: View {
     let session: Session
     let id: String
     let name: String
@@ -110,6 +149,7 @@ private struct SpaceRow: View {
     var join: LocalizedStringKey?
     var space = false
     var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let size: CGFloat = compact ? 44 : 48
@@ -117,8 +157,8 @@ private struct SpaceRow: View {
             SpaceArt(session: session, id: id, space: space, load: art)
                 .frame(width: size, height: size).clipShape(Circle())
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: name).font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                if !detail.isEmpty { Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                Text(verbatim: name).font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(typeSize >= .xxLarge ? nil : 2)
+                if !detail.isEmpty { Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary).lineLimit(typeSize >= .xxLarge ? nil : 1) }
             }
             Spacer(minLength: 0)
             if locked { Image(systemName: "lock").foregroundStyle(.secondary).accessibilityLabel("Приватное") }
@@ -144,7 +184,13 @@ struct SpacesScreen: View {
     @State private var page: Management?
     @State private var busy = false
     @State private var error: String?
-    @State private var showAdd = false
+    @State private var lastAction: Manage?
+    @State private var rejected: Manage?
+    @State private var uncertain = false
+    @State private var retryPreview: Manage?
+    @State private var inviters: [String: String] = [:]
+    @State private var feedback: String?
+    @State private var memberQuery = ""
     @State private var openID: String?
     @State private var confirmed: Management?
     @State private var failedCreation = false
@@ -160,30 +206,49 @@ struct SpacesScreen: View {
     private var createSpace: Manage { .newSpace(parent: nil, public: false, topic: "", alias: "") }
     private var rows: [Choice] { page?.rows ?? [] }
     private var createChat: Choice? { rows.first { if case .newChat = $0.action { true } else { false } } }
-    private var options: [Choice] {
-        var actions = rows.filter { $0.action.spaceGroup == 4 }
-        // A second members action explains how the last admin can leave.
-        actions += rows.filter { if case .members = $0.action { true } else { false } }.dropFirst()
-        return actions
+    private var isCard: Bool {
+        switch route { case .card, .preview: true; default: false }
     }
+
     private func count(_ n: UInt64) -> String { RoomCounts.label(n, language: locale.language.languageCode?.identifier) }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let error {
-                Text(verbatim: error).foregroundStyle(.red).font(.callout).padding(10)
-                if case .card = route { Button("Обновить") { reload() } }
-                if failedCreation { Button("Обновить") { path.recoverCreation() } }
+            if let waitingUntil, !isCard {
+                rateNotice(waitingUntil).padding(12)
+            } else if let error, waitingUntil == nil {
+                Label(error, systemImage: "exclamationmark.circle").font(.callout).padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 12).accessibilityAddTraits(.isHeader)
+                if failedCreation {
+                    Button("Обновить") { path.recoverCreation() }
+                } else if uncertain, case .panel(let id, .unlink) = route {
+                    Button("Обновить") { path.returnToParent(id) }
+                } else if uncertain, case .panel(let id, .transfer) = route {
+                    Button("Обновить") { path.returnToParent(id) }
+                } else if route.read != nil {
+                    Button("Обновить") { reload() }
+                }
             }
-            switch route {
-            case .home, .invites: home
-            case .card: details
-            case .create(let action):
-                SpaceEditor(action: action, server: server, submit: submit)
-                    .disabled(failedCreation || confirmed != nil)
-            case .chat: EmptyView()
-            }
+            if let feedback { Text(verbatim: feedback).font(.callout).foregroundStyle(.secondary).padding(8) }
+            Group {
+                switch route {
+                case .home, .invites: home
+                case .card, .preview: details
+                case .panel(let id, let panel):
+                    SpacePanelView(session: session, id: id, panel: panel, server: server, rooms: rooms,
+                                   page: page, rejected: rejected, path: $path, submit: submit, manage: manage)
+                case .search(let initialServer, let query):
+                    SpaceDirectory(session: session, home: server, active: active && visible,
+                                   open: open, query: SpaceQuery(server: initialServer, text: query))
+                case .create(let action):
+                    SpaceEditor(action: action, server: server, submit: submit)
+                case .chat: EmptyView()
+                }
+            }.disabled(uncertain || failedCreation || confirmed != nil)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .disabled(busy || waitingUntil != nil || openID != nil)
         .overlay {
             if openID != nil {
@@ -193,7 +258,8 @@ struct SpacesScreen: View {
                 ProgressView().padding().background(.regularMaterial, in: Circle())
             }
         }
-        .navigationTitle(route == .home ? "" : route.title).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(route == .home ? "" : route.title)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if route == .home {
@@ -205,24 +271,37 @@ struct SpacesScreen: View {
                     Button("Создать пространство", systemImage: "square.and.pencil") { path.append(.create(createSpace)) }
                 }
             }
-            if let card = page?.space {
+            if isCard, let page, page.space?.isSpace == false {
+                ToolbarItem(placement: .principal) {
+                    Text(verbatim: page.title).font(.headline).lineLimit(1)
+                }
+            }
+            if case .create(.newSpace(.some, _, _, _)) = route {
+                ToolbarItem(placement: .principal) {
+                    Text("Новое подпространство").font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+            if isCard, let card = page?.space, card.isSpace, !card.syncing {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let url = URL(string: card.link), !card.link.isEmpty {
-                        ShareLink(item: url) { Label("Ссылка", systemImage: "square.and.arrow.up") }
-                    }
-                    Menu {
-                        ForEach(options, id: \.self) { item in
-                            Button(item.label) { choose(item) }
+                    if !card.link.isEmpty && (card.membership == "join" || card.access == "public") {
+                        Button("Поделиться", systemImage: "square.and.arrow.up") {
+                            if card.membership == "join" { path.append(.panel(card.id, .share)) }
+                            else { path.append(.panel(card.id, .previewShare(card, page?.title ?? ""))) }
                         }
-                        Button("Обновить") { reload() }
-                    } label: { Label("Действия", systemImage: "ellipsis") }
+                    }
+                    if card.membership == "join" {
+                        Button("Управление", systemImage: "ellipsis") { path.append(.panel(card.id, .manage)) }
+                    }
                 }
             }
         }
-        .confirmationDialog("Добавить", isPresented: $showAdd) {
-            ForEach(rows.filter { row in
-                switch row.action { case .newChat, .candidates, .subspaces: true; default: false }
-            }, id: \.self) { item in Button(item.label) { choose(item) } }
+        .task(id: invitations.map(\.id)) {
+            guard route == .invites else { return }
+            for room in invitations {
+                let name = await Task.detached { [session] in session.spaceInviter(id: room.id) }.value
+                guard !Task.isCancelled else { return }
+                inviters[room.id] = name
+            }
         }
         // A replacement at the same stack depth can reuse the navigation host.
         .onChange(of: path.last == route, initial: true) { _, current in
@@ -236,7 +315,10 @@ struct SpacesScreen: View {
         .task(id: waitingUntil) {
             guard let waitingUntil else { return }
             try? await Task.sleep(for: .seconds(max(0, waitingUntil.timeIntervalSinceNow)))
-            if !Task.isCancelled { self.waitingUntil = nil; error = nil }
+            if !Task.isCancelled {
+                self.waitingUntil = nil
+                if error != nil { error = String(localized: "Слишком много запросов") }
+            }
         }
     }
 
@@ -247,21 +329,44 @@ struct SpacesScreen: View {
 
     private func resume() {
         guard active, visible, path.last == route else { return }
+        if case .panel(_, .previewShare(let card, let name)) = route {
+            page = Management(space: card, title: name, rows: [])
+            return
+        }
+        if case .panel(_, .repair(let item, _, _)) = route, let seconds = item.action.linkWait(at: Date()) {
+            waitingUntil = Date().addingTimeInterval(Double(seconds))
+        }
         if let confirmed { self.confirmed = nil; finish(confirmed); return }
         if let openID {
             if let chat = rooms.first(where: { $0.id == openID && !$0.invited && !$0.space }) {
                 self.openID = nil
-                path.enter(.chat(chat, created: isCreatingChat))
+                let destination = SpaceRoute.chat(chat, created: isCreatingChat)
+                if isCreatingChat || lastAction?.linkTarget != nil { path.openLinked(destination) }
+                else {
+                    if case .preview = path.last { path.removeLast() }
+                    path.enter(destination)
+                }
             }
         } else { reload() }
     }
 
     private func reload() {
-        if case .card(let id) = route { submit(.spaceCard(id: id), "") }
+        if let action = retryPreview ?? route.read {
+            if case .members = action { submit(action, memberQuery) }
+            else { submit(action, "") }
+        }
     }
 
     private func submit(_ action: Manage, _ input: String) {
-        guard !busy, active, waitingUntil == nil else { return }
+        guard !busy, active, visible, path.last == route, waitingUntil == nil else { return }
+        if let seconds = action.linkWait(at: Date()) {
+            waitingUntil = Date().addingTimeInterval(Double(seconds))
+            return
+        }
+        rejected = nil
+        lastAction = action
+        feedback = nil
+        if case .members = action { memberQuery = input }
         busy = true
         error = nil
         Task {
@@ -269,6 +374,8 @@ struct SpacesScreen: View {
             do {
                 let result = try await Task.detached { [session] in try session.manage(action: action, input: input) }.value
                 guard visible, path.last == route else { return }
+                uncertain = false
+                retryPreview = nil
                 if case .children = action, let page {
                     var pages = [OrganizationPage(action: action, page: page)]
                     pages.show(result, after: action)
@@ -277,9 +384,19 @@ struct SpacesScreen: View {
                     confirmed = result
                 }
             } catch let reason as ChatError {
-                error = errorMessage(error: reason)
+                guard visible, path.last == route else { return }
+                switch reason {
+                case .SpaceDirectoryDenied:
+                    if case .publishSpace = action { rejected = action }
+                    else { error = errorMessage(error: reason) }
+                case .JoinForbidden:
+                    error = String(localized: "Сервер отклонил вход в комнату. Уточните у администратора, нужно ли приглашение.")
+                default: error = errorMessage(error: reason)
+                }
                 if case .SpaceUncertain = reason {
-                    failedCreation = true
+                    if case .create = route { failedCreation = true }
+                    else { uncertain = true }
+                    if case .spaceJoin = action { retryPreview = action.spaceRead }
                     if case .newChat = action { error = String(localized: "После синхронизации проверьте список чатов. Чат мог создаться без привязки к пространству.") }
                 }
                 if case .SpaceRateLimited(let seconds) = reason {
@@ -291,16 +408,83 @@ struct SpacesScreen: View {
     }
 
     private func finish(_ result: Management) {
+        guard let action = lastAction else { return }
+        let sub: Bool
+        switch route {
+        case .create(.newSpace), .panel(_, .chooseSub): sub = true
+        case .panel(_, .repair(_, _, let isSpace)): sub = isSpace
+        default: sub = false
+        }
+        if let link = result.partialLink, let (parent, _) = link.linkTarget {
+            path.returnToParent(parent)
+            path.append(.panel(parent, .repair(result.rows[0], result.title, sub)))
+            return
+        }
+        if let (_, child) = action.linkTarget {
+            if sub { path.openLinked(.card(child)) }
+            else { openID = child; resume() }
+            return
+        }
+        switch action {
+        case .leave: path = [.home]; return
+        case .dismissSpace(_, let knock):
+            if knock { reloadAfterWrite() }
+            else { path.removeLast() }
+            return
+        case .spaceJoin(_, _, true) where result.space == nil:
+            if var current = page, let id = current.space?.id {
+                current.space?.membership = "knock"
+                current.rows = result.rows
+                page = current
+                focus = id
+            }
+            return
+        case .editSpace(let id, _, _), .transferSpace(let id, _):
+            path.returnToParent(id)
+            return
+        case .link(_, _, false), .moderate, .revokeInvite:
+            path.removeLast()
+            return
+        case .invite, .block:
+            feedback = result.title
+            reloadAfterWrite()
+            return
+        case .newSpace:
+            if let card = result.space { path.openLinked(.card(card.id)); return }
+        default: break
+        }
         if let card = result.space {
-            if route == .card(card.id) { page = result; focused = focus }
-            else { path.enter(.card(card.id)) }
+            if case .preview = route, card.membership == "join", card.isSpace {
+                path.removeLast()
+                path.enter(.card(card.id))
+            } else {
+                page = result
+                focused = focus
+                if card.membership != "join", card.isSpace, card.access == "public" || card.membership == "invite",
+                   rows.contains(where: { $0.action == .children(id: card.id, next: nil) }) {
+                    submit(.children(id: card.id, next: nil), "")
+                }
+            }
         } else if result.rows.count == 1, case .open(let id) = result.rows[0].action {
             openID = id
             resume()
-        } else if let link = result.partialLink {
-            path.removeLast()
-            manage(OrganizationSelection(action: link, history: [OrganizationPage(action: link, page: result)]))
         } else { page = result }
+    }
+
+    private func reloadAfterWrite() {
+        let message = feedback
+        reload()
+        feedback = message
+    }
+
+    private func open(_ action: Manage) {
+        guard active else { return }
+        switch action {
+        case .open(let id): openID = id; resume()
+        case .spaceItem(let id, _, true, _, "join", _, _): path.enter(.card(id))
+        case .spaceItem(let id, _, false, _, "join", _, _): openID = id; resume()
+        default: path.append(.preview(action))
+        }
     }
 
     private func choose(_ item: Choice) {
@@ -308,19 +492,16 @@ struct SpacesScreen: View {
         focus = item.action.spaceItemID
         switch item.action {
         case .newSpace, .newChat: path.append(.create(item.action))
-        case .spaceItem(let id, _, let space, _, "join", _, _):
-            if space { path.enter(.card(id)) }
-            else { openID = id; resume() }
-        case .children(_, .some): submit(item.action, "")
+        case .spaceItem, .previewSpace, .open: open(item.action)
         case .children(_, nil) where page?.space?.membership == "join": reload()
+        case .children, .spaceJoin, .dismissSpace: submit(item.action, "")
         case .spaceCard: reload()
-        default:
-            let initial = item.prompt != nil || item.confirmation != nil ? item : nil
-            var history: [OrganizationPage] = []
-            if case .spaceTopic = item.action, let page {
-                history = [OrganizationPage(action: item.action, page: page)]
-            }
-            manage(OrganizationSelection(action: item.action, initial: initial, history: history))
+        case .invite(let id): path.append(.panel(id, .invite))
+        case .members(let id): path.append(.panel(id, .members))
+        case .candidates(let id): path.append(.panel(id, .existing(createChat?.action)))
+        case .subspaces(let id): path.append(.panel(id, .sub))
+        case .publishSpace(let id, _): path.append(.panel(id, .publish))
+        default: break
         }
     }
 
@@ -330,9 +511,7 @@ struct SpacesScreen: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if !invites {
-                    Button { manage(OrganizationSelection(action: .spaces, initial: Choice(member: nil,
-                        label: String(localized: "Найти пространство"), action: .searchSpaces(server: server, query: "", next: nil),
-                        prompt: nil, confirmation: nil))) } label: { Label("Найти пространство", systemImage: "magnifyingglass") }
+                    Button { path.append(.search(server, "")) } label: { Label("Найти пространство", systemImage: "magnifyingglass") }
                     Button { path.append(.create(createSpace)) } label: { Label("Создать пространство", systemImage: "plus") }
                     if !invitations.isEmpty {
                         Button { path.append(.invites) } label: {
@@ -346,17 +525,20 @@ struct SpacesScreen: View {
                     }
                     Text("Мои пространства").font(.subheadline.bold()).foregroundStyle(.secondary).padding(.top, 20).padding(.bottom, 10)
                 }
-                if entries.isEmpty { Text(invites ? "Ничего не найдено" : "Объедините чаты по интересам или присоединитесь к сообществу.").foregroundStyle(.secondary) }
-                ForEach(entries, id: \.id) { room in
-                    let info = session.spaceInfo(id: room.id)
-                    Button {
-                        if invites { manage(OrganizationSelection(action: .previewSpace(address: room.id, via: []))) }
-                        else { path.append(.card(room.id)) }
-                    } label: {
-                        SpaceRow(session: session, id: room.id, name: room.title, detail: info.map { $0.memberCount > 0 ? count($0.memberCount) : mode($0.access) } ?? "",
-                                 art: info?.hasAvatar == true, locked: info?.access == "invite", space: true)
-                    }.buttonStyle(.plain)
-                }
+                if invites { Text("Для вас").font(.footnote.bold()).foregroundStyle(.secondary) }
+                if entries.isEmpty { Text(invites ? "Новых приглашений нет." : "Объедините чаты по интересам или присоединитесь к сообществу.").foregroundStyle(.secondary) }
+                VStack(spacing: 0) {
+                    ForEach(entries, id: \.id) { room in
+                        let info = session.spaceInfo(id: room.id)
+                        Button {
+                            if invites { open(.previewSpace(address: room.id, via: [])) }
+                            else { path.append(.card(room.id)) }
+                        } label: {
+                            SpaceRow(session: session, id: room.id, name: room.title, detail: invites ? (inviters[room.id] ?? "") : info.map { $0.memberCount > 0 ? count($0.memberCount) : spaceAccess($0.access) } ?? "",
+                                     art: info?.hasAvatar == true, locked: info?.access == "invite", space: true)
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.horizontal, invites ? 12 : 0).background(.background, in: RoundedRectangle(cornerRadius: 14))
             }.padding(.horizontal, 21).padding(.vertical, 10)
         }
         .safeAreaInset(edge: .bottom) {
@@ -378,6 +560,7 @@ struct SpacesScreen: View {
                 }.padding(.bottom, 10).background(.background)
             }
         }
+        .background(invites ? Color(uiColor: .systemGroupedBackground) : Color(uiColor: .systemBackground))
         .buttonStyle(SpaceListButton())
     }
 
@@ -392,60 +575,155 @@ struct SpacesScreen: View {
         }
     }
 
+    @ViewBuilder private func previewActions(_ card: SpaceCard) -> some View {
+        let invited = card.membership == "invite"
+        let joins = rows.filter { if case .spaceJoin = $0.action { true } else { false } }
+        let unjoinedParent = path.dropLast().last.map { if case .preview = $0 { true } else { false } } ?? false
+        if !card.isSpace && !invited && (card.access == "invite" || card.access == "restricted" && unjoinedParent) {
+            Label("Пока нет доступа", systemImage: "lock").font(.headline)
+            Text(card.access == "invite" ? "Нужно приглашение" : "Для участников пространства")
+                .foregroundStyle(.secondary)
+            Button("Назад") { path.removeLast() }.frame(minHeight: 44)
+        } else if card.membership == "knock" {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Заявка отправлена", systemImage: "clock").font(.headline)
+                Text("Ожидайте решения организатора.").font(.callout).foregroundStyle(.secondary)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+            Button("Отменить заявку") { submit(.dismissSpace(id: card.id, knock: true), "") }
+                .frame(maxWidth: .infinity, minHeight: 44)
+        } else if joins.isEmpty {
+            Label("Нужно приглашение", systemImage: "lock").font(.headline)
+            Text("Список зависит от прав доступа. Обратитесь к организатору.").foregroundStyle(.secondary)
+        } else {
+            if invited, let sender = card.inviter {
+                Label(String(localized: "Вас приглашает") + " " + sender, systemImage: "envelope")
+                    .font(.callout.bold()).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { joinButtons(joins, card) }
+                VStack { joinButtons(joins, card) }
+            }
+        }
+    }
+
+    @ViewBuilder private func joinButtons(_ joins: [Choice], _ card: SpaceCard) -> some View {
+        let invited = card.membership == "invite"
+        ForEach(joins, id: \.action) { item in
+            Button { choose(item) } label: {
+                Text(verbatim: invited ? String(localized: "Принять") : item.label).frame(maxWidth: .infinity)
+            }.buttonStyle(SpaceActionStyle())
+        }
+        if invited {
+            Button("Отклонить", role: .destructive) { submit(.dismissSpace(id: card.id, knock: false), "") }
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+    }
+
+    private func rateNotice(_ deadline: Date) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Слишком много запросов", systemImage: "clock").font(.headline)
+            Text("Сервер просит немного подождать.").foregroundStyle(.secondary)
+            SpaceWait(until: deadline)
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func hero(_ id: String, title: String, access: String, total: UInt64) -> some View {
+        let info = session.spaceInfo(id: id)
+        return ZStack(alignment: .bottomLeading) {
+            let art = SpaceArt(session: session, id: id, space: true, load: info?.hasAvatar == true, cover: true)
+            art
+            if info?.hasAvatar == true {
+                LinearGradient(colors: [.clear, .black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+            }
+            HStack(spacing: 17) {
+                if info?.hasAvatar != true { Image(systemName: art.style.symbol).font(.system(size: 46)) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    if !access.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: access == "public" ? "globe" : "lock")
+                            Text(spaceAccess(access) + (total > 0 ? " · " + count(total) : ""))
+                        }.font(.subheadline)
+                    }
+                }
+            }.foregroundStyle(.white).padding(17).frame(minHeight: info?.hasAvatar == true ? 0 : 144)
+        }.frame(minHeight: 144)
+    }
+
     @ViewBuilder private var details: some View {
         if let page, let card = page.space {
             let items = rows.filter { if case .spaceItem = $0.action { true } else { false } }
             let hasRooms = !items.isEmpty || rows.contains { if case .children = $0.action { true } else { false } }
             let info = session.spaceInfo(id: card.id)
+            let total = card.memberCount > 0 ? card.memberCount : info?.memberCount ?? 0
             ScrollView {
                 VStack(spacing: 0) {
-                    ZStack(alignment: .bottomLeading) {
-                        let art = SpaceArt(session: session, id: card.id, space: true, load: info?.hasAvatar == true, cover: true)
-                        art
-                        if info?.hasAvatar == true {
-                            LinearGradient(colors: [.clear, .black.opacity(0.58)], startPoint: .top, endPoint: .bottom)
+                    if card.isSpace && card.access == "invite" && card.membership == "leave" {
+                        VStack(alignment: .leading, spacing: 12) { previewActions(card) }
+                            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 14)).padding(12)
+                    } else {
+                        if !card.isSpace && !card.syncing {
+                            SpaceArt(session: session, id: card.id, space: false, load: false)
+                                .frame(width: 76, height: 76).clipShape(Circle()).padding(.top, 20)
+                            Text(verbatim: page.title).font(.title2.bold()).padding(.vertical, 10)
+                            Text(verbatim: spaceAccess(card.access)).foregroundStyle(.secondary).padding(.bottom, 12)
+                        } else {
+                            hero(card.id, title: page.title, access: card.access, total: total)
                         }
-                        HStack(spacing: 17) {
-                            if info?.hasAvatar != true { Image(systemName: art.style.symbol).font(.system(size: 46)) }
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(verbatim: page.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                            if !card.syncing {
-                                HStack(spacing: 5) {
-                                    Image(systemName: card.access == "public" ? "globe" : "lock")
-                                    Text(mode(card.access) + (info.map { $0.memberCount > 0 ? " · " + count($0.memberCount) : "" } ?? ""))
-                                }.font(.subheadline)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if !card.topic.isEmpty { Text(verbatim: card.topic).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                            if let waitingUntil { rateNotice(waitingUntil) }
+                            else if rows.contains(where: { $0.action == .children(id: card.id, next: nil) }) && card.membership == "join" {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Label("Нет соединения", systemImage: "wifi.slash").font(.headline)
+                                    Text("Не удалось загрузить чаты. Проверьте подключение.").foregroundStyle(.secondary)
+                                    Button("Повторить", systemImage: "arrow.clockwise", action: reload).frame(minHeight: 44)
+                                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                            } else if card.syncing {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Label("Синхронизируем…", systemImage: "clock").font(.headline)
+                                    Button("Обновить", systemImage: "arrow.clockwise") { reload() }
+                                }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                             }
-                            }
-                        }.foregroundStyle(.white).padding(17).frame(minHeight: info?.hasAvatar == true ? 0 : 144)
-                    }.frame(minHeight: 144)
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !card.topic.isEmpty { Text(verbatim: card.topic).font(.callout).fixedSize(horizontal: false, vertical: true) }
-                        if card.syncing { Text("Синхронизируем…"); Button("Обновить") { reload() } }
-                        else {
-                            HStack(spacing: 6) {
-                                if !card.isEmpty && card.canEdit { quick("Добавить", "plus", primary: true) { showAdd = true } }
-                                if let invite = rows.first(where: { if case .invite = $0.action { true } else { false } }) {
-                                    quick("Пригласить", "person.badge.plus") { choose(invite) }
+                            else if card.membership != "join" { previewActions(card) }
+                            else {
+                                HStack(spacing: 6) {
+                                    if !card.isEmpty && card.canEdit { quick("Добавить", "plus", primary: true) { path.append(.panel(card.id, .add)) } }
+                                    if let invite = rows.first(where: { if case .invite = $0.action { true } else { false } }) {
+                                        quick("Пригласить", "person.badge.plus") { choose(invite) }
+                                    }
+                                    if let people = rows.first(where: { if case .members = $0.action { true } else { false } }) {
+                                        quick("Участники", "person.2") { choose(people) }
+                                    }
                                 }
-                                if let people = rows.first(where: { if case .members = $0.action { true } else { false } }) {
-                                    quick("Участники", "person.2") { choose(people) }
+                                if let publish = rows.first(where: { if case .publishSpace = $0.action { true } else { false } }) {
+                                    Button { choose(publish) } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "globe")
+                                            Text((card.listed == true ? String(localized: "В каталоге") : String(localized: "Вход открыт · вне каталога")) + " " + server)
+                                            Image(systemName: "chevron.right").font(.caption2)
+                                        }.font(.footnote.weight(.medium)).frame(minHeight: 34)
+                                    }.foregroundStyle(.secondary)
+                                }
+                                ForEach(rows.filter { if case .spaceCard = $0.action { true } else { false } }, id: \.self) { item in
+                                    Button(item.label, action: reload)
                                 }
                             }
-                            if let publish = rows.first(where: { if case .publishSpace = $0.action { true } else { false } }) {
-                                Button { choose(publish) } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "globe")
-                                        Text((card.listed == true ? String(localized: "В каталоге") : String(localized: "Вход открыт · вне каталога")) + " " + server)
-                                        Image(systemName: "chevron.right").font(.caption2)
-                                    }.font(.footnote.weight(.medium)).frame(minHeight: 34)
-                                }.foregroundStyle(.secondary)
-                            }
-                            ForEach(rows.filter { if case .spaceCard = $0.action { true } else { false } }, id: \.self) { item in
-                                Button(item.label, action: reload)
-                            }
+                        }.padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading).background(.background)
+                    }
+                    if !card.syncing, card.isSpace, waitingUntil == nil,
+                       !rows.contains(where: { $0.action == .children(id: card.id, next: nil) }) || card.membership != "join",
+                       card.membership == "join" || card.access == "public" || card.membership == "invite" {
+                        if card.membership != "join" {
+                            Text("Вступление в пространство не добавляет вас во все чаты. У каждого свои правила входа.")
+                                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 14).padding(.top, 16)
                         }
-                    }.padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading).background(.background)
-                    if !card.syncing {
                         if hasRooms {
                             group(items.filter { $0.action.spaceGroup == 1 }, spaces: false)
                             group(items.filter { $0.action.spaceGroup == 2 }, spaces: true)
@@ -479,15 +757,15 @@ struct SpacesScreen: View {
             }
             .scrollPosition(id: $visibleRow)
             .background(Color(uiColor: .systemGroupedBackground)).refreshable { reload() }
-        }
-    }
-
-    private func mode(_ access: String) -> String {
-        switch access {
-        case "public": String(localized: "Открытое")
-        case "knock", "knock_restricted": String(localized: "По запросу")
-        case "restricted": String(localized: "Для участников пространства")
-        default: String(localized: "По приглашению")
+        } else if let waitingUntil {
+            ScrollView {
+                if case .card(let id) = route, let room = rooms.first(where: { $0.id == id }) {
+                    let info = session.spaceInfo(id: id)
+                    hero(id, title: room.title, access: info?.access ?? "", total: info?.memberCount ?? 0)
+                    if let topic = room.topic { Text(verbatim: topic).frame(maxWidth: .infinity, alignment: .leading).padding() }
+                }
+                rateNotice(waitingUntil).padding(14)
+            }
         }
     }
 
@@ -504,7 +782,7 @@ struct SpacesScreen: View {
                 ForEach(Array(items.enumerated()), id: \.element.action.spaceItemID) { i, item in
                     if case let .spaceItem(id, _, _, access, state, title, members) = item.action {
                         let chat = rooms.first { $0.id == id && !$0.invited }
-                        let detail = spaces ? (members > 0 ? count(members) + " · " : "") + mode(access) : state == "join" ? (chat?.preview ?? "") : access == "public" ? String(localized: "Вход свободный") : mode(access)
+                        let detail = spaces ? (members > 0 ? count(members) + " · " : "") + spaceAccess(access) : state == "join" ? (chat?.preview ?? "") : access == "public" ? String(localized: "Вход свободный") : spaceAccess(access)
                         Button { choose(item) } label: {
                             SpaceRow(session: session, id: id, name: title, detail: detail,
                                      art: state == "join" || (spaces && session.spaceInfo(id: id)?.hasAvatar == true), join: spaces || state == "join" ? nil : access == "invite" ? "Доступ" : "Вступить",
@@ -518,7 +796,7 @@ struct SpacesScreen: View {
     }
 }
 
-private struct SpaceActionStyle: ButtonStyle {
+struct SpaceActionStyle: ButtonStyle {
     var primary = true
 
     func makeBody(configuration: Configuration) -> some View {

@@ -48,7 +48,7 @@ extension Array where Element == OrganizationPage {
 
     mutating func show(_ page: Management, after action: Manage) {
         switch action {
-        case .children(_, .some), .searchSpaces(_, _, .some):
+        case .children, .searchSpaces(_, _, .some):
             guard let index = indices.last,
                   let cursor = self[index].page.rows.firstIndex(where: { $0.action == action }) else { return }
             var rows = self[index].page.rows
@@ -126,7 +126,8 @@ extension Manage {
         switch self {
         case .spaceJoin(let id, let via, _): .previewSpace(address: id, via: via)
         case .newChat(let id, _), .publishSpace(let id, _), .link(let id, _, _), .retryLink(let id, _, _),
-             .spaceTopic(let id), .transferSpace(let id, _): .spaceCard(id: id)
+             .editSpace(let id, _, _), .spaceTopic(let id), .transferSpace(let id, _): .spaceCard(id: id)
+        case .newSpace(let id?, _, _, _): .spaceCard(id: id)
         case .newSpace, .leave: .spaces
         case .spaceCard, .spaceItem, .searchSpaces, .children, .previewSpace, .spaces, .subspaces, .candidates: self
         default: nil

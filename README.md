@@ -24,7 +24,7 @@ You can chat in encrypted rooms, send voice messages, run polls and find shared 
 
 - **Pick up where you left off.** Each room keeps its own draft. On desktop, search chats, authors, messages and filenames in one place. Search runs locally unless you explicitly include your server for unencrypted rooms.
 - **Organize a busy inbox.** Spot unread mentions and muted rooms in the desktop chat list. Filter direct messages, groups and unread rooms. Pin important messages, group rooms into folders and archive quiet conversations.
-- **Bring related chats together.** Create an open or invite-only Matrix Space, add chats and subspaces, and invite people. Search a server’s directory or follow a link to preview a Space. Listing an open Space in the directory is optional.
+- **Bring related chats together.** Open Spaces to search a server’s directory, paste a Matrix link or review invitations. Create an open or invite-only Space and add chats or subspaces. Each chat keeps its own access rules. Listing an open Space on your home server is optional.
 - **Work through a connection drop.** Read cached history and keep track of queued messages. Review failed sends and retry them when you reconnect.
 - **Plan together.** Start a thread, run a poll, react with emoji or share a voice note, photo, file or location. Find shared attachments in the room gallery.
 - **Choose what others see.** Mark a room read privately or share a receipt with its members. Choose how much message content appears in notifications.

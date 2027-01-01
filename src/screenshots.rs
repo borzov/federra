@@ -150,17 +150,39 @@ pub(super) fn run() {
         gpui_kit::init(cx);
         component::set_locale(element_native::desktop_language());
         let performance = std::env::args().nth(1).as_deref() == Some("--performance");
-        let spaces = std::env::var_os("FEDERRA_SPACE_SHOTS").map(std::path::PathBuf::from);
-        let (height, options) = if spaces.is_some() {
+        let stage = std::env::var_os("FEDERRA_SPACE_STAGE2");
+        let stage_two = stage.is_some();
+        let variant = std::env::var("FEDERRA_SPACE_VARIANT").unwrap_or_default();
+        let narrow = stage_two && variant == "narrow";
+        let wide = stage_two && variant == "wide";
+        let dark = stage_two && std::env::var("FEDERRA_SPACE_DARK").as_deref() == Ok("1");
+        let spaces = stage
+            .or_else(|| std::env::var_os("FEDERRA_SPACE_SHOTS"))
+            .map(std::path::PathBuf::from);
+        let (height, mut options) = if spaces.is_some() {
             (795., window_size::Kind::Main.options(cx))
         } else if performance {
             (760., WindowOptions::default())
         } else {
             (920., window_size::Kind::Main.options(cx))
         };
+        if narrow {
+            options.window_min_size = None;
+        }
         let bounds = Bounds::centered(
             None,
-            size(px(if spaces.is_some() { 1110. } else { 1190. }), px(height)),
+            size(
+                px(if narrow {
+                    390.
+                } else if wide {
+                    1280.
+                } else if spaces.is_some() {
+                    1110.
+                } else {
+                    1190.
+                }),
+                px(if wide { 820. } else { height }),
+            ),
             cx,
         );
         gpui_kit::open_window(
@@ -174,7 +196,7 @@ pub(super) fn run() {
                     let mut view = Messenger::new(window, cx);
                     if let Some(dir) = spaces {
                         assert!(dir.is_absolute() && dir.is_dir());
-                        view.appearance.preview(false, window, cx);
+                        view.appearance.preview(dark, window, cx);
                         view.space_sample("list", window, cx);
                         cx.spawn_in(window, async move |this, cx| {
                             cx.update(|w, cx| {
@@ -182,80 +204,123 @@ pub(super) fn run() {
                                 w.activate_window();
                             })
                             .unwrap();
-                            for scene in [
-                                "list",
-                                "create",
-                                "open",
-                                "open-bottom",
-                                "empty",
-                                "newchat",
-                                "back-empty",
-                                "chat",
-                                "return",
-                                "home",
-                                "hidden",
-                                "member",
-                            ] {
-                                // Only the server responses and independent sample cards are fixtures.
-                                if matches!(scene, "empty" | "chat" | "home" | "hidden" | "member")
-                                {
+                            let scenes: &[&str] = if narrow || wide {
+                                &[
+                                    "search",
+                                    "long",
+                                    "back-search",
+                                    "photo",
+                                    "home",
+                                    "add",
+                                    "existing",
+                                ]
+                            } else if stage_two {
+                                management::workspace::stage_two::SCENES
+                            } else {
+                                &[
+                                    "list",
+                                    "create",
+                                    "open",
+                                    "open-bottom",
+                                    "empty",
+                                    "newchat",
+                                    "back-empty",
+                                    "chat",
+                                    "return",
+                                    "home",
+                                    "hidden",
+                                    "member",
+                                ]
+                            };
+                            for &scene in scenes {
+                                if stage_two {
                                     this.update_in(cx, |v, w, cx| {
-                                        v.space_sample(scene, w, cx);
-                                        cx.notify();
+                                        v.space_stage_prepare(scene, w, cx)
+                                    })
+                                    .unwrap();
+                                    cx.update(|w, cx| {
+                                        management::workspace::stage_two::transition(scene, w, cx)
+                                    })
+                                    .unwrap();
+                                    if scene == "linkFail" {
+                                        this.update_in(cx, |v, w, cx| v.stage_link_failure(w, cx))
+                                            .unwrap();
+                                    }
+                                } else {
+                                    // Only the server responses and independent sample cards are fixtures.
+                                    if matches!(
+                                        scene,
+                                        "empty" | "chat" | "home" | "hidden" | "member"
+                                    ) {
+                                        this.update_in(cx, |v, w, cx| {
+                                            v.space_sample(scene, w, cx);
+                                            cx.notify();
+                                        })
+                                        .unwrap();
+                                    }
+                                    cx.update(|w, cx| {
+                                        w.render_frame(cx);
+                                        match scene {
+                                            "create" => {
+                                                w.click("space-create", cx);
+                                            }
+                                            "open" => {
+                                                w.click(("space-rule", 1usize), cx);
+                                            }
+                                            "open-bottom" => {
+                                                w.hover("space-detail", cx);
+                                                w.scroll(
+                                                    "space-detail",
+                                                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                                                        px(0.),
+                                                        px(-900.),
+                                                    )),
+                                                    cx,
+                                                );
+                                            }
+                                            "newchat" => {
+                                                w.click(("manage", 1usize), cx);
+                                            }
+                                            "back-empty" | "return" => {
+                                                w.press("escape", cx);
+                                            }
+                                            _ => {}
+                                        }
+                                        w.render_frame(cx);
+                                        match scene {
+                                            "create" | "open" => {
+                                                assert!(
+                                                    w.try_find(("space-rule", 1usize)).is_some()
+                                                )
+                                            }
+                                            "empty" | "back-empty" => {
+                                                assert!(w.try_find("empty-space").is_some())
+                                            }
+                                            "newchat" => assert!(w.try_find("apply").is_some()),
+                                            "return" => assert!(
+                                                w.try_find("timeline").is_none()
+                                                    && w.try_find(("manage", 0usize)).is_some()
+                                            ),
+                                            _ => {}
+                                        }
+                                        // Present the frame to the native window as well as the snapshot.
+                                        w.on_next_frame(|w, _| w.refresh());
+                                        w.refresh();
                                     })
                                     .unwrap();
                                 }
-                                cx.update(|w, cx| {
-                                    w.render_frame(cx);
-                                    match scene {
-                                        "create" => {
-                                            w.click("space-create", cx);
-                                        }
-                                        "open" => {
-                                            w.click(("space-rule", 1usize), cx);
-                                        }
-                                        "open-bottom" => {
-                                            w.hover("space-detail", cx);
-                                            w.scroll(
-                                                "space-detail",
-                                                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                                                    px(0.),
-                                                    px(-900.),
-                                                )),
-                                                cx,
-                                            );
-                                        }
-                                        "newchat" => {
-                                            w.click(("manage", 1usize), cx);
-                                        }
-                                        "back-empty" | "return" => {
-                                            w.press("escape", cx);
-                                        }
-                                        _ => {}
+                                if stage_two {
+                                    for _ in 0..4 {
+                                        cx.update(|w, _| w.refresh()).unwrap();
+                                        cx.background_executor()
+                                            .timer(std::time::Duration::from_millis(100))
+                                            .await;
                                     }
-                                    w.render_frame(cx);
-                                    match scene {
-                                        "create" | "open" => {
-                                            assert!(w.try_find(("space-rule", 1usize)).is_some())
-                                        }
-                                        "empty" | "back-empty" => {
-                                            assert!(w.try_find("empty-space").is_some())
-                                        }
-                                        "newchat" => assert!(w.try_find("apply").is_some()),
-                                        "return" => assert!(
-                                            w.try_find("timeline").is_none()
-                                                && w.try_find(("manage", 0usize)).is_some()
-                                        ),
-                                        _ => {}
-                                    }
-                                    // Present the frame to the native window as well as the snapshot.
-                                    w.on_next_frame(|w, _| w.refresh());
-                                    w.refresh();
-                                })
-                                .unwrap();
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(400))
-                                    .await;
+                                } else {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(400))
+                                        .await;
+                                }
                                 cx.update(|w, cx| {
                                     w.render_frame(cx);
                                     w.render_to_image()

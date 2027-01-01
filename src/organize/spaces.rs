@@ -124,9 +124,23 @@ pub struct SpaceInfo {
 
 #[uniffi::export]
 impl Session {
+    pub fn room_access(&self, id: &str) -> Option<String> {
+        Some(self.joined(id).ok()?.join_rule()?.as_str().to_owned())
+    }
+
+    pub fn space_inviter(&self, id: &str) -> Option<String> {
+        let room = self.room(id).ok()?;
+        if room.state() != RoomState::Invited || !room.is_space() {
+            return None;
+        }
+        self.runtime.block_on(inviter(&room))
+    }
+
     /// Local state only. Listing joined spaces must not fetch their hierarchies.
     pub fn space_info(&self, id: &str) -> Option<SpaceInfo> {
-        let room = self.space(id).ok()?;
+        let Ok(room) = self.space(id) else {
+            return self.preview_art(id).map(|(info, _)| info);
+        };
         let mut member_count = room.joined_members_count();
         if member_count == 0
             && let Some(feed) = self.feed.get()
@@ -144,6 +158,18 @@ impl Session {
             has_avatar: room.avatar_url().is_some(),
         })
     }
+}
+
+async fn inviter(room: &Room) -> Option<String> {
+    let invite = room.invite_details().await.ok()?;
+    let id = invite.inviter_id.to_string();
+    let name = invite
+        .inviter
+        .map(|m| crate::security::sanitize_display_text(m.name()));
+    Some(match name {
+        Some(name) if !name.is_empty() && name != id => format!("{name} · {id}"),
+        _ => id,
+    })
 }
 
 fn supports_restricted(version: &ruma::RoomVersionId) -> bool {
@@ -176,6 +202,10 @@ pub struct SpaceCard {
     pub listed: Option<bool>,
     pub via: Vec<String>,
     pub is_empty: bool,
+    pub member_count: u64,
+    pub inviter: Option<String>,
+    pub role: String,
+    pub last_admin: bool,
 }
 
 pub(super) fn failure(error: impl Into<matrix_sdk::Error>) -> ChatError {
@@ -665,6 +695,28 @@ fn membership(room: Option<Room>) -> String {
 }
 
 impl Session {
+    pub(crate) fn preview_art(&self, id: &str) -> Option<(SpaceInfo, ruma::OwnedMxcUri)> {
+        let feed = self.feed.get()?;
+        let cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .space_art
+            .iter()
+            .find(|(key, _, _)| key == id)
+            .map(|(_, info, uri)| (info.clone(), uri.clone()))
+    }
+
+    fn remember_art(
+        &self,
+        id: &str,
+        access: &str,
+        member_count: u64,
+        avatar: Option<ruma::OwnedMxcUri>,
+    ) {
+        let Some(feed) = self.feed.get() else { return };
+        let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.remember_space_art(id, access, member_count, avatar);
+    }
+
     pub(super) async fn search_spaces(
         &self,
         server: String,
@@ -720,6 +772,13 @@ impl Session {
             }
             let id = item.room_id.to_string();
             let display = item.name.unwrap_or_else(|| id.clone());
+            let access = item.join_rule.to_string();
+            self.remember_art(
+                &id,
+                &access,
+                item.num_joined_members.into(),
+                item.avatar_url,
+            );
             page.row(
                 format!(
                     "{display} · {}",
@@ -729,7 +788,7 @@ impl Session {
                     id,
                     via: vec![server.to_string()],
                     is_space: true,
-                    access: item.join_rule.to_string(),
+                    access,
                     membership: membership(self.client.get_room(&item.room_id)),
                     title: display,
                     member_count: item.num_joined_members.into(),
@@ -740,7 +799,7 @@ impl Session {
             page.row(tr::no_rooms_found(), Manage::Info);
         }
         if filtered {
-            page.row(tr::space_filtered(), Manage::Info);
+            page.row(tr::space_filtered(), Manage::SpaceFiltered);
         }
         if result.next_batch.is_some() && result.next_batch != next {
             page.row(
@@ -785,45 +844,82 @@ impl Session {
             };
         }
         // Some homeservers lack room summaries and omit unlisted spaces from the directory.
-        let (title, topic, alias, kind, rule) = match self
-            .client
-            .get_room_preview((&*id).into(), servers.clone())
-            .await
-        {
-            Ok(p) if p.room_id == id => {
-                (p.name, p.topic, p.canonical_alias, p.room_type, p.join_rule)
-            }
-            Ok(_) => return Err(ChatError::MissingRoom),
-            Err(matrix_sdk::Error::InsufficientData) => {
-                let mut req = get_hierarchy::v1::Request::new(id.clone());
-                req.max_depth = Some(0u32.into());
-                let response = self.client.send(req).await.map_err(failure)?;
-                let p = response
-                    .rooms
-                    .into_iter()
-                    .map(|c| c.summary)
-                    .find(|s| s.room_id == id)
-                    .ok_or(ChatError::MissingRoom)?;
+        let local = self.client.get_room(&id);
+        let state = membership(local.clone());
+        let (title, topic, alias, kind, access, member_count, invited_by, avatar) =
+            if let Some(room) = local.filter(|r| r.state() == RoomState::Invited) {
+                // Private invitations may have only stripped state and no accessible hierarchy.
                 (
-                    p.name,
-                    p.topic,
-                    p.canonical_alias,
-                    p.room_type,
-                    Some(p.join_rule),
+                    room.name(),
+                    room.topic(),
+                    room.canonical_alias(),
+                    room.room_type(),
+                    room.join_rule()
+                        .unwrap_or(JoinRule::Invite)
+                        .as_str()
+                        .to_owned(),
+                    room.joined_members_count(),
+                    inviter(&room).await,
+                    room.avatar_url(),
                 )
-            }
-            Err(e) => return Err(failure(e)),
-        };
+            } else {
+                match self
+                    .client
+                    .get_room_preview((&*id).into(), servers.clone())
+                    .await
+                {
+                    Ok(p) if p.room_id == id => (
+                        p.name,
+                        p.topic,
+                        p.canonical_alias,
+                        p.room_type,
+                        p.join_rule
+                            .as_ref()
+                            .map_or("invite", |r| r.as_str())
+                            .to_owned(),
+                        p.num_joined_members,
+                        None,
+                        p.avatar_url,
+                    ),
+                    Ok(_) => return Err(ChatError::MissingRoom),
+                    Err(matrix_sdk::Error::InsufficientData) => {
+                        let mut req = get_hierarchy::v1::Request::new(id.clone());
+                        req.max_depth = Some(0u32.into());
+                        let response = self.client.send(req).await.map_err(failure)?;
+                        let p = response
+                            .rooms
+                            .into_iter()
+                            .map(|c| c.summary)
+                            .find(|s| s.room_id == id)
+                            .ok_or(ChatError::MissingRoom)?;
+                        (
+                            p.name,
+                            p.topic,
+                            p.canonical_alias,
+                            p.room_type,
+                            p.join_rule.as_str().to_owned(),
+                            p.num_joined_members.into(),
+                            None,
+                            p.avatar_url,
+                        )
+                    }
+                    Err(e) => return Err(failure(e)),
+                }
+            };
         let mut page = Management::new(title.unwrap_or_else(|| id.to_string()));
-        let access = rule.as_ref().map_or("invite", |r| r.as_str()).to_owned();
-        let state = membership(self.client.get_room(&id));
         let is_space = kind == Some(RoomType::Space);
         let via: Vec<String> = servers.iter().map(ToString::to_string).collect();
         let link = id.matrix_to_uri_via(servers).to_string();
         let address = alias.map_or_else(|| id.to_string(), |a| a.to_string());
         let id = id.to_string();
         if state == "knock" {
-            page.row(tr::sent(), Manage::Info);
+            page.row(
+                tr::spaces_cancel_request(),
+                Manage::DismissSpace {
+                    id: id.clone(),
+                    knock: true,
+                },
+            );
         } else if state == "ban" {
             return Err(ChatError::JoinForbidden);
         } else {
@@ -863,6 +959,7 @@ impl Session {
             }
         }
         if is_space {
+            self.remember_art(&id, &access, member_count, avatar);
             page.row(
                 tr::space_rooms(),
                 Manage::Children {
@@ -880,6 +977,8 @@ impl Session {
             link,
             is_space,
             via,
+            member_count,
+            inviter: invited_by,
             ..Default::default()
         });
         Ok(page)
@@ -929,6 +1028,54 @@ impl Session {
             return Ok(open_chat(id));
         }
         Ok(self.after_space_write(id).await)
+    }
+
+    pub(super) async fn edit_space(
+        &self,
+        id: String,
+        title: &str,
+        topic: &str,
+    ) -> Result<Management, ChatError> {
+        let room = self.space(&id)?;
+        let topic = topic.trim();
+        let rename = room.name().as_deref().unwrap_or(&id) != title;
+        let describe = room.topic().as_deref().unwrap_or_default() != topic;
+        let rights = GroupPermissions::new(
+            &room.power_levels().await.map_err(denied)?,
+            self.client.user_id().ok_or(ChatError::Login)?,
+        );
+        if (rename && !rights.name) || (describe && !rights.topic) {
+            return Err(ChatError::Membership);
+        }
+        if describe && topic.chars().count() > 4096 {
+            return Err(ChatError::Address);
+        }
+        if rename {
+            room.set_name(name(title)?.into())
+                .await
+                .map_err(failure)
+                .map_err(uncertain_write)?;
+        }
+        if describe {
+            // Matrix writes these fields separately. Re-read after a partial save.
+            room.set_room_topic(topic).await.map_err(|error| {
+                if rename {
+                    ChatError::SpaceUncertain
+                } else {
+                    uncertain_write(failure(error))
+                }
+            })?;
+        }
+        let mut page = self.after_space_write(id).await;
+        if let Some(card) = &mut page.space {
+            if rename {
+                page.title = title.trim().into();
+            }
+            if describe {
+                card.topic = topic.into();
+            }
+        }
+        Ok(page)
     }
 
     pub(super) async fn publish_space(
@@ -1025,6 +1172,7 @@ impl Session {
         }
         let home = me.server_name();
         let empty = Self::links(&room).await?.is_empty();
+        let last_admin = self.last_space_admin(&room, &power).await?;
         page.space = Some(SpaceCard {
             id: id.into(),
             address: room
@@ -1045,6 +1193,10 @@ impl Session {
             syncing: false,
             listed,
             is_empty: empty,
+            member_count: self.space_info(id).map_or(0, |info| info.member_count),
+            inviter: None,
+            role: members::role_name(power.for_user(me)).into(),
+            last_admin,
         });
         let id = id.to_owned();
         if empty {
@@ -1123,9 +1275,7 @@ impl Session {
         page.row(tr::report_room(), Manage::Report { id: id.clone() })
             .ask(tr::reason())
             .confirm(tr::report_disclosure(&id));
-        if self.last_space_admin(&room, &power).await? {
-            page.row(tr::space_last_admin(), Manage::Members { id });
-        } else {
+        if !last_admin {
             page.row(tr::leave(), Manage::Leave { id })
                 .confirm(tr::space_leave());
         }

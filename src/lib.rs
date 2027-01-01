@@ -45,8 +45,8 @@ mod organize;
 mod outbox;
 mod rooms;
 pub use organize::{
-    Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions, SpaceCard,
-    SpaceInfo, preview_link, room_confirmation, rule_label,
+    Choice, GroupPermissions, Manage, Management, MemberBadge, Moderation, RoomChange, RoomOptions,
+    SpaceCard, SpaceInfo, preview_link, room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};

@@ -113,6 +113,20 @@ pub enum Manage {
         query: String,
         next: Option<String>,
     },
+    SpaceFiltered,
+    DismissSpace {
+        id: String,
+        knock: bool,
+    },
+    RevokeInvite {
+        id: String,
+        user: String,
+    },
+    EditSpace {
+        id: String,
+        name: String,
+        topic: String,
+    },
     PreviewSpace {
         address: String,
         via: Vec<String>,
@@ -208,6 +222,7 @@ pub struct MemberBadge {
     pub role: String,
     pub rank: i64,
     pub state: Option<String>,
+    pub invited: bool,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -690,6 +705,23 @@ impl Session {
                 next,
             } => return self.search_spaces(server, query, next).await,
             PreviewSpace { address, via } => return self.preview_space(&address, via).await,
+            DismissSpace { id, knock } => {
+                let room = self.room(&id)?;
+                let expected = if knock {
+                    matrix_sdk::RoomState::Knocked
+                } else {
+                    matrix_sdk::RoomState::Invited
+                };
+                if room.state() != expected {
+                    return Err(ChatError::MissingRoom);
+                }
+                room.leave()
+                    .await
+                    .map_err(spaces::failure)
+                    .map_err(spaces::uncertain_write)?;
+            }
+            RevokeInvite { id, user } => self.revoke_invite(&id, &user).await?,
+            EditSpace { id, name, topic } => return self.edit_space(id, &name, &topic).await,
             SpaceTopic { id } => {
                 self.space(&id)?;
                 self.editable(&id, StateEventType::RoomTopic)
@@ -752,7 +784,8 @@ impl Session {
                 }
                 room.invite_user_by_id(&user)
                     .await
-                    .map_err(spaces::failure)?;
+                    .map_err(spaces::failure)
+                    .map_err(spaces::uncertain_write)?;
             }
             Rename { id } => {
                 self.editable(&id, StateEventType::RoomName)
@@ -779,7 +812,10 @@ impl Session {
                     {
                         return Err(ChatError::Membership);
                     }
-                    room.leave().await.map_err(spaces::failure)?;
+                    room.leave()
+                        .await
+                        .map_err(spaces::failure)
+                        .map_err(spaces::uncertain_write)?;
                     return Ok(Management::new(tr::done()));
                 }
                 room.leave().await.map_err(denied)?;
