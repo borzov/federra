@@ -407,31 +407,48 @@ impl Messenger {
                 } else {
                     Some(session.start_chat(address, group)?)
                 };
-                Ok((target, session.cached_chats()?))
+                Ok((target, session.cached_chats()))
             },
-            move |v, (target, rooms), w, cx| {
-                v.replace_rooms(rooms);
-                v.panel = Panel::Chats;
-                v.invitation = None;
-                v.creating_group = false;
-                v.group_members.clear();
-                v.room_review = None;
-                v.sidebar.select(0, None);
-                for field in [&v.address, &v.group_name, &v.search] {
-                    field.update(cx, |field, cx| field.set_value("", w, cx));
-                }
-                if let Some(chat) = v
-                    .rooms
-                    .iter()
-                    .find(|c| Some(&c.id) == target.as_ref() && !c.invited)
-                    .cloned()
-                {
-                    v.open_linked(chat, event, w, cx)
-                } else {
-                    v.refresh(w, cx)
-                }
-            },
+            move |v, (target, rooms), w, cx| v.finish_start(target, event, rooms, w, cx),
         )
+    }
+
+    fn finish_start(
+        &mut self,
+        target: Option<String>,
+        event: Option<String>,
+        rooms: Result<Vec<Chat>, ChatError>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panel = Panel::Chats;
+        self.invitation = None;
+        self.creating_group = false;
+        self.group_members.clear();
+        self.room_review = None;
+        self.sidebar.select(0, None);
+        for field in [&self.address, &self.group_name, &self.search] {
+            field.update(cx, |field, cx| field.set_value("", w, cx));
+        }
+        // The server already accepted the change. Only retry the read.
+        match rooms {
+            Ok(rooms) => self.replace_rooms(rooms),
+            Err(ChatError::Cancelled) => return self.refresh(w, cx),
+            Err(error) => {
+                self.error = Some(error);
+                return self.refresh(w, cx);
+            }
+        }
+        if let Some(chat) = self
+            .rooms
+            .iter()
+            .find(|c| Some(&c.id) == target.as_ref() && !c.invited)
+            .cloned()
+        {
+            self.open_linked(chat, event, w, cx)
+        } else {
+            self.refresh(w, cx)
+        }
     }
 }
 
@@ -484,6 +501,33 @@ mod tests {
             Some("@anna:example.org,@leo:example.org")
         );
         assert!(members(["@a,b:example.org"]).1.is_none());
+    }
+
+    #[test]
+    fn successful_group_creation_closes_form_even_if_reload_fails() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.new_chat(w, cx);
+            v.creating_group = true;
+            v.group_name
+                .update(cx, |field, cx| field.set_value("Team", w, cx));
+            v.add_member(w, cx);
+            v.finish_start(
+                Some("!new:test".into()),
+                None,
+                Err(super::ChatError::Storage),
+                w,
+                cx,
+            );
+            assert!(v.panel == Panel::Chats);
+            assert!(!v.creating_group && v.group_members.is_empty());
+            assert!(v.group_name.read(cx).value().is_empty());
+            assert!(matches!(v.error, Some(super::ChatError::Storage)));
+            v
+        });
+        cx.update(|w, cx| w.render_frame(cx));
     }
 
     #[test]
