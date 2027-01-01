@@ -101,6 +101,24 @@ final class ConversationTests: XCTestCase {
         XCTAssertTrue(message.protectedPreview.hasPrefix("⚠ "))
     }
 
+    func testLocalSearchReusesOnlyCompletedIndexes() {
+        final class Index: HistorySearch, @unchecked Sendable {
+            var cancelled = false
+            override func cancel() { cancelled = true }
+        }
+        var local = LocalHistorySearch()
+        let first = Index(noHandle: .init())
+        XCTAssertTrue(local.begin(first) === first)
+        local.finish()
+        local.cancel()
+        XCTAssertFalse(first.cancelled)
+        let second = Index(noHandle: .init())
+        XCTAssertTrue(local.begin(second) === first)
+        local.cancel()
+        XCTAssertTrue(first.cancelled)
+        XCTAssertTrue(local.begin(second) === second)
+    }
+
     func testSearchUsesLocalDayAcrossDaylightSaving() throws {
         var local = calendar
         local.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
