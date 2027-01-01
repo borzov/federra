@@ -158,34 +158,53 @@ fn mac_request(
 }
 
 #[cfg(target_os = "macos")]
+fn belongs_to_profile(n: &usernotifications::Notification, tag: &str) -> bool {
+    !tag.is_empty()
+        && n.request
+            .content
+            .user_info
+            .as_ref()
+            .and_then(|info| info.get("element_device"))
+            .and_then(|value| value.as_str())
+            == Some(tag)
+}
+
+#[cfg(target_os = "macos")]
 fn belongs_to_read_chat(
     n: &usernotifications::Notification,
     room: &str,
     tag: &str,
     before: std::time::SystemTime,
 ) -> bool {
-    !tag.is_empty()
-        && n.date <= before
-        && n.request.content.user_info.as_ref().is_some_and(|info| {
-            info.get("element_device").and_then(|v| v.as_str()) == Some(tag)
-                && info.get("room_id").and_then(|v| v.as_str()) == Some(room)
-        })
+    n.date <= before
+        && belongs_to_profile(n, tag)
+        && n.request
+            .content
+            .user_info
+            .as_ref()
+            .and_then(|info| info.get("room_id"))
+            .and_then(|value| value.as_str())
+            == Some(room)
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn clear_read(room: &str, tag: &str, before: std::time::SystemTime) {
+    let _ = remove_delivered(|n| belongs_to_read_chat(n, room, tag, before));
+}
+
+#[cfg(target_os = "macos")]
+fn remove_delivered(matches: impl Fn(&usernotifications::Notification) -> bool) -> bool {
     if let Ok(center) = usernotifications::UserNotificationCenter::current()
         && let Ok(items) = center.delivered_notifications()
     {
         let ids: Vec<_> = items
             .iter()
-            .filter(|n| belongs_to_read_chat(n, room, tag, before))
+            .filter(|n| matches(n))
             .map(|n| n.request.identifier.as_str())
             .collect();
-        if !ids.is_empty() {
-            let _ = center.remove_delivered_notifications(&ids);
-        }
+        return ids.is_empty() || center.remove_delivered_notifications(&ids).is_ok();
     }
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -495,12 +514,41 @@ impl Messenger {
         true
     }
 
-    pub(super) fn remove_background(&mut self, slot: &str) {
-        self.desktop
-            .background
-            .retain(|b| b.session.account_slot() != slot);
+    pub(super) fn remove_background(&mut self, slot: &str, cx: &mut Context<Self>) {
         self.desktop.generation = Arc::new(());
         self.locations.remove(slot);
+        let Some(index) = self
+            .desktop
+            .background
+            .iter()
+            .position(|b| b.session.account_slot() == slot)
+        else {
+            return;
+        };
+        let tag = self.desktop.background.swap_remove(index).settings.tag;
+        if tag.is_empty() {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+        #[cfg(target_os = "macos")]
+        {
+            let task = cx
+                .background_spawn(async move { remove_delivered(|n| belongs_to_profile(n, &tag)) });
+            cx.spawn(async move |this, cx| {
+                if !task.await {
+                    let _ = this.update(cx, |v, cx| {
+                        v.error = Some(ChatError::Notifications);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_os = "windows")]
+        if !windows::clear_profile(&tag) {
+            self.error = Some(ChatError::Notifications);
+        }
     }
 
     fn switch_profile(
@@ -806,11 +854,15 @@ impl Messenger {
                     if generation.strong_count() == 0 {
                         return true;
                     }
-                    if center
-                        .add_notification_request(&mac_request(n, &tag, sound, locked))
-                        .is_err()
-                    {
+                    let request = mac_request(n, &tag, sound, locked);
+                    if center.add_notification_request(&request).is_err() {
                         return false;
+                    }
+                    // Logout or locking may finish while the notification is being posted.
+                    if generation.strong_count() == 0 {
+                        return center
+                            .remove_delivered_notifications(&[&request.identifier])
+                            .is_ok();
                     }
                 }
                 true
@@ -1258,6 +1310,9 @@ mod tests {
             date: now,
             request: result,
         };
+        assert!(super::belongs_to_profile(&notice, "device"));
+        assert!(!super::belongs_to_profile(&notice, "other"));
+        assert!(!super::belongs_to_profile(&notice, ""));
         assert!(super::belongs_to_read_chat(
             &notice,
             "!room:server",

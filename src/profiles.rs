@@ -269,7 +269,7 @@ impl Messenger {
                         Ok(profile.slot)
                     },
                     |v, slot, _, cx| {
-                        v.remove_background(&slot);
+                        v.remove_background(&slot, cx);
                         cx.notify();
                     },
                 );

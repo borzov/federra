@@ -12,6 +12,7 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Close the desktop creation form after a group is created, even if the chat list fails to refresh.
 - Speed up scrolling and keyboard navigation through combined local and server search results on desktop.
 - Hide quick reply, mark as read and mute actions on new desktop notifications while Federra is locked.
+- Remove a background account’s desktop notifications when signing out of that account.
 
 ## [0.2.1] - 2026-12-31
 

@@ -27,6 +27,12 @@ pub(super) fn authorize() -> Result<(), &'static str> {
     }
 }
 
+pub(super) fn clear_profile(tag: &str) -> bool {
+    ToastNotificationManager::History()
+        .and_then(|history| history.RemoveGroupWithId(&tag.into(), &APP_ID.into()))
+        .is_ok()
+}
+
 fn toast_xml(locked: bool) -> String {
     // Only application labels belong in the template. Message data is always text.
     let actions = if locked {
@@ -69,6 +75,9 @@ pub(super) fn show(
             .AppendChild(&xml.CreateTextNode(&text.into())?)?;
     }
     let toast = ToastNotification::CreateToastNotification(&xml)?;
+    if !tag.is_empty() {
+        toast.SetGroup(&tag.as_str().into())?;
+    }
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_, args| {
             let args = args.ok()?.cast::<ToastActivatedEventArgs>()?;
