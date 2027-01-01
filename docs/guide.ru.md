@@ -1076,9 +1076,13 @@ open ios/Federra.xcodeproj
 
 В CI скрипт `ios/simulator.py` выбирает доступный iPhone 17 с новейшей
 установленной для этой модели iOS. Если устройства нет, проверка останавливается
-до компиляции Rust. Пакет `federra-bindgen` генерирует привязки Swift из
-статической библиотеки для iOS. Отчёты Cargo доступны в `federra-ios-timings`,
-сводка Xcode находится в журнале тестов.
+до компиляции Rust. После сборки статической библиотеки для iOS и генерации
+привязок Swift пакетом `federra-bindgen` Xcode подготавливает зависимости
+по версиям из `packaging/macos-calls/Package.resolved`. Команда
+`xcodebuild build-for-testing` собирает приложение и тесты до запуска
+симулятора. Когда симулятор готов, CI запускает `test-without-building`
+с созданным файлом `.xctestrun`. Отчёты Cargo доступны в `federra-ios-timings`,
+сводка Xcode находится в журнале сборки приложения и тестов.
 
 ### Блокировка Federra
 
