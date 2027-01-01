@@ -530,6 +530,14 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let info = !self.in_settings && self.info_depth() > 0;
+        let width = f32::from(w.viewport_size().width);
+        let compact = width < view::COMPACT_WIDTH;
+        let sidebar = if compact {
+            0.
+        } else {
+            self.appearance.sidebar_width(width)
+        };
         let profile_modal = self.in_settings && self.panel == Panel::Manage;
         let account_modal = self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget);
         let sheet = profile_modal || account_modal;
@@ -594,15 +602,9 @@ impl Messenger {
             .inset_0()
             .flex()
             // Leave the room list interactive beside a read-only inspector.
-            .when(
-                docked && !self.in_settings && self.can_leave_room_info(),
-                |d| {
-                    d.left(px(self
-                        .appearance
-                        .sidebar_width(w.viewport_size().width.into())))
-                },
-            )
-            .when(!docked, |d| d.flex_row_reverse())
+            .when(info && self.can_leave_room_info(), |d| d.left(px(sidebar)))
+            .overflow_hidden()
+            .when(!docked && !info, |d| d.flex_row_reverse())
             .when(self.in_settings, |d| d.child(self.settings_sections(cx)))
             .occlude()
             .when(!self.in_settings, |d| {
@@ -610,7 +612,7 @@ impl Messenger {
                     div()
                         .id("scrim")
                         .flex_1()
-                        .when(!docked, |d| d.bg(appearance::scrim()))
+                        .when(!docked && !info, |d| d.bg(appearance::scrim()))
                         .on_click(cx.listener(|v, _, w, cx| v.close_drawer(w, cx))),
                 )
             })
@@ -620,11 +622,17 @@ impl Messenger {
                     .flex_col()
                     .h_full()
                     .id("info-panel")
-                    .when(!self.in_settings, |d| d.opacity(self.motion.panel))
+                    .when(!self.in_settings && !info, |d| d.opacity(self.motion.panel))
                     .test_support()
                     .map(|d| {
                         if self.in_settings {
                             d.flex_1().min_w_0()
+                        } else if info {
+                            let size = if docked { WIDTH } else { width - sidebar };
+                            d.flex_none()
+                                .w(px(size))
+                                .relative()
+                                .left(px(size * self.navigation.offset))
                         } else {
                             d.w(px(WIDTH)).relative().left(px(
                                 (if docked { 9. } else { -9. }) * (1. - self.motion.panel)
@@ -647,7 +655,9 @@ impl Messenger {
                             .flex()
                             .items_center()
                             .px_4()
-                            .when(windowed && !docked, |d| d.pl(view::WINDOW_CONTROLS_INSET))
+                            .when(windowed && !docked && (!info || compact), |d| {
+                                d.pl(view::WINDOW_CONTROLS_INSET)
+                            })
                             .gap_2()
                             .h(px(if docked { 54. } else { 60. }))
                             .when(self.in_settings, |d| {

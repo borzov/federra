@@ -700,9 +700,18 @@ impl Messenger {
         cx.notify();
     }
 
+    pub(super) fn info_depth(&self) -> usize {
+        if self.panel == Panel::Manage && self.chat_info_open() {
+            self.manager.pages.len()
+        } else {
+            0
+        }
+    }
+
     pub(super) fn can_leave_room_info(&self) -> bool {
         self.panel == Panel::Manage
-            && matches!(self.manager.pages.last(), Some((Manage::Room { .. }, _)))
+            && self.chat_info_open()
+            && self.manager.contact_check.is_none()
             && self.manager.pending.is_none()
             && !self.group_editing()
             && !self.has_modal_overlay()
@@ -2042,8 +2051,12 @@ mod tests {
             ));
             v
         });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1040.), gpui_kit::px(740.)));
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert!(
+                w.find("info-panel").bounds().left() >= w.find("sidebar-header").bounds().right()
+            );
             w.click("copy-matrix-id", cx);
             assert_eq!(
                 cx.read_from_clipboard()

@@ -117,6 +117,7 @@ struct Messenger {
     rooms_loading: Option<u64>,
     panel: Panel,
     motion: motion::Motion,
+    navigation: motion::Navigation,
     appearance: appearance::Appearance,
     manager: management::Manager,
     accounts: Option<Vec<element_native::LocalAccount>>,
@@ -397,6 +398,7 @@ impl Messenger {
             loading_history: false,
             panel: Panel::Chats,
             motion: Default::default(),
+            navigation: Default::default(),
             appearance: Default::default(),
             devices: Default::default(),
             backup_draft: None,
@@ -711,6 +713,7 @@ impl Messenger {
         self.panel = Panel::Chats;
         self.room_settings = None;
         self.motion = Default::default();
+        self.navigation = Default::default();
         self.manager = Default::default();
         self.devices = Default::default();
         self.deletion = None;
@@ -1115,6 +1118,9 @@ impl Messenger {
         self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
         self.sidebar.search_choice = None;
+        if self.panel == Panel::Manage && self.chat_info_open() {
+            self.close_drawer(window, cx);
+        }
         if chat.space && !chat.invited {
             self.manage(
                 element_native::Manage::Room { id: chat.id },

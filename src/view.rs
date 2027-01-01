@@ -3404,8 +3404,12 @@ impl Render for Messenger {
                 | Panel::Backup
         ) || (self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget));
         self.update_motion(drawer, window, cx);
+        let depth = self.info_depth() + usize::from(compact && !list_only);
+        self.navigation
+            .update(depth, self.appearance.motion, window, cx);
         let root = self
             .format_actions(div(), window, cx)
+            .on_scroll(cx.listener(Self::back_gesture))
             .on_action(cx.listener(Self::toolbar_action))
             .on_action(cx.listener(Self::pick_preference))
             .on_action(cx.listener(Self::room_menu_action))
@@ -3581,6 +3585,11 @@ impl Render for Messenger {
         let docked = self.panel == Panel::Manage
             && self.chat_info_open()
             && width >= sidebar + drawer::WIDTH + 434.;
+        let navigation = if drawer || !compact {
+            0.
+        } else {
+            self.navigation.offset
+        };
         let forwarding = self.forward.as_ref().filter(|_| self.panel == Panel::Chats);
         let signed_out = self.session.is_none();
         #[cfg(feature = "desktop-tests")]
@@ -3655,20 +3664,52 @@ impl Render for Messenger {
                     }))
                 })
                 .child(self.appearance.wallpaper(window.viewport_size()))
-                .when(!compact || list_only, |d| {
-                    d.child(self.sidebar(px(if compact { width } else { sidebar }), lights, cx))
+                .overflow_hidden()
+                .when(!compact || list_only || navigation > 0., |d| {
+                    let list = self.sidebar(px(if compact { width } else { sidebar }), lights, cx);
+                    if compact && !list_only {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .left(px(-0.16 * width * (1. - navigation)))
+                                .child(list),
+                        )
+                    } else if compact && navigation < 0. {
+                        d.child(
+                            div()
+                                .flex()
+                                .relative()
+                                .left(px(width * navigation))
+                                .child(list),
+                        )
+                    } else {
+                        d.child(list)
+                    }
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => {
                         d.child(self.discussion(lights && compact, cx))
                     }
-                    Some(chat) => d.child(self.conversation(
-                        chat,
-                        window.viewport_size(),
-                        lights && compact,
-                        banner,
-                        cx,
-                    )),
+                    Some(chat) => d.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .relative()
+                            .left(px(navigation * width))
+                            .when(compact && navigation > 0., |d| {
+                                d.bg(tone(0xf5f5f7)).occlude()
+                            })
+                            .child(self.conversation(
+                                chat,
+                                window.viewport_size(),
+                                lights && compact,
+                                banner,
+                                cx,
+                            )),
+                    ),
                     None => d.child(
                         div()
                             .flex_1()
