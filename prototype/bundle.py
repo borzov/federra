@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("preview", choices=["index", "accounts", "settings"], nargs="?", default="index")
+parser.add_argument("preview", choices=["index", "accounts", "settings", "spaces"], nargs="?", default="index")
 name = parser.parse_args().preview
 root = Path(__file__).resolve().parent
 output = root.parent / "target" / ("Federra-Preview.html" if name == "index" else f"Federra-{name.title()}.html")

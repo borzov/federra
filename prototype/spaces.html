@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'">
+<title>Пространства · Federra</title>
+<link rel="stylesheet" href="spaces.css">
+<body>
+<header>
+  <div class="brand"><img alt="" src="../ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png"><b>Federra</b><span>Пространства</span></div>
+  <nav aria-label="Платформа"><button data-go="desktop">Десктоп</button><button data-go="ios">iPhone</button></nav>
+  <div class="tools">
+    <button data-go="scenes">Сценарии</button>
+    <button data-go="audit">Аудит и план</button>
+    <button data-go="reset" class="icon" title="Сбросить макет" aria-label="Сбросить макет"></button>
+  </div>
+</header>
+<main>
+  <div id="device">
+    <div id="screen"></div>
+  </div>
+</main>
+<footer><span>Интерактивный макет · данные вымышлены</span><span id="hint"></span></footer>
+<div role="status" id="toast"></div>
+<dialog aria-labelledby="heading">
+  <div class="bar"><h2 id="heading"></h2><button data-go="close" class="icon" aria-label="Закрыть"></button></div>
+  <div id="review"></div>
+</dialog>
+<script src="icons.js"></script>
+<script src="spaces.js"></script>
+<script src="spaces.report.js"></script>
+</body>
+</html>

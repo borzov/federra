@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 struct OrganizationSelection: Identifiable {
     let action: Manage
     var people: RoomPeople?
+    var initial: Choice?
+    var history: [OrganizationPage] = []
     var id: Manage { action }
 }
 
@@ -19,7 +21,16 @@ private extension Manage {
         switch self {
         case .folder, .tag: "folder"
         case .archive: "archivebox"
-        case .spaces, .children, .createSpace: "square.grid.2x2"
+        case .searchSpaces: "magnifyingglass"
+        case .previewSpace: "link"
+        case .newChat: "plus.bubble"
+        case .candidates: "link.badge.plus"
+        case .spaceItem(_, _, false, _, _, _, _): "bubble.left"
+        case .publishSpace: "globe"
+        case .spaceTopic: "text.alignleft"
+        case .spaceJoin: "person.badge.plus"
+        case .spaceCard: "arrow.clockwise"
+        case .spaces, .children, .createSpace, .newSpace, .subspaces, .spaceItem: "square.grid.2x2"
         case .member, .profile: "person.circle"
         case .members: "person.2"
         case .invite: "person.badge.plus"
@@ -29,7 +40,7 @@ private extension Manage {
         case .leave: "rectangle.portrait.and.arrow.right"
         case .renameProfile, .rename: "pencil"
         case .avatar, .removeAvatar: "camera"
-        case .external, .link: "link"
+        case .external, .link, .retryLink: "link"
         case .room, .open, .direct: "bubble.left"
         default: "ellipsis.circle"
         }
@@ -40,11 +51,22 @@ struct OrganizationView: View {
     let session: Session
     let start: Manage
     let openChat: (String) -> Void
+    var showSpaces: (() -> Void)?
     var accounts: (() -> Void)? = nil
     @State private var displayName = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var pages: [(action: Manage, page: Management)] = []
+    var history: [OrganizationPage] = []
+    var initial: Choice?
+    var spaceActive = true
+    var openSpaceChat: ((String, [OrganizationPage]) -> SpaceChatOpen)?
+    @State private var deferredOpen: Manage?
+    @Environment(\.scenePhase) private var phase
+    @State private var pages: [OrganizationPage] = []
+    @State private var retry: Manage?
+    @State private var waitUntil: Date?
+    @State private var visible = false
+    @AccessibilityFocusState private var focused: Manage?
     @State private var photo: ProfilePhoto?
     @State private var memberSearch = ""
     @State private var pending: Choice?
@@ -56,10 +78,10 @@ struct OrganizationView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if pending == nil, let (action, page) = pages.last, case .member(let room, let user) = action {
-                    profile("Участник", page) { member(page, room: room, user: user) }
-                } else if pending == nil, let (action, page) = pages.last, action == .profile {
-                    profile("Мой профиль", page) { own(page) }
+                if pending == nil, let entry = pages.last, case .member(let room, let user) = entry.action {
+                    profile("Участник", entry.page) { member(entry.page, room: room, user: user) }
+                } else if pending == nil, let entry = pages.last, entry.action == .profile {
+                    profile("Мой профиль", entry.page) { own(entry.page) }
                 } else { management }
             }
             .disabled(busy)
@@ -69,57 +91,128 @@ struct OrganizationView: View {
             if case .success(let url) = result { run(.avatar, file: url) }
         }
         .interactiveDismissDisabled(busy)
-        .onAppear { if pages.isEmpty { run(start) } }
+        .onAppear {
+            visible = true
+            if pages.isEmpty {
+                pages = history
+                if let initial { choose(initial) }
+                else if pages.isEmpty { run(start) }
+                else { refreshCard() }
+            }
+        }
+        .onDisappear { visible = false; deferredOpen = nil }
+        .onChange(of: ObjectIdentifier(session)) { deferredOpen = nil }
+        .onChange(of: spaceActive && phase == .active) { _, active in
+            guard visible, active else { return }
+            if let deferredOpen { run(deferredOpen) }
+            else { refreshCard() }
+        }
+        .task(id: waitUntil) {
+            guard let until = waitUntil else { return }
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+            if !Task.isCancelled { waitUntil = nil; error = nil }
+        }
+    }
+
+    private func refreshCard() {
+        guard pending == nil, error == nil, let entry = pages.last, entry.page.space != nil else { return }
+        run(entry.action)
+    }
+
+    private func back() {
+        guard !busy else { return }
+        deferredOpen = nil
+        if pending != nil && pages.isEmpty { dismiss(); return }
+        if pending == nil && pages.count > 1 { pages.removeLast() }
+        pending = nil
+        error = nil
+        retry = nil
+        focused = pages.last?.focus
     }
 
     private var management: some View {
-        List {
-            if let choice = pending {
-                Section {
-                    if let hint = choice.prompt {
-                        TextField(hint, text: $text)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    }
-                    if let confirmation = choice.confirmation { Text(verbatim: confirmation) }
-                    Button("Подтвердить") { run(choice.action, text) }
-                        .disabled(choice.prompt != nil && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } header: { Text(verbatim: choice.label) }
-            } else if let page = pages.last?.page {
-                let contacts = page.rows.filter { choice in
-                    guard let member = choice.member, case .member(_, let id) = choice.action else { return false }
-                    return memberSearch.isEmpty || member.name.localizedCaseInsensitiveContains(memberSearch)
-                        || id.localizedCaseInsensitiveContains(memberSearch)
-                }
-                if page.rows.contains(where: { $0.member != nil }) {
-                    DirectorySearch(query: $memberSearch, placeholder: "Найти участника")
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    if contacts.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
-                }
-                let roles = MemberBadge.orderedRoles(contacts.compactMap(\.member))
-                rows(page.rows.filter { $0.member == nil })
-                ForEach(roles, id: \.self) { role in
-                    let members = contacts.filter { $0.member?.role == role }
+        ScrollViewReader { proxy in
+            List {
+                if let error {
                     Section {
-                        rows(members)
-                    } header: { Text(verbatim: "\(role) · \(members.count)") }
+                        Text(verbatim: error).foregroundStyle(.red).id("managementError")
+                        if let retry { Button("Обновить") { run(retry) } }
+                    }
+                }
+                if let choice = pending, choice.action.spaceForm {
+                    SpaceForm(choice: choice) { action, input in run(action, input) }
+                } else if let choice = pending {
+                    Section {
+                        if let hint = choice.prompt {
+                            TextField(hint, text: $text)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        }
+                        if let confirmation = choice.confirmation { Text(verbatim: confirmation) }
+                        Button("Подтвердить") { run(choice.action, text) }
+                            .disabled(requiresInput(choice) && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } header: { Text(verbatim: choice.label) }
+                } else if let entry = pages.last, let card = entry.page.space {
+                    SpaceHeader(card: card, title: entry.page.title)
+                    let groups = Dictionary(grouping: entry.page.rows) { $0.action.spaceGroup }
+                    rows(groups[0] ?? [])
+                    if let items = groups[1] { Section("Чаты") { rows(items) } }
+                    if let items = groups[2] { Section("Пространства") { rows(items) } }
+                    if let items = groups[3] { Section("Действия") { rows(items) } }
+                    if let items = groups[4] { Section("Настройки") { rows(items) } }
+                } else if let page = pages.last?.page {
+                    if case .searchSpaces(let server, let query, _) = pages.last?.action {
+                        Button {
+                            choose(Choice(member: nil, label: String(localized: "Найти пространства"),
+                                          action: .searchSpaces(server: server, query: query, next: nil),
+                                          prompt: nil, confirmation: nil))
+                        } label: {
+                            Label(query.isEmpty ? server : query, systemImage: "magnifyingglass")
+                        }
+                    }
+                    let contacts = page.rows.filter { choice in
+                        guard let member = choice.member, case .member(_, let id) = choice.action else { return false }
+                        return memberSearch.isEmpty || member.name.localizedCaseInsensitiveContains(memberSearch)
+                            || id.localizedCaseInsensitiveContains(memberSearch)
+                    }
+                    if page.rows.contains(where: { $0.member != nil }) {
+                        DirectorySearch(query: $memberSearch, placeholder: "Найти участника")
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                        if contacts.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
+                    }
+                    let roles = MemberBadge.orderedRoles(contacts.compactMap(\.member))
+                    rows(page.rows.filter { $0.member == nil })
+                    ForEach(roles, id: \.self) { role in
+                        let members = contacts.filter { $0.member?.role == role }
+                        Section {
+                            rows(members)
+                        } header: { Text(verbatim: "\(role) · \(members.count)") }
+                    }
                 }
             }
-            if let error {
-                Text(error).foregroundStyle(.red)
-                if pages.isEmpty { Button("Обновить") { run(start) } }
+            .disabled(waitUntil != nil)
+            .id(pages.count)
+            .onChange(of: pages.count, initial: true) { _, _ in
+                if let target = pages.last?.focus { proxy.scrollTo(target); focused = target }
+            }
+            .onChange(of: error) { _, message in
+                if let message {
+                    UIAccessibility.post(notification: .announcement, argument: message)
+                    proxy.scrollTo("managementError", anchor: .top)
+                }
             }
         }
-        .id(pages.count)
         .navigationTitle(pages.last?.page.title ?? String(localized: "Организация"))
         .groupedScreen().contentMargins(.top, 8, for: .scrollContent)
+        .simultaneousGesture(DragGesture(minimumDistance: 32).onEnded { gesture in
+            if gesture.startLocation.x < 24 && gesture.translation.width > 70 &&
+                abs(gesture.translation.height) < gesture.translation.width && (pending != nil || pages.count > 1) {
+                back()
+            }
+        })
         .toolbar {
             if pending != nil || pages.count > 1 {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Назад") {
-                        if pending == nil { pages.removeLast() }
-                        pending = nil
-                        error = nil
-                    }
+                    Button("Назад", action: back)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { Button("Закрыть") { dismiss() } }
@@ -229,6 +322,18 @@ struct OrganizationView: View {
                 }.padding(14).tint(.primary)
             }.font(.callout)
         }
+        ForEach(page.memberManagement, id: \.self) { choice in
+            if choice.action == .info || choice.action == .spaceFiltered {
+                Text(verbatim: choice.label).font(.footnote).foregroundStyle(.secondary)
+            } else {
+                InsetCard {
+                    Button { choose(choice) } label: {
+                        Label(choice.label, systemImage: "person.badge.key")
+                            .frame(maxWidth: .infinity, minHeight: 51).contentShape(Rectangle())
+                    }
+                }
+            }
+        }
         if let direct = page.rows.first(where: { if case .direct = $0.action { true } else { false } }) {
             InsetCard {
                 Button { choose(direct) } label: { ProfileRow(title: "Написать", symbol: "bubble.left") }
@@ -250,11 +355,21 @@ struct OrganizationView: View {
         }
     }
 
+    private func requiresInput(_ choice: Choice) -> Bool {
+        if case .spaceTopic = choice.action { return false }
+        return choice.prompt != nil
+    }
+
     private func choose(_ choice: Choice) {
+        if choice.action == .spaces, let showSpaces { showSpaces(); return }
+        deferredOpen = nil
         error = nil
-        if choice.prompt != nil || choice.confirmation != nil {
+        retry = nil
+        if !pages.isEmpty { pages[pages.count - 1].focus = choice.action }
+        if choice.action.spaceForm || choice.prompt != nil || choice.confirmation != nil {
             pending = choice
-            text = ""
+            if case .spaceTopic = choice.action { text = pages.last?.page.space?.topic ?? "" }
+            else { text = "" }
         } else { run(choice.action) }
     }
 
@@ -263,7 +378,7 @@ struct OrganizationView: View {
             if case .block(let user, true) = choice.action {
                 ContactVerificationLink(session: session, user: user)
             }
-            if choice.action == .info {
+            if choice.action == .info || choice.action == .spaceFiltered {
                 Text(verbatim: choice.label).foregroundStyle(.secondary).textSelection(.enabled)
                 if choice.label.hasPrefix("@") || choice.label.hasPrefix("!") { MatrixLinkButton(id: choice.label) }
             } else {
@@ -274,7 +389,12 @@ struct OrganizationView: View {
                                       role: member.rank > 0 ? member.role : nil)
                         } else {
                             RowIcon(symbol: choice.action.symbol, color: .blue)
-                            Text(verbatim: choice.label)
+                            if case .retryLink = choice.action, choice.confirmation != nil {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: choice.label)
+                                    Text("Повторить").font(.caption).foregroundStyle(.secondary)
+                                }
+                            } else { Text(verbatim: choice.label) }
                         }
                         if choice.member == nil {
                             Spacer(minLength: 0)
@@ -282,6 +402,8 @@ struct OrganizationView: View {
                         }
                     }.frame(minHeight: 36).contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                .id(choice.action)
+                .accessibilityFocused($focused, equals: choice.action)
                 .listRowInsets(EdgeInsets(top: choice.member == nil ? 7 : 0, leading: 14,
                                           bottom: choice.member == nil ? 7 : 0, trailing: 14))
             }
@@ -289,13 +411,29 @@ struct OrganizationView: View {
     }
 
     private func run(_ action: Manage, _ input: String = "", file: URL? = nil) {
-        guard !busy else { return }
+        guard !busy, waitUntil == nil else { return }
+        if let seconds = action.linkWait(at: Date()) {
+            showWait(seconds)
+            return
+        }
         if action == .avatar && file == nil {
             choosePhoto = true
             return
         }
         if case .open(let id) = action {
-            openChat(id)
+            if let openSpaceChat, start.spaceRead != nil || pages.contains(where: { $0.page.space != nil || $0.action == .spaces }) {
+                guard visible else { return }
+                deferredOpen = nil
+                retry = nil
+                error = nil
+                switch openSpaceChat(id, pages) {
+                case .deferred(let open): deferredOpen = open
+                case .waiting(let open):
+                    error = String(localized: "Дождитесь синхронизации чата.")
+                    retry = open
+                case .discard, .ready: break
+                }
+            } else { openChat(id) }
             return
         }
         if case .external(let link) = action, let url = URL(string: link) {
@@ -305,31 +443,97 @@ struct OrganizationView: View {
         }
         busy = true
         error = nil
+        retry = nil
         Task {
-            defer { busy = false }
             do {
                 let page = try await Task.detached { [session] in
                     let scoped = file?.startAccessingSecurityScopedResource() == true
                     defer { if scoped { file?.stopAccessingSecurityScopedResource() } }
                     return try session.manage(action: action, input: file?.path ?? input)
                 }.value
+                busy = false
                 pending = nil
                 if action == .profile {
                     displayName = page.rows.filter { $0.action == .info }.dropFirst().first?.label ?? ""
                 }
-                if page.rows.isEmpty { pages.removeAll() }
-                pages.append((action, page))
-            } catch ChatError.Address {
-                self.error = String(localized: "Проверьте имя, Matrix ID или ссылку HTTPS.")
-            } catch {
-                if let reason = error as? ChatError, reason == .Membership || reason == .MissingRoom {
-                    pending = nil
-                    pages.removeAll()
+                guard visible else { return }
+                if let initial, page.rows.isEmpty || page.space != nil && !initial.action.spaceForm {
+                    dismiss()
+                    return
                 }
-                self.error = String(localized: "Проверьте соединение и права доступа к комнате.")
+                if case .leave(let id) = action, pages.last?.page.space?.id == id {
+                    pages.removeAll()
+                    run(.spaces)
+                    return
+                }
+                if page.rows.isEmpty, let members = pages.afterSpaceModeration(action) {
+                    run(members)
+                    return
+                }
+                if page.rows.isEmpty, let card = pages.last?.page.space {
+                    run(.spaceCard(id: card.id))
+                    return
+                }
+                if page.rows.count == 1, case .open(let id) = page.rows[0].action,
+                   action.spaceRead != nil {
+                    if openSpaceChat != nil || phase == .active { run(.open(id: id)) }
+                    else { pages.show(page, after: action) }
+                    return
+                }
+                pages.show(page, after: action)
+                if let replacement = page.partialLink {
+                    focused = replacement
+                    if let seconds = replacement.linkWait(at: Date()) {
+                        showWait(seconds)
+                    } else if pages.last?.page.partialLink == nil {
+                        error = page.rows[0].label
+                    }
+                }
+            } catch {
+                busy = false
+                failed(error as? ChatError, action: action)
             }
         }
     }
+
+    private func showWait(_ seconds: UInt64) {
+        waitUntil = Date().addingTimeInterval(Double(seconds))
+        error = String(localized: "Повторите через \(seconds) с.")
+    }
+
+    private func failed(_ reason: ChatError?, action: Manage) {
+        switch reason {
+        case .SpaceDirectoryDenied: error = String(localized: "Сервер не разрешил изменить видимость в каталоге. Правила входа не изменились.")
+        case .SpaceAliasTaken: error = String(localized: "Адрес занят. Выберите другой.")
+        case .SpaceUncertain:
+            pending = nil
+            if case .newChat = action {
+                error = String(localized: "После синхронизации проверьте список чатов. Чат мог создаться без привязки к пространству.")
+            } else {
+                error = String(localized: "Действие не подтверждено. Перед повтором проверьте результат после синхронизации.")
+            }
+            retry = action.spaceRead
+        case .SpaceRateLimited(let seconds):
+            showWait(seconds)
+            if action.linkTarget != nil { pending = nil; return }
+        case .Address, .ServerAddress:
+            error = String(localized: "Проверьте имя, Matrix ID или ссылку HTTPS.")
+        case .JoinForbidden:
+            error = String(localized: "Сервер отклонил вход в комнату. Уточните у администратора, нужно ли приглашение.")
+        case .MissingRoom: error = String(localized: "Комната недоступна")
+        case .Membership: error = String(localized: "У вас нет прав на изменение.")
+        case .Network: error = String(localized: "Сервер недоступен. Повторите попытку")
+        default: error = String(localized: "Проверьте соединение и права доступа к комнате.")
+        }
+        if case .retryLink = action { return }
+        if pages.last?.page.partialLink == action {
+            retry = nil
+            return
+        }
+        if pages.isEmpty && retry == nil && initial == nil { retry = start }
+        else if pending == nil && retry == nil { retry = action.spaceRead }
+    }
+
 }
 
 struct SavedAccounts: View {
@@ -358,7 +562,7 @@ struct SavedAccounts: View {
     }
 }
 
-private struct ContactVerificationLink: View {
+struct ContactVerificationLink: View {
     let session: Session
     let user: String
     @State private var verified: Bool?

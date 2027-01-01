@@ -18,6 +18,7 @@ mod members;
 mod options;
 pub use options::{RoomChange, RoomOptions, room_confirmation, rule_label};
 mod spaces;
+pub use spaces::{SpaceCard, SpaceInfo, preview_link};
 #[cfg(test)]
 mod tests;
 
@@ -97,6 +98,70 @@ pub enum Manage {
         operation: Moderation,
     },
     Spaces,
+    NewSpace {
+        parent: Option<String>,
+        public: bool,
+        topic: String,
+        alias: String,
+    },
+    NewChat {
+        parent: String,
+        access: String,
+    },
+    SearchSpaces {
+        server: String,
+        query: String,
+        next: Option<String>,
+    },
+    SpaceFiltered,
+    DismissSpace {
+        id: String,
+        knock: bool,
+    },
+    RevokeInvite {
+        id: String,
+        user: String,
+    },
+    EditSpace {
+        id: String,
+        name: String,
+        topic: String,
+    },
+    PreviewSpace {
+        address: String,
+        via: Vec<String>,
+    },
+    SpaceJoin {
+        id: String,
+        via: Vec<String>,
+        knock: bool,
+    },
+    PublishSpace {
+        id: String,
+        listed: bool,
+    },
+    SpaceTopic {
+        id: String,
+    },
+    TransferSpace {
+        id: String,
+        user: String,
+    },
+    Subspaces {
+        id: String,
+    },
+    SpaceCard {
+        id: String,
+    },
+    SpaceItem {
+        id: String,
+        via: Vec<String>,
+        is_space: bool,
+        access: String,
+        membership: String,
+        title: String,
+        member_count: u64,
+    },
     CreateSpace {
         public: bool,
     },
@@ -106,6 +171,11 @@ pub enum Manage {
     },
     Candidates {
         id: String,
+    },
+    RetryLink {
+        id: String,
+        child: String,
+        retry_at: u64,
     },
     Link {
         id: String,
@@ -152,6 +222,7 @@ pub struct MemberBadge {
     pub role: String,
     pub rank: i64,
     pub state: Option<String>,
+    pub invited: bool,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -164,6 +235,7 @@ pub struct Choice {
 }
 #[derive(Clone, uniffi::Record)]
 pub struct Management {
+    pub space: Option<SpaceCard>,
     pub title: String,
     pub rows: Vec<Choice>,
 }
@@ -171,6 +243,7 @@ impl Management {
     fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            space: None,
             rows: vec![],
         }
     }
@@ -288,12 +361,21 @@ impl Session {
         }
         if matches!(
             action,
-            Home | Folder { .. } | Spaces | Candidates { .. } | Room { .. }
+            Home | Folder { .. } | Spaces | Candidates { .. } | Subspaces { .. } | Room { .. }
         ) {
             return self.organize(action);
         }
+        let reading = matches!(
+            action,
+            SearchSpaces { .. }
+                | Children { .. }
+                | SpaceItem { .. }
+                | SpaceCard { .. }
+                | PreviewSpace { .. }
+        );
         let result = self.runtime.block_on(self.apply_management(action, text));
-        if result.is_ok()
+        if !reading
+            && result.is_ok()
             && let Some(feed) = self.feed.get()
         {
             feed.invalidate_all_rooms();
@@ -609,9 +691,79 @@ impl Session {
                 )
                 .await?
             }
-            CreateSpace { public } => self.create_space(name(text)?, public).await?,
+            CreateSpace { public } => return self.new_space(None, text, public, "", "").await,
+            NewSpace {
+                parent,
+                public,
+                topic,
+                alias,
+            } => return self.new_space(parent, text, public, &topic, &alias).await,
+            NewChat { parent, access } => return self.new_space_chat(parent, text, &access).await,
+            SearchSpaces {
+                server,
+                query,
+                next,
+            } => return self.search_spaces(server, query, next).await,
+            PreviewSpace { address, via } => return self.preview_space(&address, via).await,
+            DismissSpace { id, knock } => {
+                let room = self.room(&id)?;
+                let expected = if knock {
+                    matrix_sdk::RoomState::Knocked
+                } else {
+                    matrix_sdk::RoomState::Invited
+                };
+                if room.state() != expected {
+                    return Err(ChatError::MissingRoom);
+                }
+                room.leave()
+                    .await
+                    .map_err(spaces::failure)
+                    .map_err(spaces::uncertain_write)?;
+            }
+            RevokeInvite { id, user } => self.revoke_invite(&id, &user).await?,
+            EditSpace { id, name, topic } => return self.edit_space(id, &name, &topic).await,
+            SpaceTopic { id } => {
+                self.space(&id)?;
+                self.editable(&id, StateEventType::RoomTopic)
+                    .await?
+                    .set_room_topic(text)
+                    .await
+                    .map_err(spaces::failure)
+                    .map_err(spaces::uncertain_write)?;
+                return Ok(self.after_space_write(id).await);
+            }
+            TransferSpace { id, user } => {
+                self.transfer_space(&id, &user).await?;
+                return Ok(self.after_space_write(id).await);
+            }
+            SpaceJoin { id, via, knock } => return self.join_space(id, via, knock).await,
+            PublishSpace { id, listed } => return self.publish_space(id, listed).await,
+            SpaceCard { id } => return self.space_card(&id).await,
+            SpaceItem { id, via, .. } => return self.preview_space(&id, via).await,
             Children { id, next } => return self.children(id, next).await,
-            Link { id, child, add } => self.link_room(id, child, add).await?,
+            RetryLink {
+                id,
+                child,
+                retry_at,
+            } => {
+                if !spaces::linked_on_server(&self.client, &id, &child, retry_at).await?
+                    && let Err(error) = self.link_room(&id, &child, true).await
+                {
+                    return Ok(spaces::partial_link(child.clone(), id, child, error));
+                }
+                return Ok(self.after_space_write(id).await);
+            }
+            Link { id, child, add } => {
+                match self.link_room(&id, &child, add).await {
+                    Err(
+                        error @ (ChatError::SpaceUncertain | ChatError::SpaceRateLimited { .. }),
+                    ) if add => {
+                        return Ok(spaces::partial_link(child.clone(), id, child, error));
+                    }
+                    result => result?,
+                }
+                return Ok(self.after_space_write(id).await);
+            }
             Members { id } => return self.people(id, None, text).await,
             Member { id, user } => return self.people(id, Some(user), "").await,
             Moderate {
@@ -630,7 +782,10 @@ impl Session {
                 {
                     return Err(ChatError::Membership);
                 }
-                room.invite_user_by_id(&user).await.map_err(denied)?;
+                room.invite_user_by_id(&user)
+                    .await
+                    .map_err(spaces::failure)
+                    .map_err(spaces::uncertain_write)?;
             }
             Rename { id } => {
                 self.editable(&id, StateEventType::RoomName)
@@ -648,7 +803,23 @@ impl Session {
                     .await
                     .map_err(denied)?;
             }
-            Leave { id } => self.joined(&id)?.leave().await.map_err(denied)?,
+            Leave { id } => {
+                let room = self.joined(&id)?;
+                if room.is_space() {
+                    if self
+                        .last_space_admin(&room, &room.power_levels().await.map_err(denied)?)
+                        .await?
+                    {
+                        return Err(ChatError::Membership);
+                    }
+                    room.leave()
+                        .await
+                        .map_err(spaces::failure)
+                        .map_err(spaces::uncertain_write)?;
+                    return Ok(Management::new(tr::done()));
+                }
+                room.leave().await.map_err(denied)?;
+            }
             Integrations { id } => return self.integrations(id).await,
             AddWidget { id } => {
                 let link = widget_link(text)?;
@@ -753,104 +924,108 @@ impl Session {
             }
             Spaces => {
                 p.title = crate::tr::spaces().into();
+                p.row(
+                    tr::space_find(),
+                    SearchSpaces {
+                        server: self
+                            .client
+                            .user_id()
+                            .ok_or(ChatError::Login)?
+                            .server_name()
+                            .to_string(),
+                        query: String::new(),
+                        next: None,
+                    },
+                );
+                p.row(
+                    tr::link_address(),
+                    PreviewSpace {
+                        address: String::new(),
+                        via: vec![],
+                    },
+                );
                 for public in [false, true] {
-                    let row = p.row(
+                    p.row(
                         if public {
-                            crate::tr::create_public_space()
+                            tr::create_public_space()
                         } else {
-                            crate::tr::create_private_space()
+                            tr::create_private_space()
                         },
-                        CreateSpace { public },
+                        NewSpace {
+                            parent: None,
+                            public,
+                            topic: String::new(),
+                            alias: String::new(),
+                        },
                     );
-                    row.ask(crate::tr::space_name_prompt());
-                    if public {
-                        row.confirm(crate::tr::create_a_space_anyone_can_join());
-                    }
                 }
                 for c in joined.filter(|c| c.space) {
                     p.room(c);
                 }
             }
-            Candidates { id } => {
-                p.title = crate::tr::add_room().into();
-                for c in joined.filter(|c| !c.space && !c.direct) {
-                    p.row(
-                        c.title.clone(),
-                        Link {
-                            id: id.clone(),
-                            child: c.id.clone(),
-                            add: true,
-                        },
-                    )
-                    .confirm(crate::tr::space_share_confirmation(&id, &c.id));
-                }
+            Candidates { ref id } | Subspaces { ref id } => {
+                return self.runtime.block_on(self.space_candidates(
+                    id,
+                    &chats,
+                    matches!(action, Subspaces { .. }),
+                ));
             }
             Room { id } => {
                 let c = joined
                     .clone()
                     .find(|c| c.id == id)
                     .ok_or(ChatError::MissingRoom)?;
+                if c.space {
+                    return self.runtime.block_on(self.space_card(&id));
+                }
                 p.title = c.title.clone();
                 p.row(id.clone(), Info);
                 let r = self.joined(&id)?;
                 let pl = self.runtime.block_on(r.power_levels()).map_err(denied)?;
                 let me = self.client.user_id().ok_or(ChatError::Login)?;
-                if c.space {
+                p.row(crate::tr::open_chat(), Open { id: id.clone() });
+                p.row(
+                    if c.archived {
+                        crate::tr::unarchive()
+                    } else {
+                        crate::tr::archive_chat()
+                    },
+                    Archive {
+                        id: id.clone(),
+                        enabled: !c.archived,
+                    },
+                );
+                p.row(
+                    crate::tr::add_to_new_folder(),
+                    Tag {
+                        id: id.clone(),
+                        name: String::new(),
+                        add: true,
+                    },
+                )
+                .ask(crate::tr::folder_name_prompt());
+                for f in folders {
+                    let add = !c.folders.contains(f);
                     p.row(
-                        crate::tr::space_rooms(),
-                        Children {
-                            id: id.clone(),
-                            next: None,
-                        },
-                    );
-                    if pl.user_can_send_state(me, StateEventType::SpaceChild) {
-                        p.row(crate::tr::add_room(), Candidates { id: id.clone() });
-                    }
-                } else {
-                    p.row(crate::tr::open_chat(), Open { id: id.clone() });
-                    p.row(
-                        if c.archived {
-                            crate::tr::unarchive()
-                        } else {
-                            crate::tr::archive_chat()
-                        },
-                        Archive {
-                            id: id.clone(),
-                            enabled: !c.archived,
-                        },
-                    );
-                    p.row(
-                        crate::tr::add_to_new_folder(),
+                        format!(
+                            "{} {f}",
+                            if add {
+                                crate::tr::add_to()
+                            } else {
+                                crate::tr::remove_from()
+                            }
+                        ),
                         Tag {
                             id: id.clone(),
-                            name: String::new(),
-                            add: true,
+                            name: f.clone(),
+                            add,
                         },
-                    )
-                    .ask(crate::tr::folder_name_prompt());
-                    for f in folders {
-                        let add = !c.folders.contains(f);
-                        p.row(
-                            format!(
-                                "{} {f}",
-                                if add {
-                                    crate::tr::add_to()
-                                } else {
-                                    crate::tr::remove_from()
-                                }
-                            ),
-                            Tag {
-                                id: id.clone(),
-                                name: f.clone(),
-                                add,
-                            },
-                        );
-                    }
-                    p.row(
-                        crate::tr::bridges_and_widgets(),
-                        Integrations { id: id.clone() },
                     );
                 }
+                p.row(
+                    crate::tr::bridges_and_widgets(),
+                    Integrations { id: id.clone() },
+                );
                 p.row(crate::tr::members_and_roles(), Members { id: id.clone() });
                 if pl.user_can_send_state(me, StateEventType::RoomName) {
                     p.row(crate::tr::rename(), Rename { id: id.clone() })

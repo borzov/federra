@@ -6,7 +6,7 @@ uniffi = "0.33"
 
 [package]
 name = "federra"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "MIT"
 
@@ -83,7 +83,7 @@ federra-macos-calls = { path = "packaging/macos-calls", version = "0.1.0" }
 federra-macos-calls = { path = "packaging/macos-calls", version = "0.1.0", optional = true }
 federra-macos-menu = { path = "packaging/macos-menu", version = "0.1.0", optional = true }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSPasteboard", "NSApplication", "NSResponder", "NSDockTile", "NSWorkspace", "NSAccessibility", "NSSpellChecker"], optional = true }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSString"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSData", "NSString"], optional = true }
 usernotifications = { package = "usernotifications-rs", version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

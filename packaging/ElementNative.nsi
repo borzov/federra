@@ -5,7 +5,7 @@ RequestExecutionLevel user
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
 !define APP "Federra"
-!define APP_ID "org.example.ElementNative"
+!define APP_ID "com.borzov.Federra"
 !define IDENTITY "Software\Classes\AppUserModelId\${APP_ID}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\ElementNative"
 !define CAP "Software\ElementNative\Capabilities"

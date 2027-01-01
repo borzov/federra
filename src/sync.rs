@@ -30,6 +30,7 @@ type Presence =
 #[derive(Clone)]
 pub(crate) struct CachedRoomMeta {
     pub(crate) invited: bool,
+    pub(crate) space_members: u64,
     pub(crate) title: String,
     pub(crate) archived: bool,
     pub(crate) folders: Vec<String>,
@@ -44,12 +45,33 @@ type IdentityLookup = Arc<tokio::sync::OnceCell<Option<matrix_sdk_crypto::Identi
 #[derive(Default)]
 pub(crate) struct RoomMetaCache {
     identities: Option<std::collections::HashMap<String, IdentityLookup>>,
-    entries: std::collections::HashMap<String, CachedRoomMeta>,
+    entries: std::collections::HashMap<String, Arc<std::sync::OnceLock<CachedRoomMeta>>>,
     avatar_revisions: std::collections::HashMap<String, u64>,
+    // Only server-provided MXC references for recent Space results, scoped to this account.
+    pub(crate) space_art: std::collections::VecDeque<(String, SpaceInfo, ruma::OwnedMxcUri)>,
     typing: std::collections::HashMap<String, (tokio::time::Instant, Vec<String>)>,
 }
 
 impl RoomMetaCache {
+    pub(crate) fn remember_space_art(
+        &mut self,
+        id: &str,
+        access: &str,
+        member_count: u64,
+        avatar: Option<ruma::OwnedMxcUri>,
+    ) {
+        self.space_art.retain(|(key, _, _)| key != id);
+        if let Some(uri) = avatar.filter(|u| u.is_valid()) {
+            let info = SpaceInfo {
+                access: access.into(),
+                member_count,
+                has_avatar: true,
+            };
+            self.space_art.push_front((id.into(), info, uri));
+            self.space_art.truncate(120); // Three directory pages, never the images themselves.
+        }
+    }
+
     // Only reuse large-room lookups while subscribed. Clearing the map also
     // detaches any in-flight lookups made before the change.
     pub(crate) fn identity_lookup(&mut self, user: &UserId) -> IdentityLookup {
@@ -78,11 +100,17 @@ impl RoomMetaCache {
     }
 
     pub(crate) fn get(&self, id: &str, invited: bool) -> Option<&CachedRoomMeta> {
-        self.entries.get(id).filter(|meta| meta.invited == invited)
+        self.entries
+            .get(id)?
+            .get()
+            .filter(|meta| meta.invited == invited)
     }
 
-    pub(crate) fn insert(&mut self, id: String, meta: CachedRoomMeta) {
-        self.entries.insert(id, meta);
+    // Invalidation detaches the slot even when its reader is still waiting on SQLite.
+    pub(crate) fn reserve(&mut self, id: String) -> Arc<std::sync::OnceLock<CachedRoomMeta>> {
+        let slot = Arc::new(std::sync::OnceLock::new());
+        self.entries.insert(id, slot.clone());
+        slot
     }
 
     pub(crate) fn retain_rooms(&mut self, live: &std::collections::HashSet<String>) {
@@ -93,11 +121,31 @@ impl RoomMetaCache {
 
     pub(crate) fn invalidate(&mut self, id: &str) {
         self.entries.remove(id);
+        self.space_art.retain(|(key, _, _)| key != id);
     }
 
     pub(crate) fn invalidate_all(&mut self) {
         self.entries.clear();
     }
+}
+
+#[test]
+fn space_art_is_bounded_and_clears_invalid_or_removed_photos() {
+    let mut cache = RoomMetaCache::default();
+    for i in 0..125 {
+        cache.remember_space_art(
+            &i.to_string(),
+            "public",
+            10,
+            Some("mxc://example.org/photo".into()),
+        );
+    }
+    assert_eq!(cache.space_art.len(), 120);
+    assert_eq!(cache.space_art.front().unwrap().0, "124");
+    cache.remember_space_art("124", "public", 11, Some("https://example.org/file".into()));
+    cache.remember_space_art("123", "public", 11, None);
+    cache.invalidate("122");
+    assert_eq!(cache.space_art.front().unwrap().0, "121");
 }
 
 #[uniffi::export]
@@ -810,6 +858,7 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
     let mut cache = RoomMetaCache::default();
     let sample = |title: &str, invited: bool| CachedRoomMeta {
         invited,
+        space_members: 0,
         title: title.into(),
         archived: false,
         folders: vec![],
@@ -818,9 +867,14 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
         latest_event: None,
         latest: 10,
     };
-    cache.insert("!a:ex".into(), sample("A", false));
-    cache.insert("!b:ex".into(), sample("B", false));
-    cache.insert("!c:ex".into(), sample("C", true));
+    let stale = cache.reserve("!a:ex".into());
+    let other = cache.reserve("!b:ex".into());
+    cache.invalidate("!a:ex");
+    let current = cache.reserve("!a:ex".into());
+    assert!(current.set(sample("A", false)).is_ok());
+    assert!(stale.set(sample("old", false)).is_ok());
+    assert!(other.set(sample("B", false)).is_ok());
+    assert!(cache.reserve("!c:ex".into()).set(sample("C", true)).is_ok());
 
     assert_eq!(cache.get("!a:ex", false).unwrap().title, "A");
     assert!(cache.get("!c:ex", false).is_none());
@@ -834,6 +888,9 @@ fn room_meta_cache_invalidates_only_touched_rooms_and_prunes_left_ones() {
     assert!(cache.get("!c:ex", true).is_none());
     assert_eq!(cache.get("!b:ex", false).unwrap().title, "B");
 
+    let pending = cache.reserve("!a:ex".into());
     cache.invalidate_all();
+    assert!(pending.set(sample("old", false)).is_ok());
+    assert!(cache.get("!a:ex", false).is_none());
     assert!(cache.get("!b:ex", false).is_none());
 }

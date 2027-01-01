@@ -45,8 +45,8 @@ mod organize;
 mod outbox;
 mod rooms;
 pub use organize::{
-    Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions,
-    room_confirmation, rule_label,
+    Choice, GroupPermissions, Manage, Management, MemberBadge, Moderation, RoomChange, RoomOptions,
+    SpaceCard, SpaceInfo, preview_link, room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
@@ -558,6 +558,14 @@ pub enum ChatError {
     Registration,
     #[error("{}", crate::tr::server_unavailable_try_again())]
     Network,
+    #[error("{}", crate::tr::space_alias_taken())]
+    SpaceAliasTaken,
+    #[error("{}", crate::tr::space_directory_denied())]
+    SpaceDirectoryDenied,
+    #[error("{}", crate::tr::space_uncertain())]
+    SpaceUncertain,
+    #[error("{}", crate::tr::space_wait(seconds))]
+    SpaceRateLimited { seconds: u64 },
     #[error("{}", crate::tr::enter_a_matrix_user_id_room_address())]
     Address,
     #[error("{}", crate::tr::action_failed_check_the_address_and_room())]
@@ -715,14 +723,13 @@ impl Session {
                 if let Some(set) = &mut live_ids {
                     set.insert(id.clone());
                 }
-                let cached = feed.as_ref().and_then(|f| {
-                    f.room_cache
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&id, invited)
-                        .cloned()
-                });
-                if let Some(meta) = cached {
+                let Some(feed) = &feed else {
+                    to_load.push((room, None));
+                    continue;
+                };
+                let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(meta) = cache.get(&id, invited).cloned() {
+                    drop(cache);
                     result.push(Chat {
                         space: room.is_space(),
                         archived: meta.archived,
@@ -744,8 +751,14 @@ impl Session {
                         preview: meta.preview,
                     });
                 } else {
-                    to_load.push(room);
+                    to_load.push((room, Some(cache.reserve(id))));
                 }
+            }
+            if let (Some(feed), Some(live)) = (&feed, live_ids) {
+                feed.room_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .retain_rooms(&live);
             }
             if !to_load.is_empty() {
                 let settings = self.client.notification_settings().await;
@@ -811,8 +824,24 @@ impl Session {
                             .take(140)
                             .collect()
                     });
+                    // Named spaces may lack a summary count. Read local membership on
+                    // cache misses, never in the sidebar's synchronous render path.
+                    let space_members = if room.is_space()
+                        && !invited
+                        && room.joined_members_count() == 0
+                        && room.are_members_synced()
+                    {
+                        self.client
+                            .state_store()
+                            .get_user_ids(room.room_id(), matrix_sdk::RoomMemberships::JOIN)
+                            .await
+                            .map_or(0, |ids| ids.len() as u64)
+                    } else {
+                        0
+                    };
                     let meta = sync::CachedRoomMeta {
                         invited,
+                        space_members,
                         title: title.clone(),
                         archived,
                         folders: folders.clone(),
@@ -846,34 +875,22 @@ impl Session {
                 let mut loaded = Vec::with_capacity(to_load.len());
                 // Bound concurrent SQLite reads and preserve order for equal timestamps.
                 let (groups, rest) = to_load.as_chunks::<4>();
-                for [a, b, c, d] in groups {
+                for [(a, _), (b, _), (c, _), (d, _)] in groups {
                     let (a, b, c, d) = tokio::try_join!(load(a), load(b), load(c), load(d))?;
                     loaded.extend([a, b, c, d]);
                 }
-                for room in rest {
+                for (room, _) in rest {
                     loaded.push(load(room).await?);
                 }
-                if let Some(feed) = &feed {
-                    let mut cache = feed.room_cache.lock().unwrap_or_else(|e| e.into_inner());
-                    // A concurrent sync may already have invalidated these previews.
-                    if blocked != organize::blocked_users(&self.client) {
-                        return Err(ChatError::Cancelled);
-                    }
-                    for (chat, meta) in loaded {
-                        cache.insert(chat.id.clone(), meta);
-                        result.push(chat);
-                    }
-                } else {
-                    for (chat, _) in loaded {
-                        result.push(chat);
-                    }
+                if blocked != organize::blocked_users(&self.client) {
+                    return Err(ChatError::Cancelled);
                 }
-            }
-            if let (Some(feed), Some(live)) = (feed, live_ids) {
-                feed.room_cache
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .retain_rooms(&live);
+                for ((_, slot), (chat, meta)) in to_load.into_iter().zip(loaded) {
+                    if let Some(slot) = slot {
+                        let _ = slot.set(meta);
+                    }
+                    result.push(chat);
+                }
             }
             result.sort_by_key(|chat| std::cmp::Reverse(chat.latest));
             Ok(result)

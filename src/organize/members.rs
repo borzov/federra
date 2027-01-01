@@ -44,6 +44,10 @@ fn allowed(
     }
     actions
 }
+fn can_transfer(power: &RoomPowerLevels, me: &UserId) -> bool {
+    power.for_user(me) == ruma::Int::from(100)
+}
+
 fn level(pl: &RoomPowerLevels, op: Moderation) -> ruma::Int {
     match op {
         Participant => pl.users_default,
@@ -87,6 +91,34 @@ impl Session {
             }
             page.user_actions(&self.client, &uid);
             for (operation, label) in allowed(&pl, me, &uid, m.membership()) {
+                if operation == Kick
+                    && room.is_space()
+                    && *m.membership() == MembershipState::Invite
+                {
+                    page.row(
+                        tr::spaces_revoke(),
+                        RevokeInvite {
+                            id: id.clone(),
+                            user: user.clone(),
+                        },
+                    )
+                    .confirm(format!("{} · {user}", tr::spaces_revoke()));
+                    continue;
+                }
+                if operation == Administrator && room.is_space() {
+                    if pl.for_user(me) == UserPowerLevel::Infinite {
+                        page.row(tr::space_owner_fixed(), Info);
+                    } else if can_transfer(&pl, me) {
+                        page.row(
+                            tr::space_transfer(),
+                            TransferSpace {
+                                id: id.clone(),
+                                user: user.clone(),
+                            },
+                        )
+                        .confirm(tr::space_transfer_warning(&user));
+                    }
+                }
                 let warning = if operation == Administrator {
                     crate::tr::this_user_will_have_full_access_you()
                 } else {
@@ -150,6 +182,7 @@ impl Session {
                 rank: role_rank(pl.for_user(m.user_id())),
                 state: (*m.membership() != MembershipState::Join)
                     .then(|| membership(m.membership()).to_owned()),
+                invited: *m.membership() == MembershipState::Invite,
             });
         }
         if pl.user_can_invite(me) {
@@ -158,6 +191,56 @@ impl Session {
                 .confirm(crate::tr::send_invitation());
         }
         Ok(page)
+    }
+
+    pub(super) async fn revoke_invite(&self, id: &str, user: &str) -> Result<(), ChatError> {
+        let room = self.space(id)?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let uid = UserId::parse(user).map_err(|_| ChatError::Address)?;
+        let power = room.power_levels().await.map_err(denied)?;
+        if uid == me || !power.user_can_kick_user(me, &uid) {
+            return Err(ChatError::Membership);
+        }
+        // A stale invitation must not turn into a kick after the invitee joined.
+        let request = ruma::api::client::state::get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::RoomMember,
+            uid.to_string(),
+        );
+        let response = self.client.send(request).await.map_err(spaces::failure)?;
+        let state: serde_json::Value = serde_json::from_str(response.event_or_content.get())
+            .map_err(|_| ChatError::Network)?;
+        if state["membership"] != "invite" {
+            return Err(ChatError::Membership);
+        }
+        room.kick_user(&uid, None)
+            .await
+            .map_err(spaces::failure)
+            .map_err(spaces::uncertain_write)
+    }
+
+    pub(super) async fn transfer_space(&self, id: &str, user: &str) -> Result<(), ChatError> {
+        let room = self.space(id)?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let target = UserId::parse(user).map_err(denied)?;
+        let member = room
+            .get_member(&target)
+            .await
+            .map_err(denied)?
+            .ok_or(ChatError::MissingRoom)?;
+        let power = room.power_levels().await.map_err(denied)?;
+        if !can_transfer(&power, me)
+            || !allowed(&power, me, &target, member.membership())
+                .iter()
+                .any(|(op, _)| *op == Administrator)
+        {
+            return Err(ChatError::Membership);
+        }
+        room.update_power_levels(vec![(&target, 100.into()), (me, 50.into())])
+            .await
+            .map_err(spaces::failure)
+            .map_err(spaces::uncertain_write)?;
+        Ok(())
     }
 
     pub(super) async fn moderate(
@@ -209,7 +292,7 @@ fn role_rank(level: UserPowerLevel) -> i64 {
     }
 }
 
-fn role_name(level: UserPowerLevel) -> &'static str {
+pub(super) fn role_name(level: UserPowerLevel) -> &'static str {
     match level {
         UserPowerLevel::Infinite => crate::tr::creator(),
         UserPowerLevel::Int(n) => match i64::from(n) {
@@ -262,6 +345,7 @@ fn permissions_use_real_thresholds_and_protect_peers_and_creators() {
     assert!(allowed(&pl, me, target, &MembershipState::Join).is_empty());
     pl.users.insert(me.into(), 100.into());
     assert!(can(&pl, Participant) && can(&pl, Administrator));
+    assert!(can_transfer(&pl, me));
     assert!(allowed(&pl, me, me, &MembershipState::Join).is_empty());
     assert_eq!(
         allowed(&pl, me, target, &MembershipState::Ban),
@@ -276,4 +360,5 @@ fn permissions_use_real_thresholds_and_protect_peers_and_creators() {
         [target.to_owned()],
     );
     assert!(allowed(&pl, me, target, &MembershipState::Join).is_empty());
+    assert!(!can_transfer(&pl, target));
 }

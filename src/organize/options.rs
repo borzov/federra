@@ -83,7 +83,7 @@ fn set_main(addresses: &mut Addresses, main: Option<OwnedRoomAliasId>) -> Result
     Ok(())
 }
 
-fn update_space(
+pub(super) fn update_space(
     mut rule: JoinRule,
     space: ruma::OwnedRoomId,
     allowed: bool,

@@ -511,6 +511,8 @@ impl Messenger {
                         self.thread = None;
                     } else if self.reply.take().is_some() {
                         self.save_draft(cx);
+                    } else if self.space_return.is_some() {
+                        return self.return_to_space(w, cx);
                     } else if w.viewport_size().width < px(760.) && self.current.is_some() {
                         return self.show_rooms(w, cx);
                     } else {

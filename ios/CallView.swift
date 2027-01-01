@@ -48,6 +48,7 @@ final class Calls: ObservableObject {
     private var allowInitialVideo = false
     @Published var recording = false
     @Published var failed = false
+    var coversChat: Bool { info?.phase.finished == false && !minimized }
     var busy: Bool { starting || info?.phase.finished == false }
     var starting: Bool { request != nil }
     static weak var owner: Calls?
@@ -134,14 +135,14 @@ struct CallOverlay: ViewModifier {
 
     func body(content: Content) -> some View {
         content.environmentObject(calls)
-            .accessibilityHidden(visible?.phase.finished == false && !calls.minimized)
+            .accessibilityHidden(visible != nil && calls.coversChat)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let info = visible, info.phase.finished || calls.minimized {
+                if let info = visible, !calls.coversChat {
                     screen(info)
                 }
             }
             .overlay {
-                if let info = visible, !info.phase.finished && !calls.minimized {
+                if let info = visible, calls.coversChat {
                     screen(info).accessibilityAddTraits(.isModal)
                         .onAppear {
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),

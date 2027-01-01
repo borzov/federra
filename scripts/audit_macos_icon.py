@@ -10,7 +10,7 @@ INSTALLED = Path("/Applications/Federra.app")
 REGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
             "LaunchServices.framework/Support/lsregister")
 LEGACY = "8355eeeaada5903210ed739576c69c88d0566fa2b1c6625aab137baed31ebeee"
-BUNDLE_ID = "org.example.ElementNative"
+BUNDLE_ID = "com.borzov.Federra"
 
 
 def registrations():

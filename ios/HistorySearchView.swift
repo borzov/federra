@@ -45,13 +45,34 @@ struct HistoryScope: View {
     }
 }
 
+struct LocalHistorySearch {
+    private var index: HistorySearch?
+    private var running = false
+
+    mutating func begin(_ create: @autoclosure () -> HistorySearch) -> HistorySearch {
+        let current = index ?? create()
+        index = current
+        running = true
+        return current
+    }
+
+    mutating func finish() { running = false }
+
+    mutating func cancel() {
+        guard running else { return }
+        index?.cancel()
+        index = nil
+        running = false
+    }
+}
+
 struct HistorySearchView: View {
     let account: ActiveAccount
     let session: Session
     let rooms: [Chat]
     @State var filters: SearchFilters
     let open: (Chat) -> Void
-    @State private var search: HistorySearch?
+    @State private var local = LocalHistorySearch()
     @State private var request: Task<Void, Never>?
     @State private var page: HistoryPage?
     @State private var remote = false
@@ -73,7 +94,7 @@ struct HistorySearchView: View {
             }.background(ChatStyle.surface)
             .scrollDismissesKeyboard(.immediately)
             .onChange(of: filters, initial: true) { find(server: false) }
-            .onDisappear { request?.cancel(); search?.cancel() }
+            .onDisappear { request?.cancel(); local.cancel() }
             .sheet(item: $context) { hit in
                 if let timeline, let room = contextRoom {
                     ArchiveView(hit: hit, timeline: timeline, remote: remote, session: session, room: room.id,
@@ -154,20 +175,25 @@ struct HistorySearchView: View {
         failure = nil
         let query = filters.query()
         if !more {
-            search?.cancel()
-            search = nil
+            local.cancel()
             page = nil
             remote = server
             loading = false
             guard !query.text.isEmpty || !query.author.isEmpty || filters.filesOnly || filters.day != nil else { return }
-            if !server { search = HistorySearch(session: session) }
         }
         let ids = rooms.filter { !server || !$0.encrypted }.map(\.id)
         loading = true
-        request = Task { [search, before = page?.hits.last, next = page?.next] in
-            defer { if !Task.isCancelled { loading = false } }
+        request = Task { [before = page?.hits.last, next = page?.next] in
+            defer {
+                if !Task.isCancelled {
+                    local.finish()
+                    loading = false
+                }
+            }
             do {
                 if !server && !more { try await Task.sleep(for: .milliseconds(250)) }
+                try Task.checkCancellation()
+                let search = server ? nil : local.begin(HistorySearch(session: session))
                 guard var result = try await account.searchPage(for: session, fetch: {
                     try await Task.detached { [session] in
                         if server { return try session.serverHistory(rooms: ids, query: query, next: next) }

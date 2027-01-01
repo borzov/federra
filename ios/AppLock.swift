@@ -111,8 +111,8 @@ struct ProtectedInbox: View {
             if opened || !lock.locked {
                 Inbox(notifications: notifications)
                     .environment(\.openURL, OpenURLAction { url in
-                        guard let room = linkedRoom(link: url.absoluteString) else { return .systemAction }
-                        notifications.route = NoticeRoute(room: room, tag: nil, event: linkedEvent(link: url.absoluteString))
+                        guard let route = NoticeRoute.matrixLink(url.absoluteString) else { return .systemAction }
+                        notifications.route = route
                         return .handled
                     })
                     .environmentObject(lock)
@@ -132,9 +132,7 @@ struct ProtectedInbox: View {
             }
         }
         .onOpenURL { url in
-            if let room = linkedRoom(link: url.absoluteString) {
-                notifications.route = NoticeRoute(room: room, tag: nil, event: linkedEvent(link: url.absoluteString))
-            }
+            if let route = NoticeRoute.matrixLink(url.absoluteString) { notifications.route = route }
         }
     }
 }

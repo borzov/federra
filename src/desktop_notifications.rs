@@ -8,6 +8,7 @@ pub(super) mod instance;
 pub(super) enum Request {
     Activate,
     Open(Target),
+    Preview(element_native::Manage),
     Action(QuickRequest),
 }
 
@@ -25,7 +26,9 @@ pub(super) struct Target {
 }
 
 pub(super) fn link(sender: &Sender<Request>, url: String) {
-    if let Some((room, event)) = element_native::linked_target(&url) {
+    if let Some(action) = element_native::Manage::preview_link(&url) {
+        let _ = sender.try_send(Request::Preview(action));
+    } else if let Some((room, event)) = element_native::linked_target(&url) {
         let _ = sender.try_send(Request::Open(Target {
             room,
             event,
@@ -49,6 +52,7 @@ pub(super) struct Desktop {
     pub sound: crate::room_sound::Sound,
     pub ready: bool,
     pending: Option<Target>,
+    pub(super) preview: Option<element_native::Manage>,
     actions: std::collections::VecDeque<QuickRequest>,
     generation: Arc<()>,
     background: Vec<Background>,
@@ -123,6 +127,7 @@ impl Desktop {
         self.ready = false;
         self.background.clear();
         self.actions.clear();
+        self.preview = None;
         self.pending = None;
         self.generation = Arc::new(());
         clear();
@@ -138,14 +143,48 @@ fn dock_count(rooms: &[Chat]) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
+fn icon_check_request() -> usernotifications::NotificationRequest {
+    use usernotifications::*;
+    let content = NotificationContent::new(
+        "Federra",
+        format!(
+            "{} · {}",
+            tr::notifications_title(),
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    NotificationRequest::new("federra.icon-check", content, None)
+}
+
+// Exercise the real signed bundle without loading an account or changing permissions.
+#[cfg(target_os = "macos")]
+pub(super) fn check_banner() -> Result<(), Box<dyn std::error::Error>> {
+    use usernotifications::*;
+    if !std::env::current_exe()?.ends_with("Contents/MacOS/federra") {
+        return Err("Run this check from Federra.app".into());
+    }
+    let center = UserNotificationCenter::current()?;
+    let settings = center.notification_settings()?;
+    if settings.authorization_status != AuthorizationStatus::Authorized
+        || settings.alert_setting == NotificationSetting::Disabled
+        || settings.alert_style == AlertStyle::None
+    {
+        return Err("Federra banners are not enabled in macOS".into());
+    }
+    center.add_notification_request(&icon_check_request())?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn mac_request(
     n: Notice,
     tag: &str,
     sound: Option<String>,
+    locked: bool,
 ) -> usernotifications::NotificationRequest {
     use usernotifications::*;
     let content = NotificationContent::new(n.title, n.body)
-        .with_category_identifier("message")
+        .with_category_identifier(if locked { "" } else { "message" })
         .with_sound(sound.map_or(NotificationSound::Default, NotificationSound::Named))
         .with_thread_identifier(format!("{tag}/{}", n.room))
         .with_user_info(NotificationUserInfo::from([
@@ -157,34 +196,53 @@ fn mac_request(
 }
 
 #[cfg(target_os = "macos")]
+fn belongs_to_profile(n: &usernotifications::Notification, tag: &str) -> bool {
+    !tag.is_empty()
+        && n.request
+            .content
+            .user_info
+            .as_ref()
+            .and_then(|info| info.get("element_device"))
+            .and_then(|value| value.as_str())
+            == Some(tag)
+}
+
+#[cfg(target_os = "macos")]
 fn belongs_to_read_chat(
     n: &usernotifications::Notification,
     room: &str,
     tag: &str,
     before: std::time::SystemTime,
 ) -> bool {
-    !tag.is_empty()
-        && n.date <= before
-        && n.request.content.user_info.as_ref().is_some_and(|info| {
-            info.get("element_device").and_then(|v| v.as_str()) == Some(tag)
-                && info.get("room_id").and_then(|v| v.as_str()) == Some(room)
-        })
+    n.date <= before
+        && belongs_to_profile(n, tag)
+        && n.request
+            .content
+            .user_info
+            .as_ref()
+            .and_then(|info| info.get("room_id"))
+            .and_then(|value| value.as_str())
+            == Some(room)
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn clear_read(room: &str, tag: &str, before: std::time::SystemTime) {
+    let _ = remove_delivered(|n| belongs_to_read_chat(n, room, tag, before));
+}
+
+#[cfg(target_os = "macos")]
+fn remove_delivered(matches: impl Fn(&usernotifications::Notification) -> bool) -> bool {
     if let Ok(center) = usernotifications::UserNotificationCenter::current()
         && let Ok(items) = center.delivered_notifications()
     {
         let ids: Vec<_> = items
             .iter()
-            .filter(|n| belongs_to_read_chat(n, room, tag, before))
+            .filter(|n| matches(n))
             .map(|n| n.request.identifier.as_str())
             .collect();
-        if !ids.is_empty() {
-            let _ = center.remove_delivered_notifications(&ids);
-        }
+        return ids.is_empty() || center.remove_delivered_notifications(&ids).is_ok();
     }
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -218,7 +276,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::clear;
 #[cfg(target_os = "windows")]
-pub(super) const APP_ID: &str = "org.example.ElementNative";
+pub(super) const APP_ID: &str = "com.borzov.Federra";
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn authorize() -> Result<(), ChatError> {
@@ -391,26 +449,9 @@ impl Messenger {
             while let Some(target) = rx.recv().await {
                 if this
                     .update_in(cx, |v, w, cx| {
-                        match target {
-                            Request::Activate => {
-                                cx.activate(true);
-                                w.activate_window();
-                            }
-                            Request::Open(target) => {
-                                v.desktop.pending = Some(target);
-                                if v.panel != Panel::Chats
-                                    || v.media.is_some()
-                                    || v.global.is_some()
-                                {
-                                    cx.activate(true);
-                                    w.activate_window();
-                                }
-                            }
-                            Request::Action(action) => {
-                                if !v.privacy.locked {
-                                    v.desktop.actions.push_back(action)
-                                }
-                            }
+                        if v.queue_request(target) {
+                            cx.activate(true);
+                            w.activate_window();
                         }
                         v.follow_notice(w, cx);
                     })
@@ -421,6 +462,27 @@ impl Messenger {
             }
         })
         .detach();
+    }
+
+    /// Queue the route and indicate whether to bring the window forward.
+    fn queue_request(&mut self, request: Request) -> bool {
+        match request {
+            Request::Activate => true,
+            Request::Preview(action) => {
+                self.desktop.preview = Some(action);
+                true
+            }
+            Request::Open(target) => {
+                self.desktop.pending = Some(target);
+                self.panel != Panel::Chats || self.media.is_some() || self.global.is_some()
+            }
+            Request::Action(action) => {
+                if !self.privacy.locked {
+                    self.desktop.actions.push_back(action);
+                }
+                false
+            }
+        }
     }
 
     pub(super) fn load_background(
@@ -494,12 +556,41 @@ impl Messenger {
         true
     }
 
-    pub(super) fn remove_background(&mut self, slot: &str) {
-        self.desktop
-            .background
-            .retain(|b| b.session.account_slot() != slot);
+    pub(super) fn remove_background(&mut self, slot: &str, cx: &mut Context<Self>) {
         self.desktop.generation = Arc::new(());
         self.locations.remove(slot);
+        let Some(index) = self
+            .desktop
+            .background
+            .iter()
+            .position(|b| b.session.account_slot() == slot)
+        else {
+            return;
+        };
+        let tag = self.desktop.background.swap_remove(index).settings.tag;
+        if tag.is_empty() {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+        #[cfg(target_os = "macos")]
+        {
+            let task = cx
+                .background_spawn(async move { remove_delivered(|n| belongs_to_profile(n, &tag)) });
+            cx.spawn(async move |this, cx| {
+                if !task.await {
+                    let _ = this.update(cx, |v, cx| {
+                        v.error = Some(ChatError::Notifications);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_os = "windows")]
+        if !windows::clear_profile(&tag) {
+            self.error = Some(ChatError::Notifications);
+        }
     }
 
     fn switch_profile(
@@ -653,6 +744,17 @@ impl Messenger {
                 return;
             }
         }
+        if self.panel == Panel::Chats
+            && self.media.is_none()
+            && self.poll_draft.is_none()
+            && self.editing.is_none()
+            && self.forward.is_none()
+            && !self.inline_recording()
+            && let Some(action) = self.desktop.preview.take()
+        {
+            self.manage(action, String::new(), w, cx);
+            return;
+        }
         let Some(target) = &self.desktop.pending else {
             return;
         };
@@ -778,6 +880,8 @@ impl Messenger {
         let Some(clicks) = self.desktop.clicks.clone() else {
             return;
         };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let locked = self.privacy.locked;
         // A pending batch belongs to exactly one session and privacy setting.
         let generation = Arc::downgrade(&self.desktop.generation);
         // GPUI initializes COM on its Windows UI thread.
@@ -785,7 +889,7 @@ impl Messenger {
         let task = cx.spawn(async move |_, _| {
             items.into_iter().all(|n| {
                 generation.strong_count() == 0
-                    || windows::show(n, tag.clone(), clicks.clone()).is_ok()
+                    || windows::show(n, tag.clone(), clicks.clone(), locked).is_ok()
             })
         });
         #[cfg(not(target_os = "windows"))]
@@ -803,11 +907,15 @@ impl Messenger {
                     if generation.strong_count() == 0 {
                         return true;
                     }
-                    if center
-                        .add_notification_request(&mac_request(n, &tag, sound))
-                        .is_err()
-                    {
+                    let request = mac_request(n, &tag, sound, locked);
+                    if center.add_notification_request(&request).is_err() {
                         return false;
+                    }
+                    // Logout or locking may finish while the notification is being posted.
+                    if generation.strong_count() == 0 {
+                        return center
+                            .remove_delivered_notifications(&[&request.identifier])
+                            .is_ok();
                     }
                 }
                 true
@@ -1019,16 +1127,18 @@ impl Messenger {
                 )),
         );
         #[cfg(target_os = "macos")]
-        let system_settings = (
-            tr::macos_notifications(),
-            "mac-notification-settings",
-            "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=org.example.ElementNative",
-        );
+        let system_settings = (tr::macos_notifications(), "mac-notification-settings", {
+            let base = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+            match objc2_foundation::NSBundle::mainBundle().bundleIdentifier() {
+                Some(id) => format!("{base}?id={id}"),
+                None => base.to_owned(),
+            }
+        });
         #[cfg(target_os = "windows")]
         let system_settings = (
             tr::general_notification_settings(),
             "windows-notification-settings",
-            "ms-settings:notifications",
+            "ms-settings:notifications".to_owned(),
         );
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let controls = {
@@ -1042,7 +1152,7 @@ impl Messenger {
                         ))
                         .child(Button::new(id).compact().label(tr::configure()).on_click(
                             cx.listener(move |v, _, _, cx| {
-                                if open::that_detached(url).is_err() {
+                                if open::that_detached(&url).is_err() {
                                     v.error = Some(ChatError::Notifications);
                                     cx.notify();
                                 }
@@ -1159,6 +1269,17 @@ fn notice_example(mode: Delivery) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn icon_check_has_no_chat_route_or_sound() {
+        let request = super::icon_check_request();
+        assert_eq!(request.identifier, "federra.icon-check");
+        assert!(request.content.user_info.is_none());
+        assert!(request.content.category_identifier.is_empty());
+        assert!(request.content.sound.is_none());
+        assert!(request.content.body.contains(env!("CARGO_PKG_VERSION")));
+    }
+
     #[cfg(all(feature = "desktop-tests", target_os = "macos"))]
     #[test]
     fn dock_counts_messages_and_clears_after_reading() {
@@ -1217,6 +1338,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn locked_notice_has_no_quick_actions() {
+        let n = element_native::Notice {
+            event: "$msg".into(),
+            room: "!room:server".into(),
+            title: "Federra".into(),
+            body: "Новое сообщение".into(),
+        };
+        let request = super::mac_request(n, "device", None, true);
+        assert!(request.content.category_identifier.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn mac_request_retains_opaque_route_through_swift_bridge() {
         let n = element_native::Notice {
             event: "$msg".into(),
@@ -1224,7 +1358,8 @@ mod tests {
             title: "Federra".into(),
             body: "Новое сообщение".into(),
         };
-        let request = super::mac_request(n, "device", Some("tone.wav".into()));
+        let request = super::mac_request(n, "device", Some("tone.wav".into()), false);
+        assert_eq!(request.content.category_identifier, "message");
         assert_eq!(
             request.content.sound,
             Some(usernotifications::NotificationSound::Named(
@@ -1241,6 +1376,9 @@ mod tests {
             date: now,
             request: result,
         };
+        assert!(super::belongs_to_profile(&notice, "device"));
+        assert!(!super::belongs_to_profile(&notice, "other"));
+        assert!(!super::belongs_to_profile(&notice, ""));
         assert!(super::belongs_to_read_chat(
             &notice,
             "!room:server",
@@ -1269,6 +1407,40 @@ mod tests {
         assert_eq!(info["event_id"].as_str(), Some("$msg"));
         assert_eq!(info["room_id"].as_str(), Some("!room:server"));
         assert_eq!(info["element_device"].as_str(), Some("device"));
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn locked_preview_keeps_routes_until_unlock_but_not_across_accounts() {
+        use super::{Messenger, Panel, Request};
+        use element_native::Manage;
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        let preview = Manage::PreviewSpace {
+            address: "!club:example.org".into(),
+            via: vec!["one.example".into(), "two.example".into()],
+        };
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.panel = Panel::Chats;
+                v.desktop.ready = true;
+                v.privacy.locked = true;
+                assert!(v.queue_request(Request::Preview(preview.clone())));
+                v.follow_notice(w, cx);
+                assert_eq!(v.desktop.preview.as_ref(), Some(&preview));
+                assert!(v.panel == Panel::Chats && !v.busy);
+                v.privacy.locked = false;
+                v.follow_notice(w, cx);
+                assert!(v.desktop.preview.is_none());
+
+                v.privacy.locked = true;
+                v.queue_request(Request::Preview(preview.clone()));
+                v.clear_account(w, cx);
+                assert!(v.desktop.preview.is_none());
+            });
+        });
     }
 
     #[cfg(feature = "desktop-tests")]

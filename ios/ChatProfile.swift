@@ -58,6 +58,7 @@ struct ChatProfile: View {
     let online: Bool
     let people: RoomPeople?
     let openChat: (String) -> Void
+    var showSpaces: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var calls: Calls
     @State private var searching = false
@@ -160,7 +161,10 @@ struct ChatProfile: View {
                                 }
                                 Divider().padding(.leading, 14)
                             }
-                            Button { destination = OrganizationSelection(action: .spaces) } label: {
+                            Button {
+                                if let showSpaces { showSpaces() }
+                                else { destination = OrganizationSelection(action: .spaces) }
+                            } label: {
                                 ProfileRow(title: "Пространства", symbol: "square.grid.2x2")
                             }
                             Divider().padding(.leading, 14)
@@ -199,7 +203,7 @@ struct ChatProfile: View {
                 if let timeline { ArchiveView(hit: hit, timeline: timeline, session: session, room: room.id, title: room.title, people: members, allowServer: !room.encrypted) }
             }
             .sheet(item: $destination) { item in
-                OrganizationView(session: session, start: item.action, openChat: openChat)
+                OrganizationView(session: session, start: item.action, openChat: openChat, showSpaces: showSpaces)
             }
         }
     }

@@ -1,4 +1,6 @@
 use super::*;
+mod spaces;
+pub(crate) mod workspace;
 use element_native::{Choice, GroupPermissions, Manage, Management};
 use gpui_kit::base::Disableable;
 
@@ -36,6 +38,11 @@ pub(super) struct Manager {
     contacts: Option<Vec<element_native::InviteContact>>,
     pub(super) invite_sent: Option<std::time::Instant>,
     pending: Option<(Choice, Option<Entity<InputState>>)>,
+    extra_fields: Vec<(&'static str, Entity<InputState>)>,
+    wait_until: Option<(Manage, std::time::Instant)>,
+    pub(super) chats_only: bool,
+    pub(super) refresh_parent: Option<String>,
+    workspace: workspace::SpaceView,
     contact_verified: Option<(String, bool)>,
     contact_check: Option<ContactCheck>,
 }
@@ -82,6 +89,7 @@ impl Messenger {
         self.manager.pages.push((
             Manage::Members { id },
             Management {
+                space: None,
                 title: status.into(),
                 rows,
             },
@@ -404,9 +412,15 @@ impl Messenger {
             .find(|c| c.id == id && !c.invited && !c.space)
             .cloned()
         {
-            self.manager = Default::default();
+            let mut previous = std::mem::take(&mut self.manager);
+            if let Some(i) = previous.selected_row.take() {
+                previous.restored_row = Some((i, cx.focus_handle()));
+            }
             self.panel = Panel::Chats;
             self.open(c, w, cx);
+            if previous.in_spaces() {
+                self.space_return = Some(previous);
+            }
         } else {
             self.error = Some(ChatError::MissingRoom);
         }
@@ -420,7 +434,19 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.busy
+            || self.privacy.locked
+            || self
+                .manager
+                .wait_until
+                .as_ref()
+                .is_some_and(|(a, t)| a == &action && *t > std::time::Instant::now())
+        {
+            return;
+        }
+        #[cfg(feature = "desktop-tests")]
+        if self.preview && self.session.is_none() && self.manager.workspace.stage_two {
+            self.stage_response(&action, w, cx);
             return;
         }
         let Some(s) = self.session.clone() else {
@@ -488,20 +514,68 @@ impl Messenger {
             self.open_managed_chat(&id, w, cx);
             return;
         }
+        self.manager.workspace.retry = None;
         let route = action.clone();
         let profile_changed = matches!(
             action,
             Manage::Avatar | Manage::RemoveAvatar | Manage::RenameProfile
         );
+        let origin = self.panel;
         self.run(
             w,
             cx,
-            move || Ok(s.manage(action, text)),
-            move |v, result, w, cx| {
-                let page = match result {
+            move || {
+                let mut page = s.manage(action, text);
+                if let Ok(p) = &mut page
+                    && let Some(card) = &p.space
+                    && card.is_space
+                    && card.membership != "join"
+                    && (card.membership == "invite" || card.access == "public")
+                    && let Some(i) = p
+                        .rows
+                        .iter()
+                        .position(|r| matches!(r.action, Manage::Children { next: None, .. }))
+                    && let Ok(children) = s.manage(p.rows[i].action.clone(), String::new())
+                {
+                    p.rows.splice(i..=i, children.rows);
+                }
+                let rooms = page
+                    .as_ref()
+                    .ok()
+                    .filter(|p| {
+                        matches!(
+                            p.rows.as_slice(),
+                            [Choice {
+                                action: Manage::Open { .. },
+                                ..
+                            }]
+                        )
+                    })
+                    .and_then(|_| s.cached_chats().ok());
+                Ok((page, rooms))
+            },
+            move |v, (result, rooms), w, cx| {
+                if v.privacy.locked || v.panel != origin {
+                    return;
+                }
+                let mut page = match result {
                     Ok(page) => page,
                     Err(error) => return v.management_failed(&route, error, w, cx),
                 };
+                if let Some(rooms) = rooms {
+                    v.replace_rooms(rooms);
+                }
+                if let Some(card) = &page.space {
+                    v.load_space_cover(card.id.clone(), cx);
+                }
+                if v.manager.merge_page(&route, &page) {
+                    cx.notify();
+                    return;
+                }
+                if v.commit_space_page(&route, &mut page, w, cx) {
+                    v.trim_sheets();
+                    return;
+                }
                 if profile_changed {
                     v.images.clear_avatar(None, cx);
                     if v.in_settings {
@@ -634,8 +708,12 @@ impl Messenger {
     }
 
     fn invite_succeeded(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.close_drawer(w, cx);
-        self.refresh(w, cx);
+        if self.manager.in_spaces() {
+            self.management_back(w, cx);
+        } else {
+            self.close_drawer(w, cx);
+            self.refresh(w, cx);
+        }
         let sent = std::time::Instant::now();
         self.manager.invite_sent = Some(sent);
         cx.spawn_in(w, async move |this, cx| {
@@ -653,6 +731,31 @@ impl Messenger {
         cx.notify();
     }
 
+    fn space_cooldown(&mut self, action: &Manage, seconds: u64, cx: &mut Context<Self>) {
+        self.manager.wait_until = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(seconds))
+            .map(|t| (action.clone(), t));
+        self.manager.workspace.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if !this
+                    .update(cx, |v, cx| {
+                        cx.notify();
+                        v.manager
+                            .wait_until
+                            .as_ref()
+                            .is_some_and(|(_, t)| *t > std::time::Instant::now())
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn management_failed(
         &mut self,
         action: &Manage,
@@ -660,7 +763,60 @@ impl Messenger {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(error, ChatError::Membership | ChatError::MissingRoom)
+        if self.manager.in_spaces()
+            && matches!(
+                error,
+                ChatError::Network
+                    | ChatError::SpaceRateLimited { .. }
+                    | ChatError::SpaceDirectoryDenied
+                    | ChatError::MissingRoom
+            )
+        {
+            self.manager.workspace.retry = Some(action.clone());
+        }
+        if let ChatError::SpaceRateLimited { seconds } = &error {
+            self.space_cooldown(action, *seconds, cx);
+        }
+        if matches!(error, ChatError::SpaceUncertain) {
+            if self.manager.pending.take().is_none() {
+                self.manager.push();
+            }
+            self.manager.extra_fields.clear();
+            self.manager.pages.push((
+                Manage::Info,
+                Management {
+                    space: None,
+                    title: tr::spaces().into(),
+                    rows: vec![
+                        Choice {
+                            label: if matches!(action, Manage::NewChat { .. }) {
+                                tr::space_check_chats()
+                            } else {
+                                tr::space_uncertain()
+                            }
+                            .into(),
+                            action: Manage::Info,
+                            confirmation: None,
+                            prompt: None,
+                            member: None,
+                        },
+                        Choice {
+                            label: tr::refresh().into(),
+                            action: spaces::read_after_uncertain(action),
+                            confirmation: None,
+                            prompt: None,
+                            member: None,
+                        },
+                    ],
+                },
+            ));
+            self.panel = Panel::Manage;
+            self.drawer_focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
+        if !self.manager.in_spaces()
+            && matches!(error, ChatError::Membership | ChatError::MissingRoom)
             && matches!(
                 action,
                 Manage::Moderate { .. } | Manage::Redact { .. } | Manage::Invite { .. }
@@ -677,6 +833,7 @@ impl Messenger {
             return;
         }
         self.error = None;
+        self.manager.extra_fields.clear();
         if self.manager.pending.take().is_none() {
             self.manager.pages.pop();
             if self.manager.pages.is_empty() {
@@ -686,23 +843,51 @@ impl Messenger {
                 }
             }
         }
+        self.trim_sheets();
         if let Some((scroll, i)) = self.manager.history.pop() {
             self.manager.scroll = scroll;
-            let focus = cx.focus_handle();
-            focus.focus(w, cx);
-            self.manager.restored_row = Some((i, focus));
+            if i == usize::MAX {
+                self.manager.restored_row = None;
+                self.drawer_focus.focus(w, cx);
+            } else {
+                let focus = cx.focus_handle();
+                focus.focus(w, cx);
+                self.manager.restored_row = Some((i, focus));
+            }
         } else if self.panel != Panel::Chats {
             self.drawer_focus.focus(w, cx);
             if self.panel == Panel::Manage {
                 self.manager.scroll = Default::default();
             }
         }
+        if let Some(id) = self
+            .manager
+            .pages
+            .last()
+            .and_then(|(_, p)| p.space.as_ref())
+            .map(|c| c.id.clone())
+        {
+            if self.manager.workspace.reload_on_back.remove(&id) {
+                self.manage(Manage::SpaceCard { id }, String::new(), w, cx);
+            } else {
+                self.load_space_cover(id, cx);
+            }
+        }
         cx.notify();
+    }
+
+    pub(super) fn info_depth(&self) -> usize {
+        if self.panel == Panel::Manage && self.chat_info_open() {
+            self.manager.pages.len()
+        } else {
+            0
+        }
     }
 
     pub(super) fn can_leave_room_info(&self) -> bool {
         self.panel == Panel::Manage
-            && matches!(self.manager.pages.last(), Some((Manage::Room { .. }, _)))
+            && self.chat_info_open()
+            && self.manager.contact_check.is_none()
             && self.manager.pending.is_none()
             && !self.group_editing()
             && !self.has_modal_overlay()
@@ -750,6 +935,9 @@ impl Messenger {
         ) {
             return tr::add_member();
         }
+        if self.manager.in_spaces() {
+            return tr::spaces();
+        }
         match self.manager.pages.last().map(|(route, _)| route) {
             Some(Manage::Home) => tr::organization(),
             Some(Manage::Room { .. }) => tr::chat_information(),
@@ -775,6 +963,21 @@ impl Messenger {
             }
         })
         .detach();
+        #[cfg(feature = "desktop-tests")]
+        if self.preview && self.manager.workspace.stage_two {
+            self.manager.contacts = Some(
+                [("lev", "Лев Зорин"), ("lisa", "Лиза Волкова")]
+                    .into_iter()
+                    .map(|(id, name)| element_native::InviteContact {
+                        id: format!("@{id}:example.org"),
+                        name: name.into(),
+                        room: "club".into(),
+                        recent: true,
+                    })
+                    .collect(),
+            );
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -799,6 +1002,8 @@ impl Messenger {
     }
 
     fn invite_panel(&self, id: &str, input: &Entity<InputState>, cx: &Context<Self>) -> Div {
+        use gpui_kit::component::Sizable;
+        let space = self.show_space_workspace();
         let value = input.read(cx).value();
         let query = value.trim();
         let valid = ruma::UserId::parse(query).is_ok();
@@ -828,87 +1033,206 @@ impl Messenger {
                         .child(query.to_owned()),
                 )
             })
-            .child(
-                Input::new(input)
-                    .disabled(self.busy)
-                    .aria_label(tr::find_a_member()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("invite-cancel")
-                            .label(tr::cancel())
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
-                    )
-                    .child(
-                        Button::new("invite-send")
-                            .primary()
-                            .label(tr::invite())
-                            .disabled(self.busy || !valid)
-                            .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
-                    ),
-            )
+            .child(if space {
+                div().rounded(px(12.)).bg(tone(0xffffff)).p_1().child(
+                    Input::new(input)
+                        .large()
+                        .appearance(false)
+                        .bordered(false)
+                        .disabled(self.busy)
+                        .aria_label(tr::find_a_member()),
+                )
+            } else {
+                div().child(
+                    Input::new(input)
+                        .disabled(self.busy)
+                        .aria_label(tr::find_a_member()),
+                )
+            })
+            .when(!space || !query.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("invite-cancel")
+                                .label(tr::cancel())
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|v, _, w, cx| v.management_back(w, cx))),
+                        )
+                        .child(
+                            Button::new("invite-send")
+                                .primary()
+                                .label(tr::invite())
+                                .disabled(self.busy || !valid)
+                                .on_click(cx.listener(|v, _, w, cx| v.apply_choice(w, cx))),
+                        ),
+                )
+            })
             .child(drawer::heading(if self.manager.contacts.is_none() {
                 tr::loading()
             } else if results.is_empty() {
                 tr::enter_a_full_matrix_id()
+            } else if space {
+                tr::spaces_contacts()
             } else if query.is_empty() {
                 tr::recent_contacts()
             } else {
                 tr::known_contacts()
             }))
-            .children(results.into_iter().map(|c| {
-                let id = c.id.clone();
-                let field = input.clone();
+            .child(
                 div()
-                    .id(format!("invite-{}", c.id))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(format!("{} {}", c.name, c.id))
-                    .tab_index(0)
-                    .cursor_pointer()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .hover(|d| d.bg(tone(0xeff4f9)))
-                    .focus_visible(|d| d.bg(tone(0xe6f2ff)))
-                    .when(c.id == query, |d| d.bg(tone(0xe6f2ff)))
-                    .child(self.member_photo(&c.room, &c.id, &c.name, 36., cx))
-                    .child(
+                    .flex_col()
+                    .when(space, |d| d.bg(tone(0xffffff)).rounded(px(14.)).py_1())
+                    .when(!space, |d| d.gap_2())
+                    .children(results.into_iter().map(|c| {
+                        let id = c.id.clone();
+                        let field = input.clone();
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .id(format!("invite-{}", c.id))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(format!("{} {}", c.name, c.id))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .hover(|d| d.bg(tone(0xeff4f9)))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)))
+                            .when(c.id == query, |d| d.bg(tone(0xe6f2ff)))
+                            .child(self.space_person(&c.room, &c.id, &c.name, 36., cx))
                             .child(
                                 div()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(c.name.clone()),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(c.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(tone(0x718196))
+                                            .child(id.clone()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(tone(0x718196))
-                                    .child(id.clone()),
-                            ),
+                            .when(space, |d| {
+                                d.child(div().text_color(tone(0x62758c)).child(if c.id == query {
+                                    "✓"
+                                } else {
+                                    "+"
+                                }))
+                            })
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                if !v.busy {
+                                    field.update(cx, |f, cx| {
+                                        f.set_value(id.clone(), w, cx);
+                                        f.focus(w, cx);
+                                    });
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+    }
+
+    fn choose_management(
+        &mut self,
+        i: usize,
+        mut item: Choice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use Manage::*;
+        if self.busy {
+            return;
+        }
+
+        if self.privacy.locked {
+            return;
+        }
+        self.manager.selected_row = Some(i);
+        if self.prepare_space_action(&mut item, w, cx) {
+            return;
+        }
+        self.manager.workspace.name_required = false;
+        self.manager.space_choice(&mut item, w, cx);
+        if matches!(item.action, Direct { .. })
+            || (item.prompt.is_none() && item.confirmation.is_none())
+        {
+            self.manage(item.action.clone(), String::new(), w, cx);
+        } else {
+            let field = item.prompt.clone().map(|hint| {
+                let input = cx.new(|cx| {
+                    InputState::new(w, cx).placeholder(
+                        if matches!(item.action, Manage::Invite { .. }) {
+                            tr::name_or_user_server().to_string()
+                        } else {
+                            hint
+                        },
                     )
-                    .on_click(cx.listener(move |v, _, w, cx| {
-                        if !v.busy {
-                            field.update(cx, |f, cx| {
-                                f.set_value(id.clone(), w, cx);
-                                f.focus(w, cx);
-                            });
-                            cx.notify();
+                });
+                input.update(cx, |field, cx| {
+                    if let Some((_, page)) = self.manager.pages.last() {
+                        match &item.action {
+                            Manage::EditSpace { name, .. } => field.set_value(name.clone(), w, cx),
+                            Manage::SpaceTopic { .. } => {
+                                if let Some(card) = &page.space {
+                                    field.set_value(card.topic.clone(), w, cx);
+                                }
+                            }
+                            Manage::Rename { .. } if page.space.is_some() => {
+                                field.set_value(page.title.clone(), w, cx)
+                            }
+                            Manage::SearchSpaces { query, .. } => {
+                                field.set_value(query.clone(), w, cx)
+                            }
+                            _ => {}
                         }
-                    }))
-            }))
+                    }
+                    if item.action == Manage::RenameProfile
+                        && let Some((_, page)) = self.manager.pages.last()
+                        && let Some(name) = page.rows.get(1)
+                        && name.label != tr::no_name_set()
+                    {
+                        field.set_value(name.label.clone(), w, cx);
+                    }
+                    field.focus(w, cx);
+                });
+                if item.confirmation.is_none() {
+                    cx.subscribe_in(&input, w, |view, src, event: &InputEvent, w, cx| {
+                        if matches!(
+                            event,
+                            InputEvent::PressEnter {
+                                shift: false,
+                                secondary: false
+                            }
+                        ) && view.manager.pending.as_ref().is_some_and(|(choice, i)| {
+                            choice.confirmation.is_none() && i.as_ref() == Some(src)
+                        }) {
+                            view.apply_choice(w, cx);
+                        }
+                    })
+                    .detach();
+                }
+                input
+            });
+            if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
+                self.load_invite_contacts(id.clone(), input.clone(), w, cx);
+            }
+            self.manager.push();
+            self.manager.pending = Some((item.clone(), field));
+            cx.notify();
+        }
     }
 
     fn apply_choice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -917,7 +1241,23 @@ impl Messenger {
                 .as_ref()
                 .map(|i| i.read(cx).value().to_string())
                 .unwrap_or_default();
-            if input.is_some() && text.trim().is_empty() {
+            if input.is_some()
+                && text.trim().is_empty()
+                && !matches!(
+                    item.action,
+                    Manage::SearchSpaces { .. } | Manage::SpaceTopic { .. }
+                )
+            {
+                if matches!(
+                    item.action,
+                    Manage::NewSpace { .. } | Manage::NewChat { .. }
+                ) && let Some(input) = input
+                {
+                    self.manager.workspace.name_required = true;
+                    self.manager.scroll.set_offset(Default::default());
+                    input.update(cx, |field, cx| field.focus(w, cx));
+                    cx.notify();
+                }
                 return;
             }
             let text = if matches!(item.action, Manage::Invite { .. }) {
@@ -925,7 +1265,12 @@ impl Messenger {
             } else {
                 text
             };
-            self.manage(item.action.clone(), text, w, cx);
+            self.manage(
+                self.manager.space_input(item.action.clone(), &text, cx),
+                text,
+                w,
+                cx,
+            );
         }
     }
 
@@ -983,7 +1328,7 @@ impl Messenger {
         }
         let (route, page) = self.manager.pages.last().unwrap();
         let room = match route {
-            Room { id } => self.rooms.iter().find(|room| room.id == *id),
+            Room { id } if page.space.is_none() => self.rooms.iter().find(|room| room.id == *id),
             _ => None,
         };
         let active = room.filter(|c| self.current.as_ref().is_some_and(|r| r.id == c.id));
@@ -1018,7 +1363,7 @@ impl Messenger {
                     skip = 1;
                     Some(self.member_photo(id, user, &title, 84., cx))
                 }
-                Room { id } => {
+                Room { id } if page.space.is_none() => {
                     subtitle = Some(id.clone());
                     skip = 1;
                     room.map(|c| {
@@ -1306,6 +1651,7 @@ impl Messenger {
                             .aria_label(item.prompt.clone().unwrap_or_default()),
                     )
                 })
+                .child(self.space_fields(&item.action, cx))
                 .child(
                     div()
                         .flex()
@@ -1324,7 +1670,9 @@ impl Messenger {
                                 .when(destructive, |b| b.danger())
                                 .when(!destructive, |b| b.primary())
                                 .label(match item.action {
-                                    RenameProfile => tr::save(),
+                                    NewSpace { .. } | NewChat { .. } => tr::create(),
+                                    SearchSpaces { .. } => tr::space_find(),
+                                    RenameProfile | SpaceTopic { .. } => tr::save(),
                                     Avatar => tr::choose_photo_dialog(),
                                     RemoveAvatar => tr::remove_photo(),
                                     _ => tr::confirm(),
@@ -1333,7 +1681,25 @@ impl Messenger {
                         ),
                 );
         }
+        let card = card.when(self.manager.invite_sent.is_some(), |d| {
+            d.child(
+                div()
+                    .text_sm()
+                    .text_color(tone(0x1d8a4e))
+                    .child(tr::invitation_sent()),
+            )
+        });
+        let card = card.when_some(page.space.as_ref(), |d, space| {
+            d.child(self.space_summary(space, cx))
+        });
         let mut rows: Vec<_> = page.rows.iter().enumerate().skip(skip).collect();
+        if page
+            .space
+            .as_ref()
+            .is_some_and(|card| card.is_space && card.membership == "join")
+        {
+            rows.sort_by_key(|(_, row)| spaces::section(&row.action).0);
+        }
         if room.is_some_and(|c| !c.direct && !c.space && !c.invited) {
             rows.retain(|(_, row)| !matches!(row.action, Rename { .. }));
         }
@@ -1349,6 +1715,7 @@ impl Messenger {
         let pill = |id: &'static str, icon: &'static [u8], label: &'static str| {
             div()
                 .id(id)
+                .test_support()
                 .role(Role::Button)
                 .aria_label(label)
                 .tab_index(0)
@@ -1372,96 +1739,145 @@ impl Messenger {
                 .child(
                     div()
                         .max_w_full()
-                        .truncate()
+                        .text_center()
                         .text_size(rems(11. / 13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tone(0x146fc8))
                         .child(label),
                 )
         };
-        let card = card.when_some(room.filter(|c| !c.invited), |d, chat| {
-            let muted = chat.alerts == element_native::Alerts::Silent;
-            let mute_id = chat.id.clone();
-            let settings_id = chat.id.clone();
-            let edit_chat = chat.clone();
-            let can_edit = self.can_edit_group(chat);
-            let show_media = active.is_some() && self.timeline.is_some();
-            d.child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        pill(
-                            "info-mute",
-                            if muted {
-                                include_bytes!("icons/bell.svg")
-                            } else {
-                                include_bytes!("icons/bell-off.svg")
-                            },
-                            if muted {
-                                tr::unmute()
-                            } else {
-                                tr::mute_chat_action()
-                            },
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            if v.busy {
-                                return;
-                            }
-                            let next = if muted {
-                                element_native::Alerts::Default
-                            } else {
-                                element_native::Alerts::Silent
-                            };
-                            if let Some(s) = v.session.clone() {
-                                let id = mute_id.clone();
-                                v.run(
-                                    w,
-                                    cx,
-                                    move || s.set_alerts(id, next),
-                                    |v, _, w, cx| v.refresh(w, cx),
-                                );
-                            }
-                        })),
-                    )
-                    .when(can_edit, |d| {
-                        d.child(
-                            pill("info-edit", include_bytes!("icons/pencil.svg"), tr::edit())
+        let card =
+            card.when_some(room.filter(|c| !c.invited), |d, chat| {
+                use element_native::Alerts;
+                let muted = chat.alerts == Alerts::Silent;
+                let value = match chat.alerts {
+                    Alerts::Default => tr::default(),
+                    Alerts::All => tr::all_messages(),
+                    Alerts::Mentions => tr::mentions_and_keywords(),
+                    Alerts::Silent => tr::off(),
+                };
+                let action = if muted {
+                    tr::unmute()
+                } else {
+                    tr::mute_chat_action()
+                };
+                let mute_id = chat.id.clone();
+                let settings_id = chat.id.clone();
+                let edit_chat = chat.clone();
+                let can_edit = self.can_edit_group(chat);
+                let show_media = active.is_some() && self.timeline.is_some();
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px_2()
+                        .pb_2()
+                        .child(
+                            div()
+                                .id("info-mute")
+                                .test_support()
+                                .role(Role::Button)
+                                .tab_index(0)
+                                .aria_label(format!(
+                                    "{} · {} · {}",
+                                    tr::notifications_title(),
+                                    value,
+                                    action
+                                ))
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_2()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(appearance::surface_border())
+                                .bg(tone(0xeff4f9))
+                                .px_3()
+                                .py_2()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(tone(0xe6f2ff)))
+                                .focus_visible(|d| d.border_color(tone(0x2484e8)))
+                                .child(svg().size(px(16.)).text_color(tone(0x146fc8)).data(
+                                    if muted {
+                                        include_bytes!("icons/bell-off.svg").as_slice()
+                                    } else {
+                                        include_bytes!("icons/bell.svg").as_slice()
+                                    },
+                                ))
+                                .child(tr::notifications_title())
+                                .child(div().flex_1().min_w_0())
+                                .child(div().text_sm().text_color(tone(0x146fc8)).child(value))
                                 .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.edit_group(edit_chat.clone(), w, cx);
+                                    if v.busy {
+                                        return;
+                                    }
+                                    let next = if muted {
+                                        element_native::Alerts::Default
+                                    } else {
+                                        element_native::Alerts::Silent
+                                    };
+                                    if let Some(s) = v.session.clone() {
+                                        let id = mute_id.clone();
+                                        v.run(
+                                            w,
+                                            cx,
+                                            move || s.set_alerts(id, next),
+                                            |v, _, w, cx| v.refresh(w, cx),
+                                        );
+                                    }
                                 })),
                         )
-                    })
-                    .when(show_media, |d| {
-                        d.child(
-                            pill(
-                                "room-media",
-                                include_bytes!("icons/layers.svg"),
-                                tr::media_and_files(),
-                            )
-                            .on_click(cx.listener(|v, _, w, cx| {
-                                if !v.busy {
-                                    v.close_drawer(w, cx);
-                                    v.show_media(w, cx);
-                                }
-                            })),
-                        )
-                    })
-                    .child(
-                        pill(
-                            "room-options",
-                            include_bytes!("icons/settings.svg"),
-                            tr::settings_title(),
-                        )
-                        .test_support()
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.open_room_settings(settings_id.clone(), w, cx)
-                        })),
-                    ),
-            )
-        });
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .when(can_edit, |d| {
+                                    d.child(
+                                        pill(
+                                            "info-edit",
+                                            include_bytes!("icons/pencil.svg"),
+                                            tr::edit(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |v, _, w, cx| {
+                                                v.edit_group(edit_chat.clone(), w, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(show_media, |d| {
+                                    d.child(
+                                        pill(
+                                            "room-media",
+                                            include_bytes!("icons/layers.svg"),
+                                            tr::media_and_files(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|v, _, w, cx| {
+                                                if !v.busy {
+                                                    v.show_media(w, cx);
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    pill(
+                                        "room-options",
+                                        include_bytes!("icons/settings.svg"),
+                                        tr::settings_title(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |v, _, w, cx| {
+                                            v.open_room_settings(settings_id.clone(), w, cx)
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            });
+        let mut last_section = None;
         card.child(div().children(rows.into_iter().map(|(i, row)| {
             if active.is_some() && matches!(row.action, Open { .. }) {
                 return div().into_any_element();
@@ -1485,7 +1901,16 @@ impl Messenger {
                 Report { .. } | ReportMessage { .. } | ReportUser { .. } => {
                     include_bytes!("icons/flag.svg")
                 }
-                Directory { .. } => include_bytes!("icons/globe.svg"),
+                SearchSpaces { .. } => include_bytes!("icons/search.svg"),
+                PublishSpace { .. } | Directory { .. } => include_bytes!("icons/globe.svg"),
+                NewSpace { .. }
+                | SpaceCard { .. }
+                | SpaceItem { is_space: true, .. }
+                | Subspaces { .. } => include_bytes!("icons/layers.svg"),
+                NewChat { .. } | SpaceItem { .. } => include_bytes!("icons/message-circle.svg"),
+                PreviewSpace { .. } | Link { .. } | RetryLink { .. } => {
+                    include_bytes!("icons/link.svg")
+                }
                 Integrations { .. } | External { .. } => include_bytes!("icons/link.svg"),
                 Tag { .. } | Spaces | Children { .. } => include_bytes!("icons/layers.svg"),
                 Direct { .. } | Open { .. } | Room { .. } => {
@@ -1615,7 +2040,7 @@ impl Messenger {
                     ),
                 )
             };
-            button
+            let button = button
                 .when_some(
                     self.manager
                         .restored_row
@@ -1625,69 +2050,22 @@ impl Messenger {
                 )
                 .test_support()
                 .on_click(cx.listener(move |v, _, w, cx| {
-                    if v.busy {
-                        return;
-                    }
-                    v.manager.selected_row = Some(i);
-                    if matches!(item.action, Direct { .. })
-                        || (item.prompt.is_none() && item.confirmation.is_none())
-                    {
-                        v.manage(item.action.clone(), String::new(), w, cx);
-                    } else {
-                        let field = item.prompt.clone().map(|hint| {
-                            let input = cx.new(|cx| {
-                                InputState::new(w, cx).placeholder(
-                                    if matches!(item.action, Manage::Invite { .. }) {
-                                        tr::name_or_user_server().to_string()
-                                    } else {
-                                        hint
-                                    },
-                                )
-                            });
-                            input.update(cx, |field, cx| {
-                                if item.action == Manage::RenameProfile
-                                    && let Some((_, page)) = v.manager.pages.last()
-                                    && let Some(name) = page.rows.get(1)
-                                    && name.label != tr::no_name_set()
-                                {
-                                    field.set_value(name.label.clone(), w, cx);
-                                }
-                                field.focus(w, cx);
-                            });
-                            if item.confirmation.is_none() {
-                                cx.subscribe_in(
-                                    &input,
-                                    w,
-                                    |view, src, event: &InputEvent, w, cx| {
-                                        if matches!(
-                                            event,
-                                            InputEvent::PressEnter {
-                                                shift: false,
-                                                secondary: false
-                                            }
-                                        ) && view
-                                            .manager
-                                            .pending
-                                            .as_ref()
-                                            .is_some_and(|(_, i)| i.as_ref() == Some(src))
-                                        {
-                                            view.apply_choice(w, cx);
-                                        }
-                                    },
-                                )
-                                .detach();
-                            }
-                            input
-                        });
-                        if let (Manage::Invite { id }, Some(input)) = (&item.action, &field) {
-                            v.load_invite_contacts(id.clone(), input.clone(), w, cx);
-                        }
-                        v.manager.push();
-                        v.manager.pending = Some((item.clone(), field));
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
+                    v.choose_management(i, item.clone(), w, cx);
+                }));
+            if page
+                .space
+                .as_ref()
+                .is_some_and(|c| c.is_space && c.membership == "join")
+            {
+                let (key, heading) = spaces::section(&row.action);
+                if last_section.replace(key) != Some(key) {
+                    return div()
+                        .child(drawer::heading(heading))
+                        .child(button)
+                        .into_any_element();
+                }
+            }
+            button.into_any_element()
         })))
     }
 }
@@ -1727,6 +2105,7 @@ mod tests {
                 v.manager.pages.push((
                     Manage::Room { id: id.clone() },
                     Management {
+                        space: None,
                         title: "Room".into(),
                         rows: vec![],
                     },
@@ -1781,6 +2160,7 @@ mod tests {
                 v.manager.pages.push((
                     action,
                     Management {
+                        space: None,
                         title: "Person".into(),
                         rows: vec![],
                     },
@@ -1811,6 +2191,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Members { id: id.clone() },
                 Management {
+                    space: None,
                     title: "Test".into(),
                     rows: vec![Choice {
                         member: None,
@@ -1876,6 +2257,7 @@ mod tests {
                     id: room.id.clone(),
                 },
                 Management {
+                    space: None,
                     title: room.title.clone(),
                     rows: vec![],
                 },
@@ -2003,6 +2385,7 @@ mod tests {
                     user: "@bob:test".into(),
                 },
                 Management {
+                    space: None,
                     title: "Message".into(),
                     rows: vec![choice.clone()],
                 },
@@ -2036,14 +2419,19 @@ mod tests {
                     user: "@alex:bridge.test".into(),
                 },
                 Management {
+                    space: None,
                     title: "Message".into(),
                     rows: vec![],
                 },
             ));
             v
         });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1040.), gpui_kit::px(740.)));
         cx.update(|w, cx| {
             w.render_frame(cx);
+            assert!(
+                w.find("info-panel").bounds().left() >= w.find("sidebar-header").bounds().right()
+            );
             w.click("copy-matrix-id", cx);
             assert_eq!(
                 cx.read_from_clipboard()
@@ -2082,6 +2470,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Member { id: group.id, user },
                 Management {
+                    space: None,
                     title: "Alex".into(),
                     rows: vec![info, direct],
                 },
@@ -2124,6 +2513,7 @@ mod tests {
                     user: user.clone(),
                 },
                 Management {
+                    space: None,
                     title: "Alice".into(),
                     rows: vec![],
                 },
@@ -2146,6 +2536,80 @@ mod tests {
     }
 
     #[test]
+    fn gallery_keeps_the_profile_and_excludes_composer_actions() {
+        use gpui_kit::{TestAppContext, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let room = crate::view::tests::room();
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    space: None,
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.current = Some(room);
+            v.show_media(w, cx);
+            v
+        });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("latest-media").is_some());
+            assert!(w.try_find("location").is_none());
+            assert!(w.try_find("sidebar-header").is_some());
+            w.press("escape", cx);
+            assert!(view.read(cx).media.is_none());
+            assert_eq!(view.read(cx).info_depth(), 1);
+        });
+    }
+
+    #[test]
+    fn compact_profile_fills_window_and_gives_alerts_a_separate_row() {
+        use gpui_kit::{TestAppContext, px, size, test::TestWindowExt};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            let room = crate::view::tests::room();
+            v.panel = Panel::Manage;
+            v.manager.pages.push((
+                Manage::Room {
+                    id: room.id.clone(),
+                },
+                Management {
+                    space: None,
+                    title: room.title.clone(),
+                    rows: vec![],
+                },
+            ));
+            v.current = Some(room.clone());
+            v.rooms.push(room);
+            v
+        });
+        for width in [420., 1040., 1440.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let panel = w.find("info-panel").bounds();
+                if width == 420. {
+                    assert_eq!(panel.size.width, px(width));
+                }
+                let mute = w.find("info-mute").bounds();
+                assert!(mute.size.width >= panel.size.width - px(64.));
+                assert!(mute.bottom() <= w.find("room-options").bounds().top());
+            });
+        }
+    }
+
+    #[test]
     fn search_stays_in_the_header_and_preserves_the_draft() {
         use gpui_kit::{TestAppContext, test::TestWindowExt};
         let mut app = TestAppContext::single();
@@ -2162,6 +2626,7 @@ mod tests {
                     id: room.id.clone(),
                 },
                 Management {
+                    space: None,
                     title: room.title.clone(),
                     rows: vec![],
                 },
@@ -2197,6 +2662,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Profile,
                 Management {
+                    space: None,
                     title: "Profile".into(),
                     rows: vec![],
                 },
@@ -2214,6 +2680,7 @@ mod tests {
                 v.manager.pages.push((
                     Manage::Home,
                     Management {
+                        space: None,
                         title: "Home".into(),
                         rows: vec![],
                     },
@@ -2236,6 +2703,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Home,
                 Management {
+                    space: None,
                     title: "Организация".into(),
                     rows: vec![],
                 },
@@ -2266,6 +2734,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Home,
                 Management {
+                    space: None,
                     title: "Room".into(),
                     rows: vec![],
                 },
@@ -2307,6 +2776,7 @@ mod tests {
             v.manager.pages.push((
                 Manage::Home,
                 Management {
+                    space: None,
                     title: "Private".into(),
                     rows: vec![],
                 },

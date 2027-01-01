@@ -290,6 +290,7 @@ pub(crate) mod tests {
                 let mut history = page(0..3, false);
                 history.posts[0].body = "Первое".into();
                 history.posts[2].body = "Последнее".into();
+                history.posts[2].mine = true;
                 view.show(history);
                 view
             }))
@@ -297,12 +298,18 @@ pub(crate) mod tests {
         cx.update(|w, cx| {
             let view = scene.read(cx).0.clone();
             w.render_frame(cx);
+            let size = w.find(("bubble", 0usize)).bounds().size;
             w.right_click(("bubble", 2usize), cx);
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
             w.click(("select", 2usize), cx);
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
+            assert_eq!(
+                w.find(("message-menu", 0usize)).bounds().left(),
+                w.find(("message-menu", 2usize)).bounds().left()
+            );
+            assert_eq!(size, w.find(("bubble", 0usize)).bounds().size);
             w.click(("message-menu", 0usize), cx);
             view.update(cx, |v, cx| {
                 assert_eq!(v.selected_posts.len(), 2);
@@ -341,11 +348,16 @@ pub(crate) mod tests {
         });
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
+                v.toggle_post("$1", w, cx);
+                assert_eq!(v.deletable_selection().count(), 0);
+                v.end_selection(w, cx);
                 v.toggle_post("$0", w, cx);
+                assert_eq!(v.deletable_selection().count(), 1);
                 assert_eq!(v.last_selected.as_deref(), Some("$0"));
                 // Shift-select forward across an undecrypted message skips undecrypted.
                 v.toggle_post_with_range("$3", true, w, cx);
                 assert_eq!(v.selected_posts.len(), 3);
+                assert_eq!(v.deletable_selection().count(), 2);
                 assert!(v.selected_posts.contains("$0"));
                 assert!(v.selected_posts.contains("$1"));
                 assert!(!v.selected_posts.contains("$2"));
@@ -637,7 +649,13 @@ pub(crate) mod tests {
             scene.update(cx, |_, cx| cx.notify());
             w.render_frame(cx);
             assert!(w.try_find(("quick-reply", 1usize)).is_none());
-            assert_eq!(reply_button, w.find(("message-menu", 1usize)).bounds());
+            let selector = w.find(("message-menu", 1usize)).bounds();
+            assert_eq!(reply_button.size, selector.size);
+            assert_eq!(selector.left(), px(10.));
+            assert_eq!(
+                selector.left(),
+                w.find(("message-menu", 0usize)).bounds().left()
+            );
             assert_eq!(before, w.find(("bubble", 1usize)).bounds());
         });
     }
@@ -777,16 +795,50 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_a_room_never_leaves_an_empty_loading_frame() {
+    fn recent_history_is_scoped_to_the_room_and_account() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, _) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            let mut a = crate::view::tests::room();
+            a.id = "a".into();
+            let mut b = a.clone();
+            b.id = "b".into();
+            v.current = Some(a.clone());
+            v.show(page(1..3, true));
+            v.switch_history("b", true);
+            assert!(v.posts.is_empty());
+            v.current = Some(b);
+            v.show(page(10..11, false));
+            v.switch_history("a", true);
+            assert_eq!(v.posts[0].id, "$1");
+            assert_eq!(v.scroll.item_count(), 3);
+            v.current = Some(a);
+            v.account_epoch += 1;
+            v.switch_history("b", true);
+            assert!(v.posts.is_empty());
+            v
+        });
+    }
+
+    #[test]
+    fn history_placeholder_waits_for_slow_loads_without_moving_the_timeline() {
         let mut app = TestAppContext::single();
         app.update(gpui_kit::init);
         let (view, cx) = app.add_window_view(|w, cx| {
             let mut v = Messenger::new(w, cx);
             v.preview = true;
             v.current = Some(crate::view::tests::room());
-            v.loading_history = true;
+            v.begin_history(cx);
             v
         });
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("history-placeholder").is_none());
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(110));
+        cx.run_until_parked();
         cx.update(|w, cx| {
             w.render_frame(cx);
             let bounds = w.find("timeline").bounds();
@@ -800,6 +852,33 @@ pub(crate) mod tests {
             assert!(w.try_find("history-placeholder").is_none());
             assert!(w.try_find(("bubble", 0usize)).is_some());
         });
+    }
+
+    #[test]
+    fn outgoing_keeps_its_destination_between_queue_and_sync() {
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.current = Some(crate::view::tests::room());
+            v.show(page(0..2, false));
+            let room = v.current.as_ref().unwrap().id.clone();
+            v.local_echo(&room, "txn".into(), "same".into(), None);
+            v.motion.outgoing = Some(crate::motion::Outgoing::new(
+                "txn".into(),
+                "same".into(),
+                Default::default(),
+            ));
+            v.show(page(0..2, false));
+            assert_eq!(v.pending.len(), 1);
+            v.motion.outgoing.as_mut().unwrap().id = "$2".into();
+            let mut next = page(0..3, false);
+            next.posts[2].mine = true;
+            v.show(next);
+            assert!(v.pending.is_empty());
+            v
+        });
+        cx.update(|_, _| ());
     }
 
     #[test]

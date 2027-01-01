@@ -26,6 +26,10 @@ struct ChatPicker {
         return contacts.sorted { rank($0) > rank($1) }
     }
 
+    static func canNavigate(from session: Session, current: Session?, active: Bool, locked: Bool) -> Bool {
+        current === session && active && !locked
+    }
+
     static func requiresJoin(_ text: String) -> Bool {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.hasPrefix("#") || value.hasPrefix("!")
@@ -52,6 +56,7 @@ struct StartChat: View {
     let rooms: [Chat]
     let online: Bool
     let revision: Int
+    var preview: ((Manage) -> Void)?
     let completed: (String?, String?, [Chat]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var group = false
@@ -91,8 +96,13 @@ struct StartChat: View {
                     }
                     if group || joining || !address.isEmpty {
                         Button(group ? String(localized: "Создать") : String(localized: "Открыть или вступить")) {
-                            if !group && ChatPicker.requiresJoin(address) { confirmJoin = true }
-                            else { start() }
+                            let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !group, let preview, let action = previewLink(link: input) {
+                                preview(action)
+                            } else if !group && ChatPicker.requiresJoin(input) {
+                                if let preview { preview(.previewSpace(address: input, via: [])) }
+                                else { confirmJoin = true }
+                            } else { start() }
                         }.primaryRow().disabled((group ? title : address).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if !group && !joining {

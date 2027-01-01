@@ -1303,6 +1303,25 @@ impl Messenger {
                             )),
                         ),
                     )
+                    .child(
+                        div().px_2().py_1().child(
+                            Button::new("all-spaces")
+                                .ghost()
+                                .label(tr::spaces())
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    if v.space_return.is_some() {
+                                        v.return_to_space(w, cx);
+                                    } else {
+                                        v.manage(
+                                            element_native::Manage::Spaces,
+                                            String::new(),
+                                            w,
+                                            cx,
+                                        )
+                                    }
+                                })),
+                        ),
+                    )
                     .when_some(empty, |d, message| {
                         d.child(
                             div()
@@ -2170,7 +2189,7 @@ impl Messenger {
                 .py_2()
                 .flex()
                 .justify_center()
-                .child(if self.loading_older || self.loading_history {
+                .child(if self.loading_older {
                     div()
                         .py_1()
                         .text_xs()
@@ -2351,22 +2370,27 @@ impl Messenger {
             .px(px(10.))
             .pt(px(if continued { 3. } else { 5. }))
             .when(post.mine, |d| d.flex_row_reverse())
-            .when(group.is_some() && continues_next, |d| {
-                d.child(div().flex_none().w(px(30.)))
-            })
-            .when_some(group.filter(|_| !continues_next), |d, chat| {
-                let name = self.sender_name(&post.sender);
-                d.child(
-                    div().flex_none().w(px(30.)).child(
-                        self.member_photo(&chat.id, &post.sender, &name, 30., cx)
-                            .id(("author-avatar", index))
-                            .cursor_pointer()
-                            .role(Role::Button)
-                            .aria_label(name)
-                            .on_click(cx.listener(profile.clone())),
-                    ),
-                )
-            })
+            .relative()
+            .when(
+                (selecting && !post.mine) || (group.is_some() && continues_next),
+                |d| d.child(div().flex_none().w(px(30.))),
+            )
+            .when_some(
+                group.filter(|_| !selecting && !continues_next),
+                |d, chat| {
+                    let name = self.sender_name(&post.sender);
+                    d.child(
+                        div().flex_none().w(px(30.)).child(
+                            self.member_photo(&chat.id, &post.sender, &name, 30., cx)
+                                .id(("author-avatar", index))
+                                .cursor_pointer()
+                                .role(Role::Button)
+                                .aria_label(name)
+                                .on_click(cx.listener(profile.clone())),
+                        ),
+                    )
+                },
+            )
             .child(
                 self.bubble(post.mine, selected, found, !continues_next)
                     .when_some(
@@ -2778,67 +2802,106 @@ impl Messenger {
                         }
                     }),
             )
-            .child({
-                let id = post.id.clone();
-                let toggle = selecting && !post.undecrypted;
-                let button = |name: &'static str, label: &'static str, icon: &'static [u8]| {
-                    div()
-                        .id((name, i))
-                        .test_support()
-                        .tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .cursor_pointer()
-                        .rounded_full()
-                        .flex_none()
-                        .size(px(30.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .self_center()
-                        .bg(tone(0xffffff))
-                        .shadow_sm()
-                        .opacity(if toggle { 1. } else { hover })
-                        .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                        .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
-                        .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
-                };
-                let (label, icon): (_, &[u8]) = if selected {
-                    (tr::deselect(), include_bytes!("icons/circle-check.svg"))
-                } else if toggle {
-                    (tr::select(), include_bytes!("icons/circle.svg"))
+            .when(selecting, |d| {
+                // Trade the quick-action space for a gutter in direct chats.
+                let spare = if group.is_none() && !post.mine {
+                    26.
                 } else {
-                    (tr::message_actions(), include_bytes!("icons/ellipsis.svg"))
+                    64.
                 };
-                let quick_reply = self.can_reply() && !post.undecrypted;
-                div()
-                    .flex()
-                    .flex_none()
-                    .self_center()
-                    // Keep the 30 pt hit targets from stretching small single-line messages.
-                    .h(px(24.))
-                    .gap_1()
-                    .when(quick_reply, |d| {
-                        let reply = id.clone();
+                d.child(div().flex_none().w(px(spare)))
+                    .when(!post.undecrypted, |d| {
+                        let id = post.id.clone();
+                        let (label, icon): (_, &[u8]) = if selected {
+                            (tr::deselect(), include_bytes!("icons/circle-check.svg"))
+                        } else {
+                            (tr::select(), include_bytes!("icons/circle.svg"))
+                        };
                         d.child(
-                            button(
-                                "quick-reply",
-                                tr::reply(),
-                                include_bytes!("icons/reply.svg"),
-                            )
-                            .on_click(cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx))),
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    tool(("message-menu", i), icon, label)
+                                        .size(px(30.))
+                                        .rounded_full()
+                                        .bg(tone(0xffffff))
+                                        .on_click(cx.listener(move |v, e: &ClickEvent, w, cx| {
+                                            v.toggle_post_with_range(
+                                                &id,
+                                                e.modifiers().shift,
+                                                w,
+                                                cx,
+                                            )
+                                        })),
+                                ),
                         )
                     })
-                    .child(button("message-menu", label, icon).on_click(cx.listener(
-                        move |v, e: &ClickEvent, w, cx| {
-                            if toggle {
-                                v.toggle_post_with_range(&id, e.modifiers().shift, w, cx)
-                            } else {
-                                v.open_message_menu(&id, e.position(), w, cx)
-                            }
-                        },
-                    )))
-                    .when(!quick_reply, |d| d.child(div().size(px(30.))))
+            })
+            .when(!selecting, |d| {
+                d.child({
+                    let id = post.id.clone();
+                    let button = |name: &'static str, label: &'static str, icon: &'static [u8]| {
+                        div()
+                            .id((name, i))
+                            .test_support()
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .rounded_full()
+                            .flex_none()
+                            .size(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .self_center()
+                            .bg(tone(0xffffff))
+                            .shadow_sm()
+                            .opacity(hover)
+                            .hover(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                            .focus_visible(|d| d.bg(tone(0xe6f2ff)).opacity(1.))
+                            .child(svg().data(icon).size(px(18.)).text_color(tone(0x2479b3)))
+                    };
+                    let quick_reply = self.can_reply() && !post.undecrypted;
+                    div()
+                        .flex()
+                        .flex_none()
+                        .self_center()
+                        // Keep the 30 pt hit targets from stretching small single-line messages.
+                        .h(px(24.))
+                        .gap_1()
+                        .when(quick_reply, |d| {
+                            let reply = id.clone();
+                            d.child(
+                                button(
+                                    "quick-reply",
+                                    tr::reply(),
+                                    include_bytes!("icons/reply.svg"),
+                                )
+                                .on_click(
+                                    cx.listener(move |v, _, w, cx| v.reply_to(&reply, w, cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            button(
+                                "message-menu",
+                                tr::message_actions(),
+                                include_bytes!("icons/ellipsis.svg"),
+                            )
+                            .on_click(cx.listener(
+                                move |v, e: &ClickEvent, w, cx| {
+                                    v.open_message_menu(&id, e.position(), w, cx)
+                                },
+                            )),
+                        )
+                        .when(!quick_reply, |d| d.child(div().size(px(30.))))
+                })
             });
         let row = header.child(bubble).when(
             post.mine && matches!(readers, Readers::Below | Readers::Boundary),
@@ -2854,6 +2917,14 @@ impl Messenger {
         } else {
             row.into_any_element()
         }
+    }
+
+    pub(super) fn cancel_download(&self, cx: &Context<Self>) -> Option<Button> {
+        self.transfer.clone().map(|request| {
+            Button::new("cancel-download")
+                .label(tr::cancel_download())
+                .on_click(cx.listener(move |_, _, _, _| request.cancel()))
+        })
     }
 
     fn conversation(
@@ -2878,6 +2949,7 @@ impl Messenger {
                 )
             }))
             .child(self.chat_header(chat, viewport.width, lights, cx))
+            .children(self.cancel_download(cx))
             .children(banner)
             .children(self.voice_bar(cx))
             .child(self.pin_panel(cx))
@@ -2890,7 +2962,10 @@ impl Messenger {
                     .map(|d| {
                         if self.archive.is_some() {
                             d.child(self.archive_view(cx))
-                        } else if self.loading_history && self.posts.is_empty() {
+                        } else if self.loading_history
+                            && self.posts.is_empty()
+                            && self.history_delay.is_none()
+                        {
                             d.child(
                                 div()
                                     .id("history-placeholder")
@@ -2921,6 +2996,28 @@ impl Messenger {
                             d.child(self.timeline_list(viewport, cx))
                         }
                     }),
+            )
+            .when(
+                self.space_return
+                    .as_ref()
+                    .is_some_and(|m| m.refresh_parent.is_some())
+                    && self.posts.is_empty()
+                    && self.pending.is_empty()
+                    && !self.loading_history,
+                |d| {
+                    d.child(
+                        div().flex().justify_center().pb_6().child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_full()
+                                .bg(rgba(0x38585aaf))
+                                .text_color(rgb(0xffffff))
+                                .text_sm()
+                                .child(tr::spaces_created_chat()),
+                        ),
+                    )
+                },
             )
             .when_some(
                 self.reaction_target
@@ -3404,8 +3501,18 @@ impl Render for Messenger {
                 | Panel::Backup
         ) || (self.in_settings && matches!(self.panel, Panel::Logout | Panel::Forget));
         self.update_motion(drawer, window, cx);
+        let gallery = self
+            .media
+            .as_ref()
+            .is_some_and(|p| p.gallery && p.image.is_none());
+        let depth = self.info_depth()
+            + usize::from(compact && !list_only)
+            + usize::from(self.media.as_ref().is_some_and(|p| p.gallery));
+        self.navigation
+            .update(depth, self.appearance.motion, window, cx);
         let root = self
             .format_actions(div(), window, cx)
+            .on_scroll(cx.listener(Self::back_gesture))
             .on_action(cx.listener(Self::toolbar_action))
             .on_action(cx.listener(Self::pick_preference))
             .on_action(cx.listener(Self::room_menu_action))
@@ -3427,14 +3534,11 @@ impl Render for Messenger {
         let error = self.error_banner().filter(|_| show_errors);
         let draft_warning = self.draft_warning(cx).filter(|_| show_errors);
         let windowed = cfg!(target_os = "macos") && !window.is_fullscreen() && !self.in_settings;
-        // These screens can put controls or banners above the normal chat header.
+        // Reserve a separate drag area only when a banner precedes the header.
         let separate = windowed
-            && ((self.media.is_some() && !self.inline_recording())
-                || compact && self.thread.is_some()
-                || notice.is_some()
+            && (notice.is_some()
                 || error.is_some()
                 || draft_warning.is_some()
-                || self.transfer.is_some()
                 || matches!(
                     self.connection,
                     Some(Connection::Expired | Connection::Offline)
@@ -3538,13 +3642,6 @@ impl Render for Messenger {
             )
             .children(error)
             .children(draft_warning)
-            .when_some(self.transfer.clone(), |d, request| {
-                d.child(
-                    Button::new("cancel-download")
-                        .label(crate::tr::cancel_download())
-                        .on_click(cx.listener(move |_, _, _, _| request.cancel())),
-                )
-            })
             .when(
                 self.busy && !restoring && (self.current.is_none() || self.panel != Panel::Chats),
                 |d| {
@@ -3559,6 +3656,11 @@ impl Render for Messenger {
                     )
                 },
             );
+        if self.show_space_workspace() && !restoring && self.media.is_none() {
+            return root
+                .child(self.space_workspace(window, cx))
+                .children(self.profile_picker(cx));
+        }
         if self.in_settings && drawer {
             return root.child(self.drawer(true, false, window, cx));
         }
@@ -3571,8 +3673,40 @@ impl Render for Messenger {
         if let Some(panel) = &self.media
             && !self.inline_recording()
         {
+            let media = self.media_view(
+                panel,
+                window.is_fullscreen(),
+                lights && (compact || !gallery),
+                cx,
+            );
+            if gallery {
+                let width = f32::from(window.viewport_size().width);
+                let sidebar = if compact {
+                    0.
+                } else {
+                    self.appearance.sidebar_width(width)
+                };
+                return root.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .when(!compact, |d| d.child(self.sidebar(px(sidebar), lights, cx)))
+                        .child(
+                            div().flex().flex_1().min_w_0().overflow_hidden().child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .relative()
+                                    .left(px(self.navigation.offset * (width - sidebar)))
+                                    .child(media),
+                            ),
+                        ),
+                );
+            }
             return root
-                .child(self.media_view(panel, window.is_fullscreen(), cx))
+                .child(media)
                 .children(self.format_toolbar(window, cx))
                 .children(self.link_dialog(cx));
         }
@@ -3581,6 +3715,11 @@ impl Render for Messenger {
         let docked = self.panel == Panel::Manage
             && self.chat_info_open()
             && width >= sidebar + drawer::WIDTH + 434.;
+        let navigation = if drawer || !compact {
+            0.
+        } else {
+            self.navigation.offset
+        };
         let forwarding = self.forward.as_ref().filter(|_| self.panel == Panel::Chats);
         let signed_out = self.session.is_none();
         #[cfg(feature = "desktop-tests")]
@@ -3655,20 +3794,60 @@ impl Render for Messenger {
                     }))
                 })
                 .child(self.appearance.wallpaper(window.viewport_size()))
-                .when(!compact || list_only, |d| {
-                    d.child(self.sidebar(px(if compact { width } else { sidebar }), lights, cx))
+                .overflow_hidden()
+                .when(!compact || list_only || navigation > 0., |d| {
+                    let list = if !compact
+                        && self.space_return.as_ref().is_some_and(|m| !m.chats_only)
+                        && !drawer
+                    {
+                        self.space_sidebar(true, false, cx).into_any_element()
+                    } else {
+                        self.sidebar(px(if compact { width } else { sidebar }), lights, cx)
+                            .into_any_element()
+                    };
+                    if compact && !list_only {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .left(px(-0.16 * width * (1. - navigation)))
+                                .child(list),
+                        )
+                    } else if compact && navigation < 0. {
+                        d.child(
+                            div()
+                                .flex()
+                                .relative()
+                                .left(px(width * navigation))
+                                .child(list),
+                        )
+                    } else {
+                        d.child(list)
+                    }
                 })
                 .when(!list_only, |d| match &self.current {
                     Some(_) if self.thread.is_some() => {
                         d.child(self.discussion(lights && compact, cx))
                     }
-                    Some(chat) => d.child(self.conversation(
-                        chat,
-                        window.viewport_size(),
-                        lights && compact,
-                        banner,
-                        cx,
-                    )),
+                    Some(chat) => d.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .relative()
+                            .left(px(navigation * width))
+                            .when(compact && navigation > 0., |d| {
+                                d.bg(tone(0xf5f5f7)).occlude()
+                            })
+                            .child(self.conversation(
+                                chat,
+                                window.viewport_size(),
+                                lights && compact,
+                                banner,
+                                cx,
+                            )),
+                    ),
                     None => d.child(
                         div()
                             .flex_1()
@@ -3865,6 +4044,56 @@ pub(crate) mod tests {
                     );
                     assert!(bounds.size.width >= px(35.) && bounds.size.height >= px(35.));
                 }
+            });
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn media_keeps_the_chat_header_and_window_controls_in_place() {
+        use gpui_kit::{px, size};
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (v, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.appearance.motion = crate::motion::Mode::Off;
+            v.current = Some(room());
+            v
+        });
+        for width in [1232., 760., 420.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                let header = w.find("chat-header").bounds();
+                let folders = w.try_find("folders").map(|f| f.bounds());
+                v.update(cx, |v, cx| {
+                    v.show_media(w, cx);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(folders, w.try_find("folders").map(|f| f.bounds()));
+                assert_eq!(w.find("media-header").bounds(), header);
+                if width < 760. {
+                    assert!(w.find("close-media").bounds().left() >= px(84.));
+                }
+                v.update(cx, |v, cx| {
+                    v.transfer = Some(element_native::Transfer::new());
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find("media-header").bounds(), header);
+                assert!(w.find("cancel-download").bounds().top() >= header.bottom());
+                v.update(cx, |v, _| v.transfer = None);
+                w.press("escape", cx);
+                v.update(cx, |v, cx| {
+                    v.show_location(w, cx);
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                assert_eq!(w.find("media-header").bounds().top(), header.top());
+                assert!(w.find("close-media").bounds().left() >= px(84.));
+                w.press("escape", cx);
             });
         }
     }

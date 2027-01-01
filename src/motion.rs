@@ -215,6 +215,7 @@ pub(super) struct Outgoing {
     pub text: SharedString,
     pub source: Bounds<Pixels>,
     pub target: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub bridging: bool,
     start: Instant,
     pub rise: f32,
     pub narrow: f32,
@@ -227,6 +228,7 @@ impl Outgoing {
             text: text.into(),
             source,
             target: Default::default(),
+            bridging: false,
             start: Instant::now(),
             rise: 0.,
             narrow: 0.,
@@ -256,6 +258,150 @@ impl Outgoing {
                 .absolute()
                 .inset_0(),
         )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Navigation {
+    depth: Option<usize>,
+    compact: bool,
+    gesture: Option<(f32, f32)>,
+    dragging: bool,
+    from: f32,
+    start: Option<Instant>,
+    pub offset: f32,
+}
+
+impl Navigation {
+    fn scroll(&mut self, phase: TouchPhase, x: f32, y: f32, width: f32) -> bool {
+        if phase == TouchPhase::Started {
+            self.gesture = Some((0., 0.));
+            self.dragging = false;
+        }
+        let Some((dx, dy)) = &mut self.gesture else {
+            return false;
+        };
+        *dx += x;
+        *dy += y;
+        if !self.dragging && (*dx < -8. || (dy.abs() >= 8. && *dx < dy.abs() * 1.5)) {
+            self.gesture = None;
+            return false;
+        }
+        self.dragging |= *dx >= 8. && *dx > dy.abs() * 1.5;
+        if self.dragging {
+            self.offset = (*dx / width).clamp(0., 1.);
+            self.start = None;
+        }
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.gesture = None;
+            if std::mem::take(&mut self.dragging) {
+                self.from = self.offset;
+                self.start = Some(Instant::now());
+                return phase == TouchPhase::Ended && self.offset >= 0.35;
+            }
+        }
+        false
+    }
+
+    pub fn update(&mut self, depth: usize, mode: Mode, w: &mut Window, cx: &App) {
+        let compact = w.viewport_size().width < px(view::COMPACT_WIDTH);
+        if self.compact != compact {
+            *self = Self {
+                compact,
+                ..Default::default()
+            };
+        }
+        let old = self.depth.replace(depth).unwrap_or(depth);
+        if old != depth {
+            self.gesture = None;
+            self.dragging = false;
+            self.from = if depth > old {
+                1.
+            } else {
+                -0.16 * (1. - self.offset)
+            };
+            self.start = Some(Instant::now());
+        }
+        let ms = mode.duration(if self.from < 0. { 165 } else { 200 }, cx.reduce_motion());
+        if ms == 0 || !w.is_visible() {
+            self.start = None;
+            self.offset = 0.;
+        } else if let Some(start) = self.start {
+            let t = (start.elapsed().as_secs_f32() * 1000. / ms as f32).min(1.);
+            self.offset = self.from * (1. - t).powi(3);
+            if t < 1. {
+                w.request_animation_frame()
+            } else {
+                self.start = None
+            }
+        }
+    }
+}
+
+impl Messenger {
+    pub(super) fn back_gesture(&mut self, e: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let ScrollDelta::Pixels(delta) = e.delta else {
+            return;
+        };
+        let width = f32::from(w.viewport_size().width);
+        let compact = width < view::COMPACT_WIDTH;
+        let info = self.can_leave_room_info();
+        let gallery = self
+            .media
+            .as_ref()
+            .is_some_and(|p| p.gallery && p.image.is_none());
+        if self.busy
+            || self.action_menu.is_some()
+            || self.room_menu.is_some()
+            || self.in_settings
+            || self.privacy.locked
+            || (self.has_modal_overlay() && !gallery)
+            || !(info
+                || gallery
+                || compact
+                    && self.panel == Panel::Chats
+                    && self.current.is_some()
+                    && !self.rooms_only
+                    && self.thread.is_none()
+                    && self.query.is_none()
+                    && self.archive.is_none()
+                    && self.pending_delete.is_none()
+                    && self.reaction_target.is_none()
+                    && !self.emoji_picker
+                    && self.poll_draft.is_none()
+                    && self.selected_posts.is_empty()
+                    && !self.inline_recording())
+        {
+            return;
+        }
+        let start = if compact {
+            0.
+        } else {
+            let sidebar = self.appearance.sidebar_width(width);
+            if info && width >= sidebar + drawer::WIDTH + 434. {
+                width - drawer::WIDTH
+            } else {
+                sidebar
+            }
+        };
+        if e.touch_phase == TouchPhase::Started && f32::from(e.position.x) < start {
+            return;
+        }
+        let dragging = self.navigation.dragging;
+        let back =
+            self.navigation
+                .scroll(e.touch_phase, delta.x.into(), delta.y.into(), width - start);
+        if dragging || self.navigation.dragging || back {
+            cx.stop_propagation();
+            cx.notify();
+        }
+        if back {
+            if gallery || info {
+                self.escape(w, cx);
+            } else {
+                self.show_rooms(w, cx);
+            }
+        }
     }
 }
 
@@ -317,10 +463,13 @@ impl Messenger {
                 && self.poll_draft.is_none()
                 && m.pill.get().size.width == send.source.size.width
                 && self.draft.read(cx).value().is_empty()
-                && send.advance(send.start.elapsed(), mode.duration(320, cx.reduce_motion()))
+                && send.advance(send.start.elapsed(), mode.duration(210, cx.reduce_motion()))
             {
                 w.request_animation_frame();
             } else {
+                if send.bridging {
+                    self.pending.retain(|p| p.id != send.id);
+                }
                 m.outgoing = None;
             }
         }
@@ -360,7 +509,11 @@ impl Messenger {
                             px(0.)
                         };
                     }
-                    m.tail.progress = t;
+                    m.tail.progress = m
+                        .outgoing
+                        .as_ref()
+                        .filter(|s| s.id == post.id)
+                        .map_or(t, |s| s.rise.max(t));
                 }
                 m.outbox.progress = match (pending, following) {
                     (false, _) => 0.,
@@ -379,6 +532,56 @@ impl Messenger {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn back_swipes_lock_direction_and_allow_reversal() {
+        use super::TouchPhase::*;
+        let mut n = super::Navigation::default();
+        for (x, y, reverse, end, back) in [
+            (14., 30., 160., Ended, false),
+            (160., 0., 0., Cancelled, false),
+            (200., 0., -180., Ended, false),
+            (150., 2., 0., Ended, true),
+        ] {
+            n.scroll(Started, x, y, 400.);
+            n.scroll(Moved, reverse, 0., 400.);
+            assert_eq!(n.scroll(end, 0., 0., 400.), back);
+            assert!(!n.dragging);
+        }
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn compact_swipe_returns_to_rooms_without_cancelling_a_reply() {
+        use super::{
+            Messenger, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase::*, point, px, size,
+        };
+        use gpui_kit::test::TestWindowExt;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(|w, cx| {
+            let mut v = Messenger::new(w, cx);
+            v.preview = true;
+            v.current = Some(crate::view::tests::room());
+            v.show(crate::scroll::page(0..4, false));
+            v.reply = Some("$1".into());
+            v
+        });
+        cx.simulate_resize(size(px(420.), px(480.)));
+        cx.update(|w, cx| w.render_frame(cx));
+        for (phase, dx) in [(Started, 0.), (Moved, 168.), (Ended, 0.)] {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(110.), px(215.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+        }
+        cx.update(|_, cx| {
+            assert!(view.read(cx).rooms_only);
+            assert_eq!(view.read(cx).reply.as_deref(), Some("$1"));
+        });
+    }
+
     use super::{Duration, Instant, Mode, Track};
     #[test]
     fn outgoing_finishes_narrowing_before_it_lands_and_can_stop_immediately() {

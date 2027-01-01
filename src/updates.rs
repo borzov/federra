@@ -140,6 +140,7 @@ impl Messenger {
 
     fn auto_read_target(&self, active: bool) -> Option<&str> {
         if self.connection != Some(Connection::Online)
+            || self.loading_history
             || self.query.is_some()
             || self.read_target.is_some()
         {
@@ -343,6 +344,9 @@ impl Messenger {
                                 .map_or(0, |r| r.unread);
                         }
                         view.replace_rooms(rooms);
+                        if revision == view.revision && online {
+                            view.sync_space_page(w, cx);
+                        }
                         view.follow_notice(w, cx);
                     }
                     Err(ChatError::Cancelled) => return view.refresh_rooms(w, cx),
@@ -361,10 +365,27 @@ impl Messenger {
         if self.session.is_none() || self.connection == Some(Connection::Expired) {
             return;
         }
+        self.recent_history = None;
         self.revision += 1;
         self.refresh_search_blocks(window, cx);
         self.refresh_rooms(window, cx);
         self.refresh_history(None, window, cx);
+    }
+
+    pub(super) fn begin_history(&mut self, cx: &mut Context<Self>) {
+        self.loading_history = true;
+        if self.posts.is_empty() {
+            let timer = cx
+                .background_executor()
+                .timer(std::time::Duration::from_millis(100));
+            self.history_delay = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |v, cx| {
+                    v.history_delay = None;
+                    cx.notify();
+                });
+            }));
+        }
     }
 
     pub(super) fn refresh_history(
@@ -379,7 +400,7 @@ impl Messenger {
         let (Some(timeline), Some(session)) = (self.timeline.clone(), self.session.clone()) else {
             return;
         };
-        self.loading_history = true;
+        self.begin_history(cx);
         let revision = self.revision;
         let current = timeline.clone();
         let anchor = saved.as_ref().map(|(id, _)| id.clone()).or_else(|| {
@@ -412,6 +433,7 @@ impl Messenger {
                     return;
                 }
                 view.loading_history = false;
+                view.history_delay = None;
                 if revision != view.revision {
                     view.refresh_history(saved, w, cx);
                     return;
@@ -446,6 +468,7 @@ impl Messenger {
                     Err(ChatError::MissingRoom) => {
                         view.player = None;
                         view.current = None;
+                        view.recent_history = None;
                         view.media = None;
                         if let Some(request) = &view.transfer {
                             request.cancel();

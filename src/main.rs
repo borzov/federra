@@ -50,6 +50,17 @@ struct Unread {
     count: usize,
 }
 
+// Retain at most one recent tail. Never cache pending sends or archive results.
+struct RecentHistory {
+    room: String,
+    account_epoch: u64,
+    posts: Vec<Post>,
+    people: element_native::RoomPeople,
+    unread: Option<Unread>,
+    call_end: Option<String>,
+    older: bool,
+}
+
 struct Messenger {
     call_timer: Option<Task<()>>,
     room_settings: Option<room_settings::RoomSettings>,
@@ -117,8 +128,10 @@ struct Messenger {
     rooms_loading: Option<u64>,
     panel: Panel,
     motion: motion::Motion,
+    navigation: motion::Navigation,
     appearance: appearance::Appearance,
     manager: management::Manager,
+    space_return: Option<management::Manager>,
     accounts: Option<Vec<element_native::LocalAccount>>,
     devices: device_panel::DevicePanel,
     restored: bool,
@@ -176,6 +189,8 @@ struct Messenger {
     loading_older: bool,
     auto_older: bool,
     loading_history: bool,
+    history_delay: Option<Task<()>>,
+    recent_history: Option<RecentHistory>,
     current: Option<Chat>,
     posts: Vec<Post>,
     pending: Vec<element_native::PendingMessage>,
@@ -331,6 +346,7 @@ impl Messenger {
             images: Default::default(),
             restored: false,
             manager: Default::default(),
+            space_return: None,
             accounts: None,
             profiles: Default::default(),
             account_epoch: 0,
@@ -395,8 +411,11 @@ impl Messenger {
             loading_older: false,
             auto_older: false,
             loading_history: false,
+            history_delay: None,
+            recent_history: None,
             panel: Panel::Chats,
             motion: Default::default(),
+            navigation: Default::default(),
             appearance: Default::default(),
             devices: Default::default(),
             backup_draft: None,
@@ -711,7 +730,11 @@ impl Messenger {
         self.panel = Panel::Chats;
         self.room_settings = None;
         self.motion = Default::default();
+        self.navigation = Default::default();
+        self.recent_history = None;
+        self.history_delay = None;
         self.manager = Default::default();
+        self.space_return = None;
         self.devices = Default::default();
         self.deletion = None;
         self.password.update(cx, |f, cx| f.set_value("", w, cx));
@@ -761,6 +784,7 @@ impl Messenger {
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_transient_state(w, cx);
         self.account_epoch += 1;
+        self.desktop.preview = None;
         self.busy = false;
         self.changing_account = false;
         self.transfer = None;
@@ -910,7 +934,19 @@ impl Messenger {
         .detach();
     }
 
-    fn show(&mut self, page: History) {
+    fn show(&mut self, mut page: History) {
+        // A queue acknowledgement can precede the next sync. Keep only the
+        // flying row until its event arrives or the animation finishes.
+        if let Some(send) = &mut self.motion.outgoing {
+            send.bridging = false;
+            if self.posts.last().map(|p| &p.id) == page.posts.last().map(|p| &p.id)
+                && !page.pending.iter().any(|p| p.id == send.id)
+                && let Some(item) = self.pending.iter().find(|p| p.id == send.id && !p.failed)
+            {
+                page.pending.push(item.clone());
+                send.bridging = true;
+            }
+        }
         scroll::update(&self.scroll, &self.posts, self.older, &page);
         let unread = page.first_unread.as_ref().and_then(|id| {
             let index = page.posts.iter().rposition(|post| &post.id == id)?;
@@ -1087,6 +1123,46 @@ impl Messenger {
         self.open_at(chat, None, window, cx);
     }
 
+    fn switch_history(&mut self, room: &str, restore: bool) {
+        let recent = self
+            .recent_history
+            .take()
+            .filter(|h| restore && h.room == room && h.account_epoch == self.account_epoch);
+        if let Some(previous) = &self.current
+            && !self.loading_history
+            && self.scroll.is_following_tail()
+            && (1..=100).contains(&self.posts.len())
+        {
+            self.recent_history = Some(RecentHistory {
+                room: previous.id.clone(),
+                account_epoch: self.account_epoch,
+                posts: std::mem::take(&mut self.posts),
+                people: std::mem::take(&mut self.people),
+                unread: self.first_unread.take(),
+                call_end: self.call_end.take(),
+                older: self.older,
+            });
+        }
+        self.motion = Default::default();
+        self.pins = Default::default();
+        self.pending.clear();
+        self.scroll = scroll::new();
+        if let Some(h) = recent {
+            self.posts = h.posts;
+            self.people = h.people;
+            self.first_unread = h.unread;
+            self.call_end = h.call_end;
+            self.older = h.older;
+            scroll::update_items(&self.scroll, &[], false, &self.posts, self.older);
+        } else {
+            self.posts.clear();
+            self.people = Default::default();
+            self.first_unread = None;
+            self.call_end = None;
+            self.older = false;
+        }
+    }
+
     fn open_at(
         &mut self,
         chat: Chat,
@@ -1103,6 +1179,12 @@ impl Messenger {
         self.clear_typing(cx);
         base::TextSelection::clear(window, cx);
         self.sidebar.search_choice = None;
+        if self.media.as_ref().is_some_and(|p| p.gallery) {
+            self.media = None;
+        }
+        if self.panel == Panel::Manage && self.chat_info_open() {
+            self.close_drawer(window, cx);
+        }
         if chat.space && !chat.invited {
             self.manage(
                 element_native::Manage::Room { id: chat.id },
@@ -1129,6 +1211,7 @@ impl Messenger {
                 self.positions.remove(&previous.id);
             }
         }
+        self.space_return = None;
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
         self.watch_drafts(&session, window, cx);
@@ -1152,20 +1235,13 @@ impl Messenger {
         self.player = None;
         self.media = None;
         self.poll_draft = None;
+        if !same_room {
+            self.switch_history(&chat.id, hit.is_none() && saved.is_none());
+        }
         self.current = Some(chat);
         self.timeline = Some(timeline);
         self.clear_selection_state();
-        if !same_room {
-            self.motion = Default::default();
-            self.people = Default::default();
-            self.first_unread = None;
-            self.call_end = None;
-            self.pins = Default::default();
-            self.posts.clear();
-            self.pending.clear();
-            self.older = false;
-            self.scroll = scroll::new();
-        }
+        self.history_delay = None;
         self.loading_older = false;
         self.auto_older = false;
         self.loading_history = false;
@@ -1376,6 +1452,14 @@ fn sandbox_smoke() {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--test-notification") {
+        if let Err(error) = desktop_notifications::check_banner() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
     if std::env::args().nth(1).as_deref() == Some("--matrixrtc-window-test") {
         return federra_macos_calls::lab::start(call_lab::run);

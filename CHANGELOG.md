@@ -4,6 +4,43 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 
 ## [Unreleased]
 
+## [0.2.2] - 2027-01-01
+
+### Added
+
+- On desktop and iPhone, open a Matrix Space directly after creation, add chats and subspaces, invite people and manage roles. Leaving a Space keeps your chats.
+- Find Spaces in a selected server’s directory and preview Matrix links before joining. Owners can list an open Space on their home server separately.
+
+### Changed
+
+- Browse Spaces in a dedicated section on desktop and iPhone. Choose who can join while creating a Space, start its first chat and return to the updated list. New chats default to Space members where supported.
+- Search for Spaces by name, Matrix address or link in one field. Review invitations, withdraw requests to join and manage linked chats, visibility and member roles from the Space.
+
+### Fixed
+
+- Register the Federra application ID consistently for the Windows process, Start menu shortcut and notifications.
+- Use the registered Federra identifier for direct macOS downloads and open notification settings for the running app. macOS may ask for permissions again after the change.
+- Allow a local macOS notification icon check without opening a chat, signing in or sending a message.
+- Keep the macOS window controls and chat list in place when opening media, previews, attachments or discussions and during downloads.
+- Show version 0.2.2 in the application and installer for this release branch.
+- Pause automatic read receipts while a full-screen call covers the conversation on iPhone.
+- Keep chat names, previews and folder assignments current when a sync arrives during a chat list refresh.
+- Reuse the local message index when refining a completed search on iPhone.
+- Close the desktop creation form after a group is created, even if the chat list fails to refresh.
+- Speed up scrolling and keyboard navigation through combined local and server search results on desktop.
+- Hide quick reply, mark as read and mute actions on new desktop notifications while Federra is locked.
+- Remove a background account’s desktop notifications when signing out of that account.
+- Keep the outgoing bubble moving through fast delivery confirmations without flashing the older-history indicator.
+- Keep the macOS chat list visible beside room profiles and support reversible trackpad navigation in profiles and compact chats.
+- Return from the gallery to the originating chat or profile, send locations from the composer, and move cache clearing below the gallery.
+- Fit photos before zooming and keep zoom, save, full screen and close controls accessible in narrow macOS windows.
+- Preserve the visible timeline when resizing between split and compact macOS windows.
+- Restore a recent same-account conversation immediately and wait 100 ms before showing loading placeholders on a cache miss.
+- Align message selectors in one column and show how many of the selected messages are yours to delete.
+- Keep poll actions visible and scroll to each added answer up to the 20-option limit.
+- Display the current room notification mode on its own row and allow profile action labels to wrap.
+- Preserve a pending reply when swiping back from a compact chat and leave modal controls in charge of their own gestures.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added
@@ -263,7 +300,8 @@ All notable changes to Federra are documented here using [Keep a Changelog](http
 - Replies, threads, reactions, polls, voice messages, file sharing and a room gallery.
 - Folders, Spaces, multiple accounts, keyboard shortcuts, and English and Russian interfaces.
 
-[Unreleased]: https://github.com/borzov/federra/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/borzov/federra/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/borzov/federra/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/borzov/federra/compare/v0.1.9...v0.2.1
 [0.1.9]: https://github.com/borzov/federra/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/borzov/federra/compare/v0.1.7...v0.1.8

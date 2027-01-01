@@ -14,6 +14,7 @@ fn profile_title<'a>(user: &str, alias: &'a str, name: Option<&'a str>) -> &'a s
 #[derive(Default)]
 pub(super) struct Picker {
     rows: Vec<AccountSummary>,
+    previous: Option<FocusHandle>,
     selected: usize,
     manage: bool,
     edit: Option<usize>,
@@ -78,8 +79,9 @@ impl Messenger {
             return;
         };
         if self.privacy.locked
+            || self.busy
             || self.in_settings
-            || self.panel != Panel::Chats
+            || (self.panel != Panel::Chats && !self.show_space_workspace())
             || self.has_modal_overlay()
             || self.editing.is_some()
             || self.poll_draft.is_some()
@@ -99,8 +101,10 @@ impl Messenger {
             move || s.account_profiles(),
             |v, rows, w, cx| {
                 if !v.privacy.locked {
+                    let previous = w.focused(cx);
                     v.focus.focus(w, cx);
                     v.profiles = Picker {
+                        previous,
                         rows,
                         ..Default::default()
                     };
@@ -108,6 +112,12 @@ impl Messenger {
                 }
             },
         );
+    }
+
+    fn dismiss_profiles(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Picker {
+        let picker = std::mem::take(&mut self.profiles);
+        picker.previous.as_ref().unwrap_or(&self.focus).focus(w, cx);
+        picker
     }
 
     fn pick_profile(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -131,7 +141,7 @@ impl Messenger {
             cx.notify();
             return;
         }
-        let picker = std::mem::take(&mut self.profiles);
+        let picker = self.dismiss_profiles(w, cx);
         cx.notify();
         let Some(session) = self.session.clone() else {
             return;
@@ -215,6 +225,7 @@ impl Messenger {
                     v.focus.focus(w, cx);
                     v.profiles = Picker {
                         rows,
+                        previous: v.profiles.previous.take(),
                         manage: true,
                         ..Default::default()
                     };
@@ -269,7 +280,7 @@ impl Messenger {
                         Ok(profile.slot)
                     },
                     |v, slot, _, cx| {
-                        v.remove_background(&slot);
+                        v.remove_background(&slot, cx);
                         cx.notify();
                     },
                 );
@@ -308,7 +319,9 @@ impl Messenger {
         }
         let count = self.profiles.rows.len() + 2;
         match key {
-            "escape" => self.profiles = Default::default(),
+            "escape" => {
+                self.dismiss_profiles(w, cx);
+            }
             "up" => self.profiles.selected = (self.profiles.selected + count - 1) % count,
             "down" | "tab" => self.profiles.selected = (self.profiles.selected + 1) % count,
             "enter" => self.pick_profile(self.profiles.selected, w, cx),
@@ -545,8 +558,7 @@ impl Messenger {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|v, _, w, cx| {
-                        v.focus.focus(w, cx);
-                        v.profiles = Default::default();
+                        v.dismiss_profiles(w, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }),
@@ -616,4 +628,45 @@ mod tests {
         assert_eq!(profile_title(user, "boris", Some("  ")), "boris");
         assert_eq!(profile_title(user, "boris", None), "boris");
     }
+}
+
+#[cfg(all(test, feature = "desktop-tests"))]
+#[::core::prelude::v1::test]
+fn cancel_profile_picker_keeps_space_card_and_chat_route() {
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    let mut app = TestAppContext::single();
+    app.update(gpui_kit::init);
+    let (view, cx) = app.add_window_view(Messenger::new);
+    cx.simulate_resize(size(px(1110.), px(795.)));
+    cx.update(|w, cx| {
+        for scene in ["empty", "chat"] {
+            view.update(cx, |v, cx| {
+                v.space_sample(scene, w, cx);
+                v.profiles.previous = w.focused(cx);
+                v.focus.focus(w, cx);
+                v.profiles.rows.push(AccountSummary {
+                    slot: "test".into(),
+                    muted: false,
+                    expired: false,
+                    unread: None,
+                    name: "Bob".into(),
+                    user: "@bob:test".into(),
+                    device: "ONE".into(),
+                });
+            });
+            w.render_frame(cx);
+            assert!(w.try_find(("account-choice", 0usize)).is_some());
+            w.press("escape", cx);
+            w.render_frame(cx);
+            assert!(!view.read(cx).profiles.visible());
+            if scene == "chat" {
+                assert!(view.read(cx).space_return.is_some());
+                w.press("escape", cx);
+                w.render_frame(cx);
+            } else {
+                assert!(w.try_find("empty-space").is_some());
+            }
+            assert!(view.read(cx).show_space_workspace());
+        }
+    });
 }

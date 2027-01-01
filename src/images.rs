@@ -196,6 +196,21 @@ impl Messenger {
         );
     }
 
+    pub(super) fn space_avatar(
+        &self,
+        id: &str,
+        size: f32,
+        fallback: Div,
+        cx: &Context<Self>,
+    ) -> Div {
+        self.image_slot(
+            div().size(px(size)).flex_none(),
+            Key::Avatar(Some(id.to_owned())),
+            fallback,
+            cx,
+        )
+    }
+
     fn image_slot(
         &self,
         slot: Div,
