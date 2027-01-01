@@ -138,6 +138,39 @@ fn dock_count(rooms: &[Chat]) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
+fn icon_check_request() -> usernotifications::NotificationRequest {
+    use usernotifications::*;
+    let content = NotificationContent::new(
+        "Federra",
+        format!(
+            "{} · {}",
+            tr::notifications_title(),
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    NotificationRequest::new("federra.icon-check", content, None)
+}
+
+// Exercise the real signed bundle without loading an account or changing permissions.
+#[cfg(target_os = "macos")]
+pub(super) fn check_banner() -> Result<(), Box<dyn std::error::Error>> {
+    use usernotifications::*;
+    if !std::env::current_exe()?.ends_with("Contents/MacOS/federra") {
+        return Err("Run this check from Federra.app".into());
+    }
+    let center = UserNotificationCenter::current()?;
+    let settings = center.notification_settings()?;
+    if settings.authorization_status != AuthorizationStatus::Authorized
+        || settings.alert_setting == NotificationSetting::Disabled
+        || settings.alert_style == AlertStyle::None
+    {
+        return Err("Federra banners are not enabled in macOS".into());
+    }
+    center.add_notification_request(&icon_check_request())?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn mac_request(
     n: Notice,
     tag: &str,
@@ -1214,6 +1247,17 @@ fn notice_example(mode: Delivery) -> Option<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn icon_check_has_no_chat_route_or_sound() {
+        let request = super::icon_check_request();
+        assert_eq!(request.identifier, "federra.icon-check");
+        assert!(request.content.user_info.is_none());
+        assert!(request.content.category_identifier.is_empty());
+        assert!(request.content.sound.is_none());
+        assert!(request.content.body.contains(env!("CARGO_PKG_VERSION")));
+    }
+
     #[cfg(all(feature = "desktop-tests", target_os = "macos"))]
     #[test]
     fn dock_counts_messages_and_clears_after_reading() {

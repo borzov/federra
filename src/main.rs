@@ -1447,6 +1447,14 @@ fn sandbox_smoke() {
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--test-notification") {
+        if let Err(error) = desktop_notifications::check_banner() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(all(target_os = "macos", feature = "desktop-tests", debug_assertions))]
     if std::env::args().nth(1).as_deref() == Some("--matrixrtc-window-test") {
         return federra_macos_calls::lab::start(call_lab::run);
