@@ -652,16 +652,29 @@ impl Messenger {
                     .test_support()
                     .border_b_1()
                     .border_color(tone(0xe6ecf2))
-                    .when(width < px(view::COMPACT_WIDTH), |d| {
+                    .when(self.space_return.is_some(), |d| {
                         d.child(
                             view::toolbar_button(
-                                "back-rooms",
+                                "back-space",
                                 include_bytes!("icons/arrow-left.svg"),
-                                tr::back_to_chats(),
+                                tr::spaces(),
                             )
-                            .on_click(cx.listener(|v, _, w, cx| v.show_rooms(w, cx))),
+                            .on_click(cx.listener(|v, _, w, cx| v.return_to_space(w, cx))),
                         )
                     })
+                    .when(
+                        self.space_return.is_none() && width < px(view::COMPACT_WIDTH),
+                        |d| {
+                            d.child(
+                                view::toolbar_button(
+                                    "back-rooms",
+                                    include_bytes!("icons/arrow-left.svg"),
+                                    tr::back_to_chats(),
+                                )
+                                .on_click(cx.listener(|v, _, w, cx| v.show_rooms(w, cx))),
+                            )
+                        },
+                    )
                     .when(width >= px(460.), |d| {
                         d.child(
                             self.avatar(chat, 37., cx)

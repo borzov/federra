@@ -1303,6 +1303,52 @@ impl Messenger {
                             )),
                         ),
                     )
+                    .when(self.rooms.iter().any(|c| c.space && !c.invited), |d| {
+                        d.child(
+                            div().id("space-list").overflow_x_scroll().child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .child(
+                                        Button::new("all-spaces")
+                                            .compact()
+                                            .ghost()
+                                            .label(tr::spaces())
+                                            .on_click(cx.listener(|v, _, w, cx| {
+                                                v.manage(
+                                                    element_native::Manage::Spaces,
+                                                    String::new(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .children(
+                                        self.rooms.iter().filter(|r| r.space && !r.invited).map(
+                                            |r| {
+                                                let id = r.id.clone();
+                                                Button::new(format!("space-{}", r.id))
+                                                    .compact()
+                                                    .label(r.title.clone())
+                                                    .on_click(cx.listener(move |v, _, w, cx| {
+                                                        v.manage(
+                                                            element_native::Manage::SpaceCard {
+                                                                id: id.clone(),
+                                                            },
+                                                            String::new(),
+                                                            w,
+                                                            cx,
+                                                        )
+                                                    }))
+                                            },
+                                        ),
+                                    ),
+                            ),
+                        )
+                    })
                     .when_some(empty, |d, message| {
                         d.child(
                             div()

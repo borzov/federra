@@ -45,8 +45,8 @@ mod organize;
 mod outbox;
 mod rooms;
 pub use organize::{
-    Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions,
-    room_confirmation, rule_label,
+    Choice, GroupPermissions, Manage, Management, Moderation, RoomChange, RoomOptions, SpaceCard,
+    preview_link, room_confirmation, rule_label,
 };
 pub use outbox::{PendingMessage, QueueAction};
 pub use rooms::{Alerts, room_matches_filter, room_title_matches};
@@ -558,6 +558,14 @@ pub enum ChatError {
     Registration,
     #[error("{}", crate::tr::server_unavailable_try_again())]
     Network,
+    #[error("{}", crate::tr::space_alias_taken())]
+    SpaceAliasTaken,
+    #[error("{}", crate::tr::space_directory_denied())]
+    SpaceDirectoryDenied,
+    #[error("{}", crate::tr::space_uncertain())]
+    SpaceUncertain,
+    #[error("{}", crate::tr::space_wait(seconds))]
+    SpaceRateLimited { seconds: u64 },
     #[error("{}", crate::tr::enter_a_matrix_user_id_room_address())]
     Address,
     #[error("{}", crate::tr::action_failed_check_the_address_and_room())]

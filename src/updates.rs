@@ -344,6 +344,9 @@ impl Messenger {
                                 .map_or(0, |r| r.unread);
                         }
                         view.replace_rooms(rooms);
+                        if revision == view.revision && online {
+                            view.sync_space_page(w, cx);
+                        }
                         view.follow_notice(w, cx);
                     }
                     Err(ChatError::Cancelled) => return view.refresh_rooms(w, cx),

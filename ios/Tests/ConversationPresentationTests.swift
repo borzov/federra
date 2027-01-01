@@ -37,14 +37,28 @@ private final class PreviewAccount: Session, @unchecked Sendable {
         func row(_ label: String, _ action: Manage = .info) -> Choice {
             Choice(member: nil, label: label, action: action, prompt: nil, confirmation: nil)
         }
+        if case .spaceCard(let id) = action {
+            let card = SpaceCard(id: id, address: "#hiking:example.org", topic: "Маршруты, встречи и фото из походов",
+                                 access: "public", membership: "join", link: "https://matrix.to/#/#hiking:example.org",
+                                 isSpace: true, canEdit: true, canInvite: true, canPublish: true, syncing: false,
+                                 listed: false, via: ["example.org"])
+            return Management(space: card, title: "Горный клуб", rows: [
+                row("Планы на выходные", .spaceItem(id: "!plans:example.org", via: card.via, isSpace: false,
+                                                     access: "restricted", membership: "join")),
+                row("Создать чат", .newChat(parent: id, access: "invite")),
+                row("Добавить существующий", .candidates(id: id)),
+                row("Подпространство", .subspaces(id: id)),
+                row("Участники и роли", .members(id: id))
+            ])
+        }
         if action == .profile {
-            return Management(title: "Мой профиль", rows: [
+            return Management(space: nil, title: "Мой профиль", rows: [
                 row(deviceLabel()), row("Анна Лебедева"), row("Имя", .renameProfile),
                 row("Фото", .avatar), row("Заблокированные пользователи", .blockedUsers)
             ])
         }
         if case .member(let id, let user) = action {
-            return Management(title: "Илья Орлов", rows: [
+            return Management(space: nil, title: "Илья Орлов", rows: [
                 row(user), row("Участник · 0 · В комнате"), row("Написать", .direct(user: user)),
                 row("Заблокировать", .block(user: user, blocked: true)), row("Пожаловаться", .reportUser(user: user)),
                 row("Модератор", .moderate(id: id, user: user, operation: .moderator)),
@@ -57,7 +71,7 @@ private final class PreviewAccount: Session, @unchecked Sendable {
             return Choice(member: badge, label: contact.name, action: .member(id: "group", user: contact.id),
                           prompt: nil, confirmation: nil)
         }
-        return Management(title: "Участники", rows: rows)
+        return Management(space: nil, title: "Участники", rows: rows)
     }
     override func deviceLabel() -> String { "@anna:example.org" }
     override func devices() throws -> [DeviceInfo] {
@@ -314,6 +328,9 @@ final class ConversationPresentationTests: XCTestCase {
         try await capture("Mention", MentionPicker(session: session, room: chat.id, online: true,
                                                    source: "@", text: .constant("@")))
         try await capture("Profile", OrganizationView(session: session, start: .profile, openChat: { _ in }, accounts: {}))
+        let space = OrganizationView(session: session, start: .spaceCard(id: "!club:example.org"), openChat: { _ in })
+        try await capture("Space", space)
+        try await capture("SpaceLarge", space.dynamicTypeSize(.xxxLarge))
         try await capture("Role", OrganizationView(session: session, start: .member(id: chat.id, user: "@user1:example.org"),
                                                    openChat: { _ in }))
         try await capture("Members", OrganizationView(session: session, start: .members(id: chat.id), openChat: { _ in }))

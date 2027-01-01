@@ -2,7 +2,7 @@
 set -euo pipefail
 image=matrixdotorg/synapse@sha256:51cd87504ab4e6816d5587f2c75f5a3f7da3af348fa74feaf5003c01906e0d2e
 # The fixture creates several rooms and updates state in a single burst.
-container=$(docker run --rm -d --tmpfs /data:rw,mode=1777 -p 127.0.0.1::8008 -e SYNAPSE_SERVER_NAME=localhost -e SYNAPSE_REPORT_STATS=no --entrypoint /bin/sh "$image" -c 'cd /data && /start.py generate && printf "\nmax_upload_size: 64M\nrc_message: {per_second: 0.2, burst_count: 40}\nrc_login:\n  address: {per_second: 0.2, burst_count: 10}\n" >> homeserver.yaml && exec /start.py run')
+container=$(docker run --rm -d --tmpfs /data:rw,mode=1777 -p 127.0.0.1::8008 -e SYNAPSE_SERVER_NAME=localhost -e SYNAPSE_REPORT_STATS=no --entrypoint /bin/sh "$image" -c 'cd /data && /start.py generate && printf "\nmax_upload_size: 64M\nroom_list_publication_rules:\n  - {action: allow, alias: \"#federra-club:localhost\"}\nrc_message: {per_second: 0.2, burst_count: 40}\nrc_login:\n  address: {per_second: 0.2, burst_count: 10}\n" >> homeserver.yaml && exec /start.py run')
 trap 'docker stop -t 3 "$container" >/dev/null || true' EXIT
 ELEMENT_TEST_PORT=$(docker port "$container" 8008/tcp |cut -d: -f2)
 for i in {1..40}; do

@@ -36,6 +36,7 @@ targets:
       - AppLock.swift
       - AccountDeletion.swift
       - OrganizationView.swift
+      - SpaceNavigation.swift
       - Notifications.swift
       - MediaView.swift
       - UploadView.swift

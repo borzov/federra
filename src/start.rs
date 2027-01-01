@@ -11,7 +11,9 @@ enum Target {
 
 impl Target {
     fn parse(value: &str) -> Option<Self> {
-        if element_native::linked_target(value).is_some() {
+        if element_native::linked_target(value).is_some()
+            || element_native::Manage::preview_link(value).is_some()
+        {
             return Some(Self::Link);
         }
         if value.contains(char::is_whitespace) || value.as_bytes().get(1) == Some(&b':') {
@@ -239,6 +241,9 @@ impl Messenger {
                 tr::review_room(),
                 tr::you_will_be_asked_to_confirm_joining(),
             ),
+            Some(Target::Link) if element_native::Manage::preview_link(value.trim()).is_some() => {
+                (tr::open_link_action(), tr::link_address())
+            }
             Some(Target::Link) => (tr::open_link_action(), tr::only_for_rooms_you_have_joined()),
             None => (
                 tr::continue_action(),
@@ -377,6 +382,11 @@ impl Messenger {
                 let Some(target) = Target::parse(&address) else {
                     return;
                 };
+                if target == Target::Link
+                    && let Some(action) = element_native::Manage::preview_link(&address)
+                {
+                    return self.manage(action, String::new(), w, cx);
+                }
                 if target == Target::Room && !confirmed {
                     self.room_review = Some(address);
                     self.error = None;
@@ -392,6 +402,7 @@ impl Messenger {
         let Some(session) = self.session.clone() else {
             return;
         };
+        let accepted_space = invite.as_ref().is_some_and(|chat| chat.space && !secondary);
         let event = if invite.is_none() && group.is_none() {
             element_native::linked_target(address.trim()).and_then(|(_, event)| event)
         } else {
@@ -409,7 +420,26 @@ impl Messenger {
                 };
                 Ok((target, session.cached_chats()))
             },
-            move |v, (target, rooms), w, cx| v.finish_start(target, event, rooms, w, cx),
+            move |v, (target, rooms), w, cx| {
+                if v.privacy.locked || v.panel != Panel::Start {
+                    return;
+                }
+                if accepted_space && let Some(id) = target.as_ref() {
+                    v.invitation = None;
+                    v.panel = Panel::Chats;
+                    if let Ok(rooms) = rooms {
+                        v.replace_rooms(rooms);
+                    }
+                    v.manage(
+                        element_native::Manage::SpaceCard { id: id.clone() },
+                        String::new(),
+                        w,
+                        cx,
+                    );
+                } else {
+                    v.finish_start(target, event, rooms, w, cx)
+                }
+            },
         )
     }
 
@@ -467,6 +497,10 @@ mod tests {
             Target::parse("https://matrix.to/#/!room:example.org/$event"),
             Some(Target::Link)
         );
+        assert_eq!(
+            Target::parse("https://matrix.to/#/#room:example.org"),
+            Some(Target::Link)
+        );
         for bad in [
             "@:example.org",
             "#:example.org",
@@ -477,7 +511,6 @@ mod tests {
             "#room",
             "!",
             "!bad id",
-            "https://matrix.to/#/#room:example.org",
         ] {
             assert_eq!(Target::parse(bad), None);
         }

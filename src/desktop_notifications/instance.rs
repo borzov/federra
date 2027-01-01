@@ -55,7 +55,8 @@ pub(crate) fn forward(dir: &Path, tx: Sender<Request>, arg: Option<&str>) -> io:
                 .to_vec();
             if let Some(url) = arg
                 && url.len() <= MAX_URL
-                && element_native::linked_target(url).is_some()
+                && (element_native::linked_target(url).is_some()
+                    || element_native::Manage::preview_link(url).is_some())
             {
                 packet.extend_from_slice(url.as_bytes());
             }
@@ -83,14 +84,14 @@ fn second_launch_only_forwards_navigation() {
         forward(
             dir.path(),
             tx.clone(),
-            Some("matrix:roomid/abc:server?action=join")
+            Some("matrix:roomid/abc:server?action=join&via=example.org")
         )
         .unwrap()
     );
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(3),async {
             assert!(matches!(rx.recv().await, Some(Request::Open(t)) if t.room == "!abc:server" && t.event.as_deref()==Some("$event") && t.tag.is_none()));
-            assert!(matches!(rx.recv().await, Some(Request::Activate)));
+            assert!(matches!(rx.recv().await, Some(Request::Preview(element_native::Manage::PreviewSpace{address,via})) if address=="!abc:server" && via==["example.org"]));
         }).await.unwrap()
     });
     drop(rx);

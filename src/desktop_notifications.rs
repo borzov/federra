@@ -8,6 +8,7 @@ pub(super) mod instance;
 pub(super) enum Request {
     Activate,
     Open(Target),
+    Preview(element_native::Manage),
     Action(QuickRequest),
 }
 
@@ -25,7 +26,9 @@ pub(super) struct Target {
 }
 
 pub(super) fn link(sender: &Sender<Request>, url: String) {
-    if let Some((room, event)) = element_native::linked_target(&url) {
+    if let Some(action) = element_native::Manage::preview_link(&url) {
+        let _ = sender.try_send(Request::Preview(action));
+    } else if let Some((room, event)) = element_native::linked_target(&url) {
         let _ = sender.try_send(Request::Open(Target {
             room,
             event,
@@ -49,6 +52,7 @@ pub(super) struct Desktop {
     pub sound: crate::room_sound::Sound,
     pub ready: bool,
     pending: Option<Target>,
+    pub(super) preview: Option<element_native::Manage>,
     actions: std::collections::VecDeque<QuickRequest>,
     generation: Arc<()>,
     background: Vec<Background>,
@@ -123,6 +127,7 @@ impl Desktop {
         self.ready = false;
         self.background.clear();
         self.actions.clear();
+        self.preview = None;
         self.pending = None;
         self.generation = Arc::new(());
         clear();
@@ -444,26 +449,9 @@ impl Messenger {
             while let Some(target) = rx.recv().await {
                 if this
                     .update_in(cx, |v, w, cx| {
-                        match target {
-                            Request::Activate => {
-                                cx.activate(true);
-                                w.activate_window();
-                            }
-                            Request::Open(target) => {
-                                v.desktop.pending = Some(target);
-                                if v.panel != Panel::Chats
-                                    || v.media.is_some()
-                                    || v.global.is_some()
-                                {
-                                    cx.activate(true);
-                                    w.activate_window();
-                                }
-                            }
-                            Request::Action(action) => {
-                                if !v.privacy.locked {
-                                    v.desktop.actions.push_back(action)
-                                }
-                            }
+                        if v.queue_request(target) {
+                            cx.activate(true);
+                            w.activate_window();
                         }
                         v.follow_notice(w, cx);
                     })
@@ -474,6 +462,27 @@ impl Messenger {
             }
         })
         .detach();
+    }
+
+    /// Queue the route and indicate whether to bring the window forward.
+    fn queue_request(&mut self, request: Request) -> bool {
+        match request {
+            Request::Activate => true,
+            Request::Preview(action) => {
+                self.desktop.preview = Some(action);
+                true
+            }
+            Request::Open(target) => {
+                self.desktop.pending = Some(target);
+                self.panel != Panel::Chats || self.media.is_some() || self.global.is_some()
+            }
+            Request::Action(action) => {
+                if !self.privacy.locked {
+                    self.desktop.actions.push_back(action);
+                }
+                false
+            }
+        }
     }
 
     pub(super) fn load_background(
@@ -734,6 +743,17 @@ impl Messenger {
                 );
                 return;
             }
+        }
+        if self.panel == Panel::Chats
+            && self.media.is_none()
+            && self.poll_draft.is_none()
+            && self.editing.is_none()
+            && self.forward.is_none()
+            && !self.inline_recording()
+            && let Some(action) = self.desktop.preview.take()
+        {
+            self.manage(action, String::new(), w, cx);
+            return;
         }
         let Some(target) = &self.desktop.pending else {
             return;
@@ -1387,6 +1407,40 @@ mod tests {
         assert_eq!(info["event_id"].as_str(), Some("$msg"));
         assert_eq!(info["room_id"].as_str(), Some("!room:server"));
         assert_eq!(info["element_device"].as_str(), Some("device"));
+    }
+
+    #[cfg(feature = "desktop-tests")]
+    #[test]
+    fn locked_preview_keeps_routes_until_unlock_but_not_across_accounts() {
+        use super::{Messenger, Panel, Request};
+        use element_native::Manage;
+        use gpui_kit::TestAppContext;
+        let mut app = TestAppContext::single();
+        app.update(gpui_kit::init);
+        let (view, cx) = app.add_window_view(Messenger::new);
+        let preview = Manage::PreviewSpace {
+            address: "!club:example.org".into(),
+            via: vec!["one.example".into(), "two.example".into()],
+        };
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.panel = Panel::Chats;
+                v.desktop.ready = true;
+                v.privacy.locked = true;
+                assert!(v.queue_request(Request::Preview(preview.clone())));
+                v.follow_notice(w, cx);
+                assert_eq!(v.desktop.preview.as_ref(), Some(&preview));
+                assert!(v.panel == Panel::Chats && !v.busy);
+                v.privacy.locked = false;
+                v.follow_notice(w, cx);
+                assert!(v.desktop.preview.is_none());
+
+                v.privacy.locked = true;
+                v.queue_request(Request::Preview(preview.clone()));
+                v.clear_account(w, cx);
+                assert!(v.desktop.preview.is_none());
+            });
+        });
     }
 
     #[cfg(feature = "desktop-tests")]

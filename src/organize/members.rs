@@ -44,6 +44,10 @@ fn allowed(
     }
     actions
 }
+fn can_transfer(power: &RoomPowerLevels, me: &UserId) -> bool {
+    power.for_user(me) == ruma::Int::from(100)
+}
+
 fn level(pl: &RoomPowerLevels, op: Moderation) -> ruma::Int {
     match op {
         Participant => pl.users_default,
@@ -87,6 +91,20 @@ impl Session {
             }
             page.user_actions(&self.client, &uid);
             for (operation, label) in allowed(&pl, me, &uid, m.membership()) {
+                if operation == Administrator && room.is_space() {
+                    if pl.for_user(me) == UserPowerLevel::Infinite {
+                        page.row(tr::space_owner_fixed(), Info);
+                    } else if can_transfer(&pl, me) {
+                        page.row(
+                            tr::space_transfer(),
+                            TransferSpace {
+                                id: id.clone(),
+                                user: user.clone(),
+                            },
+                        )
+                        .confirm(tr::space_transfer_warning(&user));
+                    }
+                }
                 let warning = if operation == Administrator {
                     crate::tr::this_user_will_have_full_access_you()
                 } else {
@@ -158,6 +176,30 @@ impl Session {
                 .confirm(crate::tr::send_invitation());
         }
         Ok(page)
+    }
+
+    pub(super) async fn transfer_space(&self, id: &str, user: &str) -> Result<(), ChatError> {
+        let room = self.space(id)?;
+        let me = self.client.user_id().ok_or(ChatError::Login)?;
+        let target = UserId::parse(user).map_err(denied)?;
+        let member = room
+            .get_member(&target)
+            .await
+            .map_err(denied)?
+            .ok_or(ChatError::MissingRoom)?;
+        let power = room.power_levels().await.map_err(denied)?;
+        if !can_transfer(&power, me)
+            || !allowed(&power, me, &target, member.membership())
+                .iter()
+                .any(|(op, _)| *op == Administrator)
+        {
+            return Err(ChatError::Membership);
+        }
+        room.update_power_levels(vec![(&target, 100.into()), (me, 50.into())])
+            .await
+            .map_err(spaces::failure)
+            .map_err(spaces::uncertain_write)?;
+        Ok(())
     }
 
     pub(super) async fn moderate(
@@ -262,6 +304,7 @@ fn permissions_use_real_thresholds_and_protect_peers_and_creators() {
     assert!(allowed(&pl, me, target, &MembershipState::Join).is_empty());
     pl.users.insert(me.into(), 100.into());
     assert!(can(&pl, Participant) && can(&pl, Administrator));
+    assert!(can_transfer(&pl, me));
     assert!(allowed(&pl, me, me, &MembershipState::Join).is_empty());
     assert_eq!(
         allowed(&pl, me, target, &MembershipState::Ban),
@@ -276,4 +319,5 @@ fn permissions_use_real_thresholds_and_protect_peers_and_creators() {
         [target.to_owned()],
     );
     assert!(allowed(&pl, me, target, &MembershipState::Join).is_empty());
+    assert!(!can_transfer(&pl, target));
 }

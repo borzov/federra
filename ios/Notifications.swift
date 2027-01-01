@@ -8,6 +8,15 @@ struct NoticeRoute: Equatable {
     var event: String? = nil
     var firstAttempt: Int?
     var action: NoticeAction? = nil
+    var preview: Manage?
+
+    static func matrixLink(_ link: String) -> Self? {
+        if case .previewSpace(let address, let via) = previewLink(link: link) {
+            return Self(room: address, tag: nil, preview: .previewSpace(address: address, via: via))
+        }
+        guard let room = linkedRoom(link: link) else { return nil }
+        return Self(room: room, tag: nil, event: linkedEvent(link: link))
+    }
 
     static var category: UNNotificationCategory {
         let options: UNNotificationActionOptions = [.authenticationRequired, .foreground]

@@ -235,9 +235,12 @@ struct Inbox: View {
     @State private var issue: SessionIssue?
     @State private var confirmForget = false
     @State private var showStart = false
+    // Completion handlers outlive the environment snapshot that started the request.
+    @State private var sceneActive = false
     @State private var showSearch = false
     @State private var invitation: Chat?
     @State private var selected: Chat?
+    @State private var spaceReturn: OrganizationSelection?
     @State private var showAccount = false
     @State private var showProfiles = false
     @State private var accountsAfterProfile = false
@@ -403,6 +406,17 @@ struct Inbox: View {
                             OrganizationView(session: session, start: item.action, openChat: openManagedChat, accounts: {
                                 accountsAfterProfile = true
                                 organization = nil
+                            }, history: item.history, spaceActive: sceneActive && !lock.locked, openSpaceChat: { id, history in
+                                let chat = rooms.first { $0.id == id && !$0.invited && !$0.space }
+                                let result = SpaceChatOpen.resolve(id: id, from: session, current: self.session,
+                                                                   visible: organization?.id == item.id && connection != .expired,
+                                                                   active: sceneActive, locked: lock.locked, ready: chat != nil)
+                                guard result == .ready, let chat else { return result }
+                                let path = history.returningFromChat(id)
+                                if !path.isEmpty { spaceReturn = OrganizationSelection(action: item.action, history: path) }
+                                organization = nil
+                                selected = chat
+                                return .ready
                             })
                         }
                     }
@@ -419,12 +433,25 @@ struct Inbox: View {
                 }
                 .sheet(isPresented: $showStart) {
                     if let session {
-                        StartChat(session: session, invitation: invitation, rooms: rooms, online: connection == .online, revision: revision) { target, event, chats in
-                            guard self.session === session else { return }
+                        StartChat(session: session, invitation: invitation, rooms: rooms, online: connection == .online,
+                                  revision: revision, preview: { action in
+                            guard showStart, ChatPicker.canNavigate(from: session, current: self.session,
+                                                                   active: sceneActive, locked: lock.locked) else { return }
                             showStart = false
+                            organization = OrganizationSelection(action: action)
+                        }) { target, event, chats in
+                            guard self.session === session else { return }
                             rooms = chats
+                            guard showStart else { return }
+                            showStart = false
+                            guard ChatPicker.canNavigate(from: session, current: self.session,
+                                                         active: sceneActive, locked: lock.locked) else { return }
                             filter.reset()
                             guard let target else { return }
+                            if invitation?.space == true, invitation?.id == target {
+                                organization = OrganizationSelection(action: .spaceCard(id: target))
+                                return
+                            }
                             guard let room = chats.first(where: { $0.id == target && !$0.invited }) else {
                                 failure = String(localized: "Дождитесь синхронизации чата.")
                                 return
@@ -455,11 +482,19 @@ struct Inbox: View {
             selected = room
         }, system: notifications.systemCalls, startingOrRecording: $startingOrRecording))
         .id(session.map(ObjectIdentifier.init))
+        .onChange(of: selected?.id) { old, current in
+            guard old != nil, let location = spaceReturn else { return }
+            spaceReturn = nil
+            if current == nil && organization == nil && !lock.locked && phase == .active && connection != .expired {
+                organization = location
+            }
+        }
         .onChange(of: lock.locked) { _, locked in
             if locked { activeAccount.transition?.cancel(); showProfiles = false; handoff = nil }
             followNotice()
         }
-        .onChange(of: phase) { _, phase in
+        .onChange(of: phase, initial: true) { _, phase in
+            sceneActive = phase == .active
             if phase != .active { activeAccount.transition?.cancel(); notifications.preview = nil }
             followNotice()
         }
@@ -563,6 +598,7 @@ struct Inbox: View {
                 incoming = nil
                 showRecovery = false
                 notifications.reset()
+                spaceReturn = nil
                 selected = nil
                 invitation = nil
                 showAccount = false
@@ -872,6 +908,9 @@ struct Inbox: View {
             }.padding(.leading).padding(.trailing, 8)
             HStack(spacing: 0) {
                 ChatTabs(selected: $filter.tab, folders: ChatListFilter.folders(in: rooms))
+                Button("Пространства", systemImage: "square.grid.2x2") {
+                    organization = OrganizationSelection(action: .spaces)
+                }.labelStyle(.iconOnly).frame(width: 44, height: 44)
                 Button("Папки, архив и пространства", systemImage: "folder") {
                     organization = OrganizationSelection(action: .home)
                 }.labelStyle(.iconOnly).frame(width: 44, height: 44).padding(.trailing, 8)
@@ -1239,6 +1278,15 @@ struct Inbox: View {
             return
         }
         guard let room = rooms.first(where: { $0.id == route.room && !$0.invited }) else {
+            if let preview = route.preview {
+                notifications.route = nil
+                notifications.target = nil
+                showAccount = false
+                showStart = false
+                showSearch = false
+                organization = OrganizationSelection(action: preview)
+                return
+            }
             if afterOnlineRefresh {
                 notifications.route = nil
                 retryNotice = route
@@ -1438,6 +1486,7 @@ struct Inbox: View {
         showSearch = false
         privacy = ChatPrivacy(tag: nil)
         organization = nil
+        spaceReturn = nil
         notifications.reset(keepRegistration: keepRegistration)
         showAccount = false
         selected = nil

@@ -131,6 +131,7 @@ struct Messenger {
     navigation: motion::Navigation,
     appearance: appearance::Appearance,
     manager: management::Manager,
+    space_return: Option<management::Manager>,
     accounts: Option<Vec<element_native::LocalAccount>>,
     devices: device_panel::DevicePanel,
     restored: bool,
@@ -345,6 +346,7 @@ impl Messenger {
             images: Default::default(),
             restored: false,
             manager: Default::default(),
+            space_return: None,
             accounts: None,
             profiles: Default::default(),
             account_epoch: 0,
@@ -732,6 +734,7 @@ impl Messenger {
         self.recent_history = None;
         self.history_delay = None;
         self.manager = Default::default();
+        self.space_return = None;
         self.devices = Default::default();
         self.deletion = None;
         self.password.update(cx, |f, cx| f.set_value("", w, cx));
@@ -781,6 +784,7 @@ impl Messenger {
     fn clear_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.clear_transient_state(w, cx);
         self.account_epoch += 1;
+        self.desktop.preview = None;
         self.busy = false;
         self.changing_account = false;
         self.transfer = None;
@@ -1207,6 +1211,7 @@ impl Messenger {
                 self.positions.remove(&previous.id);
             }
         }
+        self.space_return = None;
         self.rooms_only = false;
         let saved = self.positions.get(&chat.id).cloned();
         self.watch_drafts(&session, window, cx);

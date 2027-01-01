@@ -35,6 +35,9 @@ fn destination(word: &str) -> Option<Link> {
                 !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
             })
     };
+    if word.starts_with("matrix:") && element_native::Manage::preview_link(word).is_some() {
+        return Some(Link::External(word.to_owned()));
+    }
     let url = if word.contains("://") {
         url::Url::parse(word).ok()?
     } else if let Some((user, host)) = word.split_once('@') {
@@ -81,9 +84,11 @@ fn open_destination(
     w: &mut Window,
     cx: &mut App,
 ) {
-    let Some((id, event)) = element_native::linked_target(url) else {
+    let preview = element_native::Manage::preview_link(url);
+    let target = element_native::linked_target(url);
+    if preview.is_none() && target.is_none() {
         return cx.open_url(url);
-    };
+    }
     let Some(view) = messenger else { return };
     let _ = view.update(cx, |v, cx| {
         if v.busy
@@ -93,6 +98,14 @@ fn open_destination(
         {
             return;
         }
+        if let Some(action) = preview
+            && v.session.is_some()
+        {
+            return v.manage(action, String::new(), w, cx);
+        }
+        let Some((id, event)) = target else {
+            return;
+        };
         if let Some(room) = v.rooms.iter().find(|room| room.id == id).cloned() {
             if room.invited || room.space {
                 v.open(room, w, cx);
